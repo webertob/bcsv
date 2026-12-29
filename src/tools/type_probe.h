@@ -545,7 +545,7 @@ inline CellClass classifyCell(std::string_view cell, char decimal_sep,
     if (cell.empty())
         return CellClass::Empty;
 
-    cell = bcsv::detail::withDecimalPoint(cell, decimal_sep, scratch);
+    cell = bcsv::detail::withDecimalPoint(bcsv::detail::withoutPlus(cell), decimal_sep, scratch);
     const char* b = cell.data();
     const char* e = b + cell.size();
 

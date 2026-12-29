@@ -194,7 +194,7 @@ survives the double→float round-trip (within `--tolerance`).
 **Cell rules** (the same as in the library's `CsvReader`, defined in `csv_cell.h`):
 spaces around a non-string cell are ignored and quoted numbers are unquoted;
 bools are `1`, `0`, `true` and `false` in any case, so a column of `1.0`/`0.0` is
-`UINT8`, not `BOOL`; numbers have no leading `+` (such a column stays `STRING`).
+`UINT8`, not `BOOL`; numbers may have a leading `+`.
 
 **Every row is validated during conversion.** If a later cell exceeds the
 inferred type, csv2bcsv re-scans the whole file and converts once more with the

@@ -17,8 +17,8 @@
  *   - ' ' around the cell is ignored, one pair of quotes is removed, and ' '
  *     inside the quotes is ignored too
  *   - an empty cell is the default value (0 / false) and not an error
- *   - numbers follow std::from_chars (no leading '+', no hex) and must fill the
- *     cell; the first decimal separator counts as '.'
+ *   - numbers follow std::from_chars (no hex) with an optional leading '+' and must
+ *     fill the cell; the first decimal separator counts as '.'
  *   - integers may be spelled as whole decimals ("1.0", "3e2")
  *   - bools are 1, 0, true and false in any case
  * STRING cells keep every character; only quoting is undone.
@@ -62,6 +62,12 @@ namespace bcsv {
         inline std::string_view cellContent(std::string_view cell) {
             cell = trimSpaces(cell);
             return isQuoted(cell) ? trimSpaces(cell.substr(1, cell.size() - 2)) : cell;
+        }
+
+        /// A number without its leading '+'. "+", "+-7" and "++7" stay as they are: invalid.
+        inline std::string_view withoutPlus(std::string_view cell) {
+            if (cell.size() > 1 && cell[0] == '+' && cell[1] != '+' && cell[1] != '-') cell.remove_prefix(1);
+            return cell;
         }
 
         /// `cell` with its first decimal separator replaced by '.'; uses `scratch` only if needed.
@@ -150,6 +156,7 @@ namespace bcsv {
                 return parseAnyCell(cell, decimalSeparator, number, scratch) == CellStatus::INVALID
                        ? CellStatus::INVALID : CellStatus::OUT_OF_RANGE;
             } else {
+                cell = withoutPlus(cell);
                 if constexpr (std::is_integral_v<T>) {
                     const auto [end, ec] = std::from_chars(cell.data(), cell.data() + cell.size(), out);
                     if (end == cell.data() + cell.size()) {
