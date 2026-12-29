@@ -13,6 +13,7 @@ replaced by in-format metadata in the same release.
 
 1. `rewriteFile()` writes a new header and footer and copies the packets unchanged. Packets contain no file offsets, so
    only the footer index shifts. The output is read back and verified. This works because flags alone select the codec (ADR-0012).
+   Undefined flag bits of 1.5 files are cleared first (ADR-0011). Stream files have no footer; they are copied to their end, a cut last row included.
 2. `bcsvConvert` uses it whenever no codec change is asked for; otherwise it reads and writes rows. `bcsvCast` stays the
    tool for changing column types. Both share helpers in `cli_common.h`.
 3. `BcsvMetadata.ReadCompanion`, `MiniJson` and `pybcsv.read_metadata_json` are removed. Only pybcsv ever wrote companions,

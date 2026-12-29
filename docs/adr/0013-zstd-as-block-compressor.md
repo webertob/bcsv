@@ -1,4 +1,4 @@
-# ADR-0013: zstd is a parameter of the batch codec, with vendored sources
+# ADR-0013: zstd is a run-time choice inside the batch codec, with vendored sources
 
 **Status:** Proposed
 **Date:** 2026-12-29
@@ -12,7 +12,8 @@ embedded builds can leave it out. The Python sdist must build without network ac
 
 ## Decision
 
-1. `FileCodecPacketBatch001<BlockCodec>` with `Lz4Block` and `ZstdBlock`. The packet framing is the same.
+1. One class `FileCodecPacketBatch001` with a `BlockCodec` that is LZ4 or zstd at run time. The packet framing is the same.
+   The compressor is called once per packet, so the choice costs nothing.
 2. Flag `ZSTD_COMPRESS`, valid only together with `BATCH_COMPRESS`. The level 1–9 is the zstd level.
 3. CMake option `BCSV_ENABLE_ZSTD`, default ON. A build with OFF refuses zstd files with a text that names the option.
 4. Header and footer sections always use LZ4, so every build can read schema and metadata.
@@ -31,10 +32,13 @@ embedded builds can leave it out. The Python sdist must build without network ac
 | System library | no | no growth | Different versions give different bytes; not available on Windows and in the wheels' containers |
 
 - **A second batch codec class.** Rejected: a copy of the threading code.
+- **A template parameter.** Rejected: a second compiled copy of about 1000 lines without any gain in speed.
 - **A codec byte in each packet.** Rejected: the header flag already says it.
 
 ## Consequences
 
+- Hostile sizes: a zstd block gives at most 128 KiB and takes at least 4 bytes, so `raw_size` ≤ (`stored_size` / 4 + 1) · 128 KiB is checked before allocating.
+  Decompression is one call into a buffer of that size, and the block must be exactly one frame.
 - Our own code grows by about 220 lines; the vendored file is never edited or reviewed line by line.
 - Each native library grows by about 0.7 MB, and a build takes about 17 s longer (one file, GCC -O3).
 - Security updates of zstd need a new vendored version and a release.

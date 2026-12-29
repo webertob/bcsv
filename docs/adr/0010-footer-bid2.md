@@ -13,7 +13,8 @@ Some metadata is known only when the file is closed. The 24-byte trailer at EOFâ
 - A footer with metadata starts with `BID2`, followed by one METADATA section, then the index entries and the unchanged
   trailer. A footer without metadata stays `BIDX`, byte for byte as in 1.5.
 - The section comes before the entries. It knows its own length, so the entry count still follows from the remaining size.
-- `Reader::open()` reads the trailer and the section once, before the file codec starts to use the stream.
+- `Reader::open()` reads and verifies the whole footer once, before the file codec starts to use the stream. `ReaderDirectAccess` uses the same result.
+- A missing or damaged footer does not stop sequential reading: `open()` succeeds, `hasFooter()` is false, `footerMetadata()` is empty.
 - `NO_FILE_INDEX` keeps writing a footer without entries. The documentation is corrected, not the behaviour.
 - Stream files have no footer and therefore no footer metadata.
 
@@ -22,6 +23,8 @@ Some metadata is known only when the file is closed. The 24-byte trailer at EOFâ
 - **A header flag that announces footer metadata.** Rejected: the header is written before anybody knows.
 - **A generic list of footer sections.** Rejected: there is one section today. A later minor can add another magic.
 - **Compressing the index.** Rejected in the brief: 0.00027 % gain.
+- **Reading only the trailer and the metadata at `open()`.** Rejected: `hasFooter()` could be true for a footer that `ReaderDirectAccess` refuses, and it needs a second
+  reading path. The full read costs 1.3â€“3.6 Âµs.
 
 ## Consequences
 

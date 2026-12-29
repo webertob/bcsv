@@ -29,4 +29,4 @@ FP16 and FP8 are requested as column types. "FP8" has two common layouts. The ch
 
 - All bit patterns survive, including NaN payloads and −0, without special cases.
 - No binding needs a half-precision type. FP8 appears as `float32` in NumPy and Arrow.
-- If the owner drops FP8, values 13 and 14 stay reserved.
+- The owner confirmed on 2026-12-29 that both FP8 types ship.
