@@ -414,6 +414,9 @@ namespace BCSV.Tests
             Assert.IsTrue(reader.IsAlive);
             Assert.AreEqual(0, row.GetInt32(0));
             Assert.AreEqual("value", layout.ColumnName(1));
+
+            // The reader is still open; close it so that Windows can delete its file.
+            ((BcsvReader)reader.Target).Dispose();
         }
 
         [Test]

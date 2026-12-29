@@ -58,6 +58,17 @@ public class BcsvLifecycleTests : IDisposable
         }
     }
 
+    // Stream files have no footer by design; Open refused them up to 1.5.26.
+    [Fact]
+    public void Open_ReadsAStreamFile()
+    {
+        using var reader = new BcsvReader();
+        reader.Open(Recording(5, FileFlags.StreamMode));
+        int rows = 0;
+        while (reader.ReadNext()) rows++;
+        Assert.Equal(5, rows);
+    }
+
     // ── Layout ──────────────────────────────────────────────────────────
 
     [Fact]
@@ -503,6 +514,9 @@ public class BcsvLifecycleTests : IDisposable
         Assert.True(reader.IsAlive);
         Assert.Equal(0, row.GetInt32(0));
         Assert.Equal("value", layout!.ColumnName(1));
+
+        // The reader is still open; close it so that Windows can delete its file.
+        ((BcsvReader)reader.Target!).Dispose();
     }
 
     [Fact]

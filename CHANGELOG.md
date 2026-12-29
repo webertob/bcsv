@@ -70,6 +70,8 @@ Calls that stored or returned wrong data without an error now raise:
   use); `rebuildFooter` on a stream-mode file reports the row count (it now
   reads the whole file to count them).
 - **C API:** `bcsv_reader_read_columns()` says why it stopped short.
+- **C API, C#, Unity:** opening a stream-mode file works; it failed with
+  "FileFooter missing or invalid" unless `rebuildFooter` was given.
 
 ### Known limitation
 

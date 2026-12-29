@@ -545,6 +545,10 @@ namespace {
                 src = src.attr("real");
                 kind = 'f';
             }
+            // Where long double is double (MSVC, Apple ARM64), numpy.longdouble
+            // items are not Python floats: read them as float64, which is exact.
+            if (kind == 'f' && nb::cast<size_t>(src.attr("itemsize")) == 8)
+                src = np.attr("asarray")(src, "dtype"_a = "float64");
             if (kind == 'b')
                 return np.attr("ascontiguousarray")(src, "dtype"_a = dtype);
             if ((kind == 'i' || kind == 'u' || kind == 'f') &&
