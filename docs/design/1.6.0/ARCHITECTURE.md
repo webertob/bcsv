@@ -233,7 +233,7 @@ Empty metadata writes nothing: no section, no flag.
 | `bcsv.col.<i>.nulls_filled` | UINT64 | Nulls replaced by the converter; footer, only if > 0 (F3) |
 | `bcsv.provenance.<name>` | any | Written by converters: `source_path`, `source_sha256`, `converter`, `null_policy` |
 
-1.6.0 ships without a codec that reads hints (invariant 9); add one only with a benchmark that shows the gain.
+1.6.0 ships without a codec that reads hints (invariant 10); add one only with a benchmark that shows the gain.
 
 Provenance has its own prefix so that `source_sha256` of the user's pipeline and of our converter cannot collide
 again. `parquet_to_bcsv` refuses a source whose own metadata uses the prefix `bcsv.`; `bcsv_to_parquet` does not
@@ -280,12 +280,21 @@ the remaining size, which must be a multiple of 16.
 | 0x0040 | `DELTA_SPARSE` | row codec only | Delta003; excludes `DELTA_ENCODING` and `ZERO_ORDER_HOLD` |
 | 0x0080 | `ZSTD_COMPRESS` | caller, only with `BATCH_COMPRESS` | packets are zstd blocks |
 
-`Writer::open()` strips the bits a caller must not set.
+**Validation.** `validateFlags(minor, level, flags)` in `definitions.h` is the only place with these rules.
+`FileHeader::readFromBinary()` and `writeToBinary()` call it, so neither side can produce or accept a wrong combination.
+
+- Files older than 1.6: never an error. Bits 5–15 had no meaning, and 1.5 writers stored whatever the caller passed (tested:
+  `0xE8` is stored as `0xF8`). `readFromBinary()` clears these bits in memory, so no codec sees them and `rewriteFile()` does not
+  carry them into a 1.6 file, where they would select other codecs.
+- 1.6 files, an error: a bit that is not in the table; more than one of `ZERO_ORDER_HOLD`, `DELTA_ENCODING`, `DELTA_SPARSE`;
+  `ZSTD_COMPRESS` unless `BATCH_COMPRESS` is set, `STREAM_MODE` is clear and the level is at least 1.
+- Combinations that 1.5 writers do produce stay valid and mean the same, for example `STREAM_MODE | BATCH_COMPRESS`, or `BATCH_COMPRESS` with level 0.
+- `Writer::open()` replaces the row-codec bits and `HEADER_SECTIONS` as today; for any other violation it returns `false` with a text.
 
 **Flags select the codec, never the minor version.** A flag combination that is valid in 1.5 selects the same codec in 1.6.
 `rewriteFile()` depends on that: it puts unchanged Delta002 packets into a file stamped 1.6. The recipe in `SKILLS.md`
 and in the comments of `definitions.h` (`fileMinor >= 7 ? DELTA003 : DELTA002`) says the opposite and is replaced together
-with the first new flag. `fileMinor` stays a parameter only to ignore the new bits in files older than 1.6.
+with the first new flag. The `resolve…CodecId()` functions lose their unused `fileMinor` parameter.
 
 **Defaults do not change:** Delta002 with batch LZ4, level 6. Switching the default to `delta_sparse` later would not
 change the format and could be done in a 1.6.x patch release.
@@ -546,14 +555,18 @@ pybcsv ever wrote that file, and Python has a JSON parser. Mapping: `key_value_m
 3. **No metadata, no cost.** Without metadata and new column types the file is never larger than the 1.5 file, and packets, footer and per-row work are unchanged.
 4. **Old flags, old codecs.** A flag combination valid in 1.5 means the same codec and bytes in 1.6. Delta002, ZoH001 and Flat001 output stays identical.
 5. **Check before allocating.** Every size from a file is compared with its cap and with the bytes really present before memory is requested.
-6. **Validate before committing.** Setters reject bad metadata; `close()` cannot fail because of it. A row codec that throws after changing its state must poison the writer (`write_poisoned_`).
-7. **Rows are written as they come.** No codec may need a whole packet before it can write a row. Work per row is O(columns).
-8. **Packets are independent.** All row codec state, including active sets and dictionaries, resets at a packet boundary.
-9. **Decoders do not read metadata.** A hint may only influence which valid encoding an encoder picks, so no hint can make a file unreadable.
-10. **One owner.** `FileHeader` owns header metadata and header size; `FileFooter` owns the footer section; the caller owns C handles.
-11. **Same bytes from every binding** for the same input, creation time and LZ4 version. Compressed bytes may differ between LZ4 versions.
-12. **The format freezes at rc.1.** Everything in sections 3–6 must be final and tested by then. Files of rc builds are still declared unsupported.
-13. **`VERSION.txt` is 1.6.0 before the first format change lands.** Otherwise development files are stamped 1.5.26 and 1.5 readers accept them.
+6. **Writer: a row that failed poisons the packet.** `writeRow()` sets `write_poisoned_` before `serialize()` and clears it after the file codec has taken the row. So every exception in between leaves
+   the writer poisoned, whatever the codec did to its state. Setters reject bad metadata at once; `close()` cannot fail because of it.
+7. **Reader: a row that failed invalidates the packet.** After an exception from a row, each further `readNext()` in that packet throws again, until a packet starts and the codec is reset.
+   Flat001 has no state and is exempt. `deserializeCachedRow()` sets `cached_decode_pos_ = SIZE_MAX` before it decodes and restores it on success.
+   1.5.26 continues instead and delivers wrong values (tested: one damaged row in a stream file, then 27007 instead of 36007).
+8. **Rows are written as they come.** No codec may need a whole packet before it can write a row. Work per row is O(columns).
+9. **Packets are independent.** All row codec state, including active sets and dictionaries, resets at a packet boundary.
+10. **Decoders do not read metadata.** A hint may only influence which valid encoding an encoder picks, so no hint can make a file unreadable.
+11. **One owner.** `FileHeader` owns header metadata and header size; `FileFooter` owns the footer section; the caller owns C handles.
+12. **Same bytes from every binding** for the same input, creation time and LZ4 version. Compressed bytes may differ between LZ4 versions.
+13. **The format freezes at rc.1.** Everything in sections 3–6 must be final and tested by then. Files of rc builds are still declared unsupported.
+14. **`VERSION.txt` is 1.6.0 before the first format change lands.** Otherwise development files are stamped 1.5.26 and 1.5 readers accept them.
 
 ## 10. Budget and input for the plan
 
@@ -575,9 +588,10 @@ Answers to section 8 of [PLAN.md](PLAN.md), and constraints for the packages:
 
 - **2.2 and 2.3 are one codec** and one file pair, so they are built one after the other by the same agent. Both must land before
   rc.1: the string cell of 6.2 already contains the dictionary reference, so F6 cannot be added to Delta003 after the freeze.
-- **2.2 does not touch `writer.hpp`** and does not depend on 2.1. It needs from 1.2 only `storageType()`, which 1.0 can provide.
-- **1.0 also takes the changes without format effect:** gate, single schema parser and `headerSize()` in `FileHeader`;
-  `visitColumnType()`; `RowCodecDispatch::bind()`; the new codec recipe. Golden tests must stay green.
+- **2.2 does not touch `writer.hpp`**, because 1.0 has added the poison rule, and does not depend on 2.1. It needs from 1.2 only `storageType()`, which 1.0 can provide.
+- **1.0 also takes the changes without format effect:** gate, `validateFlags()`, single schema parser and `headerSize()` in `FileHeader`;
+  the poison rule of invariant 6 in `writer.hpp`; `visitColumnType()`; `RowCodecDispatch::bind()`; the new codec recipe. Golden tests must stay green.
+- **Invariant 7** (reader after a failed row) belongs to the owner of `reader.hpp`, before 2.2 is merged. It is an existing defect and also fits a 1.5.x patch.
 - **1.2:** all row codecs carry the small floats, because they see only the storage type.
 - **2.1:** no stream footer; `NO_FILE_INDEX` unchanged. The version text for a static-layout reader is **not** achievable for
   sectioned files (open decision 1); test for a clean refusal there.
