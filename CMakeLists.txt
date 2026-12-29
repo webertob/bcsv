@@ -34,7 +34,9 @@ configure_file(
     "${CMAKE_CURRENT_BINARY_DIR}/include/bcsv/version_generated.h" @ONLY
 )
 
-project(bcsv VERSION ${VERSION_STRING} LANGUAGES CXX C)
+# project() accepts numbers only, so a release candidate's "-rc.N" stays in
+# VERSION_STRING (and so in bcsv::version::STRING).
+project(bcsv VERSION ${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH} LANGUAGES CXX C)
 
 # Set C++ standard
 set(CMAKE_CXX_STANDARD 20)

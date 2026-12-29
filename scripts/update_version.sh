@@ -41,7 +41,7 @@ show_usage() {
     echo "  python/VERSION.txt               (generated; refreshed only if present)"
     echo ""
     echo "Arguments:"
-    echo "  VERSION    Version to set, X.Y.Z (e.g. 1.5.13)"
+    echo "  VERSION    Version to set, X.Y.Z or X.Y.Z-rc.N (e.g. 1.5.13, 1.6.0-rc.1)"
     echo ""
     echo "Example:"
     echo "  $0 1.5.13     (then commit and tag as it prints)"
@@ -50,9 +50,11 @@ show_usage() {
 
 validate_version() {
     local version=$1
-    if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    # The rule lives in check_versions.py; -B leaves no __pycache__ behind.
+    if ! python3 -B -c 'import sys; sys.path.insert(0, "scripts")
+import check_versions; sys.exit(not check_versions.VERSION_RE.fullmatch(sys.argv[1]))' "$version"; then
         print_error "Invalid version format: $version"
-        print_info "Expected format: X.Y.Z (e.g., 1.5.13)"
+        print_info "Expected format: X.Y.Z or X.Y.Z-rc.N (e.g., 1.5.13, 1.6.0-rc.1)"
         return 1
     fi
     return 0
@@ -81,11 +83,14 @@ main() {
     echo "$target_version" > VERSION.txt
     print_success "VERSION.txt -> $target_version"
 
-    python3 - "$target_version" <<'PY'
+    python3 -B - "$target_version" <<'PY'
 import json
 import pathlib
 import re
 import sys
+
+sys.path.insert(0, "scripts")
+from check_versions import BADGE_RE, badge_text
 
 version = sys.argv[1]
 
@@ -106,11 +111,11 @@ readme = pathlib.Path("README.md")
 text = readme.read_text()
 for label, pattern, replacement in (
     ("'**Current Version:** vX.Y.Z' line",
-     r"^\*\*Current Version:\*\* v.+$", f"**Current Version:** v{version}"),
-    ("version badge",
-     r"(img\.shields\.io/badge/version-)[^-)]+-", rf"\g<1>{version}-"),
+     re.compile(r"^\*\*Current Version:\*\* v.+$", re.MULTILINE),
+     f"**Current Version:** v{version}"),
+    ("version badge", BADGE_RE, rf"\g<1>{badge_text(version)}-"),
 ):
-    text, count = re.subn(pattern, replacement, text, count=1, flags=re.MULTILINE)
+    text, count = pattern.subn(replacement, text, count=1)
     if count != 1:
         sys.exit(f"README.md has no {label}")
 readme.write_text(text)
@@ -136,7 +141,12 @@ PY
     echo "    git add <each new file>       # 'git commit -a' would leave these out"
     echo "    git commit -m \"release: $target_version\""
     echo "    git tag v$target_version"
-    echo "    git push origin master --tags"
+    if [[ $target_version == *-rc.* ]]; then
+        # By name: "--tags" would also send every other local tag.
+        echo "    git push origin HEAD v$target_version"
+    else
+        echo "    git push origin master --tags"
+    fi
     print_warning "Remember to add a CHANGELOG.md entry (and unity/CHANGELOG.md if the package changed)."
 
     # An editable pybcsv rebuilds its extension on import but keeps the version

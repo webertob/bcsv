@@ -62,9 +62,12 @@ def version_stamp(root: Path, allow_drift: bool) -> dict:
     --allow-version-drift, which downgrades the gate to a recorded warning
     rather than removing the record.
     """
+    sys.path.insert(0, str(root / "scripts"))
+    from check_versions import pep440_version
+
     declared = (root / "VERSION.txt").read_text().strip()
     installed = pybcsv.__version__
-    drift = installed != declared
+    drift = installed != pep440_version(declared)
 
     if drift and not allow_drift:
         raise SystemExit(

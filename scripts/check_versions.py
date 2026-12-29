@@ -8,7 +8,8 @@
 
 """Verify every version stamp in the repository agrees with VERSION.txt.
 
-VERSION.txt is the single source of truth (see cmake/GetGitVersion.cmake). The
+VERSION.txt is the single source of truth (see cmake/GetGitVersion.cmake). It
+holds X.Y.Z, or X.Y.Z-rc.N for a release candidate. The
 manifests below are patched from it at pack time, but they are also committed,
 so they drift silently unless something checks them - which is how the Unity
 package.json sat at 1.5.3 for nine releases.
@@ -39,7 +40,24 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+# The one rule for how a version is spelled: X.Y.Z, or X.Y.Z-rc.N for a release
+# candidate. Always use fullmatch(). update_version.sh and the Python benchmarks
+# import it from here; the two CMake files and tag_regex in python/pyproject.toml
+# cannot, and tests/integration/test_versions.py holds them to the same cases.
+VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.(?:0|[1-9][0-9]*))?")
+
+# The version badge of README.md. shields.io separates the badge's fields with
+# "-", so a dash inside the version is written twice (see badge_text()).
+BADGE_RE = re.compile(r"(img\.shields\.io/badge/version-)((?:[^-)]|--)+)-")
+
+
+def pep440_version(version: str) -> str:
+    """The same version as Python packaging spells it: 1.6.0-rc.1 -> 1.6.0rc1."""
+    return version.replace("-rc.", "rc")
+
+
+def badge_text(version: str) -> str:
+    return version.replace("-", "--")
 
 
 def read_source_of_truth() -> str:
@@ -47,8 +65,9 @@ def read_source_of_truth() -> str:
     if not path.exists():
         sys.exit(f"FAIL VERSION.txt missing at {path}")
     version = path.read_text().strip()
-    if not VERSION_RE.match(version):
-        sys.exit(f"FAIL VERSION.txt contains {version!r}, not a valid X.Y.Z version")
+    if not VERSION_RE.fullmatch(version):
+        sys.exit(f"FAIL VERSION.txt contains {version!r}, "
+                 f"not a valid X.Y.Z or X.Y.Z-rc.N version")
     return version
 
 
@@ -109,19 +128,20 @@ def check_readme_version(expected: str) -> list[str]:
         return [f"{path.name} not found"]
     text = path.read_text()
     problems: list[str] = []
-    for label, pattern in (
-        ("'**Current Version:** vX.Y.Z' line", r"^\*\*Current Version:\*\* v(.+)$"),
-        ("version badge", r"img\.shields\.io/badge/version-([^-)]+)-"),
+    for label, pattern, wanted in (
+        ("'**Current Version:** vX.Y.Z' line",
+         re.compile(r"^\*\*Current Version:\*\* v(.+)$", re.MULTILINE), expected),
+        ("version badge", BADGE_RE, badge_text(expected)),
     ):
-        match = re.search(pattern, text, re.MULTILINE)
+        match = pattern.search(text)
         if not match:
             problems.append(
                 f"README.md has no {label} - if it moved, update "
                 f"check_readme_version() rather than dropping the check"
             )
-        elif match.group(1) != expected:
-            problems.append(f"README.md {label} says {match.group(1)}, "
-                            f"expected {expected}")
+        elif match.group(pattern.groups) != wanted:
+            problems.append(f"README.md {label} says {match.group(pattern.groups)}, "
+                            f"expected {wanted}")
     return problems
 
 
@@ -392,6 +412,7 @@ sys.stdout.write(json.dumps(out))
         ]))]
 
     found = info.get("version", "")
+    expected = pep440_version(expected)
     if found != expected:
         return [" ".join(filter(None, [
             f"installed pybcsv reports {found!r}, expected {expected!r} ({where}).",

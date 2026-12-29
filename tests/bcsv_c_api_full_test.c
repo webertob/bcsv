@@ -96,10 +96,12 @@ static void test_version_api(void) {
     TEST_ASSERT(minor >= 0, "version minor >= 0");
     TEST_ASSERT(patch >= 0, "version patch >= 0");
 
-    /* Verify version string matches components */
+    /* Verify version string matches components; a release candidate adds "-rc.N" */
     char expected[32];
-    snprintf(expected, sizeof(expected), "%d.%d.%d", major, minor, patch);
-    TEST_ASSERT_EQ_STR(ver, expected, "version string matches components");
+    const size_t len = (size_t)snprintf(expected, sizeof(expected), "%d.%d.%d", major, minor, patch);
+    TEST_ASSERT(strncmp(ver, expected, len) == 0 &&
+                (ver[len] == '\0' || strncmp(ver + len, "-rc.", 4) == 0),
+                "version string matches components");
 }
 
 /* ── Layout API Extended Tests ─────────────────────────────────────── */
