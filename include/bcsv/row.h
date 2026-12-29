@@ -578,6 +578,10 @@ namespace bcsv {
         // Mutable data
         typename LayoutType::ColTypes   data_;
 
+        // Shared loop of visit() and set(index, value). @see row.hpp
+                                    template<bool CHECK_STRINGS, typename Visitor>
+        void                        visitCells(size_t startIndex, Visitor&& visitor, size_t count);
+
         // Legacy untyped access — implementation detail for get<T>(size_t), not for external use.
         [[nodiscard]] const void*   get(size_t index) const noexcept;
 

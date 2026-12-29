@@ -1099,7 +1099,7 @@ namespace bcsv {
     template<typename... ColumnTypes>
     template<typename T>
     void RowStatic<ColumnTypes...>::set(size_t index, const T& value)  {
-        visit(index, [&](size_t, auto& colValue) {
+        visitCells<false>(index, [&](size_t, auto& colValue) {
             using ColType = std::decay_t<decltype(colValue)>;
             using DecayedT = std::decay_t<T>;
             
@@ -1195,6 +1195,16 @@ namespace bcsv {
     template<typename... ColumnTypes>
     template<RowVisitor Visitor>
     void RowStatic<ColumnTypes...>::visit(size_t startIndex, Visitor&& visitor, size_t count) {
+        visitCells<true>(startIndex, visitor, count);
+    }
+
+    // CHECK_STRINGS: enforce MAX_STRING_LENGTH on a string cell after the visitor has
+    // written it. set() turns this off. It checks the length before it assigns, and its
+    // visitor always throws for a column that cannot take the value: MSVC reports a check
+    // behind such a call as unreachable code (C4702).
+    template<typename... ColumnTypes>
+    template<bool CHECK_STRINGS, typename Visitor>
+    void RowStatic<ColumnTypes...>::visitCells(size_t startIndex, Visitor&& visitor, size_t count) {
         if (count == 0) return;
         
         if constexpr (RANGE_CHECKING) {
@@ -1217,7 +1227,7 @@ namespace bcsv {
             return std::array<DispatchFunc, COLUMN_COUNT>{
                 +[](VisitorRef v, Self& self) {
                     using ColType = std::tuple_element_t<I, std::tuple<ColumnTypes...>>;
-                    if constexpr (std::is_same_v<ColType, std::string>) {
+                    if constexpr (CHECK_STRINGS && std::is_same_v<ColType, std::string>) {
                         auto& str = std::get<I>(self.data_);
                         v(I, str);
                         detail::enforceStringLimit(str);

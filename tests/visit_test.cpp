@@ -620,3 +620,28 @@ TEST(VisitTest, TypedVisitTwoParamVisitor) {
     EXPECT_NEAR(row.get<double>(1), 6.0, 0.01);
 }
 
+// RowStatic::set(index, value) goes through visit(). A value that does not fit the
+// column must throw and leave every cell as it was.
+TEST(VisitTest, StaticSetRejectsUnsuitableValueAndKeepsCells) {
+    using L = LayoutStatic<int32_t, double, std::string>;
+    L layout(std::array<std::string, 3>{"i", "d", "s"});
+    L::RowType row(layout);
+    row.set(size_t{0}, int32_t{7});
+    row.set(size_t{1}, 1.5);
+    row.set(size_t{2}, std::string("text"));
+
+    EXPECT_THROW(row.set(size_t{2}, 2.5), std::runtime_error);
+    EXPECT_THROW(row.set(size_t{2}, true), std::runtime_error);
+    EXPECT_THROW(row.set(size_t{0}, std::string("9")), std::runtime_error);
+    EXPECT_THROW(row.set(size_t{1}, std::string_view("9")), std::runtime_error);
+    EXPECT_THROW(row.set(size_t{3}, 2.5), std::out_of_range);
+
+    EXPECT_EQ(row.get<int32_t>(0), 7);
+    EXPECT_EQ(row.get<double>(1), 1.5);
+    EXPECT_EQ(row.get<std::string>(2), "text");
+
+    row.set(size_t{0}, 2.0);   // arithmetic types convert into each other
+    row.set(size_t{2}, std::string_view("view"));
+    EXPECT_EQ(row.get<int32_t>(0), 2);
+    EXPECT_EQ(row.get<std::string>(2), "view");
+}
