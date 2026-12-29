@@ -434,6 +434,7 @@ def from_csv(csv_filename: str,
 
     pandas reads texts such as "NA", "null" and "None" as missing values. That
     holds for numeric columns only: a column stored as STRING keeps them as text.
+    A column hinted as STRING keeps the text of every cell ("007", "1.50").
     Your own ``na_values`` are missing in every column, and with ``keep_default_na``
     or ``na_filter`` in csv_kwargs pandas alone decides.
     """
@@ -449,6 +450,16 @@ def from_csv(csv_filename: str,
     }
     csv_params.update(csv_kwargs)
     
+    # A column hinted as STRING keeps its text: read as numbers, "007" became "7".
+    dtype = csv_params.get('dtype')
+    if dtype is None or isinstance(dtype, dict):
+        dtype = {} if dtype is None else dtype.copy()
+        decided = {*dtype, *(csv_params.get('converters') or {})}     # by the caller
+        dtype.update({name: str for name, column_type in (type_hints or {}).items()
+                      if column_type == ColumnType.STRING and name not in decided})
+        if dtype:
+            csv_params['dtype'] = dtype
+
     df = pd.read_csv(csv_filename, **csv_params)
     if 'keep_default_na' not in csv_params and 'na_filter' not in csv_params:
         _restore_na_texts(df, csv_filename, csv_params, type_hints or {})

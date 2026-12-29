@@ -109,6 +109,13 @@ namespace {
 
     // ── Python → Row helpers ───────────────────────────────────────────
 
+    /// "Column 'speed' (INT8)", the type spelled as in pybcsv.ColumnType.
+    std::string column_label(const std::string& name, bcsv::ColumnType ct) {
+        std::string type(bcsv::toString(ct));
+        std::transform(type.begin(), type.end(), type.begin(), ::toupper);
+        return "Column '" + name + "' (" + type + ")";
+    }
+
     // FLOAT and DOUBLE columns; integer and BOOL columns go through
     // exact_scalar(). target_type is a string literal (the C++ type name, for
     // error messages). It used to be a const std::string&, which constructed and
@@ -122,7 +129,11 @@ namespace {
             if (nb::isinstance<nb::str>(value)) {
                 std::string s = nb::cast<std::string>(value);
                 try {
-                    return std::stod(s);
+                    size_t pos = 0;
+                    const double d = std::stod(s, &pos);
+                    if (s.find_first_not_of(" \t\r\n\f\v", pos) != std::string::npos)
+                        throw std::invalid_argument(s);      // "2.5abc", "1,5"
+                    return d;
                 } catch (const std::out_of_range&) {
                     throw std::runtime_error(std::string("Value out of range for ") + target_type + ": " + s);
                 } catch (const std::invalid_argument&) {
@@ -200,13 +211,6 @@ namespace {
     constexpr bool is_exact_type(bcsv::ColumnType ct) noexcept {
         return ct != bcsv::ColumnType::FLOAT && ct != bcsv::ColumnType::DOUBLE &&
                ct != bcsv::ColumnType::STRING;
-    }
-
-    /// "Column 'speed' (INT8)", the type spelled as in pybcsv.ColumnType.
-    std::string column_label(const std::string& name, bcsv::ColumnType ct) {
-        std::string type(bcsv::toString(ct));
-        std::transform(type.begin(), type.end(), type.begin(), ::toupper);
-        return "Column '" + name + "' (" + type + ")";
     }
 
     [[noreturn]] void raise_not_storable(const std::string& name, bcsv::ColumnType ct,

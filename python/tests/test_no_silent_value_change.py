@@ -348,6 +348,20 @@ def test_float_overflow_of_other_inputs(tmp_bcsv):
             assert got == 1.5 if value == '1.5' else not math.isfinite(got)
 
 
+@pytest.mark.parametrize('ctype', [CT.FLOAT, CT.DOUBLE], ids=ids)
+def test_text_into_a_float_column_must_be_a_number(tmp_bcsv, ctype):
+    for write in (by_row, by_rows, by_csv_writer, by_list, by_object_array):
+        for text in ('2.5abc', '1,5', '1.5 2', '3;', '1e', '1.2.3', 'abc', '', ' '):
+            with pytest.raises(REFUSED):
+                write(tmp_bcsv, ctype, text)
+        for text, want in [('2.5', 2.5), (' 2.5 ', 2.5), ('1e3', 1000.0), ('-.5', -0.5), ('3.', 3.0), ('inf', math.inf)]:
+            write(tmp_bcsv, ctype, text)
+            if write is not by_csv_writer:
+                assert read(tmp_bcsv) == [want]
+    by_row(tmp_bcsv, ctype, 'nan')
+    assert math.isnan(read(tmp_bcsv)[0])
+
+
 def test_float_overflow_in_nullable_column(tmp_bcsv):
     pd = pytest.importorskip('pandas')
     for dtype in ('Float64', object):
@@ -387,6 +401,22 @@ def test_from_csv_na_texts_with_hints(tmp_bcsv):
     text = 'a,b\n1,NA\nNA,2\n3,4\n'
     got = csv_columns(tmp_bcsv, text, type_hints={'a': CT.STRING, 'b': CT.INT32})
     assert got == {'a': ['1', 'NA', '3'], 'b': [0, 2, 4]}        # numeric: missing, as before
+
+
+def test_from_csv_keeps_the_text_of_columns_hinted_as_string(tmp_bcsv):
+    text = 'id,n,x\n007,007,1\n1.50,2,2\nTRUE,3,3\n,4,4\nNA,5,5\n'
+    hints = {'id': CT.STRING, 'not there': CT.STRING}
+    ids_ = ['007', '1.50', 'TRUE', '', 'NA']
+    assert csv_columns(tmp_bcsv, text, type_hints=hints) == {'id': ids_, 'n': [7, 2, 3, 4, 5], 'x': [1, 2, 3, 4, 5]}
+    zeros = 'id,x\n007,1\n010,2\n'
+    hints = {'id': CT.STRING}
+    assert csv_columns(tmp_bcsv, zeros, type_hints=hints) == {'id': ['007', '010'], 'x': [1, 2]}
+    # What the caller tells pandas about the column goes first.
+    dtype = {'x': 'float64'}
+    assert csv_columns(tmp_bcsv, zeros, type_hints=hints, dtype=dtype) == {'id': ['007', '010'], 'x': [1.0, 2.0]}
+    assert dtype == {'x': 'float64'}
+    assert csv_columns(tmp_bcsv, zeros, type_hints=hints, dtype={'id': 'int64'})['id'] == ['7', '10']
+    assert csv_columns(tmp_bcsv, zeros, type_hints=hints, converters={'id': lambda s: s + '!'})['id'] == ['007!', '010!']
 
 
 def test_from_csv_na_options_of_the_caller(tmp_bcsv):
