@@ -31,7 +31,7 @@ Tests for the BCSV C++20 library, C API and CLI tools.
 | Area | Sources |
 |------|---------|
 | Row/Layout/API | `row_parameterized_test.cpp`, `vectorized_access_test.cpp`, `visit_test.cpp`, `layout_sync_test.cpp`, `layout_guard_test.cpp`, `bitset_test.cpp`, `nan_inf_test.cpp`, `charconv_compat_test.cpp`, `type_probe_test.cpp` |
-| Integration/format | `bcsv_comprehensive_test.cpp`, `writer_reader_test.cpp`, `csv_reader_writer_test.cpp`, `file_header_byte_buffer_test.cpp`, `file_footer_test.cpp`, `format_hardening_test.cpp`, `version_gate_test.cpp`, `golden_compat_test.cpp` |
+| Integration/format | `bcsv_comprehensive_test.cpp`, `writer_reader_test.cpp`, `csv_reader_writer_test.cpp`, `file_header_byte_buffer_test.cpp`, `file_footer_test.cpp`, `format_hardening_test.cpp`, `version_gate_test.cpp`, `golden_compat_test.cpp`, `golden_legacy_test.cpp` |
 | Codecs | `row_codec_flat001_test.cpp`, `row_codec_zoh001_test.cpp`, `row_codec_delta002_test.cpp`, `codec_dispatch_test.cpp`, `file_codec_test.cpp`, `lz4_stream_test.cpp`, `batch_codec_recovery_test.cpp`, `vle_template_test.cpp` |
 | Random access/recovery | `direct_access_test.cpp`, `repair_test.cpp`, `unclosed_file_test.cpp`, `flush_async_test.cpp` |
 | Features/validation | `sampler_test.cpp`, `stream_operator_test.cpp`, `error_handling_test.cpp`, `review_fixes_test.cpp`, `bcsv_coverage_gaps_test.cpp`, `test_cast.cpp`, `bench_dataset_profiles_test.cpp` |
@@ -48,6 +48,11 @@ Notable contracts pinned by these files:
   `bcsvRepair`/`bcsvValidate` run on the crashed files. The files are frozen:
   a failure means the reader changed. `golden/generate_golden.sh` regenerates
   them (only needed when the cases change).
+- **Releases before 1.5.0** (`golden_legacy_test.cpp`, cases in
+  `golden/golden_legacy_spec.hpp`): files of 1.2.0, 1.3.0, 1.4.0, 1.4.3 and of
+  1.5.0 built without git must be read; files of 1.0 and 1.1 must be refused.
+  What the library cannot do yet is skipped through two tables at the top of the
+  test. `golden/generate_golden_legacy.sh` regenerates the files.
 - **Version gate** (`version_gate_test.cpp`): Rule A (major must match), Rule B
   (newer minor refused before packet parsing, including with an unknown flag bit),
   Rule C (patch accepted in both directions); an unknown flag bit alone is not a

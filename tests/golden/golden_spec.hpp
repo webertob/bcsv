@@ -14,9 +14,10 @@
  * @brief What the golden corpus contains: cases, schemas and the value formula.
  *
  * Shared by generate_golden.cpp, which is compiled against RELEASED 1.5 sources
- * (tags v1.5.0 ...), and golden_compat_test.cpp, which is compiled against the
- * current library. It may therefore use only API that exists in every version
- * the corpus is generated from.
+ * (tags v1.5.0 ...), generate_golden_legacy.cpp, compiled against releases back
+ * to 1.0.0, and the golden tests, compiled against the current library. It may
+ * therefore use only API that exists in every version the corpus is generated
+ * from.
  *
  * The committed files in data/ are frozen. Any change here that alters the
  * bytes a writer would produce (cases, schemas, value formula) requires
@@ -42,9 +43,15 @@ inline const std::vector<std::string>& versions() {
     return v;
 }
 
+/// Header flag bits as stored on the wire. Spelled out because older releases
+/// do not have every FileFlags enumerator.
+inline constexpr bcsv::FileFlags wireFlag(uint16_t bits) { return static_cast<bcsv::FileFlags>(bits); }
+inline constexpr uint16_t ZOH_BIT = 0x01, NO_INDEX_BIT = 0x02, STREAM_BIT = 0x04, BATCH_BIT = 0x08,
+                          DELTA_BIT = 0x10;
+
 enum class RowCodec  { Flat, ZoH, Delta };
 enum class FileCodec { Stream, StreamLz4, Packet, PacketLz4, Batch };
-enum class Schema    { All, Bool1, String1, Double1, Bools70, OddNames, Wide, LongStrings };
+enum class Schema    { All, Bool1, String1, Double1, Bools70, OddNames, Wide, LongStrings, Uint8First };
 
 struct Case {
     std::string name;
@@ -68,19 +75,19 @@ struct Case {
     }
 
     bcsv::FileFlags fileCodecFlags() const {
-        bcsv::FileFlags f = bcsv::FileFlags::NONE;
-        if (isStream())                    f = f | bcsv::FileFlags::STREAM_MODE;
-        if (file_codec == FileCodec::Batch) f = f | bcsv::FileFlags::BATCH_COMPRESS;
-        if (no_index)                      f = f | bcsv::FileFlags::NO_FILE_INDEX;
-        return f;
+        uint16_t bits = 0;
+        if (isStream())                     bits |= STREAM_BIT;
+        if (file_codec == FileCodec::Batch) bits |= BATCH_BIT;
+        if (no_index)                       bits |= NO_INDEX_BIT;
+        return wireFlag(bits);
     }
 
     /// All header flags a file of this case must carry.
     bcsv::FileFlags headerFlags() const {
-        bcsv::FileFlags f = fileCodecFlags();
-        if (row_codec == RowCodec::ZoH)   f = f | bcsv::FileFlags::ZERO_ORDER_HOLD;
-        if (row_codec == RowCodec::Delta) f = f | bcsv::FileFlags::DELTA_ENCODING;
-        return f;
+        uint16_t bits = static_cast<uint16_t>(fileCodecFlags());
+        if (row_codec == RowCodec::ZoH)   bits |= ZOH_BIT;
+        if (row_codec == RowCodec::Delta) bits |= DELTA_BIT;
+        return wireFlag(bits);
     }
 };
 
@@ -282,6 +289,11 @@ inline std::vector<Column> columns(Schema schema) {
             add("payload", T::STRING);
             add("comment", T::STRING);
             add("x", T::DOUBLE);
+            break;
+        case Schema::Uint8First:
+            for (T type : {T::UINT8, T::FLOAT, T::INT32, T::UINT16, T::STRING, T::FLOAT, T::INT64}) {
+                add("c" + std::to_string(out.size()), type);
+            }
             break;
         case Schema::OddNames: {
             const std::string long_name(300, 'n');
