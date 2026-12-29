@@ -9,6 +9,7 @@ public sealed class BcsvCsvReader : IDisposable, IEnumerable<BcsvRow>
     private nint _handle;
     private int _disposed;   // Interlocked claim flag: 0 = live
     private BcsvRow _row;
+    private string? _readFailure;   // why reading ended early; null: it did not
 
     public BcsvCsvReader(BcsvLayout layout, char delimiter = ',', char decimalSep = '.')
     {
@@ -38,6 +39,7 @@ public sealed class BcsvCsvReader : IDisposable, IEnumerable<BcsvRow>
 
     public void Open(string filename, bool hasHeader = true)
     {
+        if (!IsOpen) _readFailure = null;
         if (!NativeMethods.bcsv_csv_reader_open(_handle, filename, hasHeader))
             NativeMethods.ThrowLastError("Failed to open CSV");
         _row = new BcsvRow(NativeMethods.bcsv_csv_reader_row(_handle));
@@ -46,6 +48,7 @@ public sealed class BcsvCsvReader : IDisposable, IEnumerable<BcsvRow>
     /// <summary>Tries to open a CSV file. Returns false on failure (no exception).</summary>
     public bool TryOpen(string filename, bool hasHeader = true)
     {
+        if (!IsOpen) _readFailure = null;
         if (!NativeMethods.bcsv_csv_reader_open(_handle, filename, hasHeader))
             return false;
         _row = new BcsvRow(NativeMethods.bcsv_csv_reader_row(_handle));
@@ -55,7 +58,29 @@ public sealed class BcsvCsvReader : IDisposable, IEnumerable<BcsvRow>
     public void Close() => NativeMethods.bcsv_csv_reader_close(_handle);
     public bool IsOpen => NativeMethods.bcsv_csv_reader_is_open(_handle);
 
-    public bool ReadNext() => NativeMethods.bcsv_csv_reader_next(_handle);
+    /// <summary>
+    /// Advance to next row. Returns false at the end of the data only. A line with
+    /// the wrong number of cells is skipped, and a cell that does not parse gives the
+    /// default value; neither throws.
+    /// </summary>
+    /// <exception cref="BcsvException">
+    /// A record cannot be read; the message is the native error text. Every further
+    /// call throws the same error until a file is opened again.
+    /// </exception>
+    public bool ReadNext()
+    {
+        if (_readFailure == null)
+        {
+            if (NativeMethods.bcsv_csv_reader_next(_handle)) return true;
+            var error = NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_last_error());
+            // At the end the native channel still holds the last warning about a
+            // skipped line or a defaulted cell; that is not a failed read.
+            if (error.Length == 0 || error.StartsWith("Warning:", StringComparison.Ordinal))
+                return false;
+            _readFailure = error;
+        }
+        throw new BcsvException(_readFailure);
+    }
     public BcsvRow Row => _row;
     public long CurrentIndex => (long)NativeMethods.bcsv_csv_reader_index(_handle);
 

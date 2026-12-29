@@ -122,7 +122,7 @@ namespace BCSV
         /// <summary>Rows presented since <see cref="BeginPlayback"/>, laps included.</summary>
         public long RowsPresented { get; private set; }
 
-        /// <summary>Rows that could not be presented because a setter threw.</summary>
+        /// <summary>Rows that could not be read, or whose setter threw.</summary>
         public long FailedRows { get; private set; }
 
         /// <summary>True once the last row has been presented and looping is off.</summary>
@@ -437,7 +437,8 @@ namespace BCSV
 
             if (failed > 0)
                 Debug.LogError(name + " (BcsvPlayer): presented " + presented + " rows from " +
-                               path + " and dropped " + failed + " because a setter threw.", this);
+                               path + " and could not present " + failed +
+                               " (see the errors above).", this);
             else
                 Debug.Log(name + " (BcsvPlayer): presented " + presented + " rows from " + path,
                           this);

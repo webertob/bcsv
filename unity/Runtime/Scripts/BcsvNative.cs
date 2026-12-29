@@ -642,6 +642,17 @@ namespace BCSV
             return Marshal.PtrToStringUTF8(ptr) ?? string.Empty;
         }
 
+        /// <summary>Filename helper: C API returns wchar_t* on Windows, char* elsewhere.</summary>
+        internal static string PtrToStringAuto(IntPtr ptr)
+        {
+            if (ptr == IntPtr.Zero) return string.Empty;
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+            return Marshal.PtrToStringUni(ptr) ?? string.Empty;
+#else
+            return PtrToStringUtf8(ptr);
+#endif
+        }
+
         internal static void ThrowIfError(string context)
         {
             var errPtr = bcsv_last_error();
@@ -682,31 +693,4 @@ namespace BCSV
         }
     }
 
-    /// <summary>
-    /// Cross-platform filename handling. Windows returns wchar_t*, POSIX returns char*.
-    /// </summary>
-    internal static class FilenameHelper
-    {
-        internal static string GetReaderFilename(nint reader)
-        {
-            IntPtr ptr = NativeMethods.bcsv_reader_filename(reader);
-            if (ptr == IntPtr.Zero) return null;
-#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
-            return Marshal.PtrToStringUni(ptr);
-#else
-            return NativeMethods.PtrToStringUtf8(ptr);
-#endif
-        }
-
-        internal static string GetWriterFilename(nint writer)
-        {
-            IntPtr ptr = NativeMethods.bcsv_writer_filename(writer);
-            if (ptr == IntPtr.Zero) return null;
-#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
-            return Marshal.PtrToStringUni(ptr);
-#else
-            return NativeMethods.PtrToStringUtf8(ptr);
-#endif
-        }
-    }
 }

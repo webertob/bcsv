@@ -127,48 +127,7 @@ WHOLE_FILE_EXEMPT = {
 # Statements allowed to appear on one side only, with why. Anything NOT listed
 # here that appears on one side only is drift and fails the check. Keep the
 # reasons current: when one of these is resolved, delete the entry.
-KNOWN_DIVERGENCE = {
-    "BcsvLayout.cs": {
-        # OPEN — see ToDo.md. NativeMethods.cs already declares both entry
-        # points, so the NuGet wrapper is a half-finished port, not a
-        # deliberate omission.
-        "public int RowDataSize => (int)NativeMethods.bcsv_layout_row_data_size(Handle);",
-        "public int ColumnCountByType(ColumnType type) => (int)NativeMethods.bcsv_layout_column_count_by_type(Handle, type);",
-        # Unity-only convenience aliases; the NuGet names are the canonical ones.
-        "public ColumnType GetColumnType(int index) => ColumnType(index);",
-        "public int GetColumnIndex(string name) => ColumnIndex(name);",
-        "public string GetColumnName(int index) => ColumnName(index);",
-    },
-    "BcsvWriter.cs": {
-        # OPEN — see ToDo.md. Unity throws a clear ArgumentNullException; the
-        # NuGet copy passes null through to the native call.
-        "if (layout == null) throw new ArgumentNullException(nameof(layout));",
-        # Equivalent: Unity extracted the marshalling into BcsvNative's
-        # FilenameHelper, NuGet inlines it. Same native call either way.
-        "public string Filename => FilenameHelper.GetWriterFilename(_handle);",
-        "public string Filename {", "get {",
-        "var ptr = NativeMethods.bcsv_writer_filename(_handle);",
-        "return ptr == IntPtr.Zero ? null : NativeMethods.PtrToStringAuto(ptr);",
-        "}",
-    },
-    "BcsvReader.cs": {
-        # Equivalent, as above.
-        "public string Filename => FilenameHelper.GetReaderFilename(_handle);",
-        "public string Filename {", "get {",
-        "var ptr = NativeMethods.bcsv_reader_filename(_handle);",
-        "return ptr == IntPtr.Zero ? null : NativeMethods.PtrToStringAuto(ptr);",
-        "}",
-    },
-    "BcsvMetadata.cs": {
-        # IReadOnlyDictionary<,> is not in the denullable list because the
-        # generic argument list contains a comma; the annotation is the only
-        # difference on these two signatures.
-        "public static IReadOnlyDictionary<string, string>? ReadCompanion( string bcsvPath, long expectedRows = -1) => ReadCompanion(bcsvPath, expectedRows, verifyDigest: true);",
-        "public static IReadOnlyDictionary<string, string> ReadCompanion( string bcsvPath, long expectedRows = -1) => ReadCompanion(bcsvPath, expectedRows, verifyDigest: true);",
-        "public static IReadOnlyDictionary<string, string>? ReadCompanion( string bcsvPath, long expectedRows, bool verifyDigest) {",
-        "public static IReadOnlyDictionary<string, string> ReadCompanion( string bcsvPath, long expectedRows, bool verifyDigest) {",
-    },
-}
+KNOWN_DIVERGENCE: dict[str, set[str]] = {}
 
 
 # Differences forced by the Unity runtime rather than by drift. Unity compiles
@@ -178,7 +137,8 @@ KNOWN_DIVERGENCE = {
 # int?) are NOT stripped — those are real and present on both sides.
 NULLABLE_REF_RE = re.compile(
     r"\b(object|string|BcsvLayout|BcsvRow|BcsvReader|BcsvWriter|ColumnData"
-    r"|Dictionary<[^<>]*>|List<[^<>]*>|KeyValuePair<[^<>]*>)\?"
+    r"|IReadOnlyDictionary<[^<>]*>|Dictionary<[^<>]*>|List<[^<>]*>"
+    r"|KeyValuePair<[^<>]*>)\?"
 )
 
 
