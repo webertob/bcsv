@@ -279,6 +279,7 @@ def test_bulk_readers_on_stream_file(tmp_path, level):
 
 
 def test_bulk_readers_on_cut_file_raise(batch_file, tmp_path):
+    pytest.importorskip('pyarrow')
     # Like the sequential Reader: a cut packet is an error, not a short result.
     index, _, _ = read_footer(batch_file)
     path = cut(batch_file, tmp_path / 'cut.bcsv', (index[2][0] + index[3][0]) // 2)

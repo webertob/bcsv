@@ -11,7 +11,9 @@ import unittest
 import warnings
 from typing import Dict, List, Optional, Tuple
 
-import pyarrow as pa
+import pytest
+
+pa = pytest.importorskip("pyarrow")
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
