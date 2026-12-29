@@ -350,6 +350,19 @@ class TestValidateIncomplete:
         else:
             assert complete_rows == []
 
+    @pytest.mark.parametrize("file_codec", ["stream", "stream_lz4"])
+    @pytest.mark.parametrize("row_codec", ["flat", "zoh", "delta"])
+    @pytest.mark.parametrize("rows", [1, 3000])
+    def test_healthy_stream_file_passes(self, tools, tmp_path, file_codec, row_codec, rows):
+        """Stream files never have a footer: that alone is no damage."""
+        path = tmp_path / "stream.bcsv"
+        run_tool(tools["bcsvGenerator"], "-p", "event_log", "-n", str(rows), "-o", path, "-f",
+                 "--file-codec", file_codec, "--row-codec", row_codec)
+        for extra in ([], ["--deep"], ["--json"]):
+            r = run_tool(tools["bcsvValidate"], "-i", path, *extra, check=False)
+            assert r.returncode == 0, r.stdout + r.stderr
+            assert str(rows) in r.stdout + r.stderr
+
     def test_text_output(self, tools, tmp_path):
         path = tmp_path / "cut.bcsv"
         run_tool(tools["bcsvGenerator"], "-p", "sensor_noisy", "-n", "100",
