@@ -2035,6 +2035,10 @@ size_t bcsv_reader_read_columns(bcsv_reader_t reader, void** bufs,
             }
             ++row_idx;
         }
+        // Stopped short: the end of the data has no message, everything else has.
+        if (row_idx < max_rows && !r->getErrorMsg().empty()) {
+            set_last_error_raw(r->getErrorMsg());
+        }
         return row_idx;
     } catch (const std::exception& ex) {
         set_last_error("bcsv_reader_read_columns", ex);

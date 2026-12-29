@@ -406,6 +406,8 @@ const char*         bcsv_sampler_error_msg      (const_bcsv_sampler_t sampler);
 // For string columns, the pointer is ignored (strings are stored internally
 // and retrieved via bcsv_reader_column_string).
 // Returns the number of rows actually read (may be less than max_rows at EOF).
+// If it stopped before max_rows for another reason than the end of the data,
+// bcsv_last_error() says why.
 size_t              bcsv_reader_read_columns    (bcsv_reader_t reader, void** bufs,
                                                  size_t num_cols, size_t max_rows);
 
