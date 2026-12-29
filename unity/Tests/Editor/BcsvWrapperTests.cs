@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
 using BCSV;
 using NUnit.Framework;
 using UnityEngine;
@@ -387,27 +388,84 @@ namespace BCSV.Tests
         // Not inlined, so that no local of the test keeps the reader reachable.
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void BorrowFromDroppedReader(
-            string path, out BcsvRow row, out BcsvLayout layout, out WeakReference reader)
+            string path, bool takeLayout, out BcsvRow row, out BcsvLayout layout, out WeakReference reader)
         {
             var dropped = new BcsvReader();
             dropped.Open(path);
             dropped.ReadNext();
             row = dropped.Row;
-            layout = dropped.Layout;
+            layout = takeLayout ? dropped.Layout : null;
             reader = new WeakReference(dropped);
         }
 
-        [Test]
-        public void BorrowedRowAndLayout_KeepAnUnreferencedReaderAlive()
+        private static void Collect()
         {
-            BorrowFromDroppedReader(Recording(), out var row, out var layout, out var reader);
             GC.Collect();
             GC.WaitForPendingFinalizers();
             GC.Collect();
+        }
+
+        [Test]
+        public void BorrowedLayout_KeepsAnUnreferencedReaderAlive()
+        {
+            BorrowFromDroppedReader(Recording(), true, out var row, out var layout, out var reader);
+            Collect();
 
             Assert.IsTrue(reader.IsAlive);
             Assert.AreEqual(0, row.GetInt32(0));
             Assert.AreEqual("value", layout.ColumnName(1));
+        }
+
+        [Test]
+        public void Row_OfAFinalizedReader_Throws()
+        {
+            BorrowFromDroppedReader(Recording(), false, out var row, out _, out var reader);
+            Collect();
+
+            if (reader.IsAlive) Assert.AreEqual(0, row.GetInt32(0));   // conservative collector
+            else Assert.Throws<ObjectDisposedException>(() => row.GetInt32(0));
+        }
+
+        private static void RequireUnmanaged<T>() where T : unmanaged { }
+
+        // Callers may hold rows in BcsvRow*, stackalloc or NativeArray<BcsvRow>.
+        [Test]
+        public void BcsvRow_IsUnmanaged() => RequireUnmanaged<BcsvRow>();   // checked by the compiler
+
+        [Test]
+        public void StaleRow_StaysStaleWhenItsSlotIsTakenAgain()
+        {
+            var path = Recording();
+            var first = new BcsvReader();
+            first.Open(path);
+            first.ReadNext();
+            var stale = first.Row;
+            first.Dispose();
+
+            for (int i = 0; i < 50; i++)
+            {
+                using var next = new BcsvReader();
+                next.Open(path);
+                next.ReadNext();
+                Assert.AreEqual(0, next.Row.GetInt32(0));
+                Assert.Throws<ObjectDisposedException>(() => stale.GetInt32(0));
+            }
+        }
+
+        [Test]
+        public void Rows_AreLentAndRevokedFromManyThreads()
+        {
+            var path = Recording();
+            Parallel.For(0, 400, i =>
+            {
+                var reader = new BcsvReader();
+                reader.Open(path);
+                reader.ReadNext();
+                var row = reader.Row;
+                Assert.AreEqual(0, row.GetInt32(0));
+                reader.Dispose();
+                Assert.Throws<ObjectDisposedException>(() => row.GetInt32(0));
+            });
         }
     }
 }

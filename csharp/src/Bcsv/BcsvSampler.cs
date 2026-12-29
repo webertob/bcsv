@@ -29,9 +29,8 @@ public sealed class BcsvSampler : IDisposable, IEnumerable<BcsvRow>
 
     ~BcsvSampler() => Dispose(false);
 
-    // Created on first use; what rows and layouts of this object check.
-    private NativeLifetime? _lifetime;
-    internal NativeLifetime Lifetime => _lifetime ??= new NativeLifetime(this);
+    private NativeLease _lease;   // taken on the first loan of a row or layout
+    internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open(this) : _lease;
 
     public void Dispose()
     {
@@ -43,7 +42,7 @@ public sealed class BcsvSampler : IDisposable, IEnumerable<BcsvRow>
     {
         // One-shot claim; see BcsvWriter.Dispose() for why.
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        Lifetime.Ended = true;
+        _lease.Close();   // before the memory it vouches for is gone
         var handle = _handle;
         _handle = 0;
         _outputLayout = null;    // borrowed from the handle that dies here
@@ -56,7 +55,10 @@ public sealed class BcsvSampler : IDisposable, IEnumerable<BcsvRow>
 
     // The native sampler reads through a reference to the native reader, which
     // Dispose() of the reader destroys.
-    private void ThrowIfReaderDisposed() => _reader.Lifetime.ThrowIfEnded();
+    private void ThrowIfReaderDisposed()
+    {
+        if (_reader.Handle == 0) throw new ObjectDisposedException(nameof(BcsvReader));
+    }
 
     public void SetConditional(string expr)
     {
@@ -88,7 +90,7 @@ public sealed class BcsvSampler : IDisposable, IEnumerable<BcsvRow>
             // Without a selection the native row is the reader's own, and lives as
             // long as the reader does; otherwise it is the sampler's.
             nint row = NativeMethods.bcsv_sampler_row(_handle);
-            _row = row == _reader.Row.RawHandle ? _reader.Row : new BcsvRow(row, Lifetime);
+            _row = row == _reader.Row.RawHandle ? _reader.Row : new BcsvRow(row, Lease);
         }
         return ok;
     }
@@ -104,7 +106,7 @@ public sealed class BcsvSampler : IDisposable, IEnumerable<BcsvRow>
             // A disposed sampler has no layout to borrow; never keep that answer.
             if (_outputLayout == null && _handle != 0)
                 _outputLayout = new BcsvLayout(
-                    NativeMethods.bcsv_sampler_output_layout(_handle), ownsHandle: false, Lifetime);
+                    NativeMethods.bcsv_sampler_output_layout(_handle), ownsHandle: false, this, Lease);
             return _outputLayout ?? new BcsvLayout(0, ownsHandle: false);
         }
     }

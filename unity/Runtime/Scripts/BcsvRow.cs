@@ -1,63 +1,142 @@
 // Copyright (c) 2025-2026 Tobias Weber. Licensed under the MIT License.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace BCSV
 {
     /// <summary>
-    /// Whether the native memory of a wrapper is still there, for the rows and layouts
-    /// that borrow it. A borrower checks it before each native call and, by holding it,
-    /// keeps the owning wrapper from being finalized first. A flag and not an
-    /// interface on the owner: it is checked on every cell access.
+    /// Whether the wrapper that lent a row or layout still has its native memory. A
+    /// lender takes a slot of a static table on its first loan and gives it up in
+    /// Dispose(), which its finalizer runs too. A borrower keeps two numbers, so that
+    /// BcsvRow stays an unmanaged struct, and asks before each native call.
     /// </summary>
-    internal sealed class NativeLifetime
+    internal readonly struct NativeLease
     {
-        private readonly object _owner;
-        internal bool Ended;   // set by the owner's Dispose()
-
-        internal NativeLifetime(object owner) => _owner = owner;
-
-        internal void ThrowIfEnded()
+        // The slot's weak handle is allocated once, reused and never freed.
+        private sealed class Slot
         {
-            if (Ended) Throw();
+            internal long Id;   // of the current lease; 0: free
+            internal GCHandle Lender = GCHandle.Alloc(null, GCHandleType.Weak);
         }
 
-        private void Throw() => throw new ObjectDisposedException(_owner.GetType().Name);
+        private static readonly object Gate = new object();
+        private static readonly Stack<int> FreeSlots = new Stack<int>();
+        private static Slot[] _slots = new Slot[0];   // grows by copy; read without the lock
+        private static int _used;
+        private static long _lastId;
+
+        private readonly long _id;   // never reused; 0: no lender
+        private readonly int _slot;
+
+        private NativeLease(long id, int slot)
+        {
+            _id = id;
+            _slot = slot;
+        }
+
+        internal bool IsNone => _id == 0;
+
+        internal static NativeLease Open(object lender)
+        {
+            lock (Gate)
+            {
+                int slot;
+                if (FreeSlots.Count > 0)
+                {
+                    slot = FreeSlots.Pop();
+                }
+                else
+                {
+                    slot = _used++;
+                    if (slot == _slots.Length)
+                    {
+                        var grown = new Slot[slot * 2 + 16];
+                        Array.Copy(_slots, grown, slot);
+                        Volatile.Write(ref _slots, grown);
+                    }
+                    Volatile.Write(ref _slots[slot], new Slot());
+                }
+                var entry = _slots[slot];
+                long id = ++_lastId;
+                entry.Lender.Target = lender;
+                Volatile.Write(ref entry.Id, id);
+                return new NativeLease(id, slot);
+            }
+        }
+
+        internal void Close()
+        {
+            if (_id == 0) return;
+            lock (Gate)
+            {
+                var entry = _slots[_slot];
+                if (entry.Id != _id) return;   // closed before
+                Volatile.Write(ref entry.Id, 0);
+                entry.Lender.Target = null;
+                FreeSlots.Push(_slot);
+            }
+        }
+
+        /// <summary>
+        /// The lender, or null if there is none. Pass it to GC.KeepAlive after the
+        /// native call: until then it can not be finalized. Throws once the lender is
+        /// disposed or collected.
+        /// </summary>
+        internal object Borrow()
+        {
+            if (_id == 0) return null;
+            var entry = Volatile.Read(ref Volatile.Read(ref _slots)[_slot]);
+            var lender = entry.Lender.Target;   // before the id: then it is this lease's
+            if (lender != null && Volatile.Read(ref entry.Id) == _id) return lender;
+            throw new ObjectDisposedException(null,
+                "The reader, writer or sampler this was borrowed from has been disposed.");
+        }
     }
 
     /// <summary>
     /// Provides typed get/set access to a single BCSV row.
     /// Non-owning wrapper — always references the internal row of a reader, writer or
-    /// sampler, and keeps that object alive. Using the row after its owner was
-    /// disposed throws ObjectDisposedException.
+    /// sampler. It does not keep that object alive: using the row after its owner was
+    /// disposed or collected throws ObjectDisposedException.
     /// </summary>
     public readonly struct BcsvRow
     {
         private readonly nint _handle;
-        private readonly NativeLifetime _lifetime;   // null only in default(BcsvRow)
+        private readonly NativeLease _lease;   // none only in default(BcsvRow)
 
-        internal BcsvRow(nint handle, NativeLifetime lifetime)
+        internal BcsvRow(nint handle, NativeLease lease)
         {
             _handle = handle;
-            _lifetime = lifetime;
+            _lease = lease;
         }
 
-        /// <summary>The native row, to pass to the library: throws if its owner is disposed.</summary>
-        internal nint Handle
+        /// <summary>
+        /// The native row for one call. Throws if its owner is gone. Pass the result to
+        /// GC.KeepAlive after the call.
+        /// </summary>
+        internal object Borrow(out nint row)
         {
-            get
-            {
-                _lifetime?.ThrowIfEnded();
-                return _handle;
-            }
+            row = _handle;
+            return _lease.Borrow();
         }
 
         /// <summary>For comparing only, never for a native call.</summary>
         internal nint RawHandle => _handle;
 
-        public int ColumnCount => (int)NativeMethods.bcsv_row_column_count(Handle);
+        public int ColumnCount
+        {
+            get
+            {
+                var lender = Borrow(out var row);
+                int count = (int)NativeMethods.bcsv_row_column_count(row);
+                GC.KeepAlive(lender);
+                return count;
+            }
+        }
 
         // ── Typed getters ──────────────────────────────────────────────
         // Strict type checks at native speed (ADR-0006): a wrong-type column
@@ -69,63 +148,100 @@ namespace BCSV
         // layer rejects the request.
         public bool GetBool(int col)
         {
-            if (!NativeMethods.bcsv_row_try_get_bool(Handle, col, out var v)) ThrowGetError(col);
+            var lender = Borrow(out var row);
+            bool ok = NativeMethods.bcsv_row_try_get_bool(row, col, out var v);
+            GC.KeepAlive(lender);
+            if (!ok) ThrowGetError(col);
             return v;
         }
         public byte GetUInt8(int col)
         {
-            if (!NativeMethods.bcsv_row_try_get_uint8(Handle, col, out var v)) ThrowGetError(col);
+            var lender = Borrow(out var row);
+            bool ok = NativeMethods.bcsv_row_try_get_uint8(row, col, out var v);
+            GC.KeepAlive(lender);
+            if (!ok) ThrowGetError(col);
             return v;
         }
         public ushort GetUInt16(int col)
         {
-            if (!NativeMethods.bcsv_row_try_get_uint16(Handle, col, out var v)) ThrowGetError(col);
+            var lender = Borrow(out var row);
+            bool ok = NativeMethods.bcsv_row_try_get_uint16(row, col, out var v);
+            GC.KeepAlive(lender);
+            if (!ok) ThrowGetError(col);
             return v;
         }
         public uint GetUInt32(int col)
         {
-            if (!NativeMethods.bcsv_row_try_get_uint32(Handle, col, out var v)) ThrowGetError(col);
+            var lender = Borrow(out var row);
+            bool ok = NativeMethods.bcsv_row_try_get_uint32(row, col, out var v);
+            GC.KeepAlive(lender);
+            if (!ok) ThrowGetError(col);
             return v;
         }
         public ulong GetUInt64(int col)
         {
-            if (!NativeMethods.bcsv_row_try_get_uint64(Handle, col, out var v)) ThrowGetError(col);
+            var lender = Borrow(out var row);
+            bool ok = NativeMethods.bcsv_row_try_get_uint64(row, col, out var v);
+            GC.KeepAlive(lender);
+            if (!ok) ThrowGetError(col);
             return v;
         }
         public sbyte GetInt8(int col)
         {
-            if (!NativeMethods.bcsv_row_try_get_int8(Handle, col, out var v)) ThrowGetError(col);
+            var lender = Borrow(out var row);
+            bool ok = NativeMethods.bcsv_row_try_get_int8(row, col, out var v);
+            GC.KeepAlive(lender);
+            if (!ok) ThrowGetError(col);
             return v;
         }
         public short GetInt16(int col)
         {
-            if (!NativeMethods.bcsv_row_try_get_int16(Handle, col, out var v)) ThrowGetError(col);
+            var lender = Borrow(out var row);
+            bool ok = NativeMethods.bcsv_row_try_get_int16(row, col, out var v);
+            GC.KeepAlive(lender);
+            if (!ok) ThrowGetError(col);
             return v;
         }
         public int GetInt32(int col)
         {
-            if (!NativeMethods.bcsv_row_try_get_int32(Handle, col, out var v)) ThrowGetError(col);
+            var lender = Borrow(out var row);
+            bool ok = NativeMethods.bcsv_row_try_get_int32(row, col, out var v);
+            GC.KeepAlive(lender);
+            if (!ok) ThrowGetError(col);
             return v;
         }
         public long GetInt64(int col)
         {
-            if (!NativeMethods.bcsv_row_try_get_int64(Handle, col, out var v)) ThrowGetError(col);
+            var lender = Borrow(out var row);
+            bool ok = NativeMethods.bcsv_row_try_get_int64(row, col, out var v);
+            GC.KeepAlive(lender);
+            if (!ok) ThrowGetError(col);
             return v;
         }
         public float GetFloat(int col)
         {
-            if (!NativeMethods.bcsv_row_try_get_float(Handle, col, out var v)) ThrowGetError(col);
+            var lender = Borrow(out var row);
+            bool ok = NativeMethods.bcsv_row_try_get_float(row, col, out var v);
+            GC.KeepAlive(lender);
+            if (!ok) ThrowGetError(col);
             return v;
         }
         public double GetDouble(int col)
         {
-            if (!NativeMethods.bcsv_row_try_get_double(Handle, col, out var v)) ThrowGetError(col);
+            var lender = Borrow(out var row);
+            bool ok = NativeMethods.bcsv_row_try_get_double(row, col, out var v);
+            GC.KeepAlive(lender);
+            if (!ok) ThrowGetError(col);
             return v;
         }
         public string GetString(int col)
         {
-            if (!NativeMethods.bcsv_row_try_get_string(Handle, col, out var p)) ThrowGetError(col);
-            return NativeMethods.PtrToStringUtf8(p);
+            var lender = Borrow(out var row);
+            bool ok = NativeMethods.bcsv_row_try_get_string(row, col, out var p);
+            if (!ok) ThrowGetError(col);
+            string text = NativeMethods.PtrToStringUtf8(p);
+            GC.KeepAlive(lender);
+            return text;
         }
 
         [DoesNotReturn]
@@ -136,18 +252,78 @@ namespace BCSV
         }
 
         // ── Typed setters ──────────────────────────────────────────────
-        public void SetBool(int col, bool value)     => NativeMethods.bcsv_row_set_bool(Handle, col, value);
-        public void SetUInt8(int col, byte value)    => NativeMethods.bcsv_row_set_uint8(Handle, col, value);
-        public void SetUInt16(int col, ushort value) => NativeMethods.bcsv_row_set_uint16(Handle, col, value);
-        public void SetUInt32(int col, uint value)   => NativeMethods.bcsv_row_set_uint32(Handle, col, value);
-        public void SetUInt64(int col, ulong value)  => NativeMethods.bcsv_row_set_uint64(Handle, col, value);
-        public void SetInt8(int col, sbyte value)    => NativeMethods.bcsv_row_set_int8(Handle, col, value);
-        public void SetInt16(int col, short value)   => NativeMethods.bcsv_row_set_int16(Handle, col, value);
-        public void SetInt32(int col, int value)     => NativeMethods.bcsv_row_set_int32(Handle, col, value);
-        public void SetInt64(int col, long value)    => NativeMethods.bcsv_row_set_int64(Handle, col, value);
-        public void SetFloat(int col, float value)   => NativeMethods.bcsv_row_set_float(Handle, col, value);
-        public void SetDouble(int col, double value) => NativeMethods.bcsv_row_set_double(Handle, col, value);
-        public void SetString(int col, string value) => NativeMethods.bcsv_row_set_string(Handle, col, value);
+        public void SetBool(int col, bool value)
+        {
+            var lender = Borrow(out var row);
+            NativeMethods.bcsv_row_set_bool(row, col, value);
+            GC.KeepAlive(lender);
+        }
+        public void SetUInt8(int col, byte value)
+        {
+            var lender = Borrow(out var row);
+            NativeMethods.bcsv_row_set_uint8(row, col, value);
+            GC.KeepAlive(lender);
+        }
+        public void SetUInt16(int col, ushort value)
+        {
+            var lender = Borrow(out var row);
+            NativeMethods.bcsv_row_set_uint16(row, col, value);
+            GC.KeepAlive(lender);
+        }
+        public void SetUInt32(int col, uint value)
+        {
+            var lender = Borrow(out var row);
+            NativeMethods.bcsv_row_set_uint32(row, col, value);
+            GC.KeepAlive(lender);
+        }
+        public void SetUInt64(int col, ulong value)
+        {
+            var lender = Borrow(out var row);
+            NativeMethods.bcsv_row_set_uint64(row, col, value);
+            GC.KeepAlive(lender);
+        }
+        public void SetInt8(int col, sbyte value)
+        {
+            var lender = Borrow(out var row);
+            NativeMethods.bcsv_row_set_int8(row, col, value);
+            GC.KeepAlive(lender);
+        }
+        public void SetInt16(int col, short value)
+        {
+            var lender = Borrow(out var row);
+            NativeMethods.bcsv_row_set_int16(row, col, value);
+            GC.KeepAlive(lender);
+        }
+        public void SetInt32(int col, int value)
+        {
+            var lender = Borrow(out var row);
+            NativeMethods.bcsv_row_set_int32(row, col, value);
+            GC.KeepAlive(lender);
+        }
+        public void SetInt64(int col, long value)
+        {
+            var lender = Borrow(out var row);
+            NativeMethods.bcsv_row_set_int64(row, col, value);
+            GC.KeepAlive(lender);
+        }
+        public void SetFloat(int col, float value)
+        {
+            var lender = Borrow(out var row);
+            NativeMethods.bcsv_row_set_float(row, col, value);
+            GC.KeepAlive(lender);
+        }
+        public void SetDouble(int col, double value)
+        {
+            var lender = Borrow(out var row);
+            NativeMethods.bcsv_row_set_double(row, col, value);
+            GC.KeepAlive(lender);
+        }
+        public void SetString(int col, string value)
+        {
+            var lender = Borrow(out var row);
+            NativeMethods.bcsv_row_set_string(row, col, value);
+            GC.KeepAlive(lender);
+        }
 
         // ── Generic get/set ────────────────────────────────────────────
         public T Get<T>(int col)
@@ -190,139 +366,193 @@ namespace BCSV
         // ── Array access (Span-based, zero-copy via IL2CPP) ────────────
         public unsafe void GetBools(int startCol, Span<bool> dst)
         {
+            var lender = Borrow(out var row);
             fixed (bool* p = dst)
-                NativeMethods.bcsv_row_get_bool_array(Handle, startCol, (IntPtr)p, (nuint)dst.Length);
+                NativeMethods.bcsv_row_get_bool_array(row, startCol, (IntPtr)p, (nuint)dst.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void SetBools(int startCol, ReadOnlySpan<bool> src)
         {
+            var lender = Borrow(out var row);
             fixed (bool* p = src)
-                NativeMethods.bcsv_row_set_bool_array(Handle, startCol, (IntPtr)p, (nuint)src.Length);
+                NativeMethods.bcsv_row_set_bool_array(row, startCol, (IntPtr)p, (nuint)src.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void GetUInt8s(int startCol, Span<byte> dst)
         {
+            var lender = Borrow(out var row);
             fixed (byte* p = dst)
-                NativeMethods.bcsv_row_get_uint8_array(Handle, startCol, (IntPtr)p, (nuint)dst.Length);
+                NativeMethods.bcsv_row_get_uint8_array(row, startCol, (IntPtr)p, (nuint)dst.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void SetUInt8s(int startCol, ReadOnlySpan<byte> src)
         {
+            var lender = Borrow(out var row);
             fixed (byte* p = src)
-                NativeMethods.bcsv_row_set_uint8_array(Handle, startCol, (IntPtr)p, (nuint)src.Length);
+                NativeMethods.bcsv_row_set_uint8_array(row, startCol, (IntPtr)p, (nuint)src.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void GetUInt16s(int startCol, Span<ushort> dst)
         {
+            var lender = Borrow(out var row);
             fixed (ushort* p = dst)
-                NativeMethods.bcsv_row_get_uint16_array(Handle, startCol, (IntPtr)p, (nuint)dst.Length);
+                NativeMethods.bcsv_row_get_uint16_array(row, startCol, (IntPtr)p, (nuint)dst.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void SetUInt16s(int startCol, ReadOnlySpan<ushort> src)
         {
+            var lender = Borrow(out var row);
             fixed (ushort* p = src)
-                NativeMethods.bcsv_row_set_uint16_array(Handle, startCol, (IntPtr)p, (nuint)src.Length);
+                NativeMethods.bcsv_row_set_uint16_array(row, startCol, (IntPtr)p, (nuint)src.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void GetUInt32s(int startCol, Span<uint> dst)
         {
+            var lender = Borrow(out var row);
             fixed (uint* p = dst)
-                NativeMethods.bcsv_row_get_uint32_array(Handle, startCol, (IntPtr)p, (nuint)dst.Length);
+                NativeMethods.bcsv_row_get_uint32_array(row, startCol, (IntPtr)p, (nuint)dst.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void SetUInt32s(int startCol, ReadOnlySpan<uint> src)
         {
+            var lender = Borrow(out var row);
             fixed (uint* p = src)
-                NativeMethods.bcsv_row_set_uint32_array(Handle, startCol, (IntPtr)p, (nuint)src.Length);
+                NativeMethods.bcsv_row_set_uint32_array(row, startCol, (IntPtr)p, (nuint)src.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void GetUInt64s(int startCol, Span<ulong> dst)
         {
+            var lender = Borrow(out var row);
             fixed (ulong* p = dst)
-                NativeMethods.bcsv_row_get_uint64_array(Handle, startCol, (IntPtr)p, (nuint)dst.Length);
+                NativeMethods.bcsv_row_get_uint64_array(row, startCol, (IntPtr)p, (nuint)dst.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void SetUInt64s(int startCol, ReadOnlySpan<ulong> src)
         {
+            var lender = Borrow(out var row);
             fixed (ulong* p = src)
-                NativeMethods.bcsv_row_set_uint64_array(Handle, startCol, (IntPtr)p, (nuint)src.Length);
+                NativeMethods.bcsv_row_set_uint64_array(row, startCol, (IntPtr)p, (nuint)src.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void GetInt8s(int startCol, Span<sbyte> dst)
         {
+            var lender = Borrow(out var row);
             fixed (sbyte* p = dst)
-                NativeMethods.bcsv_row_get_int8_array(Handle, startCol, (IntPtr)p, (nuint)dst.Length);
+                NativeMethods.bcsv_row_get_int8_array(row, startCol, (IntPtr)p, (nuint)dst.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void SetInt8s(int startCol, ReadOnlySpan<sbyte> src)
         {
+            var lender = Borrow(out var row);
             fixed (sbyte* p = src)
-                NativeMethods.bcsv_row_set_int8_array(Handle, startCol, (IntPtr)p, (nuint)src.Length);
+                NativeMethods.bcsv_row_set_int8_array(row, startCol, (IntPtr)p, (nuint)src.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void GetInt16s(int startCol, Span<short> dst)
         {
+            var lender = Borrow(out var row);
             fixed (short* p = dst)
-                NativeMethods.bcsv_row_get_int16_array(Handle, startCol, (IntPtr)p, (nuint)dst.Length);
+                NativeMethods.bcsv_row_get_int16_array(row, startCol, (IntPtr)p, (nuint)dst.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void SetInt16s(int startCol, ReadOnlySpan<short> src)
         {
+            var lender = Borrow(out var row);
             fixed (short* p = src)
-                NativeMethods.bcsv_row_set_int16_array(Handle, startCol, (IntPtr)p, (nuint)src.Length);
+                NativeMethods.bcsv_row_set_int16_array(row, startCol, (IntPtr)p, (nuint)src.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void GetInt32s(int startCol, Span<int> dst)
         {
+            var lender = Borrow(out var row);
             fixed (int* p = dst)
-                NativeMethods.bcsv_row_get_int32_array(Handle, startCol, (IntPtr)p, (nuint)dst.Length);
+                NativeMethods.bcsv_row_get_int32_array(row, startCol, (IntPtr)p, (nuint)dst.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void SetInt32s(int startCol, ReadOnlySpan<int> src)
         {
+            var lender = Borrow(out var row);
             fixed (int* p = src)
-                NativeMethods.bcsv_row_set_int32_array(Handle, startCol, (IntPtr)p, (nuint)src.Length);
+                NativeMethods.bcsv_row_set_int32_array(row, startCol, (IntPtr)p, (nuint)src.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void GetInt64s(int startCol, Span<long> dst)
         {
+            var lender = Borrow(out var row);
             fixed (long* p = dst)
-                NativeMethods.bcsv_row_get_int64_array(Handle, startCol, (IntPtr)p, (nuint)dst.Length);
+                NativeMethods.bcsv_row_get_int64_array(row, startCol, (IntPtr)p, (nuint)dst.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void SetInt64s(int startCol, ReadOnlySpan<long> src)
         {
+            var lender = Borrow(out var row);
             fixed (long* p = src)
-                NativeMethods.bcsv_row_set_int64_array(Handle, startCol, (IntPtr)p, (nuint)src.Length);
+                NativeMethods.bcsv_row_set_int64_array(row, startCol, (IntPtr)p, (nuint)src.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void GetFloats(int startCol, Span<float> dst)
         {
+            var lender = Borrow(out var row);
             fixed (float* p = dst)
-                NativeMethods.bcsv_row_get_float_array(Handle, startCol, (IntPtr)p, (nuint)dst.Length);
+                NativeMethods.bcsv_row_get_float_array(row, startCol, (IntPtr)p, (nuint)dst.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void SetFloats(int startCol, ReadOnlySpan<float> src)
         {
+            var lender = Borrow(out var row);
             fixed (float* p = src)
-                NativeMethods.bcsv_row_set_float_array(Handle, startCol, (IntPtr)p, (nuint)src.Length);
+                NativeMethods.bcsv_row_set_float_array(row, startCol, (IntPtr)p, (nuint)src.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void GetDoubles(int startCol, Span<double> dst)
         {
+            var lender = Borrow(out var row);
             fixed (double* p = dst)
-                NativeMethods.bcsv_row_get_double_array(Handle, startCol, (IntPtr)p, (nuint)dst.Length);
+                NativeMethods.bcsv_row_get_double_array(row, startCol, (IntPtr)p, (nuint)dst.Length);
+            GC.KeepAlive(lender);
         }
 
         public unsafe void SetDoubles(int startCol, ReadOnlySpan<double> src)
         {
+            var lender = Borrow(out var row);
             fixed (double* p = src)
-                NativeMethods.bcsv_row_set_double_array(Handle, startCol, (IntPtr)p, (nuint)src.Length);
+                NativeMethods.bcsv_row_set_double_array(row, startCol, (IntPtr)p, (nuint)src.Length);
+            GC.KeepAlive(lender);
         }
 
-        public void Clear() => NativeMethods.bcsv_row_clear(Handle);
+        public void Clear()
+        {
+            var lender = Borrow(out var row);
+            NativeMethods.bcsv_row_clear(row);
+            GC.KeepAlive(lender);
+        }
 
         public override string ToString()
-            => NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_row_to_string(Handle));
+        {
+            var lender = Borrow(out var row);
+            string text = NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_row_to_string(row));
+            GC.KeepAlive(lender);
+            return text;
+        }
     }
 }

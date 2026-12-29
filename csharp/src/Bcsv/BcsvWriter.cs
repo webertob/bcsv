@@ -33,14 +33,13 @@ public sealed class BcsvWriter : IDisposable
         };
         if (_handle == 0)
             throw new BcsvException("Failed to create writer");
-        _row = new BcsvRow(NativeMethods.bcsv_writer_row(_handle), Lifetime);
+        _row = new BcsvRow(NativeMethods.bcsv_writer_row(_handle), Lease);
     }
 
     ~BcsvWriter() => Dispose(false);
 
-    // Created on first use; what rows and layouts of this object check.
-    private NativeLifetime? _lifetime;
-    internal NativeLifetime Lifetime => _lifetime ??= new NativeLifetime(this);
+    private NativeLease _lease;   // taken on the first loan of a row or layout
+    internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open(this) : _lease;
 
     public void Dispose()
     {
@@ -56,7 +55,7 @@ public sealed class BcsvWriter : IDisposable
         // refuses a second destroy, but the managed side must not attempt it.
         // (int overload: available on every runtime, unlike nint.)
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        Lifetime.Ended = true;
+        _lease.Close();   // before the memory it vouches for is gone
         var handle = _handle;
         _handle = 0;
         _layout = null;          // borrowed from the handle that dies here
@@ -207,7 +206,10 @@ public sealed class BcsvWriter : IDisposable
     /// <summary>Writes an external row to file.</summary>
     public void Write(BcsvRow row)
     {
-        if (NativeMethods.bcsv_writer_write(_handle, row.Handle)) return;
+        var lender = row.Borrow(out var source);
+        bool ok = NativeMethods.bcsv_writer_write(_handle, source);
+        GC.KeepAlive(lender);
+        if (ok) return;
         _error = NativeMethods.LastError();
         throw new BcsvException($"Write failed: {_error}");
     }
@@ -219,7 +221,7 @@ public sealed class BcsvWriter : IDisposable
         {
             // A disposed writer has no layout to borrow; never keep that answer.
             if (_layout == null && _handle != 0)
-                _layout = new BcsvLayout(NativeMethods.bcsv_writer_layout(_handle), ownsHandle: false, Lifetime);
+                _layout = new BcsvLayout(NativeMethods.bcsv_writer_layout(_handle), ownsHandle: false, this, Lease);
             return _layout ?? new BcsvLayout(0, ownsHandle: false);
         }
     }

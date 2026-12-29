@@ -22,9 +22,8 @@ namespace BCSV
 
         ~BcsvCsvWriter() => Dispose(false);
 
-        // Created on first use; what rows and layouts of this object check.
-        private NativeLifetime _lifetime;
-        internal NativeLifetime Lifetime => _lifetime ??= new NativeLifetime(this);
+        private NativeLease _lease;   // taken on the first loan of a row or layout
+        internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open(this) : _lease;
 
         public void Dispose()
         {
@@ -36,7 +35,7 @@ namespace BCSV
         {
             // One-shot claim; see BcsvWriter.Dispose() for why.
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            Lifetime.Ended = true;
+            _lease.Close();   // before the memory it vouches for is gone
             var handle = _handle;
             _handle = 0;
             if (handle != 0)
@@ -53,7 +52,7 @@ namespace BCSV
         {
             if (!NativeMethods.bcsv_csv_writer_open(_handle, filename, overwrite, includeHeader))
                 NativeMethods.ThrowLastError("Failed to open CSV writer");
-            _row = new BcsvRow(NativeMethods.bcsv_csv_writer_row(_handle), Lifetime);
+            _row = new BcsvRow(NativeMethods.bcsv_csv_writer_row(_handle), Lease);
         }
 
         /// <summary>Tries to open a CSV file for writing. Returns false on failure.</summary>
@@ -61,7 +60,7 @@ namespace BCSV
         {
             if (!NativeMethods.bcsv_csv_writer_open(_handle, filename, overwrite, includeHeader))
                 return false;
-            _row = new BcsvRow(NativeMethods.bcsv_csv_writer_row(_handle), Lifetime);
+            _row = new BcsvRow(NativeMethods.bcsv_csv_writer_row(_handle), Lease);
             return true;
         }
 
@@ -93,7 +92,10 @@ namespace BCSV
         /// <summary>Writes an external row to file.</summary>
         public void Write(BcsvRow row)
         {
-            if (!NativeMethods.bcsv_csv_writer_write(_handle, row.Handle))
+            var lender = row.Borrow(out var source);
+            bool ok = NativeMethods.bcsv_csv_writer_write(_handle, source);
+            GC.KeepAlive(lender);
+            if (!ok)
                 NativeMethods.ThrowLastError("CSV Write failed");
         }
 
