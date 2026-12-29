@@ -186,11 +186,15 @@ jobs:
   build-windows:
     needs: version-consistency
     name: Build Windows wheels (${{ matrix.arch }})
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        arch: [AMD64]  # Add x86, ARM64 for releases when needed
+        include:
+          - os: windows-latest
+            arch: AMD64
+          - os: windows-11-arm    # Native: cibuildwheel tests ARM64 wheels only there
+            arch: ARM64
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
@@ -269,6 +273,9 @@ jobs:
           - name: Windows AMD64
             os: windows-latest
             artifact: built-wheels-windows-AMD64
+          - name: Windows ARM64
+            os: windows-11-arm
+            artifact: built-wheels-windows-ARM64
           - name: macOS ARM64
             os: macos-15
             artifact: built-wheels-macos-arm64
@@ -290,7 +297,8 @@ jobs:
 
       - name: Install wheel and test dependencies
         run: |
-          pip install pytest pandas numpy pyarrow
+          # No PyArrow wheel for Windows ARM64; its tests skip there.
+          pip install pytest pandas numpy "pyarrow; sys_platform != 'win32' or platform_machine != 'ARM64'"
           pip install pybcsv --find-links dist/ --no-index
 
       - name: Verify the installed wheel reports the expected version

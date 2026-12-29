@@ -7,7 +7,7 @@ High-performance Python bindings for the [BCSV](https://github.com/webertob/bcsv
 - **High Performance**: Binary format with optional LZ4 compression and delta encoding
 - **Pandas Integration**: Columnar DataFrame read/write via numpy zero-copy
 - **Type Safety**: Preserves column types and data integrity (10 numeric types + strings)
-- **Cross-platform**: Linux (x86_64, ARM64), macOS (x86_64, ARM64), Windows (AMD64)
+- **Cross-platform**: Linux (x86_64, ARM64), macOS (x86_64, ARM64), Windows (AMD64, ARM64)
 - **Context Managers**: All readers/writers support `with` statements
 - **Streaming I/O**: Row-by-row read/write, never loads entire file into memory
 - **Direct Access**: Random-access reads by row index via `ReaderDirectAccess`
@@ -622,7 +622,8 @@ python/
 ## Compatibility
 
 - **Python**: 3.11, 3.12, 3.13, 3.14 (cp311–cp314 wheels; free-threaded 3.14 not yet supported)
-- **Platforms**: Linux (x86_64, ARM64), macOS (x86_64, ARM64), Windows (AMD64)
+- **Platforms**: Linux (x86_64, ARM64), macOS (x86_64, ARM64), Windows (AMD64, ARM64; no PyArrow
+  wheels exist for Windows ARM64, so the Arrow and Parquet functions are not available there)
 - **Compilers**: GCC 13+, Clang 16+, MSVC 2022 17.4+, Apple Clang (Xcode 15.4+)
 - **C++ Standard**: C++20
 - **Dependencies**:
