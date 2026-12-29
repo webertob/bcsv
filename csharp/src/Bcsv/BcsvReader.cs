@@ -77,8 +77,8 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
         if (!ok)
         {
             _error = NativeMethods.LastError();
-            // Refused because a file is open: that file keeps its failure.
-            if (!IsOpen) _readFailure = null;
+            // Unless refused because a file is open: reading now fails for this reason.
+            if (!IsOpen) _readFailure = _error;
             return false;
         }
         _error = null;
@@ -90,7 +90,11 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
         return true;
     }
 
-    public void Close() => NativeMethods.bcsv_reader_close(_handle);
+    public void Close()
+    {
+        NativeMethods.bcsv_reader_close(_handle);
+        _readFailure = null;
+    }
     public bool IsOpen => NativeMethods.bcsv_reader_is_open(_handle);
 
     public string? Filename
@@ -116,7 +120,7 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
     /// A row or packet cannot be read; the message is the native error text. What was
     /// copied out of earlier rows stays valid, the content of <see cref="Row"/> does
     /// not. Sequential reading of this file is over: every further call throws the
-    /// same error until a file is opened again.
+    /// same error until <see cref="Close"/> or the next successful open.
     /// </exception>
     public bool ReadNext()
     {
@@ -124,8 +128,9 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
         if (NativeMethods.bcsv_reader_next(_handle)) return true;
         // Not from the handle: it does not know about a row that could not be decoded.
         var error = NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_last_error());
-        if (error.Length != 0) throw ReadFailed(error);
-        _error = error;
+        // A closed reader has no rows; the text then belongs to an older call.
+        if (error.Length != 0 && (_handle == 0 || IsOpen)) throw ReadFailed(error);
+        _error = string.Empty;
         return false;
     }
 

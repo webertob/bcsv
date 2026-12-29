@@ -163,6 +163,67 @@ namespace BCSV.Tests
         }
 
         [Test]
+        public void ADisposedSamplerLeavesItsReaderAlone()
+        {
+            using (var reader = new BcsvReader())
+            {
+                reader.Open(Recording());
+                var sampler = new BcsvSampler(reader);
+                sampler.Dispose();
+
+                Assert.Throws<BcsvException>(() => sampler.Next());
+                Assert.IsTrue(reader.ReadNext());
+                Assert.AreEqual(0, reader.Row.GetInt32(0));
+            }
+        }
+
+        [Test]
+        public void AClosedReaderHasNoOlderErrorToThrow()
+        {
+            string path = Recording();
+            using (var reader = new BcsvReader())
+            {
+                reader.Open(path);
+                Assert.IsFalse(reader.Read(Rows));   // out of range
+                reader.Close();
+                Assert.IsFalse(reader.ReadNext());
+                Assert.IsNull(reader.ReadBatch(10));
+                Assert.AreEqual(string.Empty, reader.ErrorMessage);
+
+                reader.Open(path);
+                Assert.IsFalse(reader.TryOpen(path));   // refused: already open
+                reader.Close();
+                Assert.IsFalse(reader.ReadNext());
+            }
+
+            string text = TmpFile("one.csv");
+            File.WriteAllText(text, "id,text\n7,a\n");
+            using (var layout = IdAndText())
+            using (var csv = new BcsvCsvReader(layout))
+            {
+                csv.Open(text);
+                Assert.IsFalse(csv.TryOpen(text));
+                csv.Close();
+                Assert.IsFalse(csv.ReadNext());
+            }
+        }
+
+        [Test]
+        public void EveryWayOfReadingAfterAFailedOpenThrows()
+        {
+            using (var reader = new BcsvReader())
+            {
+                Assert.IsFalse(reader.TryOpen(TmpFile("absent.bcsv")));
+
+                var ex = Assert.Throws<BcsvException>(() => reader.ReadBatch(10));
+                StringAssert.Contains("absent.bcsv", ex.Message);
+                Assert.AreEqual(ex.Message, Assert.Throws<BcsvException>(() => reader.ReadNext()).Message);
+                using (var sampler = new BcsvSampler(reader))
+                    Assert.Throws<BcsvException>(() => sampler.Next());
+            }
+        }
+
+        [Test]
         public void CsvRecordThatCannotBeReadThrows()
         {
             string path = TmpFile("huge.csv");

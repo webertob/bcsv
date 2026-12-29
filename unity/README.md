@@ -434,8 +434,8 @@ else
 only. `ReadNext()`, `ReadBatch()` and `foreach` on `BcsvReader`, `BcsvSampler`
 and `BcsvCsvReader` throw `BcsvException` with the native error text when a row or
 packet cannot be read. What you copied out of earlier rows stays valid. Sequential
-reading of that file is then over: further calls throw the same error until a file
-is opened again. `Read(index)` still returns `false` on failure, and still reaches
+reading of that file is then over: further calls throw the same error until
+`Close()` or the next successful open. `Read(index)` still returns `false` on failure, and still reaches
 the rows of intact packets.
 
 A file whose writer was killed may end inside a packet or row; opened with

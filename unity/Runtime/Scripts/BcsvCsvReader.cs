@@ -44,23 +44,35 @@ namespace BCSV
         /// <summary>Opens a CSV file. Throws BcsvException on failure.</summary>
         public void Open(string filename, bool hasHeader = true)
         {
-            if (!IsOpen) _readFailure = null;
-            if (!NativeMethods.bcsv_csv_reader_open(_handle, filename, hasHeader))
-                NativeMethods.ThrowLastError("Failed to open CSV");
-            _row = new BcsvRow(NativeMethods.bcsv_csv_reader_row(_handle));
+            var error = OpenFile(filename, hasHeader);
+            if (error != null) throw new BcsvException($"Failed to open CSV: {error}");
         }
 
         /// <summary>Tries to open a CSV file. Returns false on failure (no exception).</summary>
-        public bool TryOpen(string filename, bool hasHeader = true)
+        public bool TryOpen(string filename, bool hasHeader = true) =>
+            OpenFile(filename, hasHeader) == null;
+
+        /// <summary>Null on success, else the native reason.</summary>
+        private string OpenFile(string filename, bool hasHeader)
         {
-            if (!IsOpen) _readFailure = null;
             if (!NativeMethods.bcsv_csv_reader_open(_handle, filename, hasHeader))
-                return false;
+            {
+                var reason = NativeMethods.LastError();
+                // Unless refused because a file is open: reading now fails for this reason.
+                if (!IsOpen) _readFailure = reason;
+                return reason;
+            }
+            _readFailure = null;
             _row = new BcsvRow(NativeMethods.bcsv_csv_reader_row(_handle));
-            return true;
+            return null;
         }
 
-        public void Close() => NativeMethods.bcsv_csv_reader_close(_handle);
+        public void Close()
+        {
+            NativeMethods.bcsv_csv_reader_close(_handle);
+            _readFailure = null;
+        }
+
         public bool IsOpen => NativeMethods.bcsv_csv_reader_is_open(_handle);
 
         /// <summary>
@@ -70,7 +82,7 @@ namespace BCSV
         /// </summary>
         /// <exception cref="BcsvException">
         /// A record cannot be read; the message is the native error text. Every further
-        /// call throws the same error until a file is opened again.
+        /// call throws the same error until <see cref="Close"/> or the next successful open.
         /// </exception>
         public bool ReadNext()
         {
@@ -79,8 +91,10 @@ namespace BCSV
                 if (NativeMethods.bcsv_csv_reader_next(_handle)) return true;
                 var error = NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_last_error());
                 // At the end the native channel still holds the last warning about a
-                // skipped line or a defaulted cell; that is not a failed read.
-                if (error.Length == 0 || error.StartsWith("Warning:", StringComparison.Ordinal))
+                // skipped line or a defaulted cell, and on a closed reader the text of
+                // an older call; neither is a failed read.
+                if (error.Length == 0 || error.StartsWith("Warning:", StringComparison.Ordinal)
+                    || (_handle != 0 && !IsOpen))
                     return false;
                 _readFailure = error;
             }

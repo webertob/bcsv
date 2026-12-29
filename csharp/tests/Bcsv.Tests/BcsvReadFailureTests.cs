@@ -278,6 +278,64 @@ public class BcsvReadFailureTests : IDisposable
         Assert.Throws<BcsvException>(() => sampler.Next());
     }
 
+    [Fact]
+    public void Sampler_Disposed_ThrowsAndLeavesItsReaderAlone()
+    {
+        using var reader = new BcsvReader();
+        reader.Open(Recording());
+        var sampler = new BcsvSampler(reader);
+        sampler.Dispose();
+
+        Assert.Throws<BcsvException>(() => sampler.Next());
+        Assert.True(reader.ReadNext());
+        AssertRow(reader.Row, 0);
+    }
+
+    [Fact]
+    public void AClosedReader_HasNoOlderErrorToThrow()
+    {
+        var path = Recording();
+        using var reader = new BcsvReader();
+
+        reader.Open(path);
+        Assert.False(reader.Read(Rows));   // out of range
+        reader.Close();
+        Assert.False(reader.ReadNext());
+        Assert.Null(reader.ReadBatch(10));
+        Assert.Equal(string.Empty, reader.ErrorMessage);
+
+        reader.Open(path);
+        Assert.False(reader.TryOpen(path));   // refused: already open
+        reader.Close();
+        Assert.False(reader.ReadNext());
+
+        using var layout = IdAndText();
+        using var csv = new BcsvCsvReader(layout);
+        var text = TmpFile("one.csv");
+        File.WriteAllText(text, "id,text\n7,a\n");
+        csv.Open(text);
+        Assert.False(csv.TryOpen(text));
+        csv.Close();
+        Assert.False(csv.ReadNext());
+    }
+
+    [Fact]
+    public void EveryWayOfReading_AfterAFailedOpen_Throws()
+    {
+        using var reader = new BcsvReader();
+        Assert.False(reader.TryOpen(TmpFile("absent.bcsv")));
+
+        var ex = Assert.Throws<BcsvException>(() => reader.ReadBatch(10));
+        Assert.Contains("absent.bcsv", ex.Message);
+        Assert.Equal(ex.Message, Assert.Throws<BcsvException>(() => reader.ReadNext()).Message);
+        Assert.Equal(ex.Message, Assert.Throws<BcsvException>(() => reader.Count()).Message);
+        using var sampler = new BcsvSampler(reader);
+        Assert.Equal(ex.Message, Assert.Throws<BcsvException>(() => sampler.Next()).Message);
+
+        reader.Close();
+        Assert.False(reader.ReadNext());
+    }
+
     // ── BcsvCsvReader ───────────────────────────────────────────────────
 
     [Fact]
@@ -299,7 +357,7 @@ public class BcsvReadFailureTests : IDisposable
         Assert.Equal(ex.Message, Assert.Throws<BcsvException>(() => csv.ReadNext()).Message);
 
         csv.Close();
-        Assert.Throws<BcsvException>(() => csv.ReadNext());   // until the next open
+        Assert.False(csv.ReadNext());   // closed: nothing to read
         Assert.False(csv.TryOpen(TmpFile("absent.csv")));
         Assert.Contains("absent.csv", Assert.Throws<BcsvException>(() => csv.ReadNext()).Message);
         File.WriteAllText(path, "id,text\n7,a\n");

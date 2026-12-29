@@ -86,8 +86,10 @@ namespace BCSV
                 return true;
             }
             var error = NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_last_error());
-            if (error.Length != 0) throw _reader.ReadFailed(error);
-            return false;
+            if (error.Length == 0) return false;
+            // A disposed sampler has read nothing: its reader is as good as before.
+            if (_handle == 0) throw new BcsvException(error);
+            throw _reader.ReadFailed(error);
         }
 
         /// <summary>Current output row (valid after Next() returns true).</summary>
