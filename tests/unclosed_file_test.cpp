@@ -500,7 +500,7 @@ const CodecCase kCodecCases[] = {
 INSTANTIATE_TEST_SUITE_P(PacketCodecs, UnclosedFileTest, ::testing::ValuesIn(kCodecCases), caseName);
 
 // Stream-mode files have no packets and no footer by design: the rebuild
-// finds nothing to index (and ends), the sequential reader reads every row.
+// counts the rows the sequential reader delivers (0 up to 1.5.26).
 TEST(UnclosedStreamFileTest, RebuildEndsWithoutPackets) {
     const fs::path dir = bcsv_test::unique_temp_dir("unclosed_stream");
     for (size_t level : {size_t{0}, size_t{1}}) {
@@ -512,7 +512,7 @@ TEST(UnclosedStreamFileTest, RebuildEndsWithoutPackets) {
         for (const std::string& p : {path, cut}) {
             const RebuildResult rb = rebuildWithin(p, std::chrono::seconds(20));
             ASSERT_TRUE(rb.opened) << rb.err;
-            EXPECT_EQ(rb.rows, 0u);
+            EXPECT_EQ(rb.rows, sequentialRows(p));
         }
         EXPECT_EQ(sequentialRows(path), ROWS);
     }

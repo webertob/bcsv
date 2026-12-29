@@ -292,6 +292,42 @@ protected:
     fs::path dir_;
 };
 
+// open(path, true) on a stream file succeeded with 0 rows and no error.
+TEST_F(FailedRowTest, RebuildCountsTheRowsOfAStreamFile) {
+    for (const auto& c : kFileCodecs) {
+        if (!isStream(c)) continue;
+        SCOPED_TRACE(c.name);
+        const fs::path path = dir_ / "stream.bcsv";
+        const auto check = [&] {
+            const std::vector<char> good = readFile(path);
+            for (size_t size = good.size(); size > good.size() / 2; size -= 7) {
+                writeFile(path, {good.begin(), good.begin() + static_cast<std::ptrdiff_t>(size)});
+                bcsv::ReaderDirectAccess<bcsv::Layout> r;
+                EXPECT_FALSE(r.open(path));   // no footer
+                ASSERT_TRUE(r.open(path, true)) << r.getErrorMsg();
+                EXPECT_FALSE(r.read(0));
+                EXPECT_NE(r.getErrorMsg().find("stream-mode"), std::string::npos) << r.getErrorMsg();
+                size_t rows = 0;
+                try {
+                    for (; r.readNext(); ++rows) {
+                        ASSERT_EQ(rowNumber(r.row()), static_cast<int64_t>(rows));
+                    }
+                } catch (const std::exception&) {}   // cut inside a checksum
+                EXPECT_EQ(r.rowCount(), rows) << size << " of " << good.size() << " bytes";
+                if (size == good.size()) {
+                    EXPECT_EQ(rows, static_cast<size_t>(kRows));
+                }
+            }
+        };
+        write<bcsv::WriterFlat<bcsv::Layout>, bcsv::Layout>(path, c);
+        check();
+        write<bcsv::WriterZoH<bcsv::Layout>, bcsv::Layout>(path, c);
+        check();
+        write<bcsv::WriterDelta<bcsv::Layout>, bcsv::Layout>(path, c);
+        check();
+    }
+}
+
 // ── Reader ──────────────────────────────────────────────────────────────────
 
 TEST_F(FailedRowTest, NoWrongRowAfterADamagedByte)       { sweep<bcsv::Layout>(); }

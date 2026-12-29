@@ -693,13 +693,22 @@ namespace bcsv {
      * Indexes the complete packets scanPackets() finds by walking the packet
      * framing (see codec_file/packet_scan.h): a packet cut by a crash or
      * damaged is not indexed, nor is anything after it, so rowCount() is the
-     * number of rows in complete packets. Bounded by the file: every step
+     * number of rows in complete packets. In a stream-mode file, which never has
+     * a footer, the rows are counted. Bounded by the file: every step
      * moves forward and nothing is allocated beyond what the file holds.
      */
     template<LayoutConcept LayoutType>
     void ReaderDirectAccess<LayoutType>::buildFileFooter(std::istream& stream) {
         // open() restores the read position afterwards; the failed footer
-        // read may have left eof/fail set, which scanPackets() clears.
+        // read may have left eof/fail set, which both scans clear.
+        if (Base::file_header_.hasFlag(FileFlags::STREAM_MODE)) {
+            // No packets, so no index: rowCount() and readNext() work, read(index) cannot.
+            const StreamScan scan = scanStreamRows(stream, Base::file_header_,
+                                                   Base::file_header_.getBinarySize(Base::layout()),
+                                                   Base::layout().columnCount());
+            file_footer_ = FileFooter(PacketIndex{}, scan.rows);
+            return;
+        }
         PacketScanReport report = scanPackets(stream, Base::file_header_,
                                               Base::file_header_.getBinarySize(Base::layout()),
                                               /*verifyAll=*/false);
@@ -715,6 +724,10 @@ namespace bcsv {
     /// message) when the packets do not hold the rows that the footer states.
     template<LayoutConcept LayoutType>
     bool ReaderDirectAccess<LayoutType>::buildMissingIndex() {
+        if (Base::file_header_.hasFlag(FileFlags::STREAM_MODE)) {
+            Base::err_msg_ = "Error: read(index) is not possible: a stream-mode file has no packets to index; use readNext()";
+            return false;
+        }
         const uint64_t expectedRows = file_footer_.rowCount();
         const FileFooter minimalFooter = file_footer_;
         std::string problem;
