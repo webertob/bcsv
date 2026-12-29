@@ -638,9 +638,10 @@ struct CsvColumnProbe {
         return non_numeric || (textual_bool && !all_bool) || numericOverflow();
     }
 
-    void visit(std::string_view trimmed_cell, char decimal_sep, std::string& scratch) {
+    /// `raw_cell` as in the file: with its quotes and spaces, which must be removed only once.
+    void visit(std::string_view raw_cell, char decimal_sep, std::string& scratch) {
         CellValue v;
-        const CellClass cls = classifyCell(trimmed_cell, decimal_sep, scratch, v);
+        const CellClass cls = classifyCell(bcsv::detail::cellContent(raw_cell), decimal_sep, scratch, v);
         if (cls == CellClass::Empty)
             return;
         ++non_empty;
@@ -649,7 +650,7 @@ struct CsvColumnProbe {
         // Once the bool ladder is dead, the token check only matters for the
         // textual_bool flag on non-numeric cells (handled below).
         const bool is_bool_token = (all_bool || cls == CellClass::NonNumeric) &&
-                                   bcsv::parseCell(trimmed_cell, decimal_sep, bool_val, scratch) ==
+                                   bcsv::parseCell(raw_cell, decimal_sep, bool_val, scratch) ==
                                        bcsv::CellStatus::OK;
         if (!is_bool_token)
             all_bool = false;

@@ -142,34 +142,39 @@ namespace bcsv {
             }
         }
 
+        /// A number without spaces and quotes around it. `out` is T{} on entry.
+        template<typename T>
+        CellStatus parseNumber(std::string_view text, char decimalSeparator, T& out, std::string& scratch) {
+            text = withoutPlus(text);
+            if constexpr (std::is_integral_v<T>) {
+                const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), out);
+                if (end == text.data() + text.size()) {
+                    return ec == std::errc{} ? CellStatus::OK : CellStatus::OUT_OF_RANGE;
+                }
+                out = T{};
+            }
+            text = withDecimalPoint(text, decimalSeparator, scratch);
+            double d = 0.0;
+            const auto [end, ec] = compat::from_chars(text.data(), text.data() + text.size(), d);
+            if (end != text.data() + text.size()) return CellStatus::INVALID;
+            if (ec != std::errc{}) return CellStatus::OUT_OF_RANGE;
+            return numberFromDouble(text, d, out);
+        }
+
         /// All rules for non-string cells; parseCell() has a shortcut for the usual spellings.
         template<typename T>
         BCSV_NOINLINE CellStatus parseAnyCell(std::string_view cell, char decimalSeparator, T& out, std::string& scratch) {
             out = T{};
             cell = cellContent(cell);
             if (cell.empty()) return CellStatus::EMPTY;
-
             if constexpr (std::is_same_v<T, bool>) {
                 out = cell == "1" || isBoolWord(cell, "true");
                 if (out || cell == "0" || isBoolWord(cell, "false")) return CellStatus::OK;
                 double number = 0.0;
-                return parseAnyCell(cell, decimalSeparator, number, scratch) == CellStatus::INVALID
+                return parseNumber(cell, decimalSeparator, number, scratch) == CellStatus::INVALID
                        ? CellStatus::INVALID : CellStatus::OUT_OF_RANGE;
             } else {
-                cell = withoutPlus(cell);
-                if constexpr (std::is_integral_v<T>) {
-                    const auto [end, ec] = std::from_chars(cell.data(), cell.data() + cell.size(), out);
-                    if (end == cell.data() + cell.size()) {
-                        return ec == std::errc{} ? CellStatus::OK : CellStatus::OUT_OF_RANGE;
-                    }
-                    out = T{};
-                }
-                cell = withDecimalPoint(cell, decimalSeparator, scratch);
-                double d = 0.0;
-                const auto [end, ec] = compat::from_chars(cell.data(), cell.data() + cell.size(), d);
-                if (end != cell.data() + cell.size()) return CellStatus::INVALID;
-                if (ec != std::errc{}) return CellStatus::OUT_OF_RANGE;
-                return numberFromDouble(cell, d, out);
+                return parseNumber(cell, decimalSeparator, out, scratch);
             }
         }
     } // namespace detail

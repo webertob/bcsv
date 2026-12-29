@@ -361,7 +361,7 @@ static ProbeResult probePass(const Config& config, size_t sample_rows,
             const size_t i = probe_cols[k];
             if (probes[i].settled())
                 continue;   // type can no longer change — skip the cell
-            probes[i].visit(bcsv::detail::cellContent(cellAt(cells, i)), config.decimal_separator, scratch);
+            probes[i].visit(cellAt(cells, i), config.decimal_separator, scratch);
         }
 
         if (++sampled == sample_rows && sample_rows != 0)
@@ -435,7 +435,9 @@ static bool acceptMisfit(bcsv::CellStatus status, bcsv::ColumnType t, std::strin
                        bcsv_cli::doubleToIntForced(t, v.d, tol, clamped));
             // A whole number that parseCell() refused is out of range, even if v.d is
             // rounded to a limit of the type. Bools have no tolerance.
-            within = clamped == 0 && v.d != std::round(v.d) && t != bcsv::ColumnType::BOOL;
+            const double r = std::round(v.d);
+            within = clamped == 0 && v.d != r && t != bcsv::ColumnType::BOOL &&
+                     (plan.forced || bcsv_cli::roundedFitsInt(t, r));   // else widen
         }
         if (within)
             return true;

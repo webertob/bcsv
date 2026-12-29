@@ -73,6 +73,12 @@ const std::vector<Case> CASES = {
     {"\"true\"",                       "o" "xxxx" "xxxx" "xx", 1},
     {"\"1\"\"2\"",                     "x" "xxxx" "xxxx" "xx", 0},
     {"\"\"\"7\"\"\"",                  "x" "xxxx" "xxxx" "xx", 0},
+    // quotes are removed only once
+    {"\"\"1\"\"",                       "x" "xxxx" "xxxx" "xx", 0},
+    {"\"\"0\"\"",                       "x" "xxxx" "xxxx" "xx", 0},
+    {"\"\"7\"\"",                       "x" "xxxx" "xxxx" "xx", 0},
+    {"\"\"true\"\"",                    "x" "xxxx" "xxxx" "xx", 0},
+    {"\" \"1\" \"",                     "x" "xxxx" "xxxx" "xx", 0},
     {"\t7",                            "x" "xxxx" "xxxx" "xx", 0},
     {"7 7",                            "x" "xxxx" "xxxx" "xx", 0},
     // syntax
@@ -378,6 +384,42 @@ TEST(CsvCellTool, ToleranceAcceptsNearbyValues) {
     ASSERT_TRUE(reader.readNext());
     EXPECT_EQ(reader.row().get<uint8_t>(0), 2);
     EXPECT_EQ(reader.row().get<float>(1), 0.1f);
+}
+
+// 255.6 rounds to 256: the column is widened, not clamped to 255 within the tolerance.
+TEST(CsvCellTool, ToleranceDoesNotClampInferredColumns) {
+    SKIP_WITHOUT_CSV2BCSV();
+    const bcsv_test::ScopedTempDir dir("csv_cell");
+    const fs::path in = dir.path() / "in.csv", out = dir.path() / "out.bcsv";
+    write(in, "max,min\n5,5\n255.4,-0.4\n255.6,-0.6\n");
+    convert(in, out, "--sample 1 --tolerance 0.6");
+    bcsv::Reader<bcsv::Layout> reader;
+    ASSERT_TRUE(reader.open(out));
+    ASSERT_EQ(reader.layout().columnType(0), ColumnType::UINT16);
+    ASSERT_EQ(reader.layout().columnType(1), ColumnType::INT8);
+    ASSERT_TRUE(reader.readNext());
+    ASSERT_TRUE(reader.readNext());
+    EXPECT_EQ(reader.row().get<uint16_t>(0), 255);
+    EXPECT_EQ(reader.row().get<int8_t>(1), 0);
+    ASSERT_TRUE(reader.readNext());
+    EXPECT_EQ(reader.row().get<uint16_t>(0), 256);
+    EXPECT_EQ(reader.row().get<int8_t>(1), -1);
+}
+
+// The probe and the writer must agree on a cell with two pairs of quotes.
+TEST(CsvCellTool, DoublyQuotedCellsKeepTheirText) {
+    SKIP_WITHOUT_CSV2BCSV();
+    const bcsv_test::ScopedTempDir dir("csv_cell");
+    const fs::path in = dir.path() / "in.csv", out = dir.path() / "out.bcsv";
+    write(in, "a;b;c\ntrue;1;false\n\"\"1\"\";\"\"0\"\";\"\"true\"\"\n");
+    convert(in, out, "-d \";\"");
+    bcsv::Reader<bcsv::Layout> reader;
+    ASSERT_TRUE(reader.open(out));
+    ASSERT_TRUE(reader.readNext());
+    ASSERT_TRUE(reader.readNext());
+    EXPECT_EQ(reader.row().get<std::string>(0), "\"1\"");
+    EXPECT_EQ(reader.row().get<std::string>(1), "\"0\"");
+    EXPECT_EQ(reader.row().get<std::string>(2), "\"true\"");
 }
 
 TEST(CsvCellTool, RoundedIntegerBehindTheSampleKeepsItsText) {
