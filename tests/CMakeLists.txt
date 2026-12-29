@@ -98,6 +98,9 @@ endif()
 if(TARGET bcsvCast)
     add_dependencies(bcsv_gtest bcsvCast)
 endif()
+if(TARGET csv2bcsv)
+    add_dependencies(bcsv_gtest csv2bcsv)
+endif()
 
 # golden_compat_test.cpp and golden_legacy_test.cpp read the committed files of
 # released versions; the former runs the tools on the crashed ones.
