@@ -341,7 +341,7 @@ namespace bcsv {
                     if constexpr (DEBUG_OUTPUTS) {
                         std::cerr << Base::err_msg_ << "\n";
                     }
-                    buildFileFooter();
+                    buildFileFooter(Base::stream_);
                     Base::err_msg_.clear();  // Clear warning after successful rebuild
                 }
             }
@@ -647,10 +647,10 @@ namespace bcsv {
      * moves forward and nothing is allocated beyond what the file holds.
      */
     template<LayoutConcept LayoutType>
-    void ReaderDirectAccess<LayoutType>::buildFileFooter() {
+    void ReaderDirectAccess<LayoutType>::buildFileFooter(std::istream& stream) {
         // open() restores the read position afterwards; the failed footer
         // read may have left eof/fail set, which scanPackets() clears.
-        PacketScanReport report = scanPackets(Base::stream_, Base::file_header_,
+        PacketScanReport report = scanPackets(stream, Base::file_header_,
                                               Base::file_header_.getBinarySize(Base::layout()),
                                               /*verifyAll=*/false);
         if (!report.error.empty()) {
@@ -660,16 +660,20 @@ namespace bcsv {
     }
 
     /// Build the packet index of a file written with NO_FILE_INDEX, by walking its
-    /// packets once.  Keeps the position of readNext().  Fails (with an error
+    /// packets once.  Uses a stream of its own: after readNext() the batch codec's
+    /// background thread may be reading ahead on stream_.  Fails (with an error
     /// message) when the packets do not hold the rows that the footer states.
     template<LayoutConcept LayoutType>
     bool ReaderDirectAccess<LayoutType>::buildMissingIndex() {
         const uint64_t expectedRows = file_footer_.rowCount();
         const FileFooter minimalFooter = file_footer_;
-        const auto position = Base::stream_.tellg();
         std::string problem;
         try {
-            buildFileFooter();
+            std::ifstream stream(Base::file_path_, std::ios::binary);
+            if (!stream) {
+                throw std::runtime_error("cannot open the file again");
+            }
+            buildFileFooter(stream);
             if (file_footer_.rowCount() != expectedRows) {
                 problem = "packets hold " + std::to_string(file_footer_.rowCount()) +
                           " rows, footer states " + std::to_string(expectedRows);
@@ -679,8 +683,6 @@ namespace bcsv {
         } catch (const std::exception& ex) {
             problem = ex.what();
         }
-        Base::stream_.clear();
-        Base::stream_.seekg(position);
         if (problem.empty()) {
             return true;
         }

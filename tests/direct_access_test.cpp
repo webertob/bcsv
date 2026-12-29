@@ -41,6 +41,10 @@
 #include <string>
 #include <vector>
 #include <chrono>
+#ifndef _WIN32
+#  include <sys/resource.h>
+#  include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -1620,6 +1624,59 @@ TEST_F(DirectAccessTest, EndOfFileLeavesNoErrorMessage) {
     EXPECT_TRUE(reader.getErrorMsg().empty()) << reader.getErrorMsg();
     reader.close();
 }
+
+// read() builds the index while the batch codec's background thread reads the
+// next packet ahead. 1.5.26 used one stream for both: wrong "packets hold N rows"
+// errors, crashes, or memory use without bound. The scenario therefore runs in a
+// child process with limits.
+#ifndef _WIN32
+TEST_F(DirectAccessTest, NoFileIndex_IndexIsBuiltWhileReadingAhead) {
+    const auto path = testFile("noindex_ahead.bcsv");
+    constexpr int64_t N = 20000;
+    {
+        bcsv::Layout layout({"id", "text"}, {bcsv::ColumnType::INT64, bcsv::ColumnType::STRING});
+        bcsv::WriterDelta<bcsv::Layout> writer(layout);
+        ASSERT_TRUE(writer.open(path, true, 1, 64, bcsv::FileFlags::BATCH_COMPRESS | bcsv::FileFlags::NO_FILE_INDEX));
+        std::mt19937_64 rng(1);
+        for (int64_t i = 0; i < N; ++i) {
+            writer.row().set(0, i);
+            writer.row().set(1, std::to_string(rng()) + std::to_string(rng()));
+            writer.writeRow();
+        }
+        writer.close();
+    }
+    const auto scenario = [&]() -> int {
+        for (int round = 0; round < 200; ++round) {
+            bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+            if (!reader.open(path)) return 2;
+            // Stop right after a packet boundary, where the next packet is being read.
+            int64_t row = -1;
+            for (int packet = 0; packet < 1 + round % 5; ++packet) {
+                for (int64_t n = 0; n < (packet == 0 ? 1300 : 1200); ++n) {
+                    if (!reader.readNext() || reader.row().get<int64_t>(0) != ++row) return 3;
+                }
+            }
+            for (int64_t n = 0; n < round * 2; ++n) {
+                if (!reader.readNext() || reader.row().get<int64_t>(0) != ++row) return 3;
+            }
+            if (!reader.read(N - 1) || reader.row().get<int64_t>(0) != N - 1) return 4;
+            if (!reader.read(7) || reader.row().get<int64_t>(0) != 7) return 5;
+        }
+        return 0;
+    };
+    const auto child = [&] {
+        alarm(60);
+#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__) && !defined(__clang__)
+        // Sanitizers need a large address space; they report the race themselves.
+        rlimit limit{rlim_t{2} << 30, rlim_t{2} << 30};
+        setrlimit(RLIMIT_AS, &limit);
+#endif
+        std::_Exit(scenario());
+    };
+    ::testing::FLAGS_gtest_death_test_style = "fast";
+    EXPECT_EXIT(child(), ::testing::ExitedWithCode(0), "");
+}
+#endif
 
 TEST_F(DirectAccessTest, NoFileIndex_EmptyFileAllowedWithoutRebuild) {
     auto path = testFile("noindex_empty.bcsv");
