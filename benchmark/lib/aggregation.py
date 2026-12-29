@@ -17,12 +17,12 @@ from pathlib import Path
 
 def write_json(path: Path, payload) -> None:
     """Write *payload* as indented JSON to *path*."""
-    path.write_text(json.dumps(payload, indent=2))
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
 def read_json(path: Path):
     """Read and parse a JSON file."""
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def median_value(values):

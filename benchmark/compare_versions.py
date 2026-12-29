@@ -103,7 +103,7 @@ def content_hash(paths: list[Path], extra: str) -> str:
 
 def compile_checked(cmd: list, log: Path) -> None:
     result = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
-    log.write_text(" ".join(map(str, cmd)) + "\n" + result.stdout + result.stderr)
+    log.write_text(" ".join(map(str, cmd)) + "\n" + result.stdout + result.stderr, encoding="utf-8")
     if result.returncode != 0:
         raise RuntimeError(f"compilation failed, see {log}:\n{result.stderr[:2000]}")
 
@@ -128,19 +128,19 @@ def build(version: Version, cache: Path, compiler: str, lz4: list[Path]) -> None
     include = version.tree / "include"
     harness = [ROOT / "benchmark" / "src", ROOT / "src" / "shared"]
     number = re.match(r"v?(\d+)\.(\d+)\.(\d+)", version.name) or \
-        re.match(r"(\d+)\.(\d+)\.(\d+)", (version.tree / "VERSION.txt").read_text())
+        re.match(r"(\d+)\.(\d+)\.(\d+)", (version.tree / "VERSION.txt").read_text(encoding="utf-8"))
     if number is None:
         raise RuntimeError(f"{version.name}: no version number in VERSION.txt")
     out = cache / "bin" / content_hash([include / "bcsv", *harness], f"{compiler} {FLAGS} {number[0]}")
     version.binary = out / "bench_macro_datasets"
     if version.binary.exists():
         return
-    header = (version.tree / "cmake" / "version.h.in").read_text()
+    header = (version.tree / "cmake" / "version.h.in").read_text(encoding="utf-8")
     for key, value in (("MAJOR", number[1]), ("MINOR", number[2]), ("PATCH", number[3]),
                        ("STRING", ".".join(number.groups()))):
         header = header.replace(f"@VERSION_{key}@", value)
     (out / "gen" / "bcsv").mkdir(parents=True, exist_ok=True)
-    (out / "gen" / "bcsv" / "version_generated.h").write_text(header)
+    (out / "gen" / "bcsv" / "version_generated.h").write_text(header, encoding="utf-8")
 
     started = time.time()
     partial = out / f"partial_{id(version)}"   # two names can stand for the same sources
@@ -307,7 +307,7 @@ def main() -> int:
         "harness": git_state(ROOT), "versions": {v.name: v.source for v in versions},
         "failures": failures, "payloads": payloads,
     })
-    (out / "comparison.md").write_text(text)
+    (out / "comparison.md").write_text(text, encoding="utf-8")
     print("\n" + text + f"\nWritten: {out}")
     return 1 if failures else 0
 

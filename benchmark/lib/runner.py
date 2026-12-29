@@ -41,7 +41,7 @@ def _physical_cpus() -> list[int]:
     cores: dict[str, int] = {}
     for cpu in cpus:
         try:
-            siblings = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list").read_text().strip()
+            siblings = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list").read_text(encoding="utf-8").strip()
         except OSError:
             siblings = str(cpu)
         cores.setdefault(siblings, cpu)
@@ -178,8 +178,8 @@ def run_macro(
         cmd.append(f"--compression={compression}")
 
     result = subprocess.run(pin_cmd(cmd, cpus), timeout=timeout, capture_output=True, text=True)
-    (out_dir / f"{stem}_stdout.log").write_text(result.stdout or "")
-    (out_dir / f"{stem}_stderr.log").write_text(result.stderr or "")
+    (out_dir / f"{stem}_stdout.log").write_text(result.stdout or "", encoding="utf-8")
+    (out_dir / f"{stem}_stderr.log").write_text(result.stderr or "", encoding="utf-8")
 
     if not output_file.exists():
         raise RuntimeError(f"{run_type} wrote no {output_file.name} (exit code {result.returncode}): "
@@ -203,8 +203,8 @@ def run_micro(executable: Path, out_dir: Path, cpus: list[int], timeout: int = 9
                   cpus[:1])
 
     result = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True)
-    (out_dir / "micro_stdout.log").write_text(result.stdout or "")
-    (out_dir / "micro_stderr.log").write_text(result.stderr or "")
+    (out_dir / "micro_stdout.log").write_text(result.stdout or "", encoding="utf-8")
+    (out_dir / "micro_stderr.log").write_text(result.stderr or "", encoding="utf-8")
 
     if result.returncode != 0 or not output_file.exists():
         raise RuntimeError(f"Micro benchmark failed with exit code {result.returncode}")

@@ -339,10 +339,10 @@ def main() -> int:
 
     label = str(run.platform.get("git_label", "wip")).lower().replace("/", "_")
     report_path = run_dir / f"report_{label}_{datetime.now():%Y%m%d_%H%M%S}.md"
-    report_path.write_text(text)
-    (run_dir / "report.md").write_text(text)          # stable name for tooling
+    report_path.write_text(text, encoding="utf-8")
+    (run_dir / "report.md").write_text(text, encoding="utf-8")          # stable name for tooling
     if condensed:
-        (run_dir / "condensed_metrics.json").write_text(json.dumps({"rows_by_type": condensed}, indent=2))
+        (run_dir / "condensed_metrics.json").write_text(json.dumps({"rows_by_type": condensed}, indent=2), encoding="utf-8")
     print(f"Report written: {report_path}")
     return 0
 

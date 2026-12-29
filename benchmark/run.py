@@ -107,8 +107,8 @@ def _run_python_lane(root: Path, out_dir: Path, size_token: str) -> Path:
     target = out_dir / "py_macro_results.json"
     cmd = [interpreter, str(script), f"--size={size_token}", f"--output={target}"]
     result = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True)
-    (out_dir / "python_bench_stdout.log").write_text(result.stdout or "")
-    (out_dir / "python_bench_stderr.log").write_text(result.stderr or "")
+    (out_dir / "python_bench_stdout.log").write_text(result.stdout or "", encoding="utf-8")
+    (out_dir / "python_bench_stderr.log").write_text(result.stderr or "", encoding="utf-8")
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "Python benchmark lane failed")
     if not target.exists():
@@ -148,8 +148,8 @@ def _run_csharp_lane(root: Path, out_dir: Path, size_token: str) -> Path:
         env["LD_LIBRARY_PATH"] = f"{lib_dir}:{existing}" if existing else str(lib_dir)
 
     result = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, env=env)
-    (out_dir / "csharp_bench_stdout.log").write_text(result.stdout or "")
-    (out_dir / "csharp_bench_stderr.log").write_text(result.stderr or "")
+    (out_dir / "csharp_bench_stdout.log").write_text(result.stdout or "", encoding="utf-8")
+    (out_dir / "csharp_bench_stderr.log").write_text(result.stderr or "", encoding="utf-8")
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "C# benchmark lane failed")
     if not target.exists():
@@ -249,8 +249,8 @@ def _run_parquet_lane(executables: dict[str, Path], out_dir: Path, size_token: s
         )
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"Parquet benchmark lane timed out after {timeout}s")
-    stdout_log.write_text(result.stdout or "")
-    stderr_log.write_text(result.stderr or "")
+    stdout_log.write_text(result.stdout or "", encoding="utf-8")
+    stderr_log.write_text(result.stderr or "", encoding="utf-8")
 
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "Parquet benchmark lane failed")
@@ -405,7 +405,7 @@ def cmd_baseline(args) -> int:
     if clone_dir.exists():
         shutil.rmtree(clone_dir)
     clone_dir.parent.mkdir(parents=True, exist_ok=True)
-    print(f"Clone {args.git_ref} → {clone_dir}, configure + build")
+    print(f"Clone {args.git_ref} into {clone_dir}, configure + build")
     _run_shell(["git", "clone", "--quiet", "--no-hardlinks", str(repo_root), str(clone_dir)])
     _run_shell(["git", "checkout", "--quiet", sha], cwd=str(clone_dir))
     metadata = {"git_label": sha, "git_ref": args.git_ref, "built_from_tree": True, **git_state(clone_dir)}

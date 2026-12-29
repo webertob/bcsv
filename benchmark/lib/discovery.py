@@ -167,7 +167,7 @@ _MACRO_FILES = {
 def load_json_dict(path: Path) -> dict:
     """Parse *path*; a missing, broken or non-object file gives an empty dict."""
     try:
-        payload = json.loads(path.read_text())
+        payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return payload if isinstance(payload, dict) else {}

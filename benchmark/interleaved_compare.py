@@ -97,7 +97,7 @@ def main() -> int:
     output = Path(args.output) if args.output else (
         candidate_root.parent / f"{baseline_root.name}_vs_{candidate_root.name}_{stem}.md")
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text("\n".join(lines))
+    output.write_text("\n".join(lines), encoding="utf-8")
     print("\n".join(lines))
     print(f"Written: {output}")
     if errors or not compared:

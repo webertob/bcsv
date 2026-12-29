@@ -144,7 +144,7 @@ def fake_macro(tmp_path, exit_code, rows):
     exe.parent.mkdir(parents=True, exist_ok=True)
     exe.write_text(f"#!{sys.executable}\nimport json, sys\n"
                    "out = [a.split('=', 1)[1] for a in sys.argv if a.startswith('--output=')][0]\n"
-                   f"json.dump({{'results': {rows!r}}}, open(out, 'w'))\nsys.exit({exit_code})\n")
+                   f"json.dump({{'results': {rows!r}}}, open(out, 'w'))\nsys.exit({exit_code})\n", encoding="utf-8")
     exe.chmod(0o755)
     return exe
 
@@ -174,23 +174,23 @@ def campaign(tmp_path, exit_code, rows, *arguments):
 @posix_only
 def test_campaign_exit_code_and_report(tmp_path):
     code, out = campaign(tmp_path, 0, [row()])
-    assert code == 0 and "BCSV Default" in (out / "report.md").read_text()
+    assert code == 0 and "BCSV Default" in (out / "report.md").read_text(encoding="utf-8")
 
 
 @posix_only
 def test_campaign_with_error_rows_fails_but_keeps_the_report(tmp_path):
     code, out = campaign(tmp_path, 1, [row(), row("p2", status="error")])
     assert code == 1
-    assert "| this run | MACRO-SMALL | 1 | 0 | 3 |" in (out / "report.md").read_text()
+    assert "| this run | MACRO-SMALL | 1 | 0 | 3 |" in (out / "report.md").read_text(encoding="utf-8")
 
 
 @posix_only
 def test_failed_parquet_lane_keeps_the_report(tmp_path):
     code, out = campaign(tmp_path, 0, [row()], "--external=parquet")   # no Parquet executable
     assert code == 1
-    text = (out / "report.md").read_text()
+    text = (out / "report.md").read_text(encoding="utf-8")
     assert "Lane `parquet` failed" in text and "BCSV Default" in text
-    assert "parquet" in json.loads((out / "manifest.json").read_text())["failed_lanes"]
+    assert "parquet" in json.loads((out / "manifest.json").read_text(encoding="utf-8"))["failed_lanes"]
 
 
 # --- Parquet lane ---------------------------------------------------------------------
@@ -211,8 +211,8 @@ def make_run(root, name, *, rows=None, **platform):
     info = {"git_head": name, "git_dirty": False, "built_from_tree": True, "git_commit_time": 100,
             "timestamp": "2026-01-01T00:00:00", "execution_mode": "sequential", "cpu_model": "cpu",
             "build_type": "Release", **platform}
-    (path / "platform.json").write_text(json.dumps(info))
-    (path / "macro_small_results.json").write_text(json.dumps({"results": rows or [row()]}))
+    (path / "platform.json").write_text(json.dumps(info), encoding="utf-8")
+    (path / "macro_small_results.json").write_text(json.dumps({"results": rows or [row()]}), encoding="utf-8")
     return path
 
 
@@ -249,7 +249,7 @@ def test_unsuitable_baselines_are_rejected_with_a_reason(tmp_path, current, chan
 
 def test_result_files_from_before_git_state_was_recorded_are_rejected(tmp_path, current):
     path = make_run(tmp_path, "legacy")
-    (path / "platform.json").write_text(json.dumps({"git_label": "abc1234", "timestamp": "2026-01-01T00:00:00"}))
+    (path / "platform.json").write_text(json.dumps({"git_label": "abc1234", "timestamp": "2026-01-01T00:00:00"}), encoding="utf-8")
     assert discovery.latest_clean_run(current)[0] is None
 
 
@@ -263,14 +263,14 @@ def run_report(monkeypatch, *arguments):
 def test_report_says_when_the_comparison_was_disabled(tmp_path, current, monkeypatch):
     make_run(tmp_path, "base")
     assert run_report(monkeypatch, current, "--no-baseline") == 0
-    text = (current / "report.md").read_text()
+    text = (current / "report.md").read_text(encoding="utf-8")
     assert "Comparison disabled" in text and "No compatible" not in text
 
 
 def test_report_compares_with_the_discovered_baseline(tmp_path, current, monkeypatch):
     make_run(tmp_path, "base", rows=[row(write=50)])
     assert run_report(monkeypatch, current) == 0
-    assert "+100.0%" in (current / "report.md").read_text()
+    assert "+100.0%" in (current / "report.md").read_text(encoding="utf-8")
 
 
 def test_report_rejects_a_mistyped_baseline(current, monkeypatch):
@@ -283,7 +283,7 @@ def write_pairs(root, label, payloads):
     for i, rows in enumerate(payloads):
         pair = root / label / f"pair{i + 1:02d}"
         pair.mkdir(parents=True)
-        (pair / "macro_small_results.json").write_text(json.dumps({"results": rows}))
+        (pair / "macro_small_results.json").write_text(json.dumps({"results": rows}), encoding="utf-8")
     return root / label
 
 
@@ -337,10 +337,10 @@ def test_every_version_goes_first_equally_often():
 
 def test_reports_contain_no_host_name(tmp_path, current, monkeypatch):
     for path, name in ((current, "secret-a"), (make_run(tmp_path, "base"), "secret-b")):
-        info = json.loads((path / "platform.json").read_text())
-        (path / "platform.json").write_text(json.dumps({**info, "hostname": name}))
+        info = json.loads((path / "platform.json").read_text(encoding="utf-8"))
+        (path / "platform.json").write_text(json.dumps({**info, "hostname": name}), encoding="utf-8")
     assert run_report(monkeypatch, current) == 0
-    text = (current / "report.md").read_text()
+    text = (current / "report.md").read_text(encoding="utf-8")
     assert "secret" not in text and "different machines" in text
 
 
@@ -365,9 +365,9 @@ def test_newest_version_is_compared_with_every_other_one():
 def test_compare_versions_reports_bad_arguments_and_failed_builds(
         tmp_path, monkeypatch, capsys, arguments, exit_code, message):
     (tmp_path / "a" / "include" / "bcsv").mkdir(parents=True)
-    (tmp_path / "a" / "VERSION.txt").write_text("1.2.3")
+    (tmp_path / "a" / "VERSION.txt").write_text("1.2.3", encoding="utf-8")
     compiler = tmp_path / "compiler"
-    compiler.write_text('#!/bin/sh\n[ "$1" = --version ] && { echo fake 1.0; exit 0; }\nexit 1\n')
+    compiler.write_text('#!/bin/sh\n[ "$1" = --version ] && { echo fake 1.0; exit 0; }\nexit 1\n', encoding="utf-8")
     compiler.chmod(0o755)
     monkeypatch.setattr(compare_versions, "CXX", str(compiler))
     monkeypatch.setattr(compare_versions, "CC", str(compiler))
