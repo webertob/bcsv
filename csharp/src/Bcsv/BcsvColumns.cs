@@ -185,6 +185,9 @@ public static class BcsvColumns
             foreach (var h in stringBufHandles)
                 if (h.IsAllocated) h.Free();
         }
+
+        // Not left to Dispose(), which could not report a file it failed to finish.
+        writer.Close();
     }
 
     internal static Array AllocateTypedArray(ColumnType type, int length) => type switch

@@ -11,9 +11,9 @@
  * @file bcsvHeader.cpp
  * @brief CLI tool to display the header structure of a BCSV file
  * 
- * Reads a BCSV file and prints its column structure in a vertical format,
- * showing column index, name, and type for quick file structure overview.
- * Optionally reports file-level metadata (row count, file size).
+ * Reads a BCSV file and prints its column structure as a summary, type
+ * histogram and table (index, name, type) for a quick schema overview.
+ * Optionally reports file-level metadata (row count, file size, codecs).
  */
 
 #include <iostream>
@@ -38,16 +38,18 @@ int main(int argc, char* argv[]) {
     app.add_option("INPUT_FILE", config.input_file, "Input BCSV file path")
         ->required();
     app.add_flag("-v,--verbose", config.verbose,
-                 "Verbose output (row count, file size, compression level)");
+                 "Additional details (file size, compression level, codecs, row count)");
 
     app.footer(
         "Output Format:\n"
-        "  Columns in vertical format: index (0-based), name, type.\n\n"
+        "  Summary line, type histogram, then a table of index (0-based),\n"
+        "  name, and type. With -v, also file size, compression level,\n"
+        "  row/file codecs and row count (when a footer is present).\n\n"
         "Examples:\n"
         "  bcsvHeader data.bcsv\n"
         "  bcsvHeader -v data.bcsv");
 
-    CLI11_PARSE(app, argc, argv);
+    if (auto rc = bcsv_cli::parseHandled(app, argc, argv, 2)) return *rc;
 
     try {
         // Check if file exists

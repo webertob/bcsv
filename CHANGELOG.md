@@ -10,7 +10,183 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [1.5.26] - 2026-12-29
+
+Final 1.5.x hardening release from the pre-1.6.0 review (security, memory safety,
+wire compatibility, tests, benchmark harness, documentation, build/release).
+
+### Security & memory safety
+
+- **Sampler VM hardened** against malformed/out-of-range expressions: whole-row
+  and wildcard references cannot compile into unbalanced bytecode; every program
+  is verified once (opcodes, operands, jump targets, string constants, stack
+  depth) before the VM runs it without per-instruction checks;
+  `INT64_MIN / -1`, `% -1`, and `-INT64_MIN` follow the configured error policy
+  instead of UB/SIGFPE; parser depth/row-offset/column-index limits added.
+- **Column-name index** conflict resolution takes linear instead of quadratic
+  time in the number of duplicates (16,000 equal names: milliseconds instead of
+  19 s), resolves duplicate suffixes correctly (`a`, `a.1` … `a.19`), handles
+  suffix overflow safely, and caps generated names at `MAX_STRING_LENGTH`. `Layout::setColumns` rejects
+  more than `MAX_COLUMN_COUNT` columns instead of looping on `uint16_t`.
+- **Row/RowStatic safety**: `set()` checks the length of a string before it
+  changes the cell; a string that a visitor made too long is cut to
+  `MAX_STRING_LENGTH` before `std::length_error` is thrown, so the row stays
+  serializable; static rows enforce the same limit, and span/visit index checks
+  are overflow-safe. Delta002 pessimistic sizing clamps
+  oversized strings.
+- **CSV parsing**: integer/float cells must be fully consumed (`12abc` is a
+  parse error, not `12`); invalid bool tokens count as parse errors; record
+  length is capped at `MAX_ROW_LENGTH`. Whole-valued decimal spellings such as
+  `1.0` (`1,0` with a decimal comma) remain accepted for integer columns.
+- **C API boundary**: all error paths set the error channel (`bcsv_last_error`
+  no longer empty after failed opens/reads); null handles/strings/buffers are
+  rejected instead of crashing; scalar/array setters validate index/type
+  unconditionally (independent of `RANGE_CHECKING`); `bcsv_layout_assign` is
+  self-assignment safe; `bcsv_reader_layout` matches its NULL-when-closed
+  contract. `bcsv_reader_next` and `bcsv_sampler_next` clear the error channel at
+  the end of the data, so a loop can tell the end from a failure. Out-of-range
+  compression levels and block sizes are still clamped, not rejected (a negative
+  block size now gives 64 KB packets instead of 1 GB). The
+  array functions (`bcsv_row_get_*_array`, `bcsv_row_set_*_array`) check `count`
+  before they build a view of the buffer.
+- **Malformed-file hardening**: `FileHeader` static-layout reads now enforce
+  `MAX_PACKET_SIZE` and cumulative name limits; names longer than `uint16_t`
+  are rejected instead of corrupting headers; batch-LZ4 decompression validates
+  compressed/remaining-file/expansion bounds before allocation and rejects
+  decompression bombs; footer index invariants and direct-access cache reserves
+  are bounded; payload/header VLE errors are no longer swallowed.
+
+### Wire format, codecs & recovery
+
+- **`bcsvRepair`** no longer truncates valid stream files when a row crosses the
+  1 MiB buffer boundary; refuses batch-LZ4 files in builds with
+  `BCSV_ENABLE_BATCH_CODEC=OFF`; rejects future-major/minor files via the shared
+  version gate; rejects `-o` aliasing the input file; verifies exact copy/hash
+  byte counts.
+- **`bcsvRepair` no longer reports success for an incomplete result**: output is
+  checked after the close, a failed `-o` removes the partial file, and a failed
+  `--in-place` leaves the file as it was.
+- **`bcsvRepair --in-place` refuses to drop rows that are still readable by index**
+  through a valid footer, unless `--backup` is given. `--backup` no longer
+  overwrites an existing `.bak`; it uses `.bak.1`, `.bak.2`, ...
+- **`bcsvRepair` loss figures**: `rows_discarded` and `recovery_pct` are measured
+  against a valid footer, and are `null` in JSON ("unknown" in text) when they
+  cannot be known.
+- **`bcsvRepair` and zero bytes**: zero fill left by a crash is no longer counted
+  as rows. In zero-order-hold files, where it looks like repeated rows, a long
+  run gives a warning.
+- **`bcsvRepair` on stream-mode zero-order-hold files** no longer cuts a valid
+  file inside a constant run longer than 64 K rows at a 1 MiB buffer boundary.
+- **`CsvWriter::close()` throws when output was lost** (full disk), like
+  `Writer::close()`. `bcsv2csv`, `bcsvHead` and `bcsvTail` now exit 1 in that
+  case; `bcsv2csv` used to exit 0 and leave a truncated CSV file.
+- **Per-row LZ4** accepts incompressible rows up to `MAX_ROW_LENGTH` using the
+  LZ4 compressed bound instead of rejecting valid files; packet/stream/scan and
+  repair paths agree.
+- **`NO_FILE_INDEX` direct access**: such files open as before, and `read(index)`
+  now works: the first indexed read builds the packet index by walking the
+  packets once (`rebuildFooter=true` builds it while opening). Before, every
+  indexed read failed. A file whose packets do not hold the rows that the footer
+  states is refused with an error. This also applies to the C API and the C#,
+  Unity and Python readers.
+- Footer checks accept the empty packets that repeated `flush()` calls write at
+  any position in a file.
+- `Writer::open` clamps the compression level once and uses the same value for
+  the header and codec selection (fixes unreadable files at level ≥256);
+  block-size overflow is clamped safely. Packet index offsets use checked
+  64-bit values on 32-bit targets.
+- Sequential reading rejects a ZoH repeat on the first row of any packet and
+  batch payloads require exact terminator/payload consumption.
+
+### Performance
+
+Compared with 1.5.25; see `benchmark/BENCHMARK_REPORT_1.5.26.md`.
+
+- Files from the default writer read 2 % faster in the median and up to 31 % faster
+  with many strings: the Delta decoder no longer keeps a second copy of every string.
+- Writing with the Delta codec takes 5–6 % less time (static layouts up to 25 % less).
+- `CsvReader` takes 42 % less time (median of 15 profiles; 35–63 %): it reads the
+  file in chunks instead of one character at a time.
+- Sampler expressions take 9–14 % less time.
+- Other modes are unchanged within the measurement error, and files have the same size.
+- Speed depends less on the surrounding program: small functions on the hot paths
+  (row copy, bit fields, decoded strings, sampler stack) are now always compiled the
+  same way. GCC used to inline them in some programs and not in others, which cost up
+  to 21 %.
+
+### Fixed (CLI, bindings, packaging, build)
+
+- **CLI**: `bcsvTail` exits nonzero when the input cannot be opened; all tools
+  return documented exit code 2 on argument/parse errors; `bcsv2csv` shape
+  errors exit 2 and `--json` help matches stderr output; `bcsvGenerator` uses
+  shared codec defaults; CLI option docs updated.
+- **C#/Unity/Python docs and behavior**: NuGet README examples compile against
+  the actual wrapper API; Unity/Python/C++ docs corrected for compression
+  defaults, NaN policy, sampler API, thread-local buffers, version handling,
+  and row-position semantics. `read_dataframe` honors `optimize_dtypes=False`
+  with pyarrow installed, and returns the requested column order without pyarrow
+  too; `parquet_to_bcsv` uses the
+  canonical 8192 KB packet default; type stubs updated.
+- **Build/package**: installed CMake package now works (`bcsv::` namespace,
+  `find_dependency(Threads)`, system-LZ4 config, version file; the old
+  un-namespaced target names remain as aliases, and `bcsv::bcsv` /
+  `bcsv::bcsv_c_api` also exist with `add_subdirectory()`); NuGet builds
+  `osx-x64` as x86_64 on an Intel runner, tests both macOS architectures, and builds Linux natives
+  on manylinux_2_28 with static C++ runtime; PyPI/NuGet/include-zip/Unity carry
+  complete third-party license notices; `update_version.sh` updates the README
+  version banner and badge; `ninja-release-min` preset fixed; LZ4 private xxHash is
+  namespaced and BCSV includes xxHash 0.8.3 explicitly; system LZ4 floor raised
+  to 1.9.4 (CVE-2021-3520).
+- **CI/release integrity**: Unity test action pinned by commit SHA; UPM branch
+  requires matching-commit artifacts and has `actions: read`; all GitHub
+  Actions are SHA-pinned (checked by new `scripts/check_action_pins.py`); CMake
+  3.20.6 tarball SHA-256 verified; wheel selection
+  now lives only in `python/pyproject.toml` (musllinux x86_64/aarch64 wheels are
+  still built);
+  cibuildwheel macOS x86_64 test matrix added; Unity Windows x86 plugin metadata
+  disabled for the x64-only DLL.
+- **Install and cross builds**: `install.sh --uninstall` removes every recorded
+  file, finds installations made by older versions of the script, and no longer
+  touches shared directories. C++20 module scanning is off for BCSV's own targets
+  (fewer build steps with CMake >= 3.28 and Ninja; Clang builds no longer need
+  `clang-scan-deps`). C API tests and examples honour
+  `CMAKE_CROSSCOMPILING_EMULATOR`. Using the headers without CMake: the required
+  `BCSV_HAS_BATCH_CODEC=1` is now documented.
+- **MSVC 19.52** (toolset 14.52): works around an optimizer defect in Release
+  builds. Reading a bit of a fixed-size `bcsv::Bitset` through `b[i]` right after
+  filling it and clearing that bit could give `true`. `Row`, the codecs and the C
+  API were not affected.
+- **Release checks**: `check_versions.py` warns about untracked files that tracked
+  files refer to; `check-unity-package.sh` rejects plugin sidecars in importer
+  format version 3; the new CTest `pytest_installed_package` builds a separate
+  project against the installed package and tests `install.sh --uninstall`.
+- **C#/Unity lifecycle**: `BcsvWriter.Close()`, `BcsvCsvWriter.Close()` and
+  `BcsvColumns.WriteColumns` throw when the file could not be finished (full
+  disk) and `BcsvRecorder` logs an error; `Dispose()` stays silent. Failed opens
+  always say why, and `ErrorMessage` also names the reason when `ReadNext()` stops
+  at a corrupt row. `Layout` follows a reopened file.
+- **Windows tests**: `RepairFooterMatchesSequentialAndDryRun` failed on every
+  Windows run because `cmd /c` stripped the quotes of its command line.
+- **Unity**: the native plugin now loads in Unity 2021.3 and 2022.3. The plugin
+  import settings used a format that only Unity 6 reads, so older editors never
+  enabled the plugin and every call failed with `DllNotFoundException` (verified
+  with 2022.3 and 6000.0/6000.3/6000.4).
+- **Benchmark harness**: only writing/encoding and reading/decoding are timed; row
+  generation and validation moved out of the timers. "BCSV Default" measures the
+  library default writer; "BCSV Flexible Dense" is the Flat row codec. All modes write
+  the same rows. Results record codec, packet size, level and harness revision, and
+  the tools refuse to compare results that differ in them, including all results from
+  1.5.25 and earlier. Regressions are medians of per-profile ratios with the noise
+  shown separately; error rows and failed lanes give a nonzero exit code.
+- **New `benchmark/compare_versions.py`** measures several library versions with the
+  same harness, interleaved, with the baseline measured twice as a control.
+- **Benchmark options changed**: `--scenario` defaults to `baseline`, `--pin` to two
+  physical cores; `--codec=flat|primary|both`, `--storage=both` (macro) and
+  `--bcsv-compression-level` are gone; unknown options are rejected.
+- **Documentation**: corrected versioning/`VERSION.txt` single-source-of-truth
+  guidance, header-only prerequisites, compile-valid examples, test/profile
+  counts, CMake options, architecture/writer defaults, ADR-0002 superseded
+  status, stale 1.6 planning conflicts, and Python/C#/Unity README drift.
 
 ### Added
 

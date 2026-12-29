@@ -46,6 +46,36 @@ namespace bcsv {
         }
     }
 
+    namespace detail {
+        inline void validateHeaderPacketSize(uint32_t packetSize) {
+            // 0 is allowed for stream-mode files.
+            if (packetSize > MAX_PACKET_SIZE) {
+                throw std::runtime_error("Invalid packet size in BCSV header: " +
+                                         std::to_string(packetSize) +
+                                         " (maximum: " + std::to_string(MAX_PACKET_SIZE) + ")");
+            }
+        }
+
+        inline void validateHeaderNameLengths(const std::vector<uint16_t>& nameLengths) {
+            size_t totalNameBytes = 0;
+            for (size_t i = 0; i < nameLengths.size(); ++i) {
+                // On the wire a name length is uint16_t, so its individual
+                // format maximum is MAX_STRING_LENGTH (== UINT16_MAX).  Keep
+                // the explicit check for clarity/future width changes.
+                if (nameLengths[i] > MAX_STRING_LENGTH) [[unlikely]] {
+                    throw std::runtime_error("Column name length (" + std::to_string(nameLengths[i]) +
+                                           ") exceeds maximum (" + std::to_string(MAX_STRING_LENGTH) +
+                                           ") at index " + std::to_string(i));
+                }
+                totalNameBytes += nameLengths[i];
+                if (totalNameBytes > MAX_HEADER_NAME_BYTES) [[unlikely]] {
+                    throw std::runtime_error("Cumulative column-name size (" + std::to_string(totalNameBytes) +
+                                           ") exceeds maximum (" + std::to_string(MAX_HEADER_NAME_BYTES) + ")");
+                }
+            }
+        }
+    } // namespace detail
+
     // FileHeader method implementations that require ColumnLayout definition
     template<LayoutConcept LayoutType>
     inline size_t FileHeader::getBinarySize(const LayoutType& layout) {
@@ -76,18 +106,27 @@ namespace bcsv {
             throw std::runtime_error("Failed to write column data types to stream");
         }
         
-        // Write column name lengths.  Enforce the same cumulative cap the
+        // Write column name lengths.  Validate the raw name lengths before
+        // casting to uint16_t, then enforce the same cumulative cap the
         // reader applies (MAX_HEADER_NAME_BYTES) — the writer must never
-        // produce a header its own reader rejects.
+        // produce a header its own reader rejects (or one whose lengths are
+        // truncated and disagree with the bytes written below).
         std::vector<uint16_t> strLength(layout.columnCount());
         size_t totalNameBytes = 0;
         for (size_t i = 0; i < layout.columnCount(); ++i) {
-            strLength[i] = static_cast<uint16_t>(layout.columnName(i).length());
-            totalNameBytes += strLength[i];
-        }
-        if (totalNameBytes > MAX_HEADER_NAME_BYTES) [[unlikely]] {
-            throw std::runtime_error("Cumulative column-name size (" + std::to_string(totalNameBytes) +
-                                   ") exceeds maximum (" + std::to_string(MAX_HEADER_NAME_BYTES) + ")");
+            const size_t nameLen = layout.columnName(i).length();
+            if (nameLen > MAX_STRING_LENGTH || nameLen > std::numeric_limits<uint16_t>::max()) [[unlikely]] {
+                throw std::runtime_error("Column name length (" + std::to_string(nameLen) +
+                                       ") exceeds maximum (" + std::to_string(MAX_STRING_LENGTH) +
+                                       ") at index " + std::to_string(i));
+            }
+            if (nameLen > MAX_HEADER_NAME_BYTES ||
+                totalNameBytes > MAX_HEADER_NAME_BYTES - nameLen) [[unlikely]] {
+                throw std::runtime_error("Cumulative column-name size exceeds maximum (" +
+                                       std::to_string(MAX_HEADER_NAME_BYTES) + ")");
+            }
+            totalNameBytes += nameLen;
+            strLength[i] = static_cast<uint16_t>(nameLen);
         }
         stream.write(reinterpret_cast<const char*>(strLength.data()), strLength.size() * sizeof(uint16_t));
         if (!stream.good()) {
@@ -122,11 +161,7 @@ namespace bcsv {
             }
             
             // Validate packet size (0 is allowed for stream-mode files)
-            if (const_section_.packet_size > MAX_PACKET_SIZE) {
-                throw std::runtime_error("Invalid packet size in BCSV header: " + 
-                                       std::to_string(const_section_.packet_size) + 
-                                       " (maximum: " + std::to_string(MAX_PACKET_SIZE) + ")");
-            }
+            detail::validateHeaderPacketSize(const_section_.packet_size);
 
             // Validate column count
             if (const_section_.column_count > MAX_COLUMN_COUNT) {
@@ -161,19 +196,7 @@ namespace bcsv {
             // Validate name lengths — individually and cumulatively.  The
             // cumulative cap rejects hostile headers early instead of
             // grinding through up to ~4 GiB of column-name reads.
-            size_t totalNameBytes = 0;
-            for (uint16_t i = 0; i < const_section_.column_count; ++i) {
-                if (nameLengths[i] > MAX_STRING_LENGTH) [[unlikely]] {
-                    throw std::runtime_error("Column name length (" + std::to_string(nameLengths[i]) + 
-                                           ") exceeds maximum (" + std::to_string(MAX_STRING_LENGTH) + 
-                                           ") at index " + std::to_string(i));
-                }
-                totalNameBytes += nameLengths[i];
-            }
-            if (totalNameBytes > MAX_HEADER_NAME_BYTES) [[unlikely]] {
-                throw std::runtime_error("Cumulative column-name size (" + std::to_string(totalNameBytes) +
-                                       ") exceeds maximum (" + std::to_string(MAX_HEADER_NAME_BYTES) + ")");
-            }
+            detail::validateHeaderNameLengths(nameLengths);
 
             // Read column names
             std::vector<std::string> columnNames(const_section_.column_count);
@@ -213,6 +236,9 @@ namespace bcsv {
             throw std::runtime_error("Invalid magic number in BCSV header. Expected: 0x" + 
                                    std::to_string(BCSV_MAGIC) + ", Got: 0x" + std::to_string(const_section_.magic));
         }
+
+        // Validate packet size (0 is allowed for stream-mode files)
+        detail::validateHeaderPacketSize(const_section_.packet_size);
         
         // Validate column count matches static definition (this also covers MAX_COLUMN_COUNT)
         if (const_section_.column_count != layout.columnCount()) {
@@ -242,15 +268,16 @@ namespace bcsv {
             throw std::runtime_error("Failed to read column name lengths");
         }
 
+        // Validate name lengths — individually and cumulatively — exactly as
+        // the dynamic-layout path does, rejecting hostile headers before any
+        // column-name read/allocation.
+        detail::validateHeaderNameLengths(nameLengths);
+
         // Read column names
         std::vector<std::string> columnNames(layout.columnCount());
         for (size_t i = 0; i < layout.columnCount(); ++i) {
             auto &name = columnNames[i];
-            if (nameLengths[i] > MAX_STRING_LENGTH) [[unlikely]] {
-                throw std::runtime_error("Column name length (" + std::to_string(nameLengths[i]) + 
-                                       ") exceeds maximum (" + std::to_string(MAX_STRING_LENGTH) + 
-                                       ") at index " + std::to_string(i));
-            } else if (nameLengths[i] > 0) [[likely]] {
+            if (nameLengths[i] > 0) [[likely]] {
                 name.resize(nameLengths[i]);
                 stream.read(name.data(), nameLengths[i]);
                 if (stream.gcount() != static_cast<std::streamsize>(nameLengths[i])) {

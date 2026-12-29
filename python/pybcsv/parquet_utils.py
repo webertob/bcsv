@@ -1176,7 +1176,7 @@ def parquet_to_bcsv(
     row_codec: str = "delta",
     file_codec: str = "packet_lz4_batch",
     compression_level: int = pybcsv.DEFAULT_COMPRESSION_LEVEL,
-    packet_size_kb: int = 1024,
+    packet_size_kb: int = pybcsv.DEFAULT_PACKET_SIZE_KB,
     chunk_size: int = 512000,
     force: bool = False,
     verbose: bool = False,
@@ -1192,6 +1192,8 @@ def parquet_to_bcsv(
     The BCSV layout is derived automatically from the Parquet schema.
 
     Args:
+        packet_size_kb: BCSV packet size in KB (default: DEFAULT_PACKET_SIZE_KB,
+            the same 8192 KB default as every other writer entry point).
         null_policy: How to handle Parquet nulls, which BCSV has no type for:
 
             * ``"reject"`` (default) -- raise on the first null in any column.
@@ -1585,8 +1587,8 @@ def parquet2bcsv_cli() -> None:
     parser.add_argument(
         "--packet-size-kb",
         type=int,
-        default=1024,
-        help="Packet size in KB (default: 1024)",
+        default=pybcsv.DEFAULT_PACKET_SIZE_KB,
+        help=f"Packet size in KB (default: {pybcsv.DEFAULT_PACKET_SIZE_KB})",
     )
     parser.add_argument(
         "--chunk-size",

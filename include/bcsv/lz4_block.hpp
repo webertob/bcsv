@@ -43,6 +43,19 @@ static_assert(bcsv::MAX_PACKET_SIZE + bcsv::MAX_ROW_LENGTH + 16 < static_cast<si
 namespace bcsv {
 
 /**
+ * @brief Upper bound on the uncompressed size a valid LZ4 block of
+ *        @p compressedSize bytes can expand to.
+ *
+ * LZ4's match-length extension bytes can each contribute at most 255 output
+ * bytes, so the worst-case expansion ratio is ~255:1; +16 covers the base
+ * token/match-length overhead.  Used to reject crafted huge declared sizes
+ * before allocating a decompression buffer.
+ */
+inline constexpr uint64_t lz4MaxExpansionBound(uint64_t compressedSize) noexcept {
+    return compressedSize * 255ull + 16ull;
+}
+
+/**
  * @brief Stateless LZ4 block compressor with adaptive mode selection.
  *
  * Compression levels 1-5 use LZ4_compress_fast_extState() (fast mode).
@@ -184,7 +197,20 @@ public:
             std::span<const std::byte> src,
             ByteBuffer& dst,
             size_t maxDecompressed) {
-        if (src.empty()) return {};
+        if (src.empty()) {
+            dst.clear();
+            return {};
+        }
+
+        if (src.size() > static_cast<size_t>(INT_MAX) ||
+            maxDecompressed > static_cast<size_t>(INT_MAX)) {
+            throw std::runtime_error(
+                "LZ4BlockDecompressor: block size exceeds LZ4 API int range");
+        }
+        if (static_cast<uint64_t>(maxDecompressed) > lz4MaxExpansionBound(src.size())) {
+            throw std::runtime_error(
+                "LZ4BlockDecompressor: declared decompressed size exceeds LZ4 expansion bound");
+        }
 
         dst.resize(maxDecompressed);
 

@@ -25,6 +25,8 @@
  */
 
 #include <benchmark/benchmark.h>
+
+#include "bench_temp_dir.hpp"
 #include <bcsv/bcsv.h>
 #include <bcsv/bcsv.hpp>
 
@@ -41,10 +43,8 @@ namespace fs = std::filesystem;
 // Helpers
 // ============================================================================
 
-static const std::string BENCH_DIR = "bcsv_test_files/bench_direct_access";
-
 static std::string benchFile(const std::string& name) {
-    return (fs::path(BENCH_DIR) / name).string();
+    return bench::TempDir::process().file(name);
 }
 
 static bcsv::Layout makeLayout() {
@@ -302,18 +302,5 @@ BENCHMARK(BM_DirectAccess_Random)
 BENCHMARK(BM_DirectAccess_Jump)
     ->Args({100000, 50, 1})->Args({100000, 50, 0})
     ->Unit(benchmark::kMicrosecond);
-
-// ============================================================================
-// Cleanup hook
-// ============================================================================
-
-static void cleanupBenchFiles() {
-    if (fs::exists(BENCH_DIR)) {
-        fs::remove_all(BENCH_DIR);
-    }
-}
-
-// Use atexit for cleanup
-static bool registered = (std::atexit(cleanupBenchFiles), true);
 
 BENCHMARK_MAIN();

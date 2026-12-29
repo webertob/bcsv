@@ -12,6 +12,8 @@ import sys
 import pybcsv
 from typing import List, Any
 
+from _bcsv_cli import find_tool, search_description
+
 
 class TestInteroperability(unittest.TestCase):
     """Test interoperability between Python and C++ BCSV implementations."""
@@ -20,20 +22,15 @@ class TestInteroperability(unittest.TestCase):
         """Set up test fixtures."""
         self.temp_files = []
         
-        # Check if C++ examples are built
-        self.cpp_examples_dir = os.path.join(os.path.dirname(__file__), '../../build/bin')
-        self.bcsv2csv_exe = os.path.join(self.cpp_examples_dir, 'bcsv2csv')
-        self.csv2bcsv_exe = os.path.join(self.cpp_examples_dir, 'csv2bcsv')
+        self.bcsv2csv_exe = find_tool('bcsv2csv')
+        self.csv2bcsv_exe = find_tool('csv2bcsv')
         
         # Check if executables exist
-        self.cpp_available = (
-            os.path.exists(self.bcsv2csv_exe) and 
-            os.path.exists(self.csv2bcsv_exe)
+        self.cpp_available = bool(self.bcsv2csv_exe and self.csv2bcsv_exe)
+        self._skip_reason = (
+            search_description('bcsv2csv') if not self.bcsv2csv_exe
+            else search_description('csv2bcsv')
         )
-        
-        if not self.cpp_available:
-            print(f"Warning: C++ examples not found at {self.cpp_examples_dir}")
-            print("Skipping C++ interoperability tests")
 
     def tearDown(self):
         """Clean up temporary files."""
@@ -52,7 +49,7 @@ class TestInteroperability(unittest.TestCase):
     def test_python_write_cpp_read(self):
         """Test that C++ can read files written by Python."""
         if not self.cpp_available:
-            self.skipTest("C++ examples not available")
+            self.skipTest(self._skip_reason)
         
         bcsv_file = self._create_temp_file('.bcsv')
         csv_file = self._create_temp_file('.csv')
@@ -122,7 +119,7 @@ class TestInteroperability(unittest.TestCase):
     def test_cpp_write_python_read(self):
         """Test that Python can read files written by C++."""
         if not self.cpp_available:
-            self.skipTest("C++ examples not available")
+            self.skipTest(self._skip_reason)
         
         csv_file = self._create_temp_file('.csv')
         bcsv_file = self._create_temp_file('.bcsv')
@@ -185,7 +182,7 @@ class TestInteroperability(unittest.TestCase):
     def test_roundtrip_compatibility(self):
         """Test complete roundtrip: Python -> C++ -> Python."""
         if not self.cpp_available:
-            self.skipTest("C++ examples not available")
+            self.skipTest(self._skip_reason)
         
         original_bcsv = self._create_temp_file('.original.bcsv')
         csv_file = self._create_temp_file('.csv')
@@ -249,7 +246,7 @@ class TestInteroperability(unittest.TestCase):
     def test_large_file_compatibility(self):
         """Test compatibility with larger files."""
         if not self.cpp_available:
-            self.skipTest("C++ examples not available")
+            self.skipTest(self._skip_reason)
         
         bcsv_file = self._create_temp_file('.large.bcsv')
         csv_file = self._create_temp_file('.large.csv')
@@ -301,7 +298,7 @@ class TestInteroperability(unittest.TestCase):
     def test_unicode_compatibility(self):
         """Test Unicode string handling between Python and C++."""
         if not self.cpp_available:
-            self.skipTest("C++ examples not available")
+            self.skipTest(self._skip_reason)
         
         bcsv_file = self._create_temp_file('.unicode.bcsv')
         csv_file = self._create_temp_file('.unicode.csv')
@@ -350,10 +347,8 @@ class TestInteroperability(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    # First, try to build C++ examples if they don't exist
-    cpp_build_dir = os.path.join(os.path.dirname(__file__), '../../build')
-    if not os.path.exists(os.path.join(cpp_build_dir, 'examples')):
-        print("C++ examples not found. Please build them first:")
-        print(f"cd {os.path.dirname(__file__)}/../../build && make")
-    
+    if find_tool('bcsv2csv') is None or find_tool('csv2bcsv') is None:
+        print("BCSV CLI tools not found. Set BCSV_BUILD_DIR to a build directory "
+              "containing bin/csv2bcsv and bin/bcsv2csv, or add the build bin "
+              "directory to PATH.")
     unittest.main()

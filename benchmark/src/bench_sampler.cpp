@@ -24,6 +24,8 @@
  */
 
 #include <benchmark/benchmark.h>
+
+#include "bench_temp_dir.hpp"
 #include <bcsv/bcsv.h>
 #include <bcsv/sampler/sampler.h>
 #include <bcsv/sampler/sampler.hpp>
@@ -43,15 +45,12 @@ namespace {
 
 struct BenchData {
     std::string path;
-    std::string dir;
 };
 
 BenchData createBenchFile(size_t rows) {
     static size_t counter = 0;
     BenchData bd;
-    bd.dir = (fs::temp_directory_path() / ("bcsv_bench_sampler_" + std::to_string(++counter))).string();
-    fs::create_directories(bd.dir);
-    bd.path = bd.dir + "/bench.bcsv";
+    bd.path = bench::TempDir::process().file("sampler_" + std::to_string(++counter) + ".bcsv");
 
     Layout layout;
     layout.addColumn({"timestamp",   ColumnType::DOUBLE});
@@ -103,7 +102,7 @@ static void BM_Sampler_Passthrough(benchmark::State& state) {
     }
 
     state.SetItemsProcessed(state.iterations() * static_cast<int64_t>(N));
-    fs::remove_all(bd.dir);
+    fs::remove(bd.path);
 }
 BENCHMARK(BM_Sampler_Passthrough)->Arg(1000)->Arg(10000)->Arg(100000);
 
@@ -127,7 +126,7 @@ static void BM_Sampler_FloatFilter(benchmark::State& state) {
     }
 
     state.SetItemsProcessed(state.iterations() * static_cast<int64_t>(N));
-    fs::remove_all(bd.dir);
+    fs::remove(bd.path);
 }
 BENCHMARK(BM_Sampler_FloatFilter)->Arg(1000)->Arg(10000)->Arg(100000);
 
@@ -152,7 +151,7 @@ static void BM_Sampler_Gradient(benchmark::State& state) {
     }
 
     state.SetItemsProcessed(state.iterations() * static_cast<int64_t>(N));
-    fs::remove_all(bd.dir);
+    fs::remove(bd.path);
 }
 BENCHMARK(BM_Sampler_Gradient)->Arg(1000)->Arg(10000)->Arg(100000);
 
@@ -177,7 +176,7 @@ static void BM_Sampler_MovingAvg3(benchmark::State& state) {
     }
 
     state.SetItemsProcessed(state.iterations() * static_cast<int64_t>(N));
-    fs::remove_all(bd.dir);
+    fs::remove(bd.path);
 }
 BENCHMARK(BM_Sampler_MovingAvg3)->Arg(1000)->Arg(10000)->Arg(100000);
 
@@ -203,7 +202,7 @@ static void BM_Sampler_CompileLatency(benchmark::State& state) {
         benchmark::DoNotOptimize(r2);
     }
 
-    fs::remove_all(bd.dir);
+    fs::remove(bd.path);
 }
 BENCHMARK(BM_Sampler_CompileLatency);
 
@@ -227,7 +226,7 @@ static void BM_Sampler_StringFilter(benchmark::State& state) {
     }
 
     state.SetItemsProcessed(state.iterations() * static_cast<int64_t>(N));
-    fs::remove_all(bd.dir);
+    fs::remove(bd.path);
 }
 BENCHMARK(BM_Sampler_StringFilter)->Arg(1000)->Arg(10000)->Arg(100000);
 
@@ -248,7 +247,7 @@ static void BM_Reader_Baseline(benchmark::State& state) {
     }
 
     state.SetItemsProcessed(state.iterations() * static_cast<int64_t>(N));
-    fs::remove_all(bd.dir);
+    fs::remove(bd.path);
 }
 BENCHMARK(BM_Reader_Baseline)->Arg(1000)->Arg(10000)->Arg(100000);
 

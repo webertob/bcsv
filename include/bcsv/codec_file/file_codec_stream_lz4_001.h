@@ -118,18 +118,24 @@ public:
         uint64_t rowLen = 0;
         try {
             vleDecode<uint64_t, true>(is, rowLen, nullptr);
-        } catch (...) {
-            return EOF_SENTINEL;
+        } catch (const std::exception& ex) {
+            if (is.eof()) {
+                return EOF_SENTINEL;
+            }
+            throw std::runtime_error(
+                std::string("FileCodecStreamLZ4001::readRow: VLE decode failed: ") + ex.what());
         }
 
         if (rowLen == 0) {
             return ZOH_REPEAT_SENTINEL;
         }
 
-        if (rowLen > MAX_ROW_LENGTH) [[unlikely]] {
+        // rowLen is the COMPRESSED length: an incompressible row of
+        // MAX_ROW_LENGTH bytes can compress to slightly more than that.
+        if (rowLen > MAX_COMPRESSED_ROW_LENGTH) [[unlikely]] {
             throw std::runtime_error(
-                "FileCodecStreamLZ4001::readRow: row length exceeds MAX_ROW_LENGTH ("
-                + std::to_string(rowLen) + " > " + std::to_string(MAX_ROW_LENGTH) + ")");
+                "FileCodecStreamLZ4001::readRow: compressed row length exceeds maximum ("
+                + std::to_string(rowLen) + " > " + std::to_string(MAX_COMPRESSED_ROW_LENGTH) + ")");
         }
 
         read_buffer_.resize(static_cast<size_t>(rowLen));
@@ -150,9 +156,14 @@ public:
             throw std::runtime_error("FileCodecStreamLZ4001::readRow: row checksum mismatch");
         }
 
-        // Decompress
+        // Decompress; the decompressed row is still capped at MAX_ROW_LENGTH.
         assert(lz4_decompress_.has_value());
-        return lz4_decompress_->decompress(std::span<const std::byte>(read_buffer_.data(), static_cast<size_t>(rowLen)));
+        auto decompressed = lz4_decompress_->decompress(
+            std::span<const std::byte>(read_buffer_.data(), static_cast<size_t>(rowLen)));
+        if (decompressed.size() > MAX_ROW_LENGTH) [[unlikely]] {
+            throwDecompressedRowTooLong("FileCodecStreamLZ4001::readRow", decompressed.size());
+        }
+        return decompressed;
     }
 
     // ── Boundary / state signals ────────────────────────────────────────

@@ -7,6 +7,10 @@
 
 #include "column_name_index.h"
 #include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <tuple>
+#include <unordered_map>
 
 namespace bcsv {
 
@@ -30,11 +34,12 @@ namespace bcsv {
     template<size_t Capacity>
     struct ParsedName {
         std::string basename;
-        int suffix;
+        uint64_t suffix = 0;
         
         /**
          * @brief Parse a name into (basename, suffix) pair.
          * Scans backwards to find the last dot followed by digits.
+         * Numeric suffixes are parsed as uint64_t and saturate on overflow.
          */
         static ParsedName parse(const std::string& name) {
             if (name.empty()) {
@@ -54,10 +59,15 @@ namespace bcsv {
             if (digitStart > 0 && digitStart < len && data[digitStart - 1] == '.') {
                 size_t dotPos = digitStart - 1;
                 
-                // Parse suffix manually (faster than stoi, no exceptions)
-                int suffix = 0;
+                // Parse suffix manually with saturation (no signed overflow)
+                uint64_t suffix = 0;
                 for (size_t i = digitStart; i < len; ++i) {
-                    suffix = suffix * 10 + (data[i] - '0');
+                    const uint64_t digit = static_cast<uint64_t>(data[i] - '0');
+                    if (suffix > (std::numeric_limits<uint64_t>::max() - digit) / 10) {
+                        suffix = std::numeric_limits<uint64_t>::max();
+                        break;
+                    }
+                    suffix = suffix * 10 + digit;
                 }
                 
                 return {name.substr(0, dotPos), suffix};
@@ -68,21 +78,23 @@ namespace bcsv {
         
         /**
          * @brief Reconstruct full name from (basename, suffix).
-         * Pre-calculates size to avoid reallocation.
+         * Caps the result at MAX_STRING_LENGTH bytes.
          */
         std::string toString() const {
             if (suffix == 0) {
-                return basename;
+                return basename.size() > MAX_STRING_LENGTH
+                     ? basename.substr(0, MAX_STRING_LENGTH) : basename;
             }
-            // Estimate suffix digits to pre-allocate string
-            size_t suffixDigits = (suffix < 10) ? 1 : (suffix < 100) ? 2 : 
-                                  (suffix < 1000) ? 3 : (suffix < 10000) ? 4 : 
-                                  std::to_string(suffix).length();
+            const std::string suffixStr = std::to_string(suffix);
+            const size_t tailLen = suffixStr.size() + 1; // '.' + digits
+            const size_t maxBase = (MAX_STRING_LENGTH > tailLen)
+                                 ? MAX_STRING_LENGTH - tailLen : 0;
+            const size_t baseLen = std::min(basename.size(), maxBase);
             std::string result;
-            result.reserve(basename.length() + 1 + suffixDigits);
-            result = basename;
+            result.reserve(baseLen + tailLen);
+            result.append(basename.data(), baseLen);
             result += '.';
-            result += std::to_string(suffix);
+            result += suffixStr;
             return result;
         }
         
@@ -98,93 +110,70 @@ namespace bcsv {
     /**
      * @brief Build the column name index with conflict resolution.
      * 
-     * V7 Optimized Algorithm:
-     * 1. Normalize and copy names into Entry array
-     * 2. Sort by name string
-     * 3. Parse names into (basename, suffix) pairs
-     * 4. Single-pass conflict resolution:
-     *    - When conflict found, increment suffix
-     *    - Find new position via binary search
-     *    - Shift elements to maintain sorted order
-     * 5. No final sort needed (maintained throughout)
-     * 
-     * Performance: O(n log n) typical, handles 100% conflicts efficiently.
+     * 1. Normalize each name and resolve duplicates in column order (hash map)
+     * 2. Write the resolved names back to the input container
+     * 3. Sort the (name, column) entries for binary-search lookups
+     *
+     * Performance: O(n log n) from the final sort; duplicate resolution is O(n)
+     * on average, also when every column has the same name.
      */
     template<size_t Capacity>
     inline void ColumnNameIndex<Capacity>::build(ContainerType<std::string>& columnNames) {
-        // Resize storage if dynamic
+        const size_t n = columnNames.size();
         if constexpr (!IS_FIXED_SIZE) {
-            data_.resize(columnNames.size());
+            data_.resize(n);
         }
-        
-        // Pass 1: Normalize names and create entries
-        for (size_t i = 0; i < columnNames.size(); ++i) {
-            std::string name = columnNames[i];
-            normalizeName(i, name);
-            data_[i] = {name, i};
-        }
-        
-        // Pass 2: Sort by name (establishes sorted order we'll maintain)
-        std::sort(data_.begin(), data_.end(), Comparator());
-        
-        // Pass 3: Parse names into (basename, suffix) pairs
-        std::vector<ParsedName<Capacity>> parsed;
-        parsed.reserve(data_.size());
-        for (size_t i = 0; i < data_.size(); ++i) {
-            parsed.push_back(ParsedName<Capacity>::parse(data_[i].first));
-        }
-        
-        // Pass 4: Single-pass conflict resolution with local repositioning
-        for (size_t i = 0; i < data_.size(); ) {
-            // Check for conflict with next entry
-            if (i + 1 < data_.size() && parsed[i] == parsed[i + 1]) {
-                // Conflict found - increment suffix
-                parsed[i + 1].suffix++;
-                data_[i + 1].first = parsed[i + 1].toString();
-                
-                // Binary search for new position (from i+2 onwards)
-                // Must use Comparator to maintain (name, column_index) ordering
-                size_t left = i + 2;
-                size_t right = data_.size();
-                
-                while (left < right) {
-                    size_t mid = left + (right - left) / 2;
-                    if (Comparator()(data_[mid], data_[i + 1])) {
-                        left = mid + 1;
-                    } else {
-                        right = mid;
-                    }
-                }
-                
-                // Shift elements if needed to maintain sorted order
-                if (left != i + 2) {
-                    Entry temp = data_[i + 1];
-                    ParsedName<Capacity> temp_parsed = parsed[i + 1];
-                    
-                    // Shift elements down
-                    for (size_t j = i + 1; j < left - 1; ++j) {
-                        data_[j] = data_[j + 1];
-                        parsed[j] = parsed[j + 1];
-                    }
-                    
-                    // Insert at correct position
-                    data_[left - 1] = temp;
-                    parsed[left - 1] = temp_parsed;
-                }
-                
-                // Re-check current position (i+1 might have been replaced)
-            } else {
-                // No conflict, advance
-                ++i;
+
+        // Resolve names in original column order: the first occurrence keeps its
+        // name, a duplicate of "base[.k]" gets the smallest free suffix above k.
+        // `next` maps every used name to the next suffix worth trying after it
+        // (0: just the one that follows). Each search writes its result back to
+        // all names it stepped over, so runs of used suffixes are skipped at once
+        // and the whole build stays linear (average) however many duplicates
+        // there are. Generated names stay capped at MAX_STRING_LENGTH bytes.
+        std::vector<std::string> resolved;
+        resolved.reserve(n);
+        std::unordered_map<std::string, uint64_t> next;
+        next.reserve(n + 1);
+        const auto following = [](uint64_t suffix) {
+            return suffix == std::numeric_limits<uint64_t>::max() ? uint64_t{1} : suffix + 1;
+        };
+
+        std::vector<uint64_t*> path;    // values in `next` (stable: node-based map)
+        for (size_t i = 0; i < n; ++i) {
+            std::string candidate = columnNames[i];
+            normalizeName(i, candidate);
+
+            auto [slot, isNew] = next.try_emplace(candidate, 0);
+            if (isNew) {
+                resolved.push_back(std::move(candidate));
+                continue;
             }
+
+            auto name = ParsedName<Capacity>::parse(candidate);
+            std::string unique;
+            path.clear();
+            while (!isNew) {
+                path.push_back(&slot->second);
+                name.suffix = slot->second != 0 ? slot->second : following(name.suffix);
+                unique = name.toString();
+                std::tie(slot, isNew) = next.try_emplace(unique, 0);
+            }
+            for (uint64_t* p : path) {
+                *p = following(name.suffix);
+            }
+            resolved.push_back(std::move(unique));
         }
-        
-        // Pass 5: Synchronize resolved names back to the input container
-        // This ensures column_names_ and column_index_ stay in sync
-        for (size_t i = 0; i < data_.size(); ++i) {
-            const size_t col_idx = data_[i].second;
-            columnNames[col_idx] = data_[i].first;
+
+        // Synchronize the resolved names back to the input container.
+        for (size_t i = 0; i < n; ++i) {
+            columnNames[i] = resolved[i];
+            data_[i] = Entry{std::move(resolved[i]), i};
         }
+
+        // Names are unique, so sorting by (name, column_index) keeps the flat
+        // map invariant for binary-search lookups.
+        std::sort(data_.begin(), data_.end(), Comparator());
     }
 
     /* Clears std::vector and resets Array to default names*/
@@ -222,8 +211,20 @@ namespace bcsv {
             
             // resolve conflicts
             while(iter != data_.end() && iter->first == name) {
-                name += '_';
-                iter = std::lower_bound(iter, data_.end(), name, Comparator{});
+                if (name.size() < MAX_STRING_LENGTH) {
+                    name.push_back('_');
+                    iter = std::lower_bound(iter, data_.end(), name, Comparator{});
+                } else {
+                    const auto parsed = ParsedName<Capacity>::parse(name);
+                    uint64_t suffix = parsed.suffix;
+                    for (;;) {
+                        suffix = (suffix == std::numeric_limits<uint64_t>::max())
+                               ? 1 : suffix + 1;
+                        name = ParsedName<Capacity>{parsed.basename, suffix}.toString();
+                        iter = std::lower_bound(data_.begin(), data_.end(), name, Comparator{});
+                        if (iter == data_.end() || iter->first != name) break;
+                    }
+                }
             }
 
             // update indices of existing entries
@@ -272,10 +273,23 @@ namespace bcsv {
         // 2. Find target position for new name
         Iterator it_new = std::lower_bound(data_.begin(), data_.end(), newName, Comparator{});
         
-        // Resolve conflicts via '_'
+        // Resolve conflicts via '_' (falling back to a capped numeric suffix at
+        // MAX_STRING_LENGTH so generated names never exceed the wire limit).
         while(it_new != data_.end() && it_new->first == newName) {
-            newName += '_';
-            it_new = std::lower_bound(it_new, data_.end(), newName, Comparator{});
+            if (newName.size() < MAX_STRING_LENGTH) {
+                newName.push_back('_');
+                it_new = std::lower_bound(it_new, data_.end(), newName, Comparator{});
+            } else {
+                const auto parsed = ParsedName<Capacity>::parse(newName);
+                uint64_t suffix = parsed.suffix;
+                for (;;) {
+                    suffix = (suffix == std::numeric_limits<uint64_t>::max())
+                           ? 1 : suffix + 1;
+                    newName = ParsedName<Capacity>{parsed.basename, suffix}.toString();
+                    it_new = std::lower_bound(data_.begin(), data_.end(), newName, Comparator{});
+                    if (it_new == data_.end() || it_new->first != newName) break;
+                }
+            }
         }
 
         // 3. Rotate Logic (CRITICAL FIX)

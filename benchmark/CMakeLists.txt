@@ -12,7 +12,7 @@
 # harness in benchmark/run.py.
 #
 # Targets:
-#   bench_macro_datasets   – full write/read/validate dataset cycles
+#   bench_macro_datasets   – write and read time per dataset profile and mode
 #   bench_micro_types      – per-type latency via Google Benchmark
 #   bench_generate_csv     – CSV generator for CLI-tool round-trip tests
 #   bench_external_csv     – (optional) external CSV library comparison
@@ -24,7 +24,7 @@ if(BCSV_BUILD_BENCHMARKS)
     # benchmark/src/bench_datasets.hpp is a forwarding include
     set(BCSV_SHARED_DIR ${CMAKE_SOURCE_DIR}/src/shared)
 
-    # --- Macro benchmark: full write/read/validate cycles ---
+    # --- Macro benchmark: write and read time per dataset profile and mode ---
     add_executable(bench_macro_datasets src/bench_macro_datasets.cpp)
     target_link_libraries(bench_macro_datasets PRIVATE bcsv)
     target_compile_features(bench_macro_datasets PRIVATE cxx_std_20)
@@ -137,6 +137,45 @@ if(BCSV_BUILD_BENCHMARKS)
         target_compile_features(bench_external_csv PRIVATE cxx_std_20)
         target_include_directories(bench_external_csv PRIVATE ${BCSV_SHARED_DIR})
         set_target_properties(bench_external_csv PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+        )
+    endif()
+
+    # --- External Parquet comparison (optional, system Arrow/Parquet required) ---
+    option(BCSV_ENABLE_EXTERNAL_PARQUET_BENCH "Build native Parquet comparison benchmark" OFF)
+
+    if(BCSV_ENABLE_EXTERNAL_PARQUET_BENCH)
+        find_package(Arrow CONFIG QUIET)
+        find_package(Parquet CONFIG QUIET)
+
+        set(_bcsv_arrow_target "")
+        foreach(_candidate Arrow::arrow_shared Arrow::arrow_static)
+            if(TARGET ${_candidate})
+                set(_bcsv_arrow_target ${_candidate})
+                break()
+            endif()
+        endforeach()
+
+        set(_bcsv_parquet_target "")
+        foreach(_candidate Parquet::parquet_shared Parquet::parquet_static)
+            if(TARGET ${_candidate})
+                set(_bcsv_parquet_target ${_candidate})
+                break()
+            endif()
+        endforeach()
+
+        if(_bcsv_arrow_target STREQUAL "" OR _bcsv_parquet_target STREQUAL "")
+            message(FATAL_ERROR
+                "BCSV_ENABLE_EXTERNAL_PARQUET_BENCH=ON requires Arrow and Parquet C++ development packages "
+                "with CMake config files exporting Arrow::arrow_{shared,static} and "
+                "Parquet::parquet_{shared,static} targets.")
+        endif()
+
+        add_executable(bench_external_parquet src/bench_external_parquet.cpp)
+        target_link_libraries(bench_external_parquet PRIVATE bcsv ${_bcsv_arrow_target} ${_bcsv_parquet_target})
+        target_compile_features(bench_external_parquet PRIVATE cxx_std_20)
+        target_include_directories(bench_external_parquet PRIVATE ${BCSV_SHARED_DIR})
+        set_target_properties(bench_external_parquet PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
         )
     endif()

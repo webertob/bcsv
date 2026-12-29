@@ -400,6 +400,46 @@ TEST(CodecDelta002Test, StringChanged) {
     EXPECT_EQ(out.get<std::string>(0), "world");
 }
 
+// Strings that grow, shrink, repeat, become empty and come back, across a packet
+// boundary (reset), next to a column that changes every row; the decoder keeps
+// unchanged strings only in the row. Then the decoder is reset and encodes.
+TEST(CodecDelta002Test, StringSequencesAndDirectionChange) {
+    Layout layout({{"n", ColumnType::INT32}, {"a", ColumnType::STRING}, {"b", ColumnType::STRING}});
+
+    RowCodecDelta002<Layout> enc, dec;
+    enc.setup(layout);
+    dec.setup(layout);
+
+    const std::string big(MAX_STRING_LENGTH, 'x');
+    const std::vector<std::pair<std::string, std::string>> cells = {
+        {"", "id-1"},       {"short", "id-1"}, {"a string beyond the small buffer", "id-1"},
+        {"a string beyond the small buffer", "id-2"}, {"s", "id-2"}, {"", ""}, {"", ""},
+        {big, "id-2"},      {big, ""},         {"tail", "id-3"},   {"tail", "id-3"}};
+
+    ByteBuffer buf;
+    Row row(layout), out(layout);
+    auto check = [&](RowCodecDelta002<Layout>& from, RowCodecDelta002<Layout>& to) {
+        for (size_t i = 0; i < cells.size(); ++i) {
+            if (i == 4 || i == 8) {   // packet boundary
+                from.reset();
+                to.reset();
+            }
+            row.set<int32_t>(0, static_cast<int32_t>(i * i));
+            row.set<std::string_view>(1, cells[i].first);
+            row.set<std::string_view>(2, cells[i].second);
+            to.deserialize(from.serialize(row, buf), out);
+            EXPECT_EQ(out.get<int32_t>(0), static_cast<int32_t>(i * i)) << "row " << i;
+            EXPECT_EQ(out.get<std::string>(1), cells[i].first) << "row " << i;
+            EXPECT_EQ(out.get<std::string>(2), cells[i].second) << "row " << i;
+        }
+    };
+    check(enc, dec);
+
+    enc.reset();
+    dec.reset();
+    check(dec, enc);
+}
+
 // ════════════════════════════════════════════════════════════════════════════
 // Dispatch integration
 // ════════════════════════════════════════════════════════════════════════════

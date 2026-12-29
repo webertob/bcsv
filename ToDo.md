@@ -8,30 +8,34 @@ Core is in `include/bcsv`, tools in `src/tools`, tests in `tests/` (GTest via CT
 benchmarks in `benchmark/` (see its README), docs in `docs/`. `tmp/` is scratch (gitignored).
 
 Versioning policy for this roadmap:
-- **1.6.0 (minor)** — additive format features (new flags/codecs/footer sections) and additive
-  APIs. New library reads all old files; old libraries cannot read files using new features.
+- **1.6.0 (minor)** — coordinated format/API release scoped in
+  [`DevelopmentTask_1.6.0.md`](DevelopmentTask_1.6.0.md) (F1–F9). New 1.6 readers
+  read all 1.5.x files; 1.5 readers reject every 1.6 file at open under Rule B.
 - **2.0.0 (major)** — reserved; see below. Nothing currently *requires* it.
 
 ---
 
-## Release 1.6.0 — additive format & API features
+## Release 1.6.0 — coordinated format & API release
 
-Priorities chosen to close the measured gaps vs Parquet while keeping
-the streaming row-wise write path intact. Order = suggested implementation order.
+[`DevelopmentTask_1.6.0.md`](DevelopmentTask_1.6.0.md) is the authoritative
+planning brief for 1.6.0; the items below track the corresponding open work
+(and items explicitly deferred from 1.6.0).
 
-> **Confirmed for the 1.6.0 scope (2026-08-24).** Four things are wanted in this release and are
-> already tracked below — this note fixes them as *in scope* rather than candidates:
-> **FP16 and FP8 column types** (E9, which also carries FP128 — decide whether FP128 rides along
-> or is deferred, since it is the only one of the three with no hardware and no obvious consumer),
-> **dictionary encoding** (E4, currently scoped per-packet and string-only — E9's low-precision
-> floats and E5's column hints both want it generalised to any low-cardinality column, so scope
-> E4 as a generic per-packet dictionary with strings as the first user), and **header
-> compression** (E11, new — see below).
+> **Scope confirmed for 1.6.0 (see DevelopmentTask_1.6.0.md §4):** F1 in-format
+> typed metadata + column attributes (E12/E5), F2 column attributes, F3
+> source-nullability provenance (E13), F4 per-packet idle-column elision (E1),
+> F5 zstd batch codec (E3), F6 generic per-packet dictionary encoding starting
+> with strings (E4), F7 FP16/FP8 types (E9; FP128 deferred unless a concrete
+> consumer is confirmed), F8 unified typed CSV parsing + strict binding parity
+> (E10), and F9 the 1.5 → 1.6 conversion tool/API. **Deferred / out of 1.6
+> scope:** E2 stats, E6 sparse-column API, E7 stream I/O API, E14 prefetch/strides,
+> and E11 legacy header/name compression (row-header narrowing follows E1).
 >
-> Together these are the release's size story: E3 (zstd) compresses the payload, E4 removes
-> repeated values, E9 shrinks the values themselves, and E11 removes the fixed overhead that
-> survives all three. Wide-and-idle files — the 1000-channel case the design targets — pay all
-> four costs today.
+> Together the size story is F1 metadata (optional LZ4), E3 zstd payload
+> compression, E4 repeated-value removal, E9 narrower values, and E1 per-packet
+> idle-column header elision. Wide-and-idle files pay these costs today;
+> compressing the legacy file-header schema/names is deferred (measured at
+> 0.06% on a 1052-column file and conflicts with clean old-reader rejection).
 
 - [ ] E1: **Per-packet idle-column elision** (re-scoped 2026-08-25 — was "Delta002 header
       suppression", per-row). **The original per-row form is dead: it fires on 0 rows.**
@@ -50,10 +54,11 @@ the streaming row-wise write path intact. Order = suggested implementation order
         redundancy on its own.
       So land and message it as an **embedded / packet-raw** feature, not as a size-vs-Parquet
       lever. Still a new row-codec version (delta003 or flag bit); old readers reject cleanly.
-- [ ] E2: **Per-packet column min/max statistics** — optional footer section (or per-packet stats
+- [ ] E2 (deferred — not in 1.6.0 per DevelopmentTask_1.6.0.md §4):
+      **Per-packet column min/max statistics** — optional footer section (or per-packet stats
       block): per numeric column min/max. Enables packet skipping for time-range and predicate
       reads (turns scan-class queries into seek-class at 8 MB granularity). Backward compatible
-      for new readers; feature-flagged.
+      for new readers; feature-flagged. Future footer extensions can reuse F1's container.
 - [ ] E3: **zstd batch file codec** — new FileFlags bit + `FileCodecPacketZstdBatch`. Cheapest
       compression-ratio lever (delta output is entropy-coder friendly); closes most of the
       noisy-float/string size gap vs parquet+zstd. LZ4 remains default for embedded/streaming.
@@ -65,39 +70,45 @@ the streaming row-wise write path intact. Order = suggested implementation order
       times LZ4HC's compression speed** (≈680 MB/s vs ≈50–80 MB/s); it gives back decompression
       speed (≈2 GB/s vs LZ4's ≈6–8 GB/s), which the read profile shows is not on the critical
       path — full-scan decode is identical at level 1, level 9 and uncompressed.
-- [ ] E4: **Per-packet string dictionary** (was parking-lot item 27) — store each distinct string
-      once per packet, reference by integer ID. Closes the 2–3× string-heavy size gap; speeds
-      string reads. Synergy: pybcsv Arrow export can emit dictionary arrays (zero-copy
+- [ ] E4: **Generic per-packet dictionary encoding** (was parking-lot item 27; scoped in
+      DevelopmentTask F6 as generic, strings-first) — store each distinct value once per packet,
+      reference by integer ID; start with string columns and generalise internally to
+      low-cardinality numeric/FP columns where justified. Closes the 2–3× string-heavy size gap;
+      speeds string reads. Synergy: pybcsv Arrow export can emit dictionary arrays (zero-copy
       pandas Categorical / Polars).
-- [ ] E5: **Column modifiers / encoding hints** (was item 23) — per-column hints (index, volatile,
-      monotonic, ordered) stored in the header; codecs use them to pick encodings (e.g. skip
-      XOR-delta for volatile floats). Header extension + additive API.
-- [ ] E6: **Sparse-column read API** (was item 24) — `Reader` support for reading a column subset
+- [ ] E5: **Column modifiers / attributes** (was item 23; DevelopmentTask F2) — per-column
+      encoding hints (index, volatile, monotonic, ordered) and user-facing `unit`/`description`
+      stored in the metadata container; codecs use hints where safe (e.g. skip XOR-delta for
+      volatile floats). Header extension + additive API.
+- [ ] E6 (deferred — not in 1.6.0 per DevelopmentTask_1.6.0.md §4):
+      **Sparse-column read API** (was item 24) — `Reader` support for reading a column subset
       (RowView-based punch-out). Note: with row-wise ZoH/Delta the wire format still requires
-      full-row decode; real I/O savings arrive with Packet002 (see 2.0.0). API lands here so
-      callers are ready.
-- [ ] E7: **Stream I/O API** (was item 26/29) — Reader/Writer on arbitrary `std::istream`/
+      full-row decode; real I/O savings arrive with Packet002 (see 2.0.0). Additive API can
+      land later.
+- [ ] E7 (deferred — not in 1.6.0 per DevelopmentTask_1.6.0.md §4):
+      **Stream I/O API** (was item 26/29) — Reader/Writer on arbitrary `std::istream`/
       `std::ostream` (stdin/stdout piping, network). API addition; format unchanged.
       Includes CLI piping support + docs/examples (bcsvCat/bcsvMore-style usage).
-- [ ] E8: pybcsv/C# surface for E1–E7 as applicable; parquet converters pick up dictionary/stats.
-- [ ] E12: **In-format file metadata, and retire `BcsvMetadata`** (raised 2026-08-24 by T13's R2)
-      — an arbitrary `map<string, string>` in the file header behind a new FileFlags bit, written
-      by `Writer`, exposed as `Reader::metadata()` / `BcsvReader.Metadata` / `pybcsv`, and carried
-      through `parquet_to_bcsv` / `bcsv_to_parquet` in both directions. BCSV's 24-byte header has
-      no key/value section today, which is why 1.5.15 shipped the `<file>.bcsv.meta.json`
+- [ ] E8: C API / pybcsv / C# / Unity surfaces for the 1.6 features above (F1–F9)
+      as applicable; parquet converters pick up metadata/dictionary support.
+- [ ] E12: **In-format file metadata (F1), and retire the transitional companion in 1.6.0**
+      (raised 2026-08-24 by T13's R2; scoped in DevelopmentTask_1.6.0.md F1) — typed TLV
+      metadata container in the header and optional footer, optional LZ4 metadata compression,
+      reserved `bcsv.*` namespace, written by `Writer`, exposed as `Reader::metadata()` /
+      `BcsvReader.Metadata` / `pybcsv` in all bindings in the same release, and carried through
+      `parquet_to_bcsv` / `bcsv_to_parquet` in both directions. BCSV's 24-byte header has no
+      key/value section today, which is why 1.5.15 shipped the `<file>.bcsv.meta.json`
       companion as a stopgap.
-      **Retirement is part of this item, not a follow-up.** When the in-format channel lands:
+      **Retirement is part of 1.6.0, in the same release as the in-format channel** (no
+      deprecation-release staging):
       * delete `csharp/src/Bcsv/BcsvMetadata.cs`, `unity/Runtime/Scripts/BcsvMetadata.cs` (+ its
         `.meta`), and `csharp/tests/Bcsv.Tests/BcsvMetadataTests.cs` — including the hand-rolled
         `MiniJson`, which exists only because Unity 2021.3 has no `System.Text.Json` and the Unity
         package carries no third-party dependencies;
-      * keep `pybcsv`'s `read_metadata_json` for one minor release so existing companions stay
-        readable, with `bcsv_to_parquet` preferring in-format pairs over the companion;
+      * remove `pybcsv.read_metadata_json` and `BcsvMetadata.ReadCompanion`/`MiniJson`, and
+        provide the 1.6 conversion/migration path from legacy `.meta.json` companions (F9);
       * drop the "Parquet conversion, null policies and the metadata JSON companion are
         Python-only" note from the `docs/API_OVERVIEW.md` feature matrix.
-      Removing a public C# type is a breaking API change, so it lands on a MINOR at the earliest.
-      Announce the deprecation in the release that ships the in-format channel and delete in the
-      next one — do not do both in the same release.
       **Settle the namespace collision while designing this** (reported 2026-08-25 by a
       `com.bcsv.unity` consumer). The companion has two levels — the document level
       (`metadata_json_version`, `source_path`, `source_sha256`, `bcsv_sha256`,
@@ -114,8 +125,8 @@ the streaming row-wise write path intact. Order = suggested implementation order
       rule up front — reserved key prefix, a separate provenance struct outside the map, or
       a refusal at write time when a source key collides — and do not leave it to a
       follow-up.
-      **All four bindings expose `metadata()` in the same release as the C++ core** — C++, C#,
-      Unity and pybcsv together. Requested 2026-08-25 by T13, and the right default anyway:
+      **All bindings expose `metadata()` in the same release as the C++ core** — C++, C API,
+      pybcsv, C# and Unity together. Requested 2026-08-25 by T13, and the right default anyway:
       `com.bcsv.unity` is what that project consumes, and a binding that lands a release late
       forces a consumer to keep the companion path and the in-format path alive simultaneously,
       which is worse than either alone. `scripts/check_csharp_parity.py` now guards both the
@@ -141,7 +152,8 @@ the streaming row-wise write path intact. Order = suggested implementation order
       * `parquet_to_bcsv` records, per column, whether the *source* field was nullable and how
         many nulls it filled there. `_apply_null_policy` already computes `col.null_count` per
         column and throws it into one aggregate (`nulls_filled`); keep it keyed by field name.
-        Home is the E12 metadata section, not the companion — sequence this after E12.
+        Home is the E12/F1 metadata section, not the companion — sequence F3 after F1
+        inside 1.6.0.
       * `bcsv_to_parquet` never restores nulls by default. An opt-in restore is then *checkable*
         rather than a guess: convert NaN back to null only in columns recorded as source-nullable,
         and only where the column's NaN count equals the recorded fill count — otherwise refuse
@@ -156,6 +168,10 @@ the streaming row-wise write path intact. Order = suggested implementation order
       unquoted by the tool but parse-as-0 in the library). Move checked/typed parsing into
       CsvReader as the single semantics, and expose `parseErrorCount()` through the C API and
       python bindings. Natural companion to E9 (new float types then land in one parser).
+- [ ] F8: **C#/Unity: throw on a corrupt row** (decided 2026-12-29, DevelopmentTask_1.6.0.md
+      §5.2). `ReadNext()` and `foreach` stop at a row that cannot be read as if the file ended
+      there; only `ErrorMessage` tells. They will throw `BcsvException`. This changes
+      behavior, so 1.5.x keeps the current one.
 - [ ] E9: **FP8 / FP16 / FP128 column types** (requested 2026-07-13) — additive format + API
       support for reduced/extended-precision floats (FP8, IEEE half, quad). Includes updating the
       CLI tools for the new types: csv2bcsv (inference ladder + `--types`), bcsvCast (probe,
@@ -163,7 +179,9 @@ the streaming row-wise write path intact. Order = suggested implementation order
       csv2bcsv FLOAT16/FLOAT128 decimal-place heuristics were removed in the 2026-07 tools
       rework (they were dead code — `BCSV_HAS_FLOAT16/128` was never defined) — the new
       inference is round-trip-exact and caps at FLOAT/DOUBLE until these types land.
-      **Confirmed in scope for 1.6.0** (see the note at the top of this section).
+      **Confirmed in scope for 1.6.0: FP16 and FP8**; **FP128 is deferred** unless a
+      concrete consumer is confirmed before implementation freeze
+      (DevelopmentTask_1.6.0.md §4 F7).
       **Measured 2026-08-25 — FP16 is not a size lever on wide sensor data, so do not scope it
       as one.** Across three real recordings, the float columns that survive an FP16 round-trip
       *exactly* hold only **2.6%, 16.5% and 3.0% of the delta payload** respectively: they are
@@ -175,29 +193,22 @@ the streaming row-wise write path intact. Order = suggested implementation order
       wire-format commitment, so decide it explicitly rather than by implementation accident.
       Both need `ColumnType` values, delta002 type-grouped loop instantiations, and a row in the
       `nan_inf_test` matrix — the NaN/Inf guarantee must hold for them too.
-- [ ] E11: **Header compression** (requested 2026-08-24) — two distinct overheads share the name;
-      both are wanted, and they are independent pieces of work:
-      * **File header** — column names are stored uncompressed and concatenated. At 1000+ columns
-        with long dotted names (the `parquet2bcsv` flattening produces e.g.
-        `plc.metrology_estimate_tcp.x`) this is tens of KB before the first row, and it is paid
-        again by every reader that opens the file. Candidates: LZ4-compress the name block behind
-        a FileFlags bit, or factor the common dotted prefixes into a small prefix table.
-        Measure first on a real 1052-column layout — if the win is under a few KB it is not worth
-        a flag bit.
-        **Measured 2026-08-25, on exactly that layout:** the name block is **29 092 B**, which
-        compresses to **6 697 B (LZ4)** or **2 102 B (zstd)** — a best case of ~27 KB saved
-        against a 42.0 MB file, i.e. **0.06%**. By the criterion this item set itself, the
-        file-header half does not earn a flag bit *for size*. It may still be worth doing for
-        open latency on very small files or when opening thousands of files, which is a
-        different argument and should be made on its own numbers.
+- [ ] E11 (deferred — not in 1.6.0 per DevelopmentTask_1.6.0.md §4):
+      **Header compression** (requested 2026-08-24) — two distinct overheads share the name:
+      * **Legacy file header / column names** — column names are stored uncompressed and
+        concatenated. On the 1052-column layout measured 2026-08-25 the name block is
+        **29 092 B**, compressing to **6 697 B (LZ4)** or **2 102 B (zstd)** — ~27 KB saved
+        against a 42.0 MB file (**0.06%**). It does not earn a flag bit for size and is
+        **deferred out of 1.6.0**: compressing the legacy schema/name block in place conflicts
+        with clean old-reader rejection (old readers parse it before the version gate). F1's
+        new metadata section has its own optional LZ4 compression, separate from the legacy
+        schema block.
       * **Row header** — the per-row bitfield floor that E1 attacks by suppression. E1 removes it
-        for *idle* rows; it does not shrink it for active ones. If E1's measurements show the
-        floor still dominating on sparse-but-not-idle data, the follow-up is a narrower encoding
-        (entropy-coded or run-length header codes) rather than more suppression.
-      Sequence E11 after E1 and E9: E1 settles how much row-header cost is left, and E9 changes
-      the per-column header width, so measuring before both have landed measures the wrong thing.
+        for *idle* rows; it does not shrink it for active ones. Any narrower encoding follows E1
+        and E9 and is deferred (revisit after E1 measurements; not 1.6.0 scope).
 
-- [ ] E14: **Read-side prefetch for the remaining codecs, and strided reads** (requested
+- [ ] E14 (deferred — not in 1.6.0 per DevelopmentTask_1.6.0.md §4):
+      **Read-side prefetch for the remaining codecs, and strided reads** (requested
       2026-08-25 by `diss-abb-irb4600`, for real-time replay in Unity) — a replay driven at a
       1 ms step cannot afford a synchronous whole-packet decompress on the row that crosses a
       packet boundary. Audited on the way in, and **most of this already exists**:
@@ -212,8 +223,8 @@ the streaming row-wise write path intact. Order = suggested implementation order
         **Do not "fix" this by starting the thread in `setupRead`** — that was the first idea
         and it is wrong. The lazy start is deliberate and the comment says why: a caller may
         read from the same `std::istream` between `open()` and the first row, and
-        `ReaderDirectAccess::readFileFooter` does exactly that, with `tellg`/`seekg` on
-        `Base::stream_` (`reader.hpp`) immediately after `setupRead` returns. A background
+        `ReaderDirectAccess::open` reads the footer immediately after `setupRead` returns,
+        with `tellg`/`seekg` on `Base::stream_` (`reader.hpp`). A background
         thread pulling packets off that stream concurrently would move the position underneath
         it. Checked 2026-08-25 while scoping 1.5.17, and left alone for that reason.
 
@@ -286,7 +297,8 @@ Learnings captured from the 1.5.10 release gate (2026-07-12):
   stateful serializer has committed reference state must poison/resync the
   writer (see write_poisoned_). Audit new codec write paths for this shape.
 - **Add an ASan preset** (`clang-asan`) alongside tsan/ubsan; run all three
-  before releases.
+  before releases. (DevelopmentTask_1.6.0.md assumes an ASan preset in its
+  verification matrix, but no ASan preset exists yet — still open.)
 - **.gitattributes**: repo has mixed CRLF/LF text files; pick a policy
   (e.g. `* text=auto` + explicit exceptions) to stop EOL churn in diffs.
 - **Third-party**: googlebenchmark headers fail clang 21 `-Werror`
@@ -338,7 +350,6 @@ Learnings captured from the 1.5.10 release gate (2026-07-12):
   STM32/Zynq/Versal/Kria targets.
 - Performance (was item 28): SIMD serialization hot loops, branch-prediction work, runtime codegen
   (LLVM) — revisit after Packet002; multithreaded filter pipelines.
-- Docs/outreach: paper / GitHub wiki (was item 25); versioning-policy alignment between
-  VERSIONING.md and `Reader::open()` tolerance.
+- Docs/outreach: paper / GitHub wiki (was item 25).
 - Backward-compat demonstration harness: golden files from each released version, read by current
   library in CI (was parking-lot item 26).

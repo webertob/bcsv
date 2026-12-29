@@ -1,7 +1,8 @@
 # BCSV CLI Tools
 
 Command-line utilities for CSV ↔ BCSV conversion, data inspection, filtering, validation, comparison, and synthetic dataset generation.
-All tools are built from `src/tools/` and output to `build/bin/`.
+All tools are built from `src/tools/` and output to `<build-dir>/bin/` (for the
+`ninja-release` preset: `build/ninja-release/bin/`).
 
 ## Overview
 
@@ -79,6 +80,9 @@ cmake --preset ninja-release && cmake --build --preset ninja-release-build -j$(n
 
 # Build a single tool
 cmake --build --preset ninja-release-build --target bcsvSampler -j$(nproc)
+
+# Binaries land in the configure preset's binary dir:
+build/ninja-release/bin/csv2bcsv data.csv data.bcsv
 ```
 
 ## Source Structure
@@ -142,11 +146,17 @@ csv2bcsv --benchmark data.csv output.bcsv             # Measure throughput
 | `--strict` | Abort instead of clamping forced-type misfits | |
 | `--skip-partial-rows` | Skip rows whose field count mismatches (default: abort) | |
 | `--pad-partial-rows` | Pad short rows with empty cells (default: abort) | |
+| `--row-codec CODEC` | Row codec: `delta`, `zoh`, `flat` | `delta` |
+| `--file-codec CODEC` | File codec: `packet_lz4_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | `packet_lz4_batch` |
+| `--compression-level N` | LZ4 compression level, 0-9 (6+ = LZ4HC on the batch codec) | `6` |
+| `--block-size N` | Block size in KB | `8192` |
 | `-f, --overwrite` | Overwrite an existing output file | |
 | `-v, --verbose` | Verbose output | |
 | `--benchmark` | Print timing stats to stderr | |
 | `--json` | With `--benchmark`: emit JSON timing blob to stderr | |
 | `-h, --help` | Show help message | |
+
+Exit codes: 0 = success, 1 = runtime error, 2 = argument error.
 
 ### SPEC grammar (shared with bcsvCast)
 
@@ -276,6 +286,7 @@ bcsv2csv -d $'\t' --no-header data.bcsv        # Tab-separated, no header
 
 | Option | Description | Default |
 |--------|-------------|---------|
+| `-o, --output FILE` | Output CSV file (alias for `OUTPUT_FILE`; use `-` for stdout) | `<input>.csv` |
 | `-d, --delimiter CHAR` | Output field delimiter | `,` |
 | `--no-header` | Omit header row in output | |
 | `--rows RANGES` | Export only these rows (0-based inclusive ranges, negatives from end) | all |
@@ -285,7 +296,11 @@ bcsv2csv -d $'\t' --no-header data.bcsv        # Tab-separated, no header
 | `--slice SLICE` | Python-style slice *(legacy; still the only way to step)* | |
 | `-v, --verbose` | Verbose output | |
 | `--benchmark` | Print timing stats to stderr | |
+| `--json` | With `--benchmark`: emit JSON timing blob to stderr | |
 | `-h, --help` | Show help message | |
+
+Exit codes: 0 = success, 1 = runtime error, 2 = argument error (including
+`--firstRow > --lastRow`, invalid `--slice` and conflicting selection flags).
 
 ### Row & Column Selection
 
@@ -328,7 +343,7 @@ bcsvHeader -v data.bcsv       # Verbose (includes codec info)
 
 | Option | Description |
 |--------|-------------|
-| `-v, --verbose` | Additional details (codec names, file version) |
+| `-v, --verbose` | Additional details (file size, compression level, row/file codecs, row count when available) |
 | `-h, --help` | Show help message |
 
 ### Output
@@ -337,13 +352,17 @@ bcsvHeader -v data.bcsv       # Verbose (includes codec info)
 BCSV Header Structure: dataset.bcsv
 Columns: 4
 
-Index  Name      Type
------  --------  ------
-0      id        int32
-1      name      string
-2      score     float
-3      active    bool
+Layout (4 columns)  [ 1xbool, 1xfloat, 1xint32, 1xstring ]
+  Idx  Name    Type
+  ---  ------  ------
+  0    id      int32
+  1    name    string
+  2    score   float
+  3    active  bool
 ```
+
+With `-v`, the header also prints file size, compression level, row codec,
+file codec and row count (row count is omitted when no footer is present).
 
 ---
 
@@ -417,12 +436,17 @@ bcsvSampler -c 'X[0][1] > 0' -s 'X[0][0], X[0][1]' data.bcsv out.bcsv  # Both
 | `-c, --conditional EXPR` | Row filter (boolean expression) | none (pass all) |
 | `-s, --selection EXPR` | Column projection (comma-separated) | none (all) |
 | `-m, --mode MODE` | Boundary mode: `truncate` or `expand` | `truncate` |
-| `--compression-level N` | LZ4 compression level (6+ = LZ4HC on the batch codec) | `6` |
+| `--row-codec CODEC` | Row codec: `delta`, `zoh`, `flat` | `delta` |
+| `--file-codec CODEC` | File codec: `packet_lz4_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | `packet_lz4_batch` |
+| `--compression-level N` | LZ4 compression level, 0-9 (6+ = LZ4HC on the batch codec) | `6` |
 | `--block-size N` | Block size in KB | `8192` |
 | `-f, --overwrite` | Overwrite output file | |
 | `--disassemble` | Print compiled bytecode and exit | |
 | `-v, --verbose` | Verbose progress output | |
 | `-h, --help` | Show help message | |
+
+Exit codes: 0 = success, 1 = runtime error, 2 = argument error (missing or
+unparseable expression, bad options).
 
 ### Expression Syntax
 
@@ -473,14 +497,16 @@ bcsvGenerator -p weather_timeseries -d random -o stress.bcsv  # Random (stress t
 | `-p, --profile NAME` | Dataset profile | `mixed_generic` |
 | `-n, --rows N` | Number of rows | `10000` |
 | `-d, --data-mode MODE` | `timeseries` or `random` | `timeseries` |
-| `--file-codec CODEC` | File codec (see below) | `packet_lz4_batch` |
 | `--row-codec CODEC` | Row codec: `delta`, `zoh`, `flat` | `delta` |
-| `--compression-level N` | LZ4 compression level (6+ = LZ4HC on the batch codec) | `6` |
+| `--file-codec CODEC` | File codec (see below) | `packet_lz4_batch` |
+| `--compression-level N` | LZ4 compression level, 0-9 (6+ = LZ4HC on the batch codec) | `6` |
 | `--block-size N` | Block size in KB | `8192` |
 | `-f, --overwrite` | Overwrite output file | |
 | `-v, --verbose` | Verbose output | |
 | `--list` | List all profiles and exit | |
 | `-h, --help` | Show help message | |
+
+Exit codes: 0 = success, 1 = runtime error, 2 = argument error.
 
 ### File Codecs
 
@@ -571,7 +597,7 @@ bcsvRepair -i broken.bcsv --dry-run                      # Analyze — report da
 bcsvRepair -i broken.bcsv --dry-run --json               # Machine-readable damage report
 bcsvRepair -i broken.bcsv -o repaired.bcsv               # Copy repaired data to new file
 bcsvRepair -i broken.bcsv -o repaired.bcsv --deep -v     # Checksum every packet + progress
-bcsvRepair -i broken.bcsv --in-place --backup            # Truncate + rewrite footer in place
+bcsvRepair -i broken.bcsv --in-place --backup            # Replace the damaged end of the file itself
 ```
 
 ### Options
@@ -580,8 +606,8 @@ bcsvRepair -i broken.bcsv --in-place --backup            # Truncate + rewrite fo
 |--------|-------------|---------|
 | `-i, --input FILE` | Input BCSV file (required) | |
 | `-o, --output FILE` | Write repaired file to new location (copy mode) | |
-| `--in-place` | Modify input file directly (truncate + append footer) | |
-| `--backup` | With `--in-place`: copy original to `FILE.bak` first | |
+| `--in-place` | Modify input file directly (replace its damaged end); see the notes | |
+| `--backup` | With `--in-place`: copy original to `FILE.bak` first, or to `FILE.bak.1`, `.2`, ... if that exists | |
 | `--deep` | Also decompress and checksum every batch packet, not only the last (slower) | |
 | `--dry-run` | Analyze only — report what the same command would write, modify nothing | |
 | `--json` | Machine-readable JSON output to stdout | |
@@ -593,7 +619,7 @@ bcsvRepair -i broken.bcsv --in-place --backup            # Truncate + rewrite fo
 | Code | Meaning |
 |------|---------|
 | 0 | Repair successful (or file already valid) |
-| 1 | Repair failed or file not repairable |
+| 1 | Repair failed (also: could not write the whole result), refused, or file not repairable |
 | 2 | Argument error |
 
 ### Notes
@@ -602,7 +628,11 @@ bcsvRepair -i broken.bcsv --in-place --backup            # Truncate + rewrite fo
 - A writer ended by a crash or `SIGKILL` leaves no footer and a cut last packet. Without a repair, the sequential reader delivers the rows of the complete packets and then fails at the cut one, and `ReaderDirectAccess` with `rebuild_footer=True` indexes the complete packets. Repair the file to give it a footer, so that random access, the bulk readers (`read_to_arrow`, `read_columns`, `read_dataframe`) and other tools read it without an error.
 - Files repaired by bcsvRepair 1.5.24 or older can carry a footer one batch packet short; repair them again. Direct access refuses a packet that disagrees with the footer (`footer inconsistent with the packets`) instead of serving wrong rows.
 - Use `--dry-run --json` in CI pipelines to detect interrupted writes.
-- `recovery_pct` in JSON output shows the percentage of rows successfully recovered.
+- `rows_discarded` and `recovery_pct` in JSON output say how many rows the repair drops and what share it keeps. With a valid footer they are measured against the footer's row count. Without one they are `null` ("unknown" in the text output) when data follows that cannot be read, because nobody can tell how many rows it held. A row cut by the end of the file never was complete and does not count.
+- `--in-place` writes the new end of the file first and changes the length last. If a write fails, for example because the disk is full, the file is put back as it was and the exit code is 1.
+- **Damage in front of readable data.** The sequential reader stops at the first damaged packet, and a repair keeps what it can read. But as long as the footer is valid, `ReaderDirectAccess` still reads the packets behind the damage by index. A repair lists such rows as a warning; `--in-place` without `--backup` refuses to drop them. Use `-o`, or `--backup`, and keep the original.
+- **Zero bytes behind the data.** After a power loss the end of a file can be filled with zero bytes. They are never counted as rows, except in a zero-order-hold file, where a zero byte means "same as the row before": there the rows are kept, and a warning gives their number if there are 512 or more.
+- `backup` in JSON output is the path of the copy `--backup` made.
 
 ---
 

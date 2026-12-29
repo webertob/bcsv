@@ -1,6 +1,6 @@
 #pragma once
 
-#include "xxhash.h"
+#include "xxHash-0.8.3/xxhash.h"
 #include <stdexcept>
 #include <cstdint>
 #include <cstddef>

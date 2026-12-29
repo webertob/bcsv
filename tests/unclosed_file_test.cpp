@@ -45,6 +45,7 @@
 #include <vector>
 
 #include <bcsv/bcsv.h>
+#include "test_temp_utils.h"
 
 #ifdef _WIN32
 #  include <windows.h>
@@ -207,7 +208,10 @@ ToolRun runTool(const fs::path& tool, const std::string& args) {
     ToolRun run;
     std::string cmd = "\"" + tool.string() + "\" " + args;
 #ifdef _WIN32
-    cmd += " 2>NUL";
+    // _popen() runs "cmd /c <line>". When the line starts with a quote and holds
+    // more than two, cmd removes the first and the last one, which breaks the
+    // quoted paths. An extra pair around the whole line is what gets removed.
+    cmd = "\"" + cmd + " 2>NUL\"";
 #else
     cmd += " 2>/dev/null";
 #endif
@@ -246,8 +250,7 @@ protected:
         const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
         std::string name = std::string(info->test_suite_name()) + "_" + info->name();
         for (auto& ch : name) if (ch == '/') ch = '_';
-        dir_ = fs::temp_directory_path() / "bcsv_unclosed_test" / name;
-        fs::create_directories(dir_);
+        dir_ = bcsv_test::unique_temp_dir("unclosed_test_" + name);
         full_ = (dir_ / "full.bcsv").string();
         writeFile(full_, GetParam());
 
@@ -416,14 +419,18 @@ TEST_P(UnclosedFileTest, RepairFooterMatchesSequentialAndDryRun) {
 TEST_P(UnclosedFileTest, InconsistentFooterIsReportedNotServed) {
     const auto& idx = footer_.packetIndex();
     const uint64_t lastFirst = idx.back().first_row;
-    struct Variant { const char* what; PacketIndex index; uint64_t rows; };
+    struct Variant { const char* what; PacketIndex index; uint64_t rows; bool opens; };
     const PacketIndex withoutLast(idx.begin(), idx.end() - 1);
     const std::vector<Variant> variants = {
-        {"row count one packet short",            idx,         lastFirst},
-        {"row count a few rows short",            idx,         ROWS - 5},
-        {"row count a few rows long",             idx,         ROWS + 5},
-        {"last packet missing from the index",    withoutLast, lastFirst},
-        {"last packet missing, row count intact", withoutLast, ROWS},
+        // last first_row == row_count: may be a legitimate trailing empty
+        // packet (flush+close), so direct open accepts it; the rows the footer
+        // does not assign are absent from direct access, while sequential
+        // reading follows the packets.
+        {"row count one packet short",            idx,         lastFirst, true},
+        {"row count a few rows short",            idx,         ROWS - 5,  true},
+        {"row count a few rows long",             idx,         ROWS + 5,  true},
+        {"last packet missing from the index",    withoutLast, lastFirst, true},
+        {"last packet missing, row count intact", withoutLast, ROWS,      true},
     };
     const std::string path = (dir_ / "inconsistent.bcsv").string();
     for (const auto& v : variants) {
@@ -435,6 +442,15 @@ TEST_P(UnclosedFileTest, InconsistentFooterIsReportedNotServed) {
             ASSERT_TRUE(bad.write(os));
         }
         ReaderDirectAccess<Layout> da;
+        if (!v.opens) {
+            EXPECT_FALSE(da.open(path));
+            EXPECT_FALSE(da.isOpen());
+            // The sequential reader follows the packets, unaffected by the footer.
+            bool threw = true;
+            EXPECT_EQ(sequentialRows(path, &threw), ROWS);
+            EXPECT_FALSE(threw);
+            continue;
+        }
         ASSERT_TRUE(da.open(path)) << da.getErrorMsg();
         ASSERT_EQ(da.rowCount(), v.rows);
         // The index is right up to its last entry; that packet is assigned
@@ -486,8 +502,7 @@ INSTANTIATE_TEST_SUITE_P(PacketCodecs, UnclosedFileTest, ::testing::ValuesIn(kCo
 // Stream-mode files have no packets and no footer by design: the rebuild
 // finds nothing to index (and ends), the sequential reader reads every row.
 TEST(UnclosedStreamFileTest, RebuildEndsWithoutPackets) {
-    const fs::path dir = fs::temp_directory_path() / "bcsv_unclosed_test" / "stream";
-    fs::create_directories(dir);
+    const fs::path dir = bcsv_test::unique_temp_dir("unclosed_stream");
     for (size_t level : {size_t{0}, size_t{1}}) {
         SCOPED_TRACE("level " + std::to_string(level));
         const std::string path = (dir / "stream.bcsv").string();

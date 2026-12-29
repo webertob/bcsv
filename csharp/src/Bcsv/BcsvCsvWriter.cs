@@ -42,7 +42,7 @@ public sealed class BcsvCsvWriter : IDisposable
     public void Open(string filename, bool overwrite = false, bool includeHeader = true)
     {
         if (!NativeMethods.bcsv_csv_writer_open(_handle, filename, overwrite, includeHeader))
-            NativeMethods.ThrowWithError("Failed to open CSV writer", NativeMethods.bcsv_csv_writer_error_msg(_handle));
+            NativeMethods.ThrowLastError("Failed to open CSV writer");
         _row = new BcsvRow(NativeMethods.bcsv_csv_writer_row(_handle));
     }
 
@@ -55,7 +55,20 @@ public sealed class BcsvCsvWriter : IDisposable
         return true;
     }
 
-    public void Close() => NativeMethods.bcsv_csv_writer_close(_handle);
+    /// <summary>
+    /// Flushes and closes the file. Does nothing when no file is open. Throws
+    /// <see cref="BcsvException"/> when the native library reports a failure;
+    /// <see cref="Dispose()"/> closes too, but silently.
+    /// </summary>
+    public void Close()
+    {
+        if (_handle == 0) return;
+        NativeMethods.bcsv_csv_writer_close(_handle);
+        var error = NativeMethods.CloseError();
+        if (error != null)
+            throw new BcsvException($"CSV Close failed: {error}");
+    }
+
     public bool IsOpen => NativeMethods.bcsv_csv_writer_is_open(_handle);
 
     public BcsvRow Row => _row;
@@ -63,13 +76,13 @@ public sealed class BcsvCsvWriter : IDisposable
     public void WriteRow()
     {
         if (!NativeMethods.bcsv_csv_writer_next(_handle))
-            NativeMethods.ThrowWithError("CSV WriteRow failed", NativeMethods.bcsv_csv_writer_error_msg(_handle));
+            NativeMethods.ThrowLastError("CSV WriteRow failed");
     }
 
     public void Write(BcsvRow row)
     {
         if (!NativeMethods.bcsv_csv_writer_write(_handle, row.Handle))
-            NativeMethods.ThrowWithError("CSV Write failed", NativeMethods.bcsv_csv_writer_error_msg(_handle));
+            NativeMethods.ThrowLastError("CSV Write failed");
     }
 
     public long RowCount => (long)NativeMethods.bcsv_csv_writer_index(_handle);

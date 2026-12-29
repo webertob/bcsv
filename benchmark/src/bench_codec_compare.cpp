@@ -18,7 +18,7 @@
  *
  * Candidates:
  *   File codecs:   CSV, PacketRaw, PacketLZ4, StreamRaw, StreamLZ4, BatchLZ4
- *   Row codecs:    Flat (Writer<L>), ZoH (WriterZoH<L>), Delta (WriterDelta<L>)
+ *   Row codecs:    Flat/Dense (WriterFlat<L>), ZoH (WriterZoH<L>), Delta (WriterDelta<L>)
  *   Layouts:       Flexible (Layout), Static (LayoutStatic<...>)
  *   CSV only runs with Flat/Flexible (ZoH/Delta and Static are binary-only).
  *
@@ -29,6 +29,7 @@
 
 #include "bench_common.hpp"
 #include "bench_datasets.hpp"
+#include "bench_round_trip.hpp"
 #include "bench_static_layouts.hpp"
 
 #include <bcsv/bcsv.h>
@@ -49,13 +50,14 @@ namespace {
 // Candidate descriptor  (file-codec × row-codec)
 // ============================================================================
 
+enum class RowCodec { Flat, ZoH, Delta };
+
 struct Candidate {
     std::string     label;
     size_t          compressionLevel;
     bcsv::FileFlags flags;
     bool            isCsv;
-    bool            useZoH;          // true → WriterZoH + generateTimeSeries
-    bool            useDelta;        // true → WriterDelta + generateTimeSeries
+    RowCodec        rowCodec;
     bool            isStatic;        // true → use LayoutStatic dispatch
 };
 
@@ -69,37 +71,37 @@ std::vector<Candidate> buildCandidates(StorageFilter storage) {
 
     // Helper: add a candidate for flex and/or static
     auto add = [&](const std::string& label, size_t comp, bcsv::FileFlags flags,
-                   bool csv, bool zoh, bool delta) {
+                   bool csv, RowCodec rowCodec) {
         if (wantFlex)
-            c.push_back({label, comp, flags, csv, zoh, delta, false});
+            c.push_back({label, comp, flags, csv, rowCodec, false});
         if (wantStatic && !csv)
-            c.push_back({label + "(S)", comp, flags, false, zoh, delta, true});
+            c.push_back({label + "(S)", comp, flags, false, rowCodec, true});
     };
 
     // --- Flat (dense) row codec ---
-    add("CSV",       0, bcsv::FileFlags::NONE,        true,  false, false);
-    add("PktRaw",    0, bcsv::FileFlags::NONE,        false, false, false);
-    add("PktLZ4",    1, bcsv::FileFlags::NONE,        false, false, false);
-    add("StrmRaw",   0, bcsv::FileFlags::STREAM_MODE, false, false, false);
-    add("StrmLZ4",   1, bcsv::FileFlags::STREAM_MODE, false, false, false);
+    add("CSV",       0, bcsv::FileFlags::NONE,        true,  RowCodec::Flat);
+    add("PktRaw",    0, bcsv::FileFlags::NONE,        false, RowCodec::Flat);
+    add("PktLZ4",    1, bcsv::FileFlags::NONE,        false, RowCodec::Flat);
+    add("StrmRaw",   0, bcsv::FileFlags::STREAM_MODE, false, RowCodec::Flat);
+    add("StrmLZ4",   1, bcsv::FileFlags::STREAM_MODE, false, RowCodec::Flat);
 #ifdef BCSV_HAS_BATCH_CODEC
-    add("BatchLZ4",  1, bcsv::FileFlags::BATCH_COMPRESS, false, false, false);
+    add("BatchLZ4",  1, bcsv::FileFlags::BATCH_COMPRESS, false, RowCodec::Flat);
 #endif
     // --- ZoH row codec ---
-    add("PktRaw+ZoH",  0, bcsv::FileFlags::ZERO_ORDER_HOLD,        false, true, false);
-    add("PktLZ4+ZoH",  1, bcsv::FileFlags::ZERO_ORDER_HOLD,        false, true, false);
-    add("StrmRaw+ZoH", 0, bcsv::FileFlags::STREAM_MODE | bcsv::FileFlags::ZERO_ORDER_HOLD, false, true, false);
-    add("StrmLZ4+ZoH", 1, bcsv::FileFlags::STREAM_MODE | bcsv::FileFlags::ZERO_ORDER_HOLD, false, true, false);
+    add("PktRaw+ZoH",  0, bcsv::FileFlags::ZERO_ORDER_HOLD,        false, RowCodec::ZoH);
+    add("PktLZ4+ZoH",  1, bcsv::FileFlags::ZERO_ORDER_HOLD,        false, RowCodec::ZoH);
+    add("StrmRaw+ZoH", 0, bcsv::FileFlags::STREAM_MODE | bcsv::FileFlags::ZERO_ORDER_HOLD, false, RowCodec::ZoH);
+    add("StrmLZ4+ZoH", 1, bcsv::FileFlags::STREAM_MODE | bcsv::FileFlags::ZERO_ORDER_HOLD, false, RowCodec::ZoH);
 #ifdef BCSV_HAS_BATCH_CODEC
-    add("BatchLZ4+ZoH",1, bcsv::FileFlags::BATCH_COMPRESS | bcsv::FileFlags::ZERO_ORDER_HOLD, false, true, false);
+    add("BatchLZ4+ZoH",1, bcsv::FileFlags::BATCH_COMPRESS | bcsv::FileFlags::ZERO_ORDER_HOLD, false, RowCodec::ZoH);
 #endif
     // --- Delta row codec ---
-    add("PktRaw+Delta",  0, bcsv::FileFlags::DELTA_ENCODING,        false, false, true);
-    add("PktLZ4+Delta",  1, bcsv::FileFlags::DELTA_ENCODING,        false, false, true);
-    add("StrmRaw+Delta", 0, bcsv::FileFlags::STREAM_MODE | bcsv::FileFlags::DELTA_ENCODING, false, false, true);
-    add("StrmLZ4+Delta", 1, bcsv::FileFlags::STREAM_MODE | bcsv::FileFlags::DELTA_ENCODING, false, false, true);
+    add("PktRaw+Delta",  0, bcsv::FileFlags::DELTA_ENCODING,        false, RowCodec::Delta);
+    add("PktLZ4+Delta",  1, bcsv::FileFlags::DELTA_ENCODING,        false, RowCodec::Delta);
+    add("StrmRaw+Delta", 0, bcsv::FileFlags::STREAM_MODE | bcsv::FileFlags::DELTA_ENCODING, false, RowCodec::Delta);
+    add("StrmLZ4+Delta", 1, bcsv::FileFlags::STREAM_MODE | bcsv::FileFlags::DELTA_ENCODING, false, RowCodec::Delta);
 #ifdef BCSV_HAS_BATCH_CODEC
-    add("BatchLZ4+Delta",1, bcsv::FileFlags::BATCH_COMPRESS | bcsv::FileFlags::DELTA_ENCODING, false, false, true);
+    add("BatchLZ4+Delta",1, bcsv::FileFlags::BATCH_COMPRESS | bcsv::FileFlags::DELTA_ENCODING, false, RowCodec::Delta);
 #endif
     return c;
 }
@@ -116,189 +118,54 @@ struct IterResult {
 };
 
 // ============================================================================
-// Run one write/read cycle for a BCSV candidate (flat or ZoH)
+// Run one write/read cycle for a candidate (timed regions: bench_round_trip.hpp)
 // ============================================================================
-// Run one write/read cycle for a BCSV candidate, unified for any LayoutType.
-//
-// Uses bench::datagen::fillRowRandom / fillRowTimeSeries which are templated
-// on RowType and work directly with both Row and RowStatic, producing
-// identical deterministic data — ensuring a fair Flexible vs Static comparison.
-// ============================================================================
+// All candidates store the same time-series rows, so sizes and speeds are directly
+// comparable. Every BCSV candidate uses 64 KB packets, including BatchLZ4 (library
+// default: 8 MB); see "BCSV Default" in bench_macro_datasets for the default writer.
 
-template<typename LayoutType>
-IterResult runBcsvImpl(const bench::DatasetProfile& profile,
-                       size_t numRows,
-                       const Candidate& cand,
-                       const std::string& filePath)
+template<typename WriterT, typename ReaderT, typename LayoutT, typename OpenWriter>
+IterResult runOnce(const bench::DatasetProfile& profile, const bench::RowPool<LayoutT>& pool, size_t numRows,
+                   const Candidate& cand, const std::string& filePath, bool validate, OpenWriter openWriter)
 {
     IterResult r;
-    bench::Timer timer;
-    const auto& layout = profile.layout;
+    try {
+        bench::RoundTripOptions options;
+        options.numRows = numRows;
+        options.validate = validate;
+        const auto trip = bench::runRoundTrip<WriterT, ReaderT>(
+            pool, profile.layout, filePath, {bench::Scenario{"baseline"}}, options, openWriter,
+            [](const std::string&) {});
+        r = {trip.write_ms, trip.read_ms.front(), trip.file_size, true};
+    } catch (const std::exception& e) {
+        std::cerr << "  ERROR: " << profile.name << " / " << cand.label << ": " << e.what() << "\n";
+    }
+    return r;
+}
 
-    LayoutType layoutInstance;
-    if constexpr (std::is_same_v<LayoutType, bcsv::Layout>)
-        layoutInstance = layout;
-    else
-        layoutInstance = layout;  // LayoutStatic assignment from Layout
-
-    auto fillRow = [&](auto& row, size_t i) {
-        if (cand.useZoH || cand.useDelta)
-            bench::datagen::fillRowTimeSeries(row, i, layout);
-        else
-            bench::datagen::fillRowRandom(row, i, layout);
+template<typename LayoutT>
+IterResult runBcsv(const bench::DatasetProfile& profile, const bench::RowPool<LayoutT>& pool, size_t numRows,
+                   const Candidate& cand, const std::string& filePath, bool validate)
+{
+    const auto run = [&]<typename WriterT>() {
+        return runOnce<WriterT, bcsv::Reader<LayoutT>>(profile, pool, numRows, cand, filePath, validate,
+            [&](WriterT& writer, const std::string& path) {
+                return writer.open(path, true, cand.compressionLevel, 64, cand.flags);
+            });
     };
-
-    // ----- Write -----
-    if (cand.useDelta) {
-        bcsv::WriterDelta<LayoutType> writer(layoutInstance);
-        if (!writer.open(filePath, true, cand.compressionLevel, 64, cand.flags)) {
-            std::cerr << "  ERROR: open failed for " << cand.label << ": "
-                      << writer.getErrorMsg() << "\n";
-            return r;
-        }
-        timer.start();
-        for (size_t i = 0; i < numRows; ++i) {
-            fillRow(writer.row(), i);
-            writer.writeRow();
-        }
-        writer.close();
-        timer.stop();
-    } else if (cand.useZoH) {
-        bcsv::WriterZoH<LayoutType> writer(layoutInstance);
-        if (!writer.open(filePath, true, cand.compressionLevel, 64, cand.flags)) {
-            std::cerr << "  ERROR: open failed for " << cand.label << ": "
-                      << writer.getErrorMsg() << "\n";
-            return r;
-        }
-        timer.start();
-        for (size_t i = 0; i < numRows; ++i) {
-            fillRow(writer.row(), i);
-            writer.writeRow();
-        }
-        writer.close();
-        timer.stop();
-    } else {
-        bcsv::Writer<LayoutType> writer(layoutInstance);
-        if (!writer.open(filePath, true, cand.compressionLevel, 64, cand.flags)) {
-            std::cerr << "  ERROR: open failed for " << cand.label << ": "
-                      << writer.getErrorMsg() << "\n";
-            return r;
-        }
-        timer.start();
-        for (size_t i = 0; i < numRows; ++i) {
-            fillRow(writer.row(), i);
-            writer.writeRow();
-        }
-        writer.close();
-        timer.stop();
+    switch (cand.rowCodec) {
+        case RowCodec::ZoH:   return run.template operator()<bcsv::WriterZoH<LayoutT>>();
+        case RowCodec::Delta: return run.template operator()<bcsv::WriterDelta<LayoutT>>();
+        default:              return run.template operator()<bcsv::WriterFlat<LayoutT>>();
     }
-    r.write_ms = timer.elapsedMs();
-    r.file_size = std::filesystem::file_size(filePath);
-
-    // ----- Read & validate -----
-    {
-        bcsv::Reader<LayoutType> reader;
-        if (!reader.open(filePath)) {
-            std::cerr << "  ERROR: read open failed for " << cand.label << "\n";
-            return r;
-        }
-
-        bcsv::Row expected(layout);
-        size_t rowsRead = 0;
-        bool mismatch = false;
-
-        timer.start();
-        while (reader.readNext()) {
-            const auto& row = reader.row();
-            fillRow(expected, rowsRead);
-
-            // spot-check first and every 1000th row
-            if (rowsRead == 0 || rowsRead % 1000 == 0) {
-                for (size_t c = 0; c < layout.columnCount(); ++c) {
-                    if (layout.columnType(c) == bcsv::ColumnType::STRING) {
-                        if (expected.get<std::string>(c) != row.template get<std::string>(c))
-                            mismatch = true;
-                    }
-                }
-            }
-            bench::doNotOptimize(row);
-            ++rowsRead;
-        }
-        reader.close();
-        timer.stop();
-
-        r.read_ms = timer.elapsedMs();
-        r.valid = (rowsRead == numRows && !mismatch);
-    }
-    return r;
 }
 
-IterResult runBcsv(const bench::DatasetProfile& profile,
-                   size_t numRows,
-                   const Candidate& cand,
-                   const std::string& filePath)
+IterResult runCsv(const bench::DatasetProfile& profile, const bench::RowPool<bcsv::Layout>& pool, size_t numRows,
+                  const Candidate& cand, const std::string& filePath, bool validate)
 {
-    return runBcsvImpl<bcsv::Layout>(profile, numRows, cand, filePath);
-}
-
-IterResult runBcsvStatic(const bench::DatasetProfile& profile,
-                         size_t numRows,
-                         const Candidate& cand,
-                         const std::string& filePath)
-{
-    IterResult r;
-    bench_static::dispatchStaticLayoutForProfile(profile,
-        [&]<typename StaticLayout>() {
-            r = runBcsvImpl<StaticLayout>(profile, numRows, cand, filePath);
-        });
-    return r;
-}
-
-// ============================================================================
-// Run one write/read cycle for CSV baseline
-// ============================================================================
-
-IterResult runCsv(const bench::DatasetProfile& profile,
-                  size_t numRows,
-                  const std::string& filePath)
-{
-    IterResult r;
-    bench::Timer timer;
-
-    // ----- Write CSV using library CsvWriter -----
-    {
-        bcsv::CsvWriter<bcsv::Layout> csvWriter(profile.layout);
-        csvWriter.open(filePath, true);  // writes header automatically
-
-        timer.start();
-        for (size_t i = 0; i < numRows; ++i) {
-            profile.generate(csvWriter.row(), i);
-            csvWriter.writeRow();
-        }
-        csvWriter.close();
-        timer.stop();
-    }
-    r.write_ms = timer.elapsedMs();
-    r.file_size = std::filesystem::file_size(filePath);
-
-    // ----- Read CSV using library CsvReader -----
-    {
-        bcsv::CsvReader<bcsv::Layout> csvReader(profile.layout);
-        csvReader.open(filePath);
-        size_t rowsRead = 0;
-
-        timer.start();
-        while (csvReader.readNext()) {
-            bench::doNotOptimize(csvReader.row());
-            ++rowsRead;
-        }
-        timer.stop();
-        csvReader.close();
-
-        r.read_ms = timer.elapsedMs();
-        r.valid = (rowsRead == numRows);
-    }
-    return r;
+    return runOnce<bcsv::CsvWriter<bcsv::Layout>, bcsv::CsvReader<bcsv::Layout>>(
+        profile, pool, numRows, cand, filePath, validate,
+        [](auto& writer, const std::string& path) { return writer.open(path, true); });
 }
 
 // ============================================================================
@@ -324,25 +191,6 @@ double stdev(const std::vector<double>& v) {
     double sum = 0;
     for (auto x : v) sum += (x - m) * (x - m);
     return std::sqrt(sum / (v.size() - 1));
-}
-
-// ============================================================================
-// CLI argument parsing
-// ============================================================================
-
-std::string getArg(const std::vector<std::string>& args, const std::string& key, const std::string& def) {
-    for (const auto& a : args) {
-        if (a.rfind("--" + key + "=", 0) == 0)
-            return a.substr(key.size() + 3);
-    }
-    return def;
-}
-
-bool hasFlag(const std::vector<std::string>& args, const std::string& flag) {
-    for (const auto& a : args) {
-        if (a == "--" + flag) return true;
-    }
-    return false;
 }
 
 // ============================================================================
@@ -388,34 +236,41 @@ std::vector<ProfileResult> runProfile(
     // results[active_idx][iter]
     std::vector<std::vector<IterResult>> results(numActive, std::vector<IterResult>(iterations));
 
-    for (size_t iter = 0; iter < iterations; ++iter) {
-        if (!quiet)
-            std::cerr << "  iter " << (iter + 1) << "/" << iterations;
-
-        for (size_t ai = 0; ai < numActive; ++ai) {
-            const auto& cand = candidates[activeIndices[ai]];
-            std::string ext = cand.isCsv ? ".csv" : ".bcsv";
-            std::string filePath = bench::tempFilePath(
-                profile.name + "_c_" + cand.label, ext);
-
-            IterResult r;
-            if (cand.isCsv)
-                r = runCsv(profile, numRows, filePath);
-            else if (cand.isStatic)
-                r = runBcsvStatic(profile, numRows, cand, filePath);
-            else
-                r = runBcsv(profile, numRows, cand, filePath);
-
-            results[ai][iter] = r;
-            std::filesystem::remove(filePath);
+    const auto pool = bench::makeRowPool(profile, numRows, "timeseries");
+    const auto measure = [&](auto runCandidate) {
+        for (size_t iter = 0; iter < iterations; ++iter) {
+            if (!quiet) std::cerr << "  iter " << (iter + 1) << "/" << iterations;
+            for (size_t ai = 0; ai < numActive; ++ai) {
+                const auto& cand = candidates[activeIndices[ai]];
+                const std::string filePath = bench::tempFilePath(
+                    profile.name + "_c_" + cand.label, cand.isCsv ? ".csv" : ".bcsv");
+                results[ai][iter] = runCandidate(cand, filePath, /*validate=*/iter == 0);
+            }
+            if (!quiet) std::cerr << "  done\n";
         }
-        if (!quiet) std::cerr << "  done\n";
+    };
+    const auto runFlexible = [&](const Candidate& cand, const std::string& path, bool validate) {
+        return cand.isCsv ? runCsv(profile, pool, numRows, cand, path, validate)
+                          : runBcsv(profile, pool, numRows, cand, path, validate);
+    };
+    const bool anyStatic = std::any_of(activeIndices.begin(), activeIndices.end(),
+                                       [&](size_t ci) { return candidates[ci].isStatic; });
+    if (anyStatic) {
+        bench_static::dispatchStaticLayoutForProfile(profile, [&]<typename StaticLayout>() {
+            const auto staticPool = bench::toStaticPool<StaticLayout>(pool);
+            measure([&](const Candidate& cand, const std::string& path, bool validate) {
+                return cand.isStatic ? runBcsv(profile, staticPool, numRows, cand, path, validate)
+                                     : runFlexible(cand, path, validate);
+            });
+        });
+    } else {
+        measure(runFlexible);
     }
 
     // Find CSV file size for ratio
     size_t csvFileSize = 0;
     for (size_t ai = 0; ai < numActive; ++ai) {
-        if (candidates[activeIndices[ai]].isCsv && !candidates[activeIndices[ai]].useZoH) {
+        if (candidates[activeIndices[ai]].isCsv) {
             std::vector<double> sizes;
             for (auto& r : results[ai]) sizes.push_back(static_cast<double>(r.file_size));
             csvFileSize = static_cast<size_t>(median(sizes));
@@ -459,9 +314,10 @@ std::vector<ProfileResult> runProfile(
 // ============================================================================
 
 int main(int argc, char* argv[]) {
-    std::vector<std::string> args(argv + 1, argv + argc);
+    const auto args = bench::parseArgs(argc, argv, {
+        "rows", "iterations", "profile", "storage", "json", "quiet", "help"});
 
-    if (hasFlag(args, "help")) {
+    if (bench::hasArg(args, "help")) {
         std::cout << "bench_codec_compare — Comprehensive codec×row-codec comparison\n\n"
                   << "Usage: bench_codec_compare [options]\n"
                   << "  --rows=N          Number of rows (default: 10000)\n"
@@ -474,16 +330,20 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
-    const size_t numRows    = std::stoull(getArg(args, "rows", "10000"));
-    const size_t iterations = std::stoull(getArg(args, "iterations", "5"));
-    const std::string profileFilter = getArg(args, "profile", "all");
-    const std::string storageStr    = getArg(args, "storage", "both");
-    const std::string jsonPath      = getArg(args, "json", "");
-    const bool quiet = hasFlag(args, "quiet");
+    const size_t numRows    = bench::getArgSizeT(args, "rows", 10000);
+    const size_t iterations = bench::getArgSizeT(args, "iterations", 5);
+    const std::string profileFilter = bench::getArgString(args, "profile", "all");
+    const std::string storageStr    = bench::getArgString(args, "storage", "both");
+    const std::string jsonPath      = bench::getArgString(args, "json", "");
+    const bool quiet = bench::hasArg(args, "quiet");
 
     StorageFilter storage = StorageFilter::Both;
     if (storageStr == "flexible") storage = StorageFilter::Flexible;
     else if (storageStr == "static") storage = StorageFilter::Static;
+    else if (storageStr != "both") {
+        std::cerr << "ERROR: unknown --storage=" << storageStr << " (expected both|flexible|static)\n";
+        return 2;
+    }
 
     // Resolve profiles
     const auto& allProfiles = bench::getAllProfiles();

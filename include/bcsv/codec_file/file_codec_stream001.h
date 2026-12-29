@@ -103,9 +103,14 @@ public:
         uint64_t rowLen = 0;
         try {
             vleDecode<uint64_t, true>(is, rowLen, nullptr);
-        } catch (...) {
-            // Stream ended or corrupt — signal EOF.
-            return EOF_SENTINEL;
+        } catch (const std::exception& ex) {
+            // Clean end-of-stream → EOF.  Any other failure is a real error
+            // and must not be silently swallowed as EOF.
+            if (is.eof()) {
+                return EOF_SENTINEL;
+            }
+            throw std::runtime_error(
+                std::string("FileCodecStream001::readRow: VLE decode failed: ") + ex.what());
         }
 
         if (rowLen == 0) {

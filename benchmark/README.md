@@ -1,466 +1,256 @@
 # Benchmark Suite
 
-Single source of truth for benchmark operation (human + agent).
+How to run the benchmarks, what the numbers mean and when two of them may be compared.
 
-## Scope
+| Question | Tool |
+|----------|------|
+| Did a library change make BCSV faster or slower? | [`compare_versions.py`](#comparing-library-versions) |
+| How fast is the working tree, per mode and profile? | [`run.py wip`](#measuring-one-version-runpy) |
+| How does BCSV compare with Parquet? | `run.py wip --external=parquet` |
+| Which file codec × row codec × layout combination is best? | [`bench_codec_compare`](#codec-cross-product-bench_codec_compare) |
 
-The benchmark workflow is intentionally reduced to three run types:
+Results of the current release: [`BENCHMARK_REPORT_1.5.26.md`](BENCHMARK_REPORT_1.5.26.md).
 
-- `MICRO` (Google Benchmark micro suite)
-- `MACRO-SMALL` (macro suite at 10k rows)
-- `MACRO-LARGE` (macro suite at 500k rows)
+## What is measured
 
-Legacy compare/leaderboard/report-latest flows are removed. Reporting and comparison are handled by `benchmark/report.py`.
+`bench_macro_datasets` writes the rows of a dataset profile to a file and reads it back, for
+15 profiles and these modes:
 
-Current macro dataset catalog contains 15 profiles, including string-heavy reference workloads
-(`event_log`, `iot_fleet`, `financial_orders`) and the 84-column `measurement_campaign` profile
-for Static vs Flexible parity investigation.
+| Mode (name in reports) | Row codec | File codec | Packets | Opened with |
+|------|------|------|------|------|
+| CSV | – | – | – | `CsvWriter` / `CsvReader` |
+| **BCSV Default** | Delta | batch LZ4 | 8 MB | `Writer(layout).open(path, true)`: the library defaults, including the compression level |
+| BCSV Flexible (Flexible Dense) | Flat | batch LZ4 | 8 MB | `WriterFlat`, level 1 |
+| BCSV Flexible ZoH | ZoH | packet LZ4 | 64 KB | `WriterZoH`, level 1 |
+| BCSV Flexible Delta | Delta | packet LZ4 | 64 KB | `WriterDelta`, level 1 |
+| BCSV Static, Static ZoH, Static Delta | as Flexible | as Flexible | as Flexible | the same writers with a compile-time `LayoutStatic` |
 
-Macro runs execute mode families across storage (`flexible|static`)
-and codec (`dense|zoh|delta`) depending on CLI filters.
+*BCSV Default* is what a user gets without choosing anything. The other modes use LZ4 level 1
+because at the default level the LZ4HC compressor takes most of the time and hides changes in
+the row codecs.
 
-## Build
+**Timed:** `writer.write(row)` for every row plus `close()`; `reader.readNext()` for every row plus
+`close()`. **Not timed:** generating the rows, opening the file, validating. Validation is a
+separate read of the file that compares every cell with the source row; a mismatch makes the
+result an error row and the program exit with 1. The fastest of `--iterations` passes (default 3)
+is reported.
+
+All modes write the same rows (`--data=timeseries`, or `volatile` for data without temporal
+correlation, the worst case for ZoH and Delta). Rows come from a pool of at most 16,384 rows that
+is generated up front and replayed for longer files. Generating blocks in between would be wrong:
+the batch codec compresses on a background thread, which would catch up while the timer is
+stopped. Because the pool repeats, file sizes of longer runs differ a little from data without
+repetition (up to 18%, for files that compress to less than 60 KB); they are comparable
+between versions, but quote sizes from a run with `--rows` ≤ 16384.
+
+Read scenarios other than `baseline` (`--scenario=all`, see `--list-scenarios`) add a column,
+stride or predicate selection on top of the full read. BCSV always decodes complete rows, so they
+only matter for comparisons with formats that can skip data.
+
+`bench_micro_types` measures single operations (get, set, visit, serialize, ...) with Google
+Benchmark.
+
+## When numbers may be compared
+
+Every result row records what was measured: harness revision, row codec, file codec, packet size,
+compression level (all read back from the file header) and data set. **The tools refuse to
+compare rows that differ in any of these, and rows of older result files that lack them.** Up to
+1.5.25 the timers included row generation and validation, and "BCSV Flexible" was the default
+Delta writer; such files cannot be compared with current ones. Measure the old library version
+again with `compare_versions.py` instead.
+
+Who changes the harness so that numbers shift must raise `HARNESS_REVISION` in
+`src/bench_common.hpp`.
+
+How to read a comparison table:
+
+- **Δ** is the median over the profiles of the per-profile change in time or size. Positive means
+  slower or larger.
+- **noise** is how far Δ moved between repetitions of the whole measurement.
+- **profiles** is the range over the profiles. It says how different the workloads are, not how
+  exact the measurement is.
+- *Bold* marks changes of at least 1% that exceed the noise. With few repetitions that still
+  happens by chance: check the *control* table and the list of the largest single-profile changes.
+- Writes of semantically identical builds can differ by a few percent because of code placement.
+
+For a usable result: idle machine, no other builds, at least 5 repetitions, at least 100,000 rows
+(with fewer, most profiles fit into one 8 MB packet and the background compression never
+overlaps with writing).
+
+**Pinning.** `--pin=AUTO` (default) pins to two physical cores. The default writer needs two
+threads; pinned to one CPU they share it, and the result describes the pinning. Reports warn
+about single-CPU pinning. Without `taskset` (macOS, Windows) nothing is pinned, which is recorded.
+Micro benchmarks use only the first of the CPUs.
+
+## Comparing library versions
+
+BCSV is header-only, so `compare_versions.py` compiles the harness of the working tree against
+the `include/` directory of each version, with the same compiler, flags and LZ4, and lets the
+versions take turns on every profile:
+
+```bash
+# What did the uncommitted changes do?
+python3 benchmark/compare_versions.py v1.5.25 WIP
+
+# A series of releases; the first version is the baseline
+python3 benchmark/compare_versions.py v1.5.10 v1.5.19 v1.5.22 v1.5.24 v1.5.25 WIP \
+    --rows=100000 --iterations=2 --repetitions=5
+
+# Static layouts, one codec, another checkout
+python3 benchmark/compare_versions.py v1.5.25 fix=/path/to/checkout --storage=static --codec=delta
+```
+
+The baseline takes part twice; its second entry, `control`, shows what this machine reports when
+nothing changed (`--no-control` turns it off). A version is a git ref, `WIP` or
+`name=/path/to/tree`. The oldest version the harness compiles against is 1.5.10.
+
+The output contains the absolute medians of every version, the last version relative to each other
+one, and every version relative to the first with noise, range and the largest single-profile
+changes.
+
+Compiling takes 2 to 5 minutes per version, up to `-j` (default 4) at a time, and is cached in
+`build/compare_versions/`. Measuring takes about 20 s per version and repetition with the
+options of the second example, and about 30 s with `--storage=all` (Ryzen 9 5900X). Results go
+to `benchmark/results/<hostname>/compare_versions/<time>/` (`comparison.md`, `versions.json`) or
+`--out`. The exit code is 1 when any measurement failed.
+
+## Measuring one version (`run.py`)
+
+```bash
+python3 benchmark/run.py wip                                          # MACRO-SMALL
+python3 benchmark/run.py wip --type=MICRO,MACRO-SMALL,MACRO-LARGE --repetitions=5
+python3 benchmark/run.py wip --macro-storage=static --macro-codec=zoh # one mode
+python3 benchmark/run.py wip --type=MACRO-SMALL --external=parquet
+```
+
+`MACRO-SMALL` is 10,000 rows per profile, `MACRO-LARGE` 500,000.
+
+| `wip` option | Default | |
+|---|---|---|
+| `--type` | `MACRO-SMALL` | list of `MICRO`, `MACRO-SMALL`, `MACRO-LARGE` |
+| `--repetitions` | 1 | results are medians; the raw data stays in `repeats/` |
+| `--pin` | `AUTO` | `AUTO`, `NONE` or `CPU<id>[,<id>...]` |
+| `--macro-storage` | `all` | `all` (with CSV), `flexible`, `static` |
+| `--macro-codec` | `all` | `all`, `default`, `dense`, `zoh`, `delta` |
+| `--macro-profile`, `--macro-scenario` | all, `baseline` | makes the run a partial one, never a baseline |
+| `--git`, `--results` | | label and directory; default `benchmark/results/<hostname>/<label>/` |
+| `--languages` | | `python`, `csharp` lanes |
+| `--external` | | `parquet` lane, with `--parquet-compression`, `--parquet-row-group-size`, `--parquet-timeout` |
+| `--no-build`, `--no-report`, `--build-type`, `--detail` | | |
+
+A failed lane or an error row does not stop the campaign: the remaining results and the report are
+written, the failure is listed in the report and in `manifest.json`, and the exit code is 1.
+Wrong arguments give exit code 2.
+
+### Reports and automatic baselines
+
+`run.py` calls `report.py`, which can also be used directly:
+
+```bash
+python3 benchmark/report.py <run_dir>                            # finds a baseline itself
+python3 benchmark/report.py <run_dir> --baseline=<run_dir>
+python3 benchmark/report.py <run_dir> --no-baseline
+```
+
+A run is used as automatic baseline only if it was built by `run.py` from a clean commit that is
+not newer than the current one, was measured before it, is complete, and has the same CPU, build
+type, modes and codec identities. The report says how many runs were skipped and why. To create a
+baseline:
+
+```bash
+python3 benchmark/run.py baseline --git-ref=HEAD --types=MICRO,MACRO-SMALL --repetitions=5
+```
+
+It clones the ref, builds and measures it. Refs from before 1.5.26 contain the old harness and are
+refused; use `compare_versions.py`. A report compares runs made at different times; confirm
+what it shows with an interleaved measurement.
+
+### Interleaved pairs of finished builds
+
+`run.py interleaved` alternates two existing sets of binaries, including the micro benchmarks. Both
+must be built from the same benchmark sources.
+
+```bash
+python3 benchmark/run.py interleaved --types=MICRO,MACRO-SMALL --repetitions=5 \
+    --baseline-bin=/path/to/baseline/bin --baseline-label=before \
+    --candidate-bin=build/ninja-release/bin --candidate-label=after
+```
+
+This writes `benchmark/results/<hostname>/interleaved_h2h/` and one
+`<baseline>_vs_<candidate>_<type>.md` per type. A previous result with the same label is replaced.
+
+### Files in a run directory
+
+`report.md` (and a copy with a time stamp), `condensed_metrics.json`, `platform.json` (host, git HEAD,
+dirty state, CPUs), `manifest.json` (arguments), `macro_small_results.json`,
+`macro_large_results.json`, `macro_results.json` (both), `micro_results.json`,
+`parquet_macro_results.json`, the program output as `*.log`, and `repeats/run_NNN/`.
+
+Result files contain only rows with `status == "ok"`. Removed rows are counted in `error_count` and
+`skipped_count` (summed over repetitions) and described in `error_samples`.
+
+## Using the programs directly
 
 ```bash
 cmake --preset ninja-release
 cmake --build --preset ninja-release-build -j$(nproc) --target bench_macro_datasets bench_micro_types
-```
 
-## Direct Macro CLI Quick Start
-
-Use the macro executable directly when you want fast local iteration on profile/scenario selection.
-
-```bash
-# Show CLI overview, options, and examples
 build/ninja-release/bin/bench_macro_datasets --help
-
-# Run one profile with selected scenarios
-build/ninja-release/bin/bench_macro_datasets \
-  --profile=rtl_waveform \
-  --rows=10000 \
-  --scenario=baseline,sparse_columns_k1
-
-# Force narrow-terminal summary output
-build/ninja-release/bin/bench_macro_datasets \
-  --size=S \
-  --summary=compact \
-  --output=macro_small_results.json
+build/ninja-release/bin/bench_macro_datasets --profile=rtl_waveform --rows=10000 --scenario=all
 ```
 
-Summary modes:
+Unknown options are rejected. The benchmark files are written to a directory of the process below
+`TMPDIR` and removed at exit; put `TMPDIR` on a RAM disk to keep the disk out of the numbers.
 
-- `--summary=full` (default): full metrics table
-- `--summary=compact`: terminal-friendly compact table (fits narrow terminals)
+### Codec cross product (`bench_codec_compare`)
 
-Discovery helpers:
-
-- `--list` prints all profile names
-- `--list-scenarios` prints all scenario IDs
-
-Timing modes:
-
-- Default: timed read loops include per-row validation (regenerate expected
-  row + compare). Good for regression A/B within this suite — but the numbers
-  understate pure decode speed several-fold.
-- `--no-validate`: pure decode throughput (no expected-row work in the timed
-  loop). Use for absolute claims and cross-format comparisons.
-- Note: ZoH/Delta modes use `generateTimeSeries` data while CSV/Dense use the
-  volatile `generate` data — the compression-vs-CSV column therefore compares
-  against a CSV of a different dataset (footnoted in generated reports).
-
-## Measurement Methodology & Noise Floor
-
-Quantified on the reference machine (Ryzen 9 9950X3D) — full study in
-`docs/archive/NOISE_FLOOR_2026-07-12.md`:
-
-| Regime | Read noise (median CV) | Write noise | Use for |
-|---|---|---|---|
-| 8-way parallel sweep | 5.5–8.5 % (p90 to 20 %) | 7–9 % (p90 to 23 %) | coverage smoke, regressions > 15–20 % |
-| Solo, pinned, interleaved A/B | ~1–2 % | ~5–7 % (binary-layout luck) | verdicts in the ±10 % band |
-
-Rules of thumb:
-
-1. Judge on **per-mode medians across profiles × scenarios**, never on single
-   metrics (single-metric deltas below the p90 CV are noise).
-2. Reads are the reliable metric; writes carry ±5–7 % binary-layout noise
-   even between semantically identical builds.
-3. Prefer M/L sizes for gating (S is 1.5–2× noisier); run ≥ 3 repetitions and
-   use medians (warm-up median penalty is ≤ 3 %, but ~10 % of metrics show a
-   10–23 % slower first repetition).
-4. Parallel-sweep numbers are 7–14 % below solo numbers — never mix regimes
-   without same-regime anchors.
-5. Micro suite: gate only on aggregate ops (≥ ~10 ns: Visit, Serialize,
-   CsvWriteRow); the sub-ns `Get_*`/`Set_*` accessors swing ±30 % run-to-run.
-
-## Codec Parity Investigation (`bench_codec_compare`)
-
-Standalone tool for cross-product comparison of all file codecs × row codecs × layout types
-(Flexible vs Static). Uses interleaved iterations to neutralize thermal throttling.
-Not driven by `run.py` — intended for targeted investigation.
+Every file codec × row codec × layout on the same rows, in interleaved iterations:
 
 ```bash
-# Build
 cmake --build --preset ninja-release-build --target bench_codec_compare -j$(nproc)
-
-# Full parity run (84-column measurement_campaign profile)
-./build/ninja-release/bin/bench_codec_compare \
-    --rows=50000 --iterations=5 --profile=measurement_campaign \
-    --storage=both --json=tmp/parity_investigation.json
-
-# Flexible-only (skip Static candidates)
-./build/ninja-release/bin/bench_codec_compare \
-    --rows=10000 --iterations=3 --profile=mixed_generic \
-    --storage=flexible
-
-# Static-only
-./build/ninja-release/bin/bench_codec_compare \
-    --rows=10000 --iterations=3 --profile=measurement_campaign \
-    --storage=static
+build/ninja-release/bin/bench_codec_compare --rows=50000 --iterations=5 \
+    --profile=measurement_campaign --storage=both --json=tmp/codecs.json
 ```
 
-Options:
+### Parquet (`bench_external_parquet`)
 
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--rows=N` | 10000 | Rows per write/read cycle |
-| `--iterations=N` | 5 | Interleaved iterations per candidate |
-| `--profile=NAME\|all` | `all` | Single profile or all profiles |
-| `--storage=both\|flexible\|static` | `both` | Layout filter |
-| `--json=PATH` | (none) | Write JSON results to file |
-
-Static candidates appear with `(S)` suffix in output and are auto-skipped
-for profiles without a compile-time `LayoutStatic` definition.
-
-When JSON output is produced via the orchestrated report pipeline, `report.py`
-generates a **Static Parity** table pairing Flexible/Static results per codec
-and flagging anomalies where Static is slower than Flexible.
-
-## Streamlined CLI
-
-All benchmark workflows are accessible through a single entry point:
+Optional, needs the Arrow and Parquet C++ development packages:
 
 ```bash
-python3 benchmark/run.py <subcommand> [options]
+cmake --preset ninja-release -DBCSV_ENABLE_EXTERNAL_PARQUET_BENCH=ON
+cmake --build --preset ninja-release-build --target bench_external_parquet -j$(nproc)
+build/ninja-release/bin/bench_external_parquet --profile=weather_timeseries --rows=10000 --scenario=all
 ```
 
-### Subcommands
+It compares the default BCSV writer with Parquet (`--parquet-compression=snappy|zstd|none`) on the
+same rows, with generation and validation outside the timers. Parquet reads selected columns
+only where the scenario allows it; predicates are applied after reading, there is no
+row-group pushdown. The `sample_every_n*` scenarios have no Parquet equivalent and are rejected.
 
-| Command | Purpose |
-|---------|---------|
-| `wip` | Run benchmarks on the current working-tree build (default workflow) |
-| `baseline` | Clone a git ref, build, and benchmark into a clean baseline directory |
-| `compare` | Generate a markdown comparison report between two run directories |
-| `interleaved` | Run head-to-head interleaved pairs and produce a comparison |
+### Third-party CSV library (`bench_external_csv`)
 
-### `wip` flags
+A one-time reference measurement; not part of any campaign.
 
-- `--type=MICRO,MACRO-SMALL,MACRO-LARGE` (comma-separated, default `MACRO-SMALL`)
-- `--repetitions=<N>` (default `1`)
-- `--pin=NONE|CPU<id>` (default `NONE`, example `CPU2`)
-- `--git=<label>` (default `WIP`, controls results bucket naming)
-- `--results=<path>` (default `benchmark/results/<hostname>/<git>`)
-- `--no-build` / `--no-report`
-- `--languages=python,csharp` (optional language lanes)
-- `--macro-profile=<name>` (pass-through to `bench_macro_datasets --profile`)
-- `--macro-scenario=<csv>` (pass-through to `bench_macro_datasets --scenario`)
-- `--macro-storage=both|flexible|static` (default `both`)
-- `--macro-codec=both|dense|zoh|delta|primary` (default `both`)
-  - `primary` = dense + zoh + delta (skip CSV-only)
-- `--detail` (show per-profile breakdown table in operator summary)
-
-## Operator Summary Output
-
-The terminal operator summary includes:
-
-- **Wall-clock timing**: total benchmark execution time per run type
-- **Profile coverage**: `N/M` column shows how many profiles contributed to each mode's median
-  (Static modes only run on profiles with no-copy generators: `mixed_generic`, `sparse_events`)
-- **Noise flags**: a `~` marker appears when stdev exceeds the median (CV > 1.0),
-  indicating high across-profile variance — consider re-running with `--pin` or more `--repetitions`
-- **Per-profile breakdown** (`--detail`): write rows/s for every profile × mode combination
-
-## Standard Runs
-
-```bash
-# Default developer run
-python3 benchmark/run.py wip
-
-# Micro benchmark pinned to CPU2 (target <5 min)
-python3 benchmark/run.py wip --type=MICRO --pin=CPU2
-
-# Full campaign (all three types)
-python3 benchmark/run.py wip --type=MICRO,MACRO-SMALL,MACRO-LARGE
-
-# Isolated macro family: flexible + dense only
-python3 benchmark/run.py wip \
-  --type=MACRO-SMALL \
-  --macro-storage=flexible \
-  --macro-codec=dense
-
-# Isolated macro family: static + ZoH only
-python3 benchmark/run.py wip \
-  --type=MACRO-SMALL \
-  --macro-storage=static \
-  --macro-codec=zoh
-
-# Delta codec only (flexible + static)
-python3 benchmark/run.py wip \
-  --type=MACRO-SMALL \
-  --macro-codec=delta
-
-# All BCSV codecs, skip CSV (dense + zoh + delta)
-python3 benchmark/run.py wip \
-  --type=MACRO-SMALL \
-  --macro-codec=primary
-
-# Include Python language lane in the same run directory/report
-python3 benchmark/run.py wip --type=MACRO-SMALL --languages=python
-
-# Clean baseline run bucket
-python3 benchmark/run.py wip --type=MACRO-LARGE --git=clean
-```
-
-## Baseline + WIP Recipe (Recommended)
-
-Use this flow for reproducible comparison between a clean commit baseline and current workspace changes.
-
-```bash
-# 1) Purge old results
-rm -rf benchmark/results && mkdir -p benchmark/results
-
-# 2) Clean baseline from a fresh clone at the selected git ref
-python3 benchmark/run.py baseline \
-  --git-ref HEAD \
-  --types MICRO,MACRO-SMALL,MACRO-LARGE \
-  --repetitions 5 \
-  --temp-root /tmp/bcsv \
-  --results-root benchmark/results/$(hostname) \
-  --pin NONE
-
-# 3) Current workspace run (WIP) compared against latest clean baseline
-python3 benchmark/run.py wip \
-  --type=MICRO,MACRO-SMALL,MACRO-LARGE \
-  --repetitions=5 \
-  --pin=NONE \
-  --git=WIP \
-  --results=benchmark/results/$(hostname)/WIP \
-  --no-build
-```
-
-### Interleaved Pair Comparison (Operator Utility)
-
-For alternating baseline/candidate campaigns (for example 5 interleaved pairs),
-generate a single pair-wise + aggregate markdown summary:
-
-```bash
-python3 benchmark/interleaved_compare.py \
-  --baseline-root benchmark/results/$(hostname)/clean_interleaved \
-  --candidate-root benchmark/results/$(hostname)/wip_interleaved \
-  --expected-pairs 5 \
-  --run-type MACRO-SMALL
-```
-
-### True Interleaved Pair Runner (Head-to-Head)
-
-For strict interleaving semantics (`for repetition -> for benchmark type -> run A/B pair`),
-use the unified CLI's `interleaved` subcommand:
-
-```bash
-python3 benchmark/run.py interleaved \
-  --baseline-bin /tmp/bcsv/<git-hash>/build/ninja-release/bin \
-  --candidate-bin build/ninja-release/bin \
-  --baseline-label git-<git-hash>-clean \
-  --candidate-label WIP \
-  --types MICRO,MACRO-SMALL \
-  --repetitions 5 \
-  --results-root benchmark/results/$(hostname)/interleaved_h2h
-```
-
-Or use the individual scripts directly:
-
-```bash
-python3 benchmark/run_interleaved_pairs.py \
-  --baseline-bin /tmp/bcsv/<git-hash>/build/ninja-release/bin \
-  --candidate-bin build/ninja-release/bin \
-  --baseline-label git-<git-hash>-clean \
-  --candidate-label WIP \
-  --types MICRO,MACRO-SMALL \
-  --repetitions 5
-```
-
-Then compare the pair roots:
-
-```bash
-python3 benchmark/interleaved_compare.py \
-  --baseline-root benchmark/results/$(hostname)/interleaved_h2h/git-<git-hash>-clean \
-  --candidate-root benchmark/results/$(hostname)/interleaved_h2h/WIP \
-  --expected-pairs 5 \
-  --run-type MACRO-SMALL
-```
-
-Default output:
-
-- `benchmark/results/<hostname>/interleaved_5x_comparison.md`
-
-The script also prints a concise terminal summary (median/min/max deltas per metric)
-so operators get immediate feedback without opening the markdown file.
-Scores and comparison matrices are computed only from workloads present in both
-baseline and candidate runs; excluded workloads are listed explicitly in the report.
-
-Delta conventions used by comparison reports:
-
-- Macro write/read deltas are expressed as **execution-time change** (derived from throughput).
-  Positive means WIP is slower; negative means WIP is faster.
-- Micro deltas are expressed as latency change (`real_time` ns).
-  Positive means WIP is slower; negative means WIP is faster.
-- Compression/file-size deltas use `(WIP - baseline) / baseline`.
-  Positive means WIP output is larger.
-
-Supported run types for `--run-type`:
-
-- `MACRO-SMALL`
-- `MACRO-LARGE`
-- `MICRO` (latency deltas, using `micro_results.json`)
-
-Temp clone location defaults:
-
-- Linux: `/tmp/bcsv/<git-hash>`
-- Windows: `C:/temp/bcsv/<git-hash>`
-
-## Runtime Targets
-
-- `MACRO-SMALL` should complete in < 3 minutes.
-- `MACRO-LARGE` should complete in < 60 minutes.
-- `MICRO` should run pinned to `CPU2` and complete in < 5 minutes.
-
-## Isolated Profiling Runs (Linux, non-mixing)
-
-Use isolated runs to avoid mixing strategy families in one result set.
-
-```bash
-# 1) Dense-only, flexible
-python3 benchmark/run.py wip \
-  --type=MACRO-SMALL \
-  --macro-storage=flexible \
-  --macro-codec=dense \
-  --pin=CPU2
-
-# 2) Dense-only, static
-python3 benchmark/run.py wip \
-  --type=MACRO-SMALL \
-  --macro-storage=static \
-  --macro-codec=dense \
-  --pin=CPU2
-
-# 3) ZoH-only, flexible
-python3 benchmark/run.py wip \
-  --type=MACRO-SMALL \
-  --macro-storage=flexible \
-  --macro-codec=zoh \
-  --pin=CPU2
-
-# 4) ZoH-only, static
-python3 benchmark/run.py wip \
-  --type=MACRO-SMALL \
-  --macro-storage=static \
-  --macro-codec=zoh \
-  --pin=CPU2
-```
-
-For hotspot attribution, run profiler passes on a single isolated family at a time.
-
-## Reporting
-
-`run.py wip` calls `benchmark/report.py` automatically (unless `--no-report`).
-
-Manual usage:
-
-```bash
-# Auto-compare against latest git-clean run if available
-python3 benchmark/run.py compare benchmark/results/<hostname>/WIP/<run_timestamp>
-
-# Explicit baseline comparison
-python3 benchmark/run.py compare <candidate_run_dir> --baseline <baseline_run_dir>
-
-# Full report with detail tables
-python3 benchmark/run.py compare <run_dir> --baseline <baseline_dir> --full
-```
-
-Generated summary report name:
-
-- `report_<git_label>_<timestamp>.md`
-
-Report content is intentionally concise:
-
-- Host information
-- Condensed Performance Matrix (with `~` noise markers when CV > 1.0)
-- Condensed Performance Matrix Comparison
-- Baseline staleness warning (when baseline is > 7 days old)
-
-## Outputs
-
-Each run directory contains:
-
-- `platform.json`
-- `manifest.json`
-- `macro_small_results.json` (when `MACRO-SMALL` selected)
-- `macro_large_results.json` (when `MACRO-LARGE` selected)
-- `macro_results.json` (compatibility merged macro view)
-- `micro_results.json` (when micro selected)
-- `macro_small_stdout.log`, `macro_small_stderr.log`
-- `macro_large_stdout.log`, `macro_large_stderr.log`
-- `micro_stdout.log`, `micro_stderr.log` (when micro selected)
-- `condensed_metrics.json`
-- `report.md` and timestamped `report_<label>_<timestamp>.md`
-
-For `--repetitions > 1`, raw per-repetition artifacts are stored under `repeats/run_<N>/` and top-level
-`macro_*_results.json` / `micro_results.json` contain median-aggregated results across repetitions.
-
-Skipped results (e.g., Static modes on profiles without no-copy generators) are automatically
-stripped from stored JSON files. Only `status: "ok"` rows are retained; a `skipped_count` field
-records how many were removed.
-
-## External CSV Benchmark Policy
-
-3rd-party CSV benchmarks are treated as one-time documented reference measurements and are not part of the default orchestrator flow.
-
-## Reference Workloads
-
-Open-data reference mapping and cache/download workflow:
-
-- `benchmark/REFERENCE_WORKLOADS.md`
-- `benchmark/reference_workloads.json`
-- `benchmark/fetch_reference_datasets.py`
-
-Fetch datasets to non-versioned cache (`tmp/reference_datasets`):
-
-```bash
-python3 benchmark/fetch_reference_datasets.py
-```
-
-### Dedicated Python Benchmarks
-
-Python lane is intentionally separate from the C++ orchestrator and writes schema-compatible macro rows:
+### Python and C#
 
 ```bash
 python3 python/benchmarks/run_pybcsv_benchmarks.py --size=S
-```
 
-Output default:
-
-- `benchmark/results/<hostname>/python/py_macro_results_<timestamp>.json`
-
-### Dedicated C# Benchmarks (Standalone .NET)
-
-Build native C API target, then run the .NET benchmark harness:
-
-```bash
-cmake --preset ninja-release
 cmake --build --preset ninja-release-build -j$(nproc) --target bcsv_c_api
 export LD_LIBRARY_PATH="$PWD/build/ninja-release/lib:$LD_LIBRARY_PATH"
 dotnet run --project csharp/benchmarks/Bcsv.Benchmarks.csproj -- --size=S
 ```
 
-Output default:
+These programs do not record a codec identity; reports compare them with a note saying so.
 
-- `benchmark/results/<hostname>/csharp/cs_macro_results_<timestamp>.json`
+## Reference workloads
+
+Mapping of the profiles to open data sets: [`REFERENCE_WORKLOADS.md`](REFERENCE_WORKLOADS.md),
+`reference_workloads.json`. `python3 benchmark/fetch_reference_datasets.py` downloads them to
+`tmp/reference_datasets`.
+
+## Tests of the tools
+
+```bash
+python3 -m pytest benchmark/tests -q
+```

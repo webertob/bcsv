@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <functional>
 #include <stdexcept>
@@ -100,7 +101,7 @@ namespace bcsv {
         SamplerErrorPolicy policy_;
 
         // Value stack — fixed-size, typical depth 4–8
-        static constexpr size_t MAX_STACK = 32;
+        static constexpr size_t MAX_STACK = SAMPLER_MAX_STACK;
         std::array<SamplerValue, MAX_STACK> stack_;
         size_t sp_ = 0;  // stack pointer (points to next free slot)
 
@@ -121,20 +122,47 @@ namespace bcsv {
             bool& cond_result,
             Row* output_row);
 
-        // ── Stack operations (R1: overflow guard) ───────────────────
+        // ── Stack operations ────────────────────────────────────────
 
-        void push(SamplerValue v) {
-            if (sp_ >= MAX_STACK) [[unlikely]]
-                throw std::runtime_error("Sampler: stack overflow (depth exceeds 32)");
-            stack_[sp_++] = v;
-        }
-        SamplerValue pop() {
-            if (sp_ == 0) [[unlikely]]
-                throw std::runtime_error("Sampler VM: stack underflow");
-            return stack_[--sp_];
-        }
-        SamplerValue& top() { return stack_[sp_ - 1]; }
+        // No checks here: dispatch() only runs verified programs, and
+        // verifySamplerBytecode() has proven the stack depth of every instruction.
+        // Always inline: dispatch() has more than 50 calls, and GCC otherwise makes
+        // some of them real calls, which ones depending on the rest of the program.
+        BCSV_ALWAYS_INLINE void push(SamplerValue v)  { stack_[sp_++] = v; }
+        BCSV_ALWAYS_INLINE SamplerValue pop()         { return stack_[--sp_]; }
+        BCSV_ALWAYS_INLINE SamplerValue& top()        { return stack_[sp_ - 1]; }
         const SamplerValue& top() const { return stack_[sp_ - 1]; }
+
+        /// Verify a program that did not come from BytecodeCompiler. Stack
+        /// violations throw, anything else malformed is returned as an error.
+        template<EvalMode Mode>
+        SamplerVMResult verifyUntrusted(const SamplerBytecode& bc) {
+            constexpr bool cond = Mode == EvalMode::CONDITIONAL;
+            switch (verifySamplerBytecode(bc)) {
+                case SamplerBytecodeError::NONE:
+                    return SamplerVMResult{};
+                case SamplerBytecodeError::EMPTY:
+                    return makeError(cond ? "Sampler: empty conditional bytecode"
+                                          : "Sampler: empty selection bytecode");
+                case SamplerBytecodeError::UNKNOWN_OPCODE:
+                    return makeError("Sampler: unknown bytecode opcode");
+                case SamplerBytecodeError::TRUNCATED:
+                    return makeError("Sampler: truncated bytecode instruction");
+                case SamplerBytecodeError::BAD_JUMP:
+                    return makeError("Sampler: invalid jump target in bytecode");
+                case SamplerBytecodeError::BAD_STRING_INDEX:
+                    return makeError("Sampler: string constant index out of range");
+                case SamplerBytecodeError::STACK_UNDERFLOW:
+                    throw std::runtime_error("Sampler VM: stack underflow");
+                case SamplerBytecodeError::STACK_OVERFLOW:
+                    throw std::runtime_error("Sampler: stack overflow (depth exceeds 32)");
+                case SamplerBytecodeError::NOT_TERMINATED:
+                    break;
+            }
+            return makeError(cond
+                ? "Sampler: conditional bytecode did not terminate with HALT_COND"
+                : "Sampler: selection bytecode did not terminate with HALT_SEL");
+        }
 
         // ── Inline read helpers ─────────────────────────────────────
 
@@ -187,7 +215,10 @@ namespace bcsv {
             if (idx < bc.string_pool.size())
                 return bc.string_pool[idx];
             // Indices beyond refer to runtime strings
-            return strings_[idx - bc.string_pool.size()];
+            const size_t runtime_idx = static_cast<size_t>(idx) - bc.string_pool.size();
+            if (runtime_idx >= strings_.size()) [[unlikely]]
+                throw std::runtime_error("Sampler VM: string index out of range");
+            return strings_[runtime_idx];
         }
     };
 

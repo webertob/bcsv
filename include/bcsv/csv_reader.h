@@ -75,6 +75,13 @@ namespace bcsv {
         char                    decimal_sep_ = '.';   // decimal separator for float/double
         bool                    collapse_whitespace_ = false; // treat runs of spaces/tabs as one delimiter
 
+        // Input chunk: fetchRecord() scans it with memchr instead of asking the
+        // stream for one character at a time
+        static constexpr size_t CHUNK_SIZE = 64 * 1024;
+        std::vector<char>       chunk_;
+        size_t                  chunk_pos_ = 0;       // next unread character in chunk_
+        size_t                  chunk_lf_ = 0;        // next '\n' at or after chunk_pos_ (chunk_.size(): none)
+
         // Reusable buffers to minimize allocations
         std::string             line_buf_;            // current line being parsed
         std::vector<std::string_view> cells_;         // split cells (views into line_buf_)
@@ -110,6 +117,8 @@ namespace bcsv {
 
     private:
         bool                    fetchRecord();
+        bool                    fillChunk();
+        void                    resetChunk();
         bool                    readHeader();
         void                    splitLine(const std::string& line);
         bool                    parseCells();

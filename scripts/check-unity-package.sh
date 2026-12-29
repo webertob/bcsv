@@ -55,6 +55,16 @@ while IFS= read -r meta; do
 		bad="$bad${meta#./} (no trailing newline)
 "
 	fi
+	# Native plugins need the version 2 layout (platformData as a list of
+	# "- first:" entries). Unity 2022.3 does not read version 3 and leaves the
+	# plugin disabled; the package supports 2021.3 and later. Newer editors save
+	# version 3, which is how it got into this repository; committing what such
+	# an editor rewrote brings it back.
+	if grep -q "^PluginImporter:" "$meta"; then
+		grep -q "^  serializedVersion: 2$" "$meta" && grep -q "^  - first:$" "$meta" ||
+			bad="$bad${meta#./} (PluginImporter is not in the version 2 layout; Unity 2022.3 does not enable such a plugin)
+"
+	fi
 done < <(find . -name '*.meta' | sort)
 # Two assets sharing a guid is the one .meta failure that no import-time error
 # reports. Every scene and prefab in every consuming project refers to assets by

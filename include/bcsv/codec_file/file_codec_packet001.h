@@ -58,14 +58,23 @@ public:
         packet_size_limit_ = header.getPacketSize();
         build_index_ = !header.hasFlag(FileFlags::NO_FILE_INDEX);
         packet_index_.clear();
+        max_row_length_ = MAX_ROW_LENGTH;
     }
 
     void setupRead(std::istream& is, const FileHeader& header) {
         packet_size_limit_ = header.getPacketSize();
         single_packet_ = false;
+        max_row_length_ = MAX_ROW_LENGTH;
         // Open first packet for reading (absorbed from former openFirstPacketForRead).
         // May be false if the file is empty (footer immediately after file header).
         packet_open_ = openPacketRead(is);
+    }
+
+    /// Override the per-row wire-length cap.  Raw packet files store raw rows
+    /// (MAX_ROW_LENGTH); per-row-LZ4 wrappers store compressed blocks, which
+    /// may be slightly larger (MAX_COMPRESSED_ROW_LENGTH).
+    void setMaxRowLength(size_t maxRowLength) noexcept {
+        max_row_length_ = maxRowLength;
     }
 
     // ── Write lifecycle ─────────────────────────────────────────────────
@@ -143,8 +152,12 @@ public:
         uint64_t rowLen = 0;
         try {
             vleDecode<uint64_t, true>(is, rowLen, &packet_hash_);
-        } catch (...) {
-            return EOF_SENTINEL;
+        } catch (const std::exception& ex) {
+            if (is.eof()) {
+                return EOF_SENTINEL;
+            }
+            throw std::runtime_error(
+                std::string("FileCodecPacket001::readRow: VLE decode failed: ") + ex.what());
         }
 
         // Handle packet terminator → try to open next packet
@@ -161,8 +174,12 @@ public:
             packet_boundary_crossed_ = true;
             try {
                 vleDecode<uint64_t, true>(is, rowLen, &packet_hash_);
-            } catch (...) {
-                return EOF_SENTINEL;
+            } catch (const std::exception& ex) {
+                if (is.eof()) {
+                    return EOF_SENTINEL;
+                }
+                throw std::runtime_error(
+                    std::string("FileCodecPacket001::readRow: VLE decode failed: ") + ex.what());
             }
         }
 
@@ -171,10 +188,10 @@ public:
             return ZOH_REPEAT_SENTINEL;
         }
 
-        if (rowLen > MAX_ROW_LENGTH) [[unlikely]] {
+        if (rowLen > max_row_length_) [[unlikely]] {
             throw std::runtime_error(
-                "FileCodecPacket001::readRow: row length exceeds MAX_ROW_LENGTH ("
-                + std::to_string(rowLen) + " > " + std::to_string(MAX_ROW_LENGTH) + ")");
+                "FileCodecPacket001::readRow: row length exceeds maximum ("
+                + std::to_string(rowLen) + " > " + std::to_string(max_row_length_) + ")");
         }
 
         read_buffer_.resize(static_cast<size_t>(rowLen));
@@ -254,7 +271,8 @@ public:
     /// on damaged data: a truncated or corrupt packet is reported, with the
     /// complete rows before the damage (what the sequential reader delivers
     /// from it before it fails).
-    static PacketScan scanPacket(std::istream& is, uint64_t payloadStart) {
+    static PacketScan scanPacket(std::istream& is, uint64_t payloadStart,
+                                 size_t maxRowLength = MAX_ROW_LENGTH) {
         PacketScan          scan;
         Checksum::Streaming hash;
         ByteBuffer          row;
@@ -286,8 +304,8 @@ public:
                 scan.end      = pos + sizeof(expected);
                 return scan;
             }
-            if (rowLen > MAX_ROW_LENGTH) {
-                scan.error = "row length exceeds MAX_ROW_LENGTH";
+            if (rowLen > maxRowLength) {
+                scan.error = "row length exceeds maximum";
                 return scan;
             }
             if (rowLen > 0) {
@@ -313,8 +331,17 @@ protected:
         assert(!packet_open_);
 
         if (build_index_) {
-            size_t offset = static_cast<size_t>(os.tellp());
-            packet_index_.emplace_back(offset, firstRowIndex);
+            const std::streampos pos = os.tellp();
+            if (pos == std::streampos(-1) || !os.good()) {
+                throw std::runtime_error(
+                    "FileCodecPacket001: failed to determine packet offset");
+            }
+            const auto offset = static_cast<std::streamoff>(pos);
+            if (offset < 0) {
+                throw std::runtime_error(
+                    "FileCodecPacket001: negative packet offset");
+            }
+            packet_index_.emplace_back(static_cast<uint64_t>(offset), firstRowIndex);
         }
 
         PacketHeader::write(os, firstRowIndex);
@@ -375,6 +402,10 @@ protected:
     }
 
     /// Close current packet on read side: validate payload checksum.
+    /// Note: sequential streaming deliberately delivers rows before this
+    /// end-of-packet checksum can be verified (buffering every packet would
+    /// break constant-memory/streaming semantics); direct access instead
+    /// validates it via finishPacketRead() before serving a cached row.
     void closePacketRead(std::istream& is) {
         uint64_t expectedHash = 0;
         is.read(reinterpret_cast<char*>(&expectedHash), sizeof(expectedHash));
@@ -397,6 +428,7 @@ protected:
     bool                    single_packet_{false};   // set by seekToPacket(): stop at this packet's end
     size_t                  packet_size_{0};
     size_t                  packet_size_limit_{MIN_PACKET_SIZE};
+    size_t                  max_row_length_{MAX_ROW_LENGTH};
     bool                    build_index_{true};
     PacketIndex             packet_index_;
     std::streampos          packet_pos_{0};

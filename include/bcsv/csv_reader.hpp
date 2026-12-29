@@ -19,12 +19,65 @@
 #include "std_charconv_compat.h"
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
+#include <streambuf>
+#include <type_traits>
 
 namespace bcsv {
+
+    namespace detail {
+        // Integer cells must be consumed completely ("12abc" is an error).
+        // Preserve the long-standing compatibility with whole-valued decimal
+        // syntax (e.g. "1.0", which csv2bcsv's inference narrows to integers)
+        // by accepting a finite, integral floating-point spelling that fits T
+        // exactly.
+        template<typename T>
+        inline bool parseCsvIntegerCell(std::string_view cell, T& out, char decimalSep = '.') {
+            const char* b = cell.data();
+            const char* e = b + cell.size();
+            T v{};
+            auto [ptr, ec] = std::from_chars(b, e, v);
+            if (ptr == e && ec == std::errc{}) {
+                out = v;
+                return true;
+            }
+            // Same decimal separator as the FLOAT/DOUBLE columns: "1,0" is 1 with ','.
+            std::string normalized;
+            if (decimalSep != '.') {
+                if (const size_t pos = cell.find(decimalSep); pos != std::string_view::npos) {
+                    normalized.assign(cell);
+                    normalized[pos] = '.';
+                    b = normalized.data();
+                    e = b + normalized.size();
+                }
+            }
+            double d = 0.0;
+            auto [dp, dec] = compat::from_chars(b, e, d);
+            if (dp != e || dec != std::errc{} || !std::isfinite(d) || std::trunc(d) != d) {
+                return false;
+            }
+            const long double ld = static_cast<long double>(d);
+            if constexpr (std::is_same_v<T, uint64_t>) {
+                if (d < 0.0 || d >= 18446744073709551616.0) return false;
+            } else if constexpr (std::is_same_v<T, int64_t>) {
+                if (d < -9223372036854775808.0 || d >= 9223372036854775808.0) return false;
+            } else {
+                if (ld < static_cast<long double>(std::numeric_limits<T>::lowest()) ||
+                    ld > static_cast<long double>(std::numeric_limits<T>::max())) {
+                    return false;
+                }
+            }
+            const T casted = static_cast<T>(d);
+            if (static_cast<long double>(casted) != ld) return false;
+            out = casted;
+            return true;
+        }
+    } // namespace detail
 
     // ── Constructor / Destructor ────────────────────────────────────────
 
@@ -59,6 +112,7 @@ namespace bcsv {
         row_pos_ = 0;
         file_line_ = 0;
         parse_error_count_ = 0;
+        resetChunk();
         row_.clear();
     }
 
@@ -104,6 +158,7 @@ namespace bcsv {
             row_pos_ = 0;
             file_line_ = 0;
             parse_error_count_ = 0;
+            resetChunk();
             row_.clear();
 
             // Read and validate header line
@@ -190,37 +245,72 @@ namespace bcsv {
     /// Returns false on clean EOF.
     template<LayoutConcept LayoutType>
     bool CsvReader<LayoutType>::fetchRecord() {
-        using Traits = std::char_traits<char>;
-        std::streambuf& in = *stream_.rdbuf();
         while (true) {
             const bool atFileStart = (file_line_ == 0);
             line_buf_.clear();
             bool inQuotes = false;
-            bool lineOpen = false;   // characters read since the last line end
+            bool lineOpen = false;       // characters read since the last line end
+            bool recordEnded = false;
+            bool recordTooLarge = false;
 
-            int c;
-            while ((c = in.sbumpc()) != Traits::eof()) {
-                // A '\r' directly before '\n' is the first half of a CRLF: stored for
-                // now (stripped below when it ends the record), the '\n' ends the line.
-                const bool lineEnd = c == '\n' || (c == '\r' && in.sgetc() != '\n');
+            // One round per line, or per part of a line that spans two chunks.
+            while (!recordEnded && (chunk_pos_ < chunk_.size() || fillChunk())) {
+                const char* const begin = chunk_.data() + chunk_pos_;
+                const char* const chunkEnd = chunk_.data() + chunk_.size();
+                if (chunk_lf_ <= chunk_pos_) {
+                    const void* lf = std::memchr(begin, '\n', static_cast<size_t>(chunkEnd - begin));
+                    chunk_lf_ = lf ? static_cast<size_t>(static_cast<const char*>(lf) - chunk_.data())
+                                   : chunk_.size();
+                }
+                const char* stop = chunk_.data() + chunk_lf_;    // next '\n', or chunkEnd
+                bool lineEnd = stop != chunkEnd;
+
+                // A '\r' directly before '\n' is the first half of a CRLF: kept for now
+                // (stripped below when it ends the record). Any other '\r' ends the line.
+                if (const void* cr = std::memchr(begin, '\r', static_cast<size_t>(stop - begin))) {
+                    const char* const p = static_cast<const char*>(cr);
+                    const bool beforeLf = p + 1 == stop &&
+                        (lineEnd || stream_.rdbuf()->sgetc() == '\n');
+                    if (!beforeLf) {
+                        stop = p;
+                        lineEnd = true;
+                    }
+                }
+
+                const auto quotes = std::count(begin, stop, '"');
+                inQuotes ^= (quotes & 1) != 0;
+
+                size_t length = static_cast<size_t>(stop - begin);
+                chunk_pos_ += length + (lineEnd ? 1 : 0);
                 if (lineEnd) {
                     ++file_line_;
                     lineOpen = false;
-                    if (!inQuotes) {
-                        break;
-                    }
+                    recordEnded = !inQuotes;
+                    length += inQuotes ? 1 : 0;   // a line end inside quotes is part of the value
                 } else {
-                    lineOpen = true;
-                    if (c == '"') {
-                        inQuotes = !inQuotes;
-                    }
+                    lineOpen = lineOpen || length != 0;
                 }
-                line_buf_.push_back(static_cast<char>(c));
+
+                if (recordTooLarge) {
+                    continue;                     // skip the rest of the record
+                }
+                if (length > MAX_ROW_LENGTH - line_buf_.size()) [[unlikely]] {
+                    recordTooLarge = true;
+                    line_buf_.clear();
+                    line_buf_.shrink_to_fit();
+                    err_msg_ = "Error: CSV record exceeds MAX_ROW_LENGTH (" +
+                               std::to_string(MAX_ROW_LENGTH) + " bytes)";
+                    continue;
+                }
+                line_buf_.append(begin, length);
             }
             if (lineOpen) {
                 ++file_line_;   // last line without a line end
             }
-            if (c == Traits::eof() && line_buf_.empty()) {
+            if (recordTooLarge) {
+                return false;
+            }
+            if (!recordEnded && line_buf_.empty()) {
                 return false;   // clean EOF (an unterminated quote hands back what it has)
             }
 
@@ -235,6 +325,26 @@ namespace bcsv {
             }
             return true;
         }
+    }
+
+    /// Read the next chunk of the file. Returns false at the end of the file.
+    template<LayoutConcept LayoutType>
+    bool CsvReader<LayoutType>::fillChunk() {
+        chunk_.resize(CHUNK_SIZE);
+        const std::streamsize got =
+            stream_.rdbuf()->sgetn(chunk_.data(), static_cast<std::streamsize>(CHUNK_SIZE));
+        chunk_.resize(got > 0 ? static_cast<size_t>(got) : 0);
+        chunk_pos_ = 0;
+        chunk_lf_ = 0;
+        return !chunk_.empty();
+    }
+
+    /// Forget buffered input (open/close).
+    template<LayoutConcept LayoutType>
+    void CsvReader<LayoutType>::resetChunk() {
+        chunk_.clear();
+        chunk_pos_ = 0;
+        chunk_lf_ = 0;
     }
 
     /// Record a typed-cell parse failure: count it, keep a message only for the first one
@@ -356,79 +466,97 @@ namespace bcsv {
 
             switch (lay.columnType(i)) {
                 case ColumnType::BOOL: {
-                    bool val = (trimmedCell == "true" || trimmedCell == "1" ||
-                                trimmedCell == "TRUE" || trimmedCell == "True");
+                    bool val = false;
+                    if (trimmedCell.empty()) {
+                        val = false; // empty cell keeps the default without a parse error
+                    } else if (trimmedCell == "true" || trimmedCell == "1" ||
+                               trimmedCell == "TRUE" || trimmedCell == "True") {
+                        val = true;
+                    } else if (trimmedCell == "false" || trimmedCell == "0" ||
+                               trimmedCell == "FALSE" || trimmedCell == "False") {
+                        val = false;
+                    } else {
+                        noteParseError("BOOL", i);
+                    }
                     row_.set(i, val);
                     break;
                 }
                 case ColumnType::INT8: {
                     int8_t v = 0;
-                    auto [ptr, ec] = std::from_chars(trimmedCell.data(), trimmedCell.data() + trimmedCell.size(), v);
-                    if (ec != std::errc{} && !trimmedCell.empty()) {
+                    if (!trimmedCell.empty() &&
+                        !detail::parseCsvIntegerCell(trimmedCell, v, decimal_sep_)) {
                         noteParseError("INT8", i);
+                        v = 0;
                     }
                     row_.set(i, v);
                     break;
                 }
                 case ColumnType::INT16: {
                     int16_t v = 0;
-                    auto [ptr, ec] = std::from_chars(trimmedCell.data(), trimmedCell.data() + trimmedCell.size(), v);
-                    if (ec != std::errc{} && !trimmedCell.empty()) {
+                    if (!trimmedCell.empty() &&
+                        !detail::parseCsvIntegerCell(trimmedCell, v, decimal_sep_)) {
                         noteParseError("INT16", i);
+                        v = 0;
                     }
                     row_.set(i, v);
                     break;
                 }
                 case ColumnType::INT32: {
                     int32_t v = 0;
-                    auto [ptr, ec] = std::from_chars(trimmedCell.data(), trimmedCell.data() + trimmedCell.size(), v);
-                    if (ec != std::errc{} && !trimmedCell.empty()) {
+                    if (!trimmedCell.empty() &&
+                        !detail::parseCsvIntegerCell(trimmedCell, v, decimal_sep_)) {
                         noteParseError("INT32", i);
+                        v = 0;
                     }
                     row_.set(i, v);
                     break;
                 }
                 case ColumnType::INT64: {
                     int64_t v = 0;
-                    auto [ptr, ec] = std::from_chars(trimmedCell.data(), trimmedCell.data() + trimmedCell.size(), v);
-                    if (ec != std::errc{} && !trimmedCell.empty()) {
+                    if (!trimmedCell.empty() &&
+                        !detail::parseCsvIntegerCell(trimmedCell, v, decimal_sep_)) {
                         noteParseError("INT64", i);
+                        v = 0;
                     }
                     row_.set(i, v);
                     break;
                 }
                 case ColumnType::UINT8: {
                     uint8_t v = 0;
-                    auto [ptr, ec] = std::from_chars(trimmedCell.data(), trimmedCell.data() + trimmedCell.size(), v);
-                    if (ec != std::errc{} && !trimmedCell.empty()) {
+                    if (!trimmedCell.empty() &&
+                        !detail::parseCsvIntegerCell(trimmedCell, v, decimal_sep_)) {
                         noteParseError("UINT8", i);
+                        v = 0;
                     }
                     row_.set(i, v);
                     break;
                 }
                 case ColumnType::UINT16: {
                     uint16_t v = 0;
-                    auto [ptr, ec] = std::from_chars(trimmedCell.data(), trimmedCell.data() + trimmedCell.size(), v);
-                    if (ec != std::errc{} && !trimmedCell.empty()) {
+                    if (!trimmedCell.empty() &&
+                        !detail::parseCsvIntegerCell(trimmedCell, v, decimal_sep_)) {
                         noteParseError("UINT16", i);
+                        v = 0;
                     }
                     row_.set(i, v);
                     break;
                 }
                 case ColumnType::UINT32: {
                     uint32_t v = 0;
-                    auto [ptr, ec] = std::from_chars(trimmedCell.data(), trimmedCell.data() + trimmedCell.size(), v);
-                    if (ec != std::errc{} && !trimmedCell.empty()) {
+                    if (!trimmedCell.empty() &&
+                        !detail::parseCsvIntegerCell(trimmedCell, v, decimal_sep_)) {
                         noteParseError("UINT32", i);
+                        v = 0;
                     }
                     row_.set(i, v);
                     break;
                 }
                 case ColumnType::UINT64: {
                     uint64_t v = 0;
-                    auto [ptr, ec] = std::from_chars(trimmedCell.data(), trimmedCell.data() + trimmedCell.size(), v);
-                    if (ec != std::errc{} && !trimmedCell.empty()) {
+                    if (!trimmedCell.empty() &&
+                        !detail::parseCsvIntegerCell(trimmedCell, v, decimal_sep_)) {
                         noteParseError("UINT64", i);
+                        v = 0;
                     }
                     row_.set(i, v);
                     break;
@@ -442,13 +570,17 @@ namespace bcsv {
                             if (c == decimal_sep_) { c = '.'; break; }
                         }
                         auto [ptr, ec] = compat::from_chars(cellStr.data(), cellStr.data() + cellStr.size(), v);
-                        if (ec != std::errc{} && !trimmedCell.empty()) {
+                        if (!cellStr.empty() &&
+                            (ec != std::errc{} || ptr != cellStr.data() + cellStr.size())) {
                             noteParseError("FLOAT", i);
+                            v = 0;
                         }
                     } else {
                         auto [ptr, ec] = compat::from_chars(trimmedCell.data(), trimmedCell.data() + trimmedCell.size(), v);
-                        if (ec != std::errc{} && !trimmedCell.empty()) {
+                        if (!trimmedCell.empty() &&
+                            (ec != std::errc{} || ptr != trimmedCell.data() + trimmedCell.size())) {
                             noteParseError("FLOAT", i);
+                            v = 0;
                         }
                     }
                     row_.set(i, v);
@@ -463,13 +595,17 @@ namespace bcsv {
                             if (c == decimal_sep_) { c = '.'; break; }
                         }
                         auto [ptr, ec] = compat::from_chars(cellStr.data(), cellStr.data() + cellStr.size(), v);
-                        if (ec != std::errc{} && !trimmedCell.empty()) {
+                        if (!cellStr.empty() &&
+                            (ec != std::errc{} || ptr != cellStr.data() + cellStr.size())) {
                             noteParseError("DOUBLE", i);
+                            v = 0;
                         }
                     } else {
                         auto [ptr, ec] = compat::from_chars(trimmedCell.data(), trimmedCell.data() + trimmedCell.size(), v);
-                        if (ec != std::errc{} && !trimmedCell.empty()) {
+                        if (!trimmedCell.empty() &&
+                            (ec != std::errc{} || ptr != trimmedCell.data() + trimmedCell.size())) {
                             noteParseError("DOUBLE", i);
+                            v = 0;
                         }
                     }
                     row_.set(i, v);

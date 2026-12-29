@@ -16,6 +16,8 @@ import unittest
 
 import pybcsv
 
+from _bcsv_cli import find_tool, search_description
+
 DEFAULT = pybcsv.DEFAULT_COMPRESSION_LEVEL
 
 
@@ -180,11 +182,9 @@ class TestBundledCliDefaults(_TempDirCase):
     """The bundled C++ CLI tools read DEFAULT_COMPRESSION_LEVEL from the header."""
 
     def test_csv2bcsv_default(self):
-        import shutil
-
-        exe = shutil.which("csv2bcsv")
+        exe = find_tool("csv2bcsv")
         if exe is None:
-            self.skipTest("csv2bcsv not on PATH")
+            self.skipTest(search_description("csv2bcsv"))
         csv = self.path("in.csv")
         with open(csv, "w") as fh:
             fh.write("id,val\n")

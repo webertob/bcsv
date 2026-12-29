@@ -23,11 +23,13 @@
  */
 
 #include <gtest/gtest.h>
+#include <bcsv/bcsv.h>
 #include <bcsv/bitset.h>
 #include <bitset>
 #include <algorithm>
 #include <sstream>
 #include <vector>
+#include <memory>
 #include <utility>
 #include <cstddef>
 
@@ -376,6 +378,153 @@ TEST_F(FixedBitsetTest, Modifiers_Reset) {
     bs8.reset(3);
     EXPECT_FALSE(bs8[3]);
     EXPECT_EQ(bs8.count(), 7);
+}
+
+// Clears one bit of a full bitset in every way the class offers and reads it
+// back in every way. Constant positions matter: the optimizer then works on
+// known values, which is where MSVC 19.52 (/O2) returned true for a bit it had
+// just cleared (Modifiers_Reset above); Bitset::Reference works around that now. Each
+// combination names itself on failure.
+template<size_t N, size_t POS, typename Clear>
+void expectClearedBitReadsFalse(const char* how, Clear clear) {
+    SCOPED_TRACE(std::string(how) + ", N=" + std::to_string(N) + ", bit " + std::to_string(POS));
+    Bitset<N> bits;
+    const Bitset<N>& view = bits;
+    bits.set();
+    clear(bits);
+    EXPECT_FALSE(bits[POS]) << "reference";
+    EXPECT_FALSE(view[POS]) << "const operator[]";
+    EXPECT_FALSE(bits.test(POS)) << "test()";
+    const bool copy = bits[POS];
+    EXPECT_FALSE(copy) << "copied to bool";
+    EXPECT_EQ(bits.count(), N - 1);
+    EXPECT_FALSE(bits.all());
+    bits.set(POS);
+    EXPECT_TRUE(bits[POS]) << "set again";
+    EXPECT_TRUE(bits.all());
+}
+
+template<size_t N, size_t POS>
+void expectClearedBitReadsFalse() {
+    expectClearedBitReadsFalse<N, POS>("reset(pos)", [](Bitset<N>& b) { b.reset(POS); });
+    expectClearedBitReadsFalse<N, POS>("set(pos, false)", [](Bitset<N>& b) { b.set(POS, false); });
+    expectClearedBitReadsFalse<N, POS>("b[pos] = false", [](Bitset<N>& b) { b[POS] = false; });
+    expectClearedBitReadsFalse<N, POS>("b[pos] &= false", [](Bitset<N>& b) { b[POS] &= false; });
+    expectClearedBitReadsFalse<N, POS>("flip(pos)", [](Bitset<N>& b) { b.flip(POS); });
+    volatile size_t runtime_pos = POS;
+    expectClearedBitReadsFalse<N, POS>("reset(runtime pos)",
+                                       [&](Bitset<N>& b) { b.reset(runtime_pos); });
+}
+
+TEST(FixedBitsetClearTest, ClearedBitReadsFalse) {
+    expectClearedBitReadsFalse<8, 0>();
+    expectClearedBitReadsFalse<8, 3>();
+    expectClearedBitReadsFalse<8, 7>();
+    expectClearedBitReadsFalse<32, 31>();
+    expectClearedBitReadsFalse<63, 40>();
+    expectClearedBitReadsFalse<64, 3>();
+    expectClearedBitReadsFalse<64, 63>();
+    expectClearedBitReadsFalse<65, 64>();
+    expectClearedBitReadsFalse<128, 3>();
+    expectClearedBitReadsFalse<128, 100>();
+}
+
+// The same on objects in memory, which the optimizer cannot replace by constants.
+// Every function holds one pattern and is called through a pointer, so a wrong result
+// names it. word* uses no BCSV code: if it fails as well, the compiler is at fault.
+namespace cleared_bit {
+
+BCSV_NOINLINE bool readRef(Bitset<8>& b)         { b.reset(3); return b[3]; }
+BCSV_NOINLINE bool readRefNegated(Bitset<8>& b)  { b.reset(3); return !!(b[3]); }
+BCSV_NOINLINE bool readConst(Bitset<8>& b)       { b.reset(3); return std::as_const(b)[3]; }
+BCSV_NOINLINE bool readTest(Bitset<8>& b)        { b.reset(3); return b.test(3); }
+BCSV_NOINLINE bool fillRef(Bitset<8>& b)         { b.set(); b.reset(3); return b[3]; }
+BCSV_NOINLINE bool fillRefNegated(Bitset<8>& b)  { b.set(); b.reset(3); return !!(b[3]); }
+BCSV_NOINLINE bool fillConst(Bitset<8>& b)       { b.set(); b.reset(3); return std::as_const(b)[3]; }
+BCSV_NOINLINE bool fillTest(Bitset<8>& b)        { b.set(); b.reset(3); return b.test(3); }
+BCSV_NOINLINE bool fillBranch(Bitset<8>& b)      { b.set(); b.reset(3); if (b[3]) return true; return false; }
+BCSV_NOINLINE bool fillAssignRef(Bitset<8>& b)   { b.set(); b[3] = false; return b[3]; }
+BCSV_NOINLINE bool wordRead(std::uintptr_t& w)   { w &= ~(std::uintptr_t{1} << 3); return (w & (std::uintptr_t{1} << 3)) != 0; }
+BCSV_NOINLINE bool wordFill(std::uintptr_t& w) {
+    w = ~std::uintptr_t{0};
+    w &= (std::uintptr_t{1} << 8) - 1;
+    w &= ~(std::uintptr_t{1} << 3);
+    return (w & (std::uintptr_t{1} << 3)) != 0;
+}
+BCSV_NOINLINE bool rowSetGet(Row& r)             { r.set<bool>(3, false); return r.get<bool>(3); }
+BCSV_NOINLINE bool rowRefGet(Row& r)             { r.ref<bool>(3) = false; return r.get<bool>(3); }
+BCSV_NOINLINE bool rowSetTwiceGet(Row& r)        { r.set<bool>(3, true); r.set<bool>(3, false); return r.get<bool>(3); }
+
+} // namespace cleared_bit
+
+TEST(FixedBitsetClearTest, ClearedBitInMemoryReadsFalse) {
+    using Fn = bool (*)(Bitset<8>&);
+    static const std::pair<const char*, Fn> patterns[] = {
+        {"readRef", cleared_bit::readRef},     {"readRefNegated", cleared_bit::readRefNegated},
+        {"readConst", cleared_bit::readConst}, {"readTest", cleared_bit::readTest},
+        {"fillRef", cleared_bit::fillRef},     {"fillRefNegated", cleared_bit::fillRefNegated},
+        {"fillConst", cleared_bit::fillConst}, {"fillTest", cleared_bit::fillTest},
+        {"fillBranch", cleared_bit::fillBranch}, {"fillAssignRef", cleared_bit::fillAssignRef},
+    };
+    for (const auto& [name, clearAndRead] : patterns) {
+        auto bits = std::make_unique<Bitset<8>>();
+        bits->set();
+        EXPECT_FALSE(clearAndRead(*bits)) << name;
+        EXPECT_EQ(bits->count(), 7) << name;
+    }
+    auto word = std::make_unique<std::uintptr_t>(0xFF);
+    EXPECT_FALSE(cleared_bit::wordRead(*word)) << "wordRead";
+    EXPECT_EQ(*word, 0xF7u) << "wordRead";
+    EXPECT_FALSE(cleared_bit::wordFill(*word)) << "wordFill";
+    EXPECT_EQ(*word, 0xF7u) << "wordFill";
+}
+
+TEST(FixedBitsetClearTest, ClearedBoolCellReadsFalse) {
+    Layout layout;
+    for (int c = 0; c < 8; ++c) layout.addColumn({"b" + std::to_string(c), ColumnType::BOOL});
+    using Fn = bool (*)(Row&);
+    static const std::pair<const char*, Fn> patterns[] = {
+        {"rowSetGet", cleared_bit::rowSetGet},
+        {"rowRefGet", cleared_bit::rowRefGet},
+        {"rowSetTwiceGet", cleared_bit::rowSetTwiceGet},
+    };
+    for (const auto& [name, clearAndRead] : patterns) {
+        Row row(layout);
+        for (size_t c = 0; c < 8; ++c) row.set<bool>(c, true);
+        EXPECT_FALSE(clearAndRead(row)) << name;
+        for (size_t c = 0; c < 8; ++c) EXPECT_EQ(row.get<bool>(c), c != 3) << name << ", column " << c;
+    }
+}
+
+// Variants of Modifiers_Reset; all but the 64-bit one failed with MSVC 19.52.
+TEST_F(FixedBitsetTest, Modifiers_Reset_WithoutFirstReset) {
+    bs8.set();
+    bs8.reset(3);
+    EXPECT_FALSE(bs8[3]);
+    EXPECT_EQ(bs8.count(), 7);
+}
+
+TEST_F(FixedBitsetTest, Modifiers_Reset_ReadFirstIntoBool) {
+    bs8.set();
+    bs8.reset();
+    EXPECT_TRUE(bs8.none());
+
+    bs8.set();
+    bs8.reset(3);
+    const bool bit = bs8[3];
+    EXPECT_FALSE(bit);
+    EXPECT_EQ(bs8.count(), 7);
+}
+
+TEST_F(FixedBitsetTest, Modifiers_Reset_64Bits) {
+    bs64.set();
+    bs64.reset();
+    EXPECT_TRUE(bs64.none());
+
+    bs64.set();
+    bs64.reset(3);
+    EXPECT_FALSE(bs64[3]);
+    EXPECT_EQ(bs64.count(), 63);
 }
 
 TEST_F(FixedBitsetTest, Modifiers_Flip) {

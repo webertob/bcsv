@@ -75,14 +75,10 @@ class TestErrorHandling(unittest.TestCase):
         with pybcsv.Writer(layout) as writer:
             writer.open(self.test_file, compression_level=0)
             writer.write_row([1, "test"])
-            try:
+            with self.assertRaisesRegex(RuntimeError, "mismatch"):
                 writer.write_row([1])
-            except Exception:
-                pass
-            try:
+            with self.assertRaisesRegex(RuntimeError, "mismatch"):
                 writer.write_row([1, "test", "extra"])
-            except Exception:
-                pass
 
     def test_wrong_data_types(self):
         layout = pybcsv.Layout()
@@ -95,10 +91,8 @@ class TestErrorHandling(unittest.TestCase):
             writer.write_row([1, True, 1.5])
             writer.write_row([1.0, False, 2])
             writer.write_row(["1", "True", "3.14"])
-            try:
+            with self.assertRaisesRegex(RuntimeError, "INT32|numeric"):
                 writer.write_row(["not_a_number", True, 1.5])
-            except Exception:
-                pass
 
     def test_file_permissions(self):
         if os.name != 'posix':
@@ -256,8 +250,8 @@ class TestErrorHandlingEdgeCases(unittest.TestCase):
             try:
                 data = reader.read_all()
                 self.assertIsInstance(data, list)
-            except Exception:
-                pass
+            except (RuntimeError, ValueError):
+                pass  # Corrupt/truncated tail may surface during read.
             finally:
                 reader.close()
 
@@ -402,17 +396,21 @@ class TestErrorHandlingEdgeCases(unittest.TestCase):
         layout = pybcsv.Layout()
         layout.add_column("test", pybcsv.INT32)
         writer = pybcsv.Writer(layout)
-        try:
-            writer.open(filepath, True, 100)
-            writer.write_row([1])
-            writer.close()
-        except (ValueError, RuntimeError):
-            pass
-        try:
-            with self.assertRaises(TypeError):
-                writer.open(filepath, True, -1)
-        except Exception:
-            pass
+        # High levels are clamped to 9 by Writer::open; verify the clamp
+        # reached the file header rather than merely accepting the call.
+        self.assertTrue(writer.open(filepath, True, 100))
+        self.assertEqual(writer.compression_level(), 9)
+        writer.write_row([1])
+        writer.close()
+        reader = pybcsv.Reader()
+        reader.open(filepath)
+        self.assertEqual(reader.compression_level(), 9)
+        reader.close()
+        # Negative levels are rejected at the binding boundary.
+        writer2 = pybcsv.Writer(layout)
+        with self.assertRaises(TypeError):
+            writer2.open(filepath, True, -1)
+        self.assertFalse(writer2.is_open())
 
 
 if __name__ == '__main__':

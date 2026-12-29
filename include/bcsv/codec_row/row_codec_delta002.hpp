@@ -30,6 +30,17 @@
 
 namespace bcsv {
 
+namespace delta002_detail {
+
+/// Copy a decoded string into a row cell. Compiled in one piece, because GCC
+/// otherwise inlines std::string's replace code only in some programs, and
+/// reading string-heavy files took up to 15 % longer in the others.
+BCSV_SELF_CONTAINED inline void assignCell(std::string& cell, const std::byte* src, size_t len) {
+    cell.assign(reinterpret_cast<const char*>(src), len);
+}
+
+} // namespace delta002_detail
+
 // ════════════════════════════════════════════════════════════════════════════
 // Static helpers
 // ════════════════════════════════════════════════════════════════════════════
@@ -306,7 +317,7 @@ std::span<std::byte> RowCodecDelta002<LayoutType>::serialize(
         maxSize += cols.size() * sizeof(T);
     });
     for (size_t s = 0; s < numStrCols; ++s)
-        maxSize += 2 + row.strg_[str_offsets_[s]].size();
+        maxSize += 2 + std::min(row.strg_[str_offsets_[s]].size(), MAX_STRING_LENGTH);
     buffer.resize(maxSize);
 
     size_t bufIdx = headBytes;
@@ -418,7 +429,7 @@ void RowCodecDelta002<LayoutType>::deserialize(
     // ── First-row state initialisation ───────────────────────────────────
     if (rows_seen_ == 0) {
         prev_data_.assign(row.data_.size(), std::byte{0});
-        prev_strg_.assign(row.strg_.size(), std::string{});
+        prev_strg_.resize(row.strg_.size());
         grad_data_.assign(row.data_.size(), std::byte{0});
     }
 
@@ -559,12 +570,12 @@ void RowCodecDelta002<LayoutType>::deserialize(
                 if (dataOff + len > buffer.size())
                     throw std::runtime_error(
                         "RowCodecDelta002::deserialize() failed! Buffer too small for string payload.");
-                row.strg_[strIdx].assign(reinterpret_cast<const char*>(&buffer[dataOff]), len);
+                delta002_detail::assignCell(row.strg_[strIdx], &buffer[dataOff], len);
                 dataOff += len;
             } else {
                 row.strg_[strIdx].clear();
             }
-            prev_strg_[strIdx] = row.strg_[strIdx];
+            // Unchanged strings stay in the row; prev_strg_ is for serialize() only.
         }
     }
 
@@ -746,7 +757,8 @@ RowCodecDelta002<LayoutStatic<ColumnTypes...>>::serialize(
     size_t maxSize = headBytes + MAX_NUMERIC_DATA_SIZE;
     if constexpr (STRING_COUNT > 0) {
         [&]<size_t... S>(std::index_sequence<S...>) {
-            ((maxSize += 2 + std::get<IDX_STRING[S]>(row.data_).size()), ...);
+            ((maxSize += 2 + std::min(std::get<IDX_STRING[S]>(row.data_).size(),
+                                      MAX_STRING_LENGTH)), ...);
         }(std::make_index_sequence<STRING_COUNT>{});
     }
     buffer.resize(maxSize);

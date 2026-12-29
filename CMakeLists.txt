@@ -40,6 +40,14 @@ project(bcsv VERSION ${VERSION_STRING} LANGUAGES CXX C)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# No C++20 modules in here. CMake >= 3.28 with Ninja would still scan every
+# source for them: almost twice the build steps, and an error with Clang when
+# clang-scan-deps is not installed. A value set by the user or by a parent
+# project wins, and the variable does not leave this directory scope.
+if(NOT DEFINED CMAKE_CXX_SCAN_FOR_MODULES)
+    set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+endif()
+
 # Set optimization flags
 if(MSVC)
     set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /O2 /Ob2 /DNDEBUG")
@@ -76,9 +84,10 @@ target_compile_definitions(xxhash PUBLIC
 # ============================================================================
 # LZ4 Library
 # ============================================================================
+# Require >= 1.9.4: CVE-2021-3520 (LZ4 heap overflow) was fixed in 1.9.4.
 find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
-    pkg_check_modules(LZ4 QUIET liblz4>=1.9)
+    pkg_check_modules(LZ4 QUIET liblz4>=1.9.4)
 endif()
 
 if(LZ4_FOUND)
@@ -91,7 +100,7 @@ if(LZ4_FOUND)
     set(LZ4_TARGET lz4_system)
     set(USING_SYSTEM_LZ4 TRUE)
 else()
-    message(STATUS "System LZ4 not found or too old (need >= 1.9) - using local copy")
+    message(STATUS "System LZ4 not found or too old (need >= 1.9.4) - using local copy")
     set(LZ4_LOCAL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/include/lz4-1.10.0)
     
     add_library(lz4_local STATIC 
@@ -106,6 +115,10 @@ else()
         $<INSTALL_INTERFACE:include/lz4-1.10.0>
     )
     
+    # Namespace LZ4's internal xxHash so its global XXH_* symbols cannot
+    # collide with the BCSV xxHash target or an inline xxHash in a consumer TU.
+    target_compile_definitions(lz4_local PRIVATE XXH_NAMESPACE=LZ4_)
+    
     set_target_properties(lz4_local PROPERTIES
         POSITION_INDEPENDENT_CODE ON
         C_STANDARD 99
@@ -119,6 +132,9 @@ endif()
 # BCSV Library (Header-only interface)
 # ============================================================================
 add_library(bcsv INTERFACE)
+# Same name as the installed package exports, so add_subdirectory()/FetchContent
+# consumers and find_package(bcsv) consumers link the same target.
+add_library(bcsv::bcsv ALIAS bcsv)
 
 target_include_directories(bcsv INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>  # generated files (e.g. version_generated.h) take precedence
@@ -131,12 +147,13 @@ target_link_libraries(bcsv INTERFACE
     xxhash        # xxHash64 for checksums
 )
 
-# Link LZ4 (conditionally - system LZ4 shouldn't be exported)
+# Link LZ4. The local copy is exported with the package; a system liblz4 is
+# only needed while building this tree and is resolved again by the installed
+# bcsvConfig.cmake (an IMPORTED target cannot be exported and would otherwise
+# be emitted as the invalid link item `-llz4_system`).
 if(USING_SYSTEM_LZ4)
-    # System LZ4 - add as private dependency (not exported)
-    target_link_libraries(bcsv INTERFACE ${LZ4_TARGET})
+    target_link_libraries(bcsv INTERFACE $<BUILD_INTERFACE:${LZ4_TARGET}>)
 else()
-    # Local LZ4 - add as public dependency (will be exported)
     target_link_libraries(bcsv INTERFACE lz4_local)
 endif()
 
@@ -219,14 +236,34 @@ install(DIRECTORY include/ DESTINATION include
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/include/bcsv/version_generated.h"
     DESTINATION include/bcsv)
 
+include(CMakePackageConfigHelpers)
+
 set(INSTALL_TARGETS bcsv xxhash)
 
 if(NOT USING_SYSTEM_LZ4)
     list(APPEND INSTALL_TARGETS lz4_local)
 endif()
 
-install(TARGETS ${INSTALL_TARGETS} EXPORT bcsvConfig)
-install(EXPORT bcsvConfig DESTINATION lib/cmake/bcsv)
+install(TARGETS ${INSTALL_TARGETS} EXPORT bcsvTargets)
+install(EXPORT bcsvTargets
+    FILE bcsvTargets.cmake
+    NAMESPACE bcsv::
+    DESTINATION lib/cmake/bcsv)
+
+configure_package_config_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/bcsvConfig.cmake.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/bcsvConfig.cmake"
+    INSTALL_DESTINATION lib/cmake/bcsv
+)
+write_basic_package_version_file(
+    "${CMAKE_CURRENT_BINARY_DIR}/bcsvConfigVersion.cmake"
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion
+)
+install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/bcsvConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/bcsvConfigVersion.cmake"
+    DESTINATION lib/cmake/bcsv)
 
 # ============================================================================
 # C API Shared Library
@@ -234,6 +271,7 @@ install(EXPORT bcsvConfig DESTINATION lib/cmake/bcsv)
 add_library(bcsv_c_api SHARED
     src/bcsv_c_api.cpp
 )
+add_library(bcsv::bcsv_c_api ALIAS bcsv_c_api)
 
 target_include_directories(bcsv_c_api
     PUBLIC
@@ -244,7 +282,7 @@ target_include_directories(bcsv_c_api
 
 target_link_libraries(bcsv_c_api
     PUBLIC bcsv
-    PRIVATE xxhash ${LZ4_TARGET}
+    PRIVATE xxhash $<BUILD_INTERFACE:${LZ4_TARGET}>
 )
 
 # Own inline header code may be inlined/direct-called instead of reached
@@ -286,7 +324,7 @@ else()
 endif()
 
 install(TARGETS bcsv_c_api
-    EXPORT bcsvConfig
+    EXPORT bcsvTargets
     RUNTIME DESTINATION bin
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib
@@ -325,25 +363,27 @@ install(FILES
 # Test Programs
 # ============================================================================
 if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME AND BUILD_TESTS)
+    # COMMAND names the target, not $<TARGET_FILE:...>: only then does a cross
+    # build run the test through CMAKE_CROSSCOMPILING_EMULATOR (qemu, wine).
     add_executable(test_row_api tests/bcsv_c_api_row_test.c)
     target_link_libraries(test_row_api bcsv_c_api)
-    target_include_directories(test_row_api PRIVATE ${CMAKE_SOURCE_DIR})
-    add_test(NAME test_row_api COMMAND $<TARGET_FILE:test_row_api>)
+    target_include_directories(test_row_api PRIVATE ${PROJECT_SOURCE_DIR})
+    add_test(NAME test_row_api COMMAND test_row_api)
     
     add_executable(test_c_api tests/bcsv_c_api_test.c)
     target_link_libraries(test_c_api bcsv_c_api)
-    target_include_directories(test_c_api PRIVATE ${CMAKE_SOURCE_DIR})
-    add_test(NAME test_c_api COMMAND $<TARGET_FILE:test_c_api>)
+    target_include_directories(test_c_api PRIVATE ${PROJECT_SOURCE_DIR})
+    add_test(NAME test_c_api COMMAND test_c_api)
 
     add_executable(test_c_api_full tests/bcsv_c_api_full_test.c)
     target_link_libraries(test_c_api_full bcsv_c_api $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:m>)
-    target_include_directories(test_c_api_full PRIVATE ${CMAKE_SOURCE_DIR})
-    add_test(NAME test_c_api_full COMMAND $<TARGET_FILE:test_c_api_full>)
+    target_include_directories(test_c_api_full PRIVATE ${PROJECT_SOURCE_DIR})
+    add_test(NAME test_c_api_full COMMAND test_c_api_full)
 
     add_executable(test_c_api_defects_1520 tests/bcsv_c_api_defects_1520_test.c)
     target_link_libraries(test_c_api_defects_1520 bcsv_c_api)
-    target_include_directories(test_c_api_defects_1520 PRIVATE ${CMAKE_SOURCE_DIR})
-    add_test(NAME test_c_api_defects_1520 COMMAND $<TARGET_FILE:test_c_api_defects_1520>)
+    target_include_directories(test_c_api_defects_1520 PRIVATE ${PROJECT_SOURCE_DIR})
+    add_test(NAME test_c_api_defects_1520 COMMAND test_c_api_defects_1520)
 
     # Export-surface tripwire (docs/adr/0007). Script mode; ELF hosts only.
     if(NOT MSVC AND NOT APPLE)
@@ -366,8 +406,13 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME AND BUILD_TESTS)
             c_api_vectorized_example visitor_examples example_sampler
         )
         foreach(ex IN LISTS _EXAMPLE_TARGETS)
-            add_test(NAME "example_${ex}" COMMAND $<TARGET_FILE:${ex}>
+            add_test(NAME "example_${ex}" COMMAND ${ex}
                      WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
         endforeach()
+        # Each pair writes and reads the same file in the working directory.
+        set_tests_properties(example_example example_example_zoh PROPERTIES
+            RESOURCE_LOCK example_flexible.bcsv)
+        set_tests_properties(example_example_static example_example_zoh_static PROPERTIES
+            RESOURCE_LOCK example_static.bcsv)
     endif()
 endif()

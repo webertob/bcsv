@@ -20,6 +20,7 @@ on:
       - 'include/**'
       - 'src/bcsv_c_api.cpp'
       - 'CMakeLists.txt'
+      - '.github/workflows/csharp-nuget.yml'
   workflow_dispatch:
 
 concurrency:
@@ -34,33 +35,50 @@ jobs:
   build-native:
     name: Native ${{ matrix.rid }}
     runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
+          # Linux natives are built in manylinux_2_28, not on the runner:
+          # ubuntu-latest carries glibc 2.39, which a NuGet consumed on LTS
+          # distros cannot load. The static C++ runtime removes the matching
+          # libstdc++ requirement as well. Same image pybcsv wheels/Unity use.
           - rid: linux-x64
             os: ubuntu-latest
+            container: quay.io/pypa/manylinux_2_28_x86_64
+            arch: x86_64
             lib-name: libbcsv_c_api.so
             lib-dir: build
 
           - rid: linux-arm64
             os: ubuntu-24.04-arm
+            container: quay.io/pypa/manylinux_2_28_aarch64
+            arch: aarch64
             lib-name: libbcsv_c_api.so
             lib-dir: build
 
           - rid: win-x64
             os: windows-latest
+            arch: x64
             lib-name: bcsv_c_api.dll
             lib-dir: build/bin
 
+          # Each macOS native is built on a runner of its own architecture.
+          # `macos-15` is arm64, so both jobs used to produce arm64 dylibs and
+          # osx-x64 was mislabelled. Cross-compiling it there is not enough:
+          # "Verify the stamped version" dlopens the result, which an arm64
+          # Python cannot do with an x86_64 dylib.
           - rid: osx-x64
-            os: macos-15
+            os: macos-15-intel
+            arch: x86_64
             lib-name: libbcsv_c_api.dylib
             lib-dir: build
 
           - rid: osx-arm64
             os: macos-15
+            arch: arm64
             lib-name: libbcsv_c_api.dylib
             lib-dir: build
 
@@ -70,9 +88,17 @@ jobs:
           # Needed so the build can verify VERSION.txt against its tag.
           fetch-depth: 0
 
-      - name: Install Ninja (Linux)
+      - name: Trust the workspace (Linux containers)
+        if: matrix.container != ''
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" describe --tags --always
+
+      - name: Install CMake and Ninja (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -y -q ninja-build
+        run: |
+          /opt/python/cp311-cp311/bin/pip install --quiet cmake ninja
+          echo "/opt/python/cp311-cp311/bin" >> "$GITHUB_PATH"
 
       - name: Install Ninja (macOS)
         if: runner.os == 'macOS'
@@ -92,12 +118,23 @@ jobs:
 
       - name: Configure & Build (Unix)
         if: runner.os != 'Windows'
+        shell: bash
         run: |
+          EXTRA=()
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            EXTRA+=(-DCMAKE_SHARED_LINKER_FLAGS="-static-libstdc++ -static-libgcc")
+          elif [[ "${{ runner.os }}" == "macOS" ]]; then
+            EXTRA+=(-DCMAKE_OSX_ARCHITECTURES="${{ matrix.arch }}" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3)
+          fi
           cmake -G Ninja -B build \
             -DCMAKE_BUILD_TYPE=Release \
             -DBCSV_WERROR=ON \
             -DBCSV_STRICT_VERSION=ON \
-            -DBUILD_TESTS=OFF
+            -DBUILD_TESTS=OFF \
+            -DBUILD_BENCHMARKS=OFF \
+            -DBUILD_TOOLS=OFF \
+            -DBUILD_EXAMPLES=OFF \
+            "${EXTRA[@]}"
           cmake --build build --target bcsv_c_api --parallel
 
       - name: Configure & Build (Windows)
@@ -107,20 +144,51 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release `
             -DBCSV_WERROR=ON `
             -DBCSV_STRICT_VERSION=ON `
-            -DBUILD_TESTS=OFF
+            -DBUILD_TESTS=OFF `
+            -DBUILD_BENCHMARKS=OFF `
+            -DBUILD_TOOLS=OFF `
+            -DBUILD_EXAMPLES=OFF
           cmake --build build --target bcsv_c_api --parallel
 
       - name: Verify the stamped version
         shell: bash
         run: |
           set -e
-          PY=python3
-          command -v python3 >/dev/null 2>&1 || PY=python  # Windows runners expose python only
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            PY=/opt/python/cp311-cp311/bin/python
+          elif command -v python3 >/dev/null 2>&1; then
+            PY=python3
+          else
+            PY=python
+          fi
           ARGS=(--skip-manifests --native "${{ matrix.lib-dir }}/${{ matrix.lib-name }}")
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            ARGS+=(--self-contained)
+          fi
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             ARGS+=(--tag "${GITHUB_REF#refs/tags/}")
           fi
           "$PY" scripts/check_versions.py "${ARGS[@]}"
+
+      - name: Verify native library architecture
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -e
+          LIB="${{ matrix.lib-dir }}/${{ matrix.lib-name }}"
+          file "$LIB"
+          EXPECTED="${{ matrix.arch }}"
+          if [[ "${{ runner.os }}" == "macOS" ]]; then
+            ARCHS="$(lipo -archs "$LIB")"
+            echo "Mach-O architectures: $ARCHS (expected $EXPECTED)"
+            [[ " $ARCHS " == *" $EXPECTED "* ]]
+          else
+            case "$EXPECTED" in
+              x86_64) file "$LIB" | grep -Eq 'x86-64|x86_64' ;;
+              arm64|aarch64) file "$LIB" | grep -Eiq 'aarch64|arm64' ;;
+              *) echo "unknown expected arch $EXPECTED"; exit 1 ;;
+            esac
+          fi
 
       - name: Upload native library
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -185,8 +253,9 @@ jobs:
       - name: Inspect package
         run: |
           ls -lh nupkg/
-          # Verify native libs are inside the package
-          unzip -l nupkg/*.nupkg | grep -E "runtimes|\.dll|\.so|\.dylib|README"
+          # Verify native libs, README and LICENSE are inside the package
+          unzip -l nupkg/*.nupkg | grep -E "runtimes|\.dll|\.so|\.dylib|README|LICENSE"
+          unzip -l nupkg/*.nupkg | grep -q " LICENSE$"
 
       - name: Upload .nupkg
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -197,7 +266,7 @@ jobs:
 
   # ── Test the packed NuGet package ───────────────────────────────────
   test:
-    name: Test ${{ matrix.os }}
+    name: Test ${{ matrix.rid }}
     needs: pack
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -206,8 +275,20 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
+            rid: linux-x64
+            arch: x86_64
+          - os: ubuntu-24.04-arm
+            rid: linux-arm64
+            arch: aarch64
           - os: windows-latest
+            rid: win-x64
+            arch: x64
           - os: macos-15
+            rid: osx-arm64
+            arch: arm64
+          - os: macos-15-intel
+            rid: osx-x64
+            arch: x86_64
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
 
@@ -240,16 +321,35 @@ jobs:
           "
           find . -type f
 
+      - name: Verify extracted native library matches this RID
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -e
+          case "${{ matrix.rid }}" in
+            linux-*) LIB="native-lib/runtimes/${{ matrix.rid }}/native/libbcsv_c_api.so" ;;
+            osx-*)   LIB="native-lib/runtimes/${{ matrix.rid }}/native/libbcsv_c_api.dylib" ;;
+          esac
+          test -f "$LIB"
+          file "$LIB"
+          EXPECTED="${{ matrix.arch }}"
+          if [[ "${{ runner.os }}" == "macOS" ]]; then
+            ARCHS="$(lipo -archs "$LIB")"
+            echo "Mach-O architectures: $ARCHS (expected $EXPECTED)"
+            [[ " $ARCHS " == *" $EXPECTED "* ]]
+          else
+            case "$EXPECTED" in
+              x86_64) file "$LIB" | grep -Eq 'x86-64|x86_64' ;;
+              arm64|aarch64) file "$LIB" | grep -Eiq 'aarch64|arm64' ;;
+              *) echo "unknown expected arch $EXPECTED"; exit 1 ;;
+            esac
+          fi
+
       - name: Run tests against packaged library (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          # Find the native lib directory for this platform
-          if [[ "$RUNNER_OS" == "Linux" ]]; then
-            RID="linux-x64"
-          else
-            RID="osx-arm64"
-          fi
+          RID="${{ matrix.rid }}"
           NATIVE_DIR="${{ github.workspace }}/native-lib/runtimes/${RID}/native"
           LD_LIBRARY_PATH="${NATIVE_DIR}:${LD_LIBRARY_PATH:-}" \
           DYLD_LIBRARY_PATH="${NATIVE_DIR}:${DYLD_LIBRARY_PATH:-}" \

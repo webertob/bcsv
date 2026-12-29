@@ -33,6 +33,7 @@
 #define _POSIX_C_SOURCE 200809L   /* fork/execv/waitpid/readlink in -std=cNN */
 #endif
 #include "../include/bcsv/bcsv_c_api.h"
+#include "test_temp_utils.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,14 +69,48 @@ static int tests_passed = 0;
 
 #define TEST_START(name) printf("\n--- %s ---\n", name)
 
+#define BCSV_TEST_MAX_TMP_FILES 128
+static char g_tmp_dir[512];
+static int g_tmp_dir_ready = 0;
+static char g_tmp_paths[BCSV_TEST_MAX_TMP_FILES][768];
+static int g_tmp_path_count = 0;
+
+static void ensure_tmp_dir(void) {
+    if (g_tmp_dir_ready && g_tmp_dir[0]) return;
+    bcsv_test_unique_temp_dir(g_tmp_dir, sizeof(g_tmp_dir), "c_api_defects");
+    g_tmp_dir_ready = 1;
+}
+
+static void register_tmp_path(const char* path) {
+    if (!path || !*path) return;
+    for (int i = 0; i < g_tmp_path_count; ++i) {
+        if (strcmp(g_tmp_paths[i], path) == 0) return;
+    }
+    if (g_tmp_path_count < BCSV_TEST_MAX_TMP_FILES) {
+        snprintf(g_tmp_paths[g_tmp_path_count],
+                 sizeof(g_tmp_paths[g_tmp_path_count]), "%s", path);
+        ++g_tmp_path_count;
+    }
+}
+
 static const char* tmpname(const char* stem) {
-    /* Project policy: scratch files live under tmp/, never the repo root.
-     * Best-effort mkdir; if it already exists (or the dir is read-only) the
-     * open below reports the real problem. */
-    (void)BCSV_MKDIR("tmp");
-    static char buf[256];
-    snprintf(buf, sizeof(buf), "tmp/test_c_api_defects_1520_%s.bcsv", stem);
+    ensure_tmp_dir();
+    static char buf[768];
+    char filename[256];
+    snprintf(filename, sizeof(filename), "test_c_api_defects_1520_%s.bcsv", stem);
+    bcsv_test_path_join(buf, sizeof(buf), g_tmp_dir, filename);
+    register_tmp_path(buf);
     return buf;
+}
+
+static void cleanup_tmp_dir(void) {
+    for (int i = 0; i < g_tmp_path_count; ++i) {
+        bcsv_test_remove_file(g_tmp_paths[i]);
+    }
+    bcsv_test_remove_dir(g_tmp_dir);
+    g_tmp_path_count = 0;
+    g_tmp_dir[0] = '\0';
+    g_tmp_dir_ready = 0;
 }
 
 /* ── Getter matrix (ADR-0006 contract) ───────────────────────────────────── */
@@ -430,7 +465,7 @@ static void test_poison_api(void) {
      * the writer permanently write-refused). */
     enum { N = 300 };
     bcsv_layout_t layout = bcsv_layout_create();
-    char nmn[8];
+    char nmn[16];
     for (int i = 0; i < N; ++i) {
         snprintf(nmn, sizeof(nmn), "s%d", i);
         bcsv_layout_add_column(layout, (size_t)(i + 1), nmn, BCSV_TYPE_STRING);
@@ -578,9 +613,11 @@ static void run_child_mode(const char* label, const char* mode, const char* stem
 
     fflush(stdout);
     fflush(stderr);
+    ensure_tmp_dir();
+    (void)tmpname(stem);   /* register the child's output for parent cleanup */
     pid_t pid = fork();
     if (pid == 0) {
-        char* argv[] = { exe, (char*)mode, (char*)stem, NULL };
+        char* argv[] = { exe, (char*)mode, (char*)stem, g_tmp_dir, NULL };
         execv(exe, argv);
         _exit(127);
     }
@@ -623,7 +660,12 @@ static void test_child_files_readable(void) {
 #endif /* !_WIN32 */
 
 int main(int argc, char** argv) {
-    if (argc == 3) {   /* child mode requested via re-exec */
+    if (argc == 4) {
+        /* Child process shares the parent's unique temporary directory. */
+        snprintf(g_tmp_dir, sizeof(g_tmp_dir), "%s", argv[3]);
+        g_tmp_dir_ready = 1;
+    }
+    if (argc == 3 || argc == 4) {   /* child mode requested via re-exec */
         const char* mode = argv[1];
 #ifndef _WIN32
         const char* stem = argv[2];
@@ -637,6 +679,7 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    ensure_tmp_dir();
     printf("=== BCSV C API defect-regression tests (1.5.20) ===\n");
     test_getter_matrix();
     test_idempotent_destroy();
@@ -646,6 +689,7 @@ int main(int argc, char** argv) {
     test_exit_status_children();
     test_child_files_readable();
 #endif
+    cleanup_tmp_dir();
 
     printf("\n%d/%d assertions passed\n", tests_passed, tests_run);
     return tests_passed == tests_run ? 0 : 1;

@@ -107,6 +107,7 @@ print(f"Saved {len(df)} predictions to ml_predictions.bcsv")
 
 ```csharp
 // PredictionLoader.cs
+using System.IO;
 using UnityEngine;
 using BCSV;
 
@@ -114,24 +115,26 @@ public class PredictionLoader : MonoBehaviour
 {
     void LoadPredictions()
     {
-        using (var reader = new BCSVReader())
+        string path = Path.Combine(Application.streamingAssetsPath, "ml_predictions.bcsv");
+        using (var reader = new BcsvReader())
         {
-            if (!reader.Open("StreamingAssets/ml_predictions.bcsv"))
+            if (!reader.TryOpen(path))
             {
-                Debug.LogError("Failed to load predictions");
+                Debug.LogError("Failed to load predictions: " + reader.ErrorMessage);
                 return;
             }
-            
+
             while (reader.ReadNext())
             {
-                int playerId = reader.GetInt32(0);
-                float score = reader.GetFloat(1);
-                float confidence = reader.GetFloat(2);
-                string recommendation = reader.GetString(3);
-                
+                // pandas int64/float64 columns map to BCSV INT64/DOUBLE.
+                long playerId = reader.Row.GetInt64(0);
+                double score = reader.Row.GetDouble(1);
+                double confidence = reader.Row.GetDouble(2);
+                string recommendation = reader.Row.GetString(3);
+
                 ApplyPrediction(playerId, score, confidence, recommendation);
             }
-            
+
             Debug.Log("Predictions loaded successfully");
         }
     }
@@ -156,7 +159,7 @@ void log_system_metrics(void) {
     bcsv_layout_add_column(layout, 3, "error_code", BCSV_TYPE_INT32);
     
     bcsv_writer_t writer = bcsv_writer_create(layout);
-    bcsv_writer_open(writer, "system_metrics.bcsv", true, 0, 0, BCSV_FLAG_NONE);
+    bcsv_writer_open(writer, "system_metrics.bcsv", true, 6, 8192, BCSV_FLAG_NONE);
     
     for (int i = 0; i < 10000; i++) {
         bcsv_row_t row = bcsv_writer_row(writer);
@@ -275,8 +278,11 @@ Caveats at the boundaries:
   of the Parquet *input*, so a chain that already recorded a `source_sha256` in
   the Parquet footer ends up with two different digests under one name at two
   levels, describing two different links. Parse the JSON yourself for the
-  document level. An in-format channel is planned for 1.6.0, after which the
-  companion and `BcsvMetadata` are retired.
+  document level. An in-format channel is planned for 1.6.0; the transitional
+  companion APIs (`BcsvMetadata`/`ReadCompanion`, `pybcsv.read_metadata_json`)
+  are retired in that same release with a migration path from `.meta.json`
+  (see `DevelopmentTask_1.6.0.md` F1). Do not build long-lived code against the
+  companion.
 - BCSV has **no null type**: `NaN` is a value, not a missing-data marker.
 
 ### String Types
@@ -296,14 +302,14 @@ writer.row().set(0, std::string("Hello 世界 🌍"));
 ```
 
 ```python
-# Python: Read Unicode perfectly
-text = reader.row()[0]
+# Python: Read Unicode perfectly (after read_next()/iteration)
+text = reader.row_value(0)
 print(text)  # "Hello 世界 🌍"
 ```
 
 ```csharp
-// C#: Read Unicode perfectly
-string text = reader.GetString(0);
+// C#/Unity: Read Unicode perfectly (after ReadNext())
+string text = reader.Row.GetString(0);
 Debug.Log(text);  // "Hello 世界 🌍"
 ```
 
@@ -452,13 +458,29 @@ for i in range(layout.column_count()):
 
 ### 3. Handle Version Differences
 
-BCSV format version is stored in header. Check compatibility:
+The file's `major.minor.patch` is stored in the header. Do **not** compare for
+exact equality: a 1.5.25 reader opens a 1.5.0 file (and a 1.6.x reader opens a
+1.5.x file). `Reader::open()` already enforces the compatibility gate
+(`VERSIONING.md` Rules A/B/C): the major version must match exactly, the file's
+minor version must be `<=` the reader's minor version, and patch is ignored.
+Inspect or log the header with:
 
 ```cpp
-if (reader.fileVersion() != bcsv::VERSION) {
-    std::cerr << "Warning: File version mismatch\n";
-    // Decide whether to proceed
+#include <bcsv/bcsv.h>
+
+bcsv::Reader<bcsv::Layout> reader;
+if (!reader.open("data.bcsv")) {
+    // Includes incompatible-version errors from the gate
+    std::cerr << reader.getErrorMsg() << "\n";
+    return 1;  // inside a function returning int
 }
+const auto& header = reader.fileHeader();
+std::cout << "file " << header.versionString()
+          << ", library " << bcsv::getVersion() << "\n";
+
+// The same rules open() applies (shown for clarity; open() already ran them):
+bool compatible = header.versionMajor() == bcsv::version::MAJOR &&
+                  header.versionMinor() <= bcsv::version::MINOR;
 ```
 
 ### 4. Use Consistent Naming
@@ -478,7 +500,8 @@ layout.add_column("player_name", ColumnType.STRING)
 
 ### 5. Document Units and Ranges
 
-Add metadata in a companion file or comments:
+Add metadata in an application sidecar or comments (until 1.6 in-format
+metadata lands; distinct from the transitional BCSV `.bcsv.meta.json` companion):
 
 ```python
 # Write metadata file
@@ -575,9 +598,13 @@ bcsv_row_set_string(row, 0, utf8_string);
 **Cause:** Wrong compression level or API choice
 
 **Solution:**
-- Use compression level 0-3 for high-speed writing
-- Use C++ Static API for maximum performance
-- Profile your specific use case
+- Use compression level 0 (no compression) for the fastest writes, or levels 1-5
+  (`LZ4_compress_fast`); on the default batch codec level 6 switches to LZ4HC
+  and is a size/CPU step change (default: 6)
+- Use the C++ static API for maximum performance when the schema is fixed
+- Profile your specific use case, and see
+  [benchmark/BENCHMARK_REPORT_1.5.26.md](../benchmark/BENCHMARK_REPORT_1.5.26.md)
+  for measured conditions and caveats
 
 ---
 

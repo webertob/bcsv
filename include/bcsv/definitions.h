@@ -51,6 +51,15 @@
     #define BCSV_NOINLINE
 #endif
 
+// For a small hot function that must compile to the same code in every program:
+// it is not inlined, and everything it calls is inlined into it. Without this,
+// GCC decides about those calls by what else the translation unit contains.
+#if defined(__GNUC__) || defined(__clang__)
+    #define BCSV_SELF_CONTAINED __attribute__((noinline, flatten))
+#else
+    #define BCSV_SELF_CONTAINED
+#endif
+
 namespace bcsv {
 
     // The wire format is written by memcpy of native integers and documented

@@ -1,7 +1,8 @@
 """Type stubs for pybcsv — re-exports from the C++ extension and Python utils."""
 
-from typing import Optional, Dict
+from typing import Any, Dict, Optional
 
+from . import tools as tools
 from ._bcsv import (
     ColumnType as ColumnType,
     ColumnDefinition as ColumnDefinition,
@@ -49,6 +50,7 @@ def write_dataframe(
     row_codec: str = "delta",
     type_hints: Optional[Dict[str, ColumnType]] = None,
     strict: bool = False,
+    nan_policy: str = "preserve",
 ) -> None: ...
 def read_dataframe(
     filename: str,
@@ -63,6 +65,44 @@ def from_csv(
     type_hints: Optional[Dict[str, ColumnType]] = None,
     **csv_kwargs: object,
 ) -> None: ...
+def parquet_to_bcsv(
+    input_path: str,
+    output_path: str,
+    row_codec: str = "delta",
+    file_codec: str = "packet_lz4_batch",
+    compression_level: int = 6,
+    packet_size_kb: int = 8192,
+    chunk_size: int = 512000,
+    force: bool = False,
+    verbose: bool = False,
+    benchmark: bool = False,
+    json_output: bool = False,
+    null_policy: str = "reject",
+    metadata2json: bool = True,
+    source_hash: bool = True,
+    bcsv_hash: bool = True,
+) -> Dict[str, Any]: ...
+def bcsv_to_parquet(
+    input_path: str,
+    output_path: str,
+    columns: Optional[list] = None,
+    row_slice: Optional[str] = None,
+    parquet_compression: str = "snappy",
+    row_group_size: Optional[int] = None,
+    unflatten: bool = True,
+    chunk_size: int = 512000,
+    force: bool = False,
+    verbose: bool = False,
+    benchmark: bool = False,
+    json_output: bool = False,
+    json2metadata: bool = True,
+    metadata: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]: ...
+def metadata_json_path(bcsv_path: str) -> str: ...
+def read_metadata_json(
+    bcsv_path: str,
+    expected_rows: Optional[int] = None,
+) -> Optional[Dict[str, str]]: ...
 def read_polars(
     filename: str,
     columns: object = None,

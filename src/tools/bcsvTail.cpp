@@ -85,7 +85,7 @@ static size_t tailSequential(const Config& config) {
     if (!reader.open(config.input_file)) {
         std::cerr << "Error: Cannot open BCSV file: " << config.input_file << "\n"
                   << "  " << reader.getErrorMsg() << std::endl;
-        return 0;
+        return SIZE_MAX;
     }
 
     const auto& layout = reader.layout();
@@ -142,6 +142,9 @@ static size_t tailSequential(const Config& config) {
     for (const auto& line : row_buffer) {
         std::cout << line;
     }
+    if (!std::cout.flush()) {   // same check as CsvWriter::close()
+        throw std::runtime_error("I/O failure while writing CSV output");
+    }
 
     return row_buffer.size();
 }
@@ -172,7 +175,7 @@ int main(int argc, char* argv[]) {
         "  bcsvTail -d ';' data.bcsv\n"
         "  bcsvTail data.bcsv | wc -l");
 
-    CLI11_PARSE(app, argc, argv);
+    if (auto rc = bcsv_cli::parseHandled(app, argc, argv, 2)) return *rc;
     config.include_header = !no_header;
 
     try {
@@ -188,6 +191,9 @@ int main(int argc, char* argv[]) {
                 std::cerr << "Direct-access unavailable, falling back to sequential" << std::endl;
             }
             printed = tailSequential(config);
+            if (printed == SIZE_MAX) {
+                return 1;
+            }
         }
 
         if (config.verbose) {

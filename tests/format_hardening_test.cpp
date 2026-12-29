@@ -26,21 +26,18 @@
 #include <gtest/gtest.h>
 #include <bcsv/bcsv.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
-
-#ifdef _WIN32
-#include <process.h>
-#define getpid _getpid
-#else
-#include <unistd.h>
-#endif
+#include "test_temp_utils.h"
 
 namespace {
 
@@ -50,10 +47,7 @@ class FormatHardeningTest : public ::testing::Test {
 protected:
     void SetUp() override {
         const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
-        dir_ = fs::temp_directory_path() /
-               (std::string("bcsv_hardening_") + info->name() + "_" +
-                std::to_string(static_cast<unsigned long>(::getpid())));
-        fs::create_directories(dir_);
+        dir_ = bcsv_test::unique_temp_dir(std::string("hardening_") + info->name());
     }
 
     void TearDown() override {
@@ -605,5 +599,451 @@ TEST_F(FormatHardeningTest, DiskFullSmallFileIsReported) {
     EXPECT_TRUE(reported) << "small-file disk-full close() was silent";
 }
 #endif  // __linux__
+
+// ── Static-layout header hardening ──────────────────────────────────────────
+
+TEST_F(FormatHardeningTest, StaticHeaderRejectsOversizedPacketSize) {
+    using SL = bcsv::LayoutStatic<int32_t, double>;
+    const std::array<std::string, 2> names{"a", "b"};
+    SL layout(names);
+
+    bcsv::FileHeader hdr(2, 1);
+    std::ostringstream os(std::ios::binary);
+    hdr.writeToBinary(os, layout);
+    std::string bytes = os.str();
+    ASSERT_GE(bytes.size(), 24u);
+
+    const uint32_t badPacketSize = static_cast<uint32_t>(bcsv::MAX_PACKET_SIZE + 1);
+    std::memcpy(bytes.data() + 20, &badPacketSize, sizeof(badPacketSize));
+
+    std::istringstream is(bytes, std::ios::binary);
+    bcsv::FileHeader outHeader;
+    SL outLayout(names);
+    try {
+        outHeader.readFromBinary(is, outLayout);
+        FAIL() << "expected static header read to reject oversized packet_size";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("Invalid packet size"), std::string::npos)
+            << e.what();
+    }
+}
+
+#define BCSV_HARDENING_REP2(x)  x, x
+#define BCSV_HARDENING_REP4(x)  BCSV_HARDENING_REP2(x), BCSV_HARDENING_REP2(x)
+#define BCSV_HARDENING_REP8(x)  BCSV_HARDENING_REP4(x), BCSV_HARDENING_REP4(x)
+#define BCSV_HARDENING_REP16(x) BCSV_HARDENING_REP8(x), BCSV_HARDENING_REP8(x)
+#define BCSV_HARDENING_REP32(x) BCSV_HARDENING_REP16(x), BCSV_HARDENING_REP16(x)
+#define BCSV_HARDENING_REP64(x) BCSV_HARDENING_REP32(x), BCSV_HARDENING_REP32(x)
+#define BCSV_HARDENING_REP128(x) BCSV_HARDENING_REP64(x), BCSV_HARDENING_REP64(x)
+#define BCSV_HARDENING_REP256(x) BCSV_HARDENING_REP128(x), BCSV_HARDENING_REP128(x)
+
+using Static257Layout =
+    bcsv::LayoutStatic<BCSV_HARDENING_REP256(int8_t), int8_t>;
+
+TEST_F(FormatHardeningTest, StaticHeaderRejectsCumulativeNameCap) {
+    constexpr size_t kCols = 257;
+    std::array<std::string, kCols> names;
+    for (size_t i = 0; i < kCols; ++i) names[i] = "c" + std::to_string(i);
+    Static257Layout layout(names);
+
+    bcsv::FileHeader hdr(kCols, 1);
+    std::ostringstream os(std::ios::binary);
+    hdr.writeToBinary(os, layout);
+    std::string bytes = os.str();
+
+    // Name-length array starts after fixed header + column-type array.
+    const size_t lengthsOffset = bcsv::FileHeader::FIXED_HEADER_SIZE + kCols;
+    ASSERT_GE(bytes.size(), lengthsOffset + kCols * 2);
+    for (size_t i = 0; i < kCols; ++i) {
+        bytes[lengthsOffset + 2 * i]     = '\xFF';
+        bytes[lengthsOffset + 2 * i + 1] = '\xFF';
+    }
+
+    std::istringstream is(bytes, std::ios::binary);
+    bcsv::FileHeader outHeader;
+    Static257Layout outLayout(names);
+    try {
+        outHeader.readFromBinary(is, outLayout);
+        FAIL() << "expected static header read to reject cumulative name cap";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("Cumulative column-name size"),
+                  std::string::npos)
+            << e.what();
+    }
+}
+
+struct OversizedNameLayout {
+    using RowType = bcsv::Row;
+    std::vector<bcsv::ColumnType> types{bcsv::ColumnType::INT32};
+    std::string name = std::string(bcsv::MAX_STRING_LENGTH + 1, 'n');
+
+    size_t columnCount() const { return 1; }
+    size_t columnIndex(const std::string&) const { return 0; }
+    bcsv::ColumnType columnType(size_t) const { return bcsv::ColumnType::INT32; }
+    const std::string& columnName(size_t) const { return name; }
+    bool hasColumn(const std::string&) const { return false; }
+    void setColumnName(size_t, const std::string&) {}
+    bool isCompatible(const OversizedNameLayout&) const { return true; }
+    const std::vector<bcsv::ColumnType>& columnTypes() const { return types; }
+};
+
+TEST_F(FormatHardeningTest, WriterRejectsColumnNameLongerThanUint16) {
+    // Layout normally normalizes names to MAX_STRING_LENGTH, but
+    // writeToBinary is a LayoutConcept template: a custom layout can still
+    // hand it a raw name longer than the uint16 wire field.
+    OversizedNameLayout layout;
+
+    bcsv::FileHeader hdr(layout.columnCount(), 1);
+    std::ostringstream os(std::ios::binary);
+    try {
+        hdr.writeToBinary(os, layout);
+        FAIL() << "expected writer to reject a >65535-byte column name";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("Column name length"), std::string::npos)
+            << e.what();
+    }
+}
+
+// ── Writer compression level / block size normalization ────────────────────
+
+TEST_F(FormatHardeningTest, WriterClampsCompressionLevelBeforeCodecSelection) {
+    bcsv::Layout layout({"a"}, {bcsv::ColumnType::INT32});
+    fs::path path = dir_ / "comp256.bcsv";
+    {
+        bcsv::WriterFlat<bcsv::Layout> writer(layout);
+        ASSERT_TRUE(writer.open(path, true, 256, 64, bcsv::FileFlags::NONE))
+            << writer.getErrorMsg();
+        EXPECT_EQ(writer.compressionLevel(), 9);
+        writer.row().set<int32_t>(0, 42);
+        writer.writeRow();
+        writer.close();
+    }
+    bcsv::Reader<bcsv::Layout> reader;
+    ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+    EXPECT_EQ(reader.compressionLevel(), 9);
+    ASSERT_TRUE(reader.readNext());
+    EXPECT_EQ(reader.row().get<int32_t>(0), 42);
+    EXPECT_FALSE(reader.readNext());
+    reader.close();
+}
+
+TEST_F(FormatHardeningTest, WriterBlockSizeOverflowClampsToMaxPacketSize) {
+    bcsv::Layout layout({"a"}, {bcsv::ColumnType::INT32});
+    fs::path path = dir_ / "blocksize_overflow.bcsv";
+    {
+        bcsv::WriterFlat<bcsv::Layout> writer(layout);
+        ASSERT_TRUE(writer.open(path, true, 1, std::numeric_limits<size_t>::max(),
+                                bcsv::FileFlags::NONE))
+            << writer.getErrorMsg();
+        writer.row().set<int32_t>(0, 7);
+        writer.writeRow();
+        writer.close();
+    }
+    bcsv::FileHeader header;
+    bcsv::Layout readLayout;
+    {
+        std::ifstream is(path, std::ios::binary);
+        ASSERT_TRUE(is.good());
+        header.readFromBinary(is, readLayout);
+    }
+    EXPECT_EQ(header.getPacketSize(), static_cast<uint32_t>(bcsv::MAX_PACKET_SIZE));
+
+    bcsv::Reader<bcsv::Layout> reader;
+    ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+    ASSERT_TRUE(reader.readNext());
+    EXPECT_EQ(reader.row().get<int32_t>(0), 7);
+    reader.close();
+}
+
+// ── Per-row LZ4 compressed-length cap (incompressible MAX_ROW_LENGTH row) ───
+
+namespace {
+std::string pseudoRandomBytes(size_t len, uint64_t seed) {
+    std::string s;
+    s.resize(len);
+    uint64_t state = seed;
+    for (size_t i = 0; i < len; i += 8) {
+        uint64_t z = (state += 0x9E3779B97F4A7C15ULL);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        z ^= (z >> 31);
+        const size_t n = std::min<size_t>(8, len - i);
+        std::memcpy(s.data() + i, &z, n);
+    }
+    return s;
+}
+}  // namespace
+
+TEST_F(FormatHardeningTest, PerRowLz4AcceptsMaxLengthIncompressibleRow) {
+    // Flat wire size for 257 string columns = 257*2 length bytes + payload.
+    // 255 × 65535 + 65275 = 16,776,700 payload bytes → total exactly
+    // MAX_ROW_LENGTH (16,777,214).  Pseudo-random payload is incompressible,
+    // so LZ4_compressBound(MAX_ROW_LENGTH) > MAX_ROW_LENGTH is actually needed.
+    constexpr size_t kCols = 257;
+    std::vector<std::string> names;
+    names.reserve(kCols);
+    for (size_t i = 0; i < kCols; ++i) names.push_back("s" + std::to_string(i));
+    const std::vector<bcsv::ColumnType> types(kCols, bcsv::ColumnType::STRING);
+    bcsv::Layout layout(names, types);
+
+    std::vector<std::string> payload(kCols);
+    for (size_t c = 0; c < 255; ++c) {
+        payload[c] = pseudoRandomBytes(65535, 0x123456789ABCDEF0ULL + c);
+    }
+    payload[255] = pseudoRandomBytes(65275, 0xABCDEF0123456789ULL);
+    payload[256].clear();
+    size_t wireSize = 0;
+    for (const auto& s : payload) wireSize += sizeof(uint16_t) + s.size();
+    ASSERT_EQ(wireSize, bcsv::MAX_ROW_LENGTH);
+
+    auto setRow = [&](auto& writer) {
+        for (size_t c = 0; c < kCols; ++c) writer.row().set(c, payload[c]);
+    };
+
+    // Path 1: stream-LZ4 (per-row compressed length prefix).
+    fs::path streamPath = dir_ / "maxrow_stream_lz4.bcsv";
+    {
+        bcsv::WriterFlat<bcsv::Layout> writer(layout);
+        ASSERT_TRUE(writer.open(streamPath, true, 1, 64, bcsv::FileFlags::STREAM_MODE))
+            << writer.getErrorMsg();
+        setRow(writer);
+        writer.writeRow();
+        writer.close();
+    }
+    {
+        bcsv::Reader<bcsv::Layout> reader;
+        ASSERT_TRUE(reader.open(streamPath)) << reader.getErrorMsg();
+        ASSERT_TRUE(reader.readNext()) << reader.getErrorMsg();
+        EXPECT_EQ(reader.row().get<std::string>(0).size(), 65535u);
+        EXPECT_EQ(reader.row().get<std::string>(255).size(), 65275u);
+        EXPECT_TRUE(reader.row().get<std::string>(256).empty());
+        EXPECT_FALSE(reader.readNext());
+        reader.close();
+    }
+
+    // Path 2: packet-LZ4 (readRow), plus scanPackets footer rebuild and
+    // direct-access load (compressed-length cap in scanPacket/readRow).
+    fs::path pktPath = dir_ / "maxrow_packet_lz4.bcsv";
+    {
+        bcsv::WriterFlat<bcsv::Layout> writer(layout);
+        ASSERT_TRUE(writer.open(pktPath, true, 1, 64, bcsv::FileFlags::NONE))
+            << writer.getErrorMsg();
+        setRow(writer);
+        writer.writeRow();
+        writer.close();
+    }
+    {
+        bcsv::Reader<bcsv::Layout> reader;
+        ASSERT_TRUE(reader.open(pktPath)) << reader.getErrorMsg();
+        ASSERT_TRUE(reader.readNext()) << reader.getErrorMsg();
+        EXPECT_EQ(reader.row().get<std::string>(0).size(), 65535u);
+        EXPECT_EQ(reader.row().get<std::string>(255).size(), 65275u);
+        EXPECT_FALSE(reader.readNext());
+        reader.close();
+    }
+    {
+        bcsv::FileFooter footer;
+        {
+            std::ifstream is(pktPath, std::ios::binary);
+            ASSERT_TRUE(footer.read(is));
+        }
+        const uintmax_t sz = fs::file_size(pktPath);
+        ASSERT_GT(sz, footer.encodedSize());
+        fs::resize_file(pktPath, sz - footer.encodedSize());
+    }
+    {
+        bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+        ASSERT_TRUE(reader.open(pktPath, true)) << reader.getErrorMsg();
+        EXPECT_EQ(reader.rowCount(), 1u);
+        ASSERT_TRUE(reader.read(0)) << reader.getErrorMsg();
+        EXPECT_EQ(reader.row().get<std::string>(0).size(), 65535u);
+        EXPECT_EQ(reader.row().get<std::string>(255).size(), 65275u);
+        EXPECT_TRUE(reader.row().get<std::string>(256).empty());
+        reader.close();
+    }
+}
+
+// ── Batch decompression-bomb: tiny file, huge declared sizes ────────────────
+
+TEST_F(FormatHardeningTest, BatchTinyFileHugeDeclaredSizesRejected) {
+#ifdef BCSV_HAS_BATCH_CODEC
+    bcsv::Layout layout({"a"}, {bcsv::ColumnType::INT64});
+    fs::path base = dir_ / "bomb_base.bcsv";
+    {
+        bcsv::Writer<bcsv::Layout> writer(layout);
+        ASSERT_TRUE(writer.open(base, true, 1, 64,
+                                bcsv::FileFlags::BATCH_COMPRESS |
+                                bcsv::FileFlags::DELTA_ENCODING))
+            << writer.getErrorMsg();
+        writer.row().set<int64_t>(0, 42);
+        writer.writeRow();
+        writer.close();
+    }
+
+    uint64_t packetOffset = 0;
+    {
+        std::ifstream is(base, std::ios::binary);
+        bcsv::FileFooter footer;
+        ASSERT_TRUE(footer.read(is));
+        ASSERT_FALSE(footer.packetIndex().empty());
+        packetOffset = footer.packetIndex()[0].byte_offset;
+    }
+
+    auto writePatched = [&](const char* name, uint32_t uncompressed, uint32_t compressed) {
+        fs::path p = dir_ / name;
+        fs::copy_file(base, p, fs::copy_options::overwrite_existing);
+        std::fstream f(p, std::ios::in | std::ios::out | std::ios::binary);
+        if (!f.is_open()) return fs::path{};
+        f.seekp(static_cast<std::streamoff>(packetOffset + 16));
+        f.write(reinterpret_cast<const char*>(&uncompressed), sizeof(uncompressed));
+        f.seekp(static_cast<std::streamoff>(packetOffset + 20));
+        f.write(reinterpret_cast<const char*>(&compressed), sizeof(compressed));
+        if (!f.good()) return fs::path{};
+        return p;
+    };
+
+    // compressed_size far beyond the tiny file: must be rejected before resize.
+    {
+        fs::path p = writePatched("bomb_compressed.bcsv", 100, 16u * 1024 * 1024);
+        ASSERT_FALSE(p.empty());
+        bcsv::Reader<bcsv::Layout> reader;
+        EXPECT_FALSE(reader.open(p));
+        EXPECT_NE(reader.getErrorMsg().find("exceeds file size"), std::string::npos)
+            << reader.getErrorMsg();
+    }
+    // uncompressed_size far beyond LZ4's expansion bound from compressed_size.
+    {
+        fs::path p = writePatched("bomb_expansion.bcsv", 4u * 1024 * 1024, 4);
+        ASSERT_FALSE(p.empty());
+        bcsv::Reader<bcsv::Layout> reader;
+        EXPECT_FALSE(reader.open(p));
+        EXPECT_NE(reader.getErrorMsg().find("expansion bound"), std::string::npos)
+            << reader.getErrorMsg();
+    }
+#else
+    GTEST_SKIP() << "batch codec disabled";
+#endif
+}
+
+// ── Crafted footer with an out-of-file packet offset ────────────────────────
+
+TEST_F(FooterHardeningTest, CraftedFooterOutOfFileOffsetRejectedAndRebuildable) {
+    fs::path path = writeSmallFile("crafted_offset.bcsv");
+
+    bcsv::PacketIndex index;
+    uint64_t rows = 0;
+    {
+        std::ifstream is(path, std::ios::binary);
+        bcsv::FileFooter footer;
+        ASSERT_TRUE(footer.read(is));
+        rows = footer.rowCount();
+        index.assign(footer.packetIndex().begin(), footer.packetIndex().end());
+    }
+    ASSERT_FALSE(index.empty());
+
+    const uintmax_t fileSize = fs::file_size(path);
+    const uint64_t footerSize = bcsv::FileFooter(index, rows).encodedSize();
+    ASSERT_GT(fileSize, footerSize);
+    fs::resize_file(path, fileSize - footerSize);
+
+    index[0].byte_offset = fileSize + 4096;
+    {
+        std::ofstream os(path, std::ios::binary | std::ios::app);
+        bcsv::FileFooter bad(index, rows);
+        ASSERT_TRUE(bad.write(os));
+    }
+
+    bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+    EXPECT_FALSE(reader.open(path));
+    EXPECT_FALSE(reader.isOpen());
+    EXPECT_NE(reader.getErrorMsg().find("offset"), std::string::npos)
+        << reader.getErrorMsg();
+
+    // rebuildFooter=true rescans the packets and succeeds.
+    ASSERT_TRUE(reader.open(path, true)) << reader.getErrorMsg();
+    EXPECT_EQ(reader.rowCount(), rows);
+    ASSERT_TRUE(reader.read(0)) << reader.getErrorMsg();
+    EXPECT_EQ(reader.row().get<int32_t>(0), 0);
+    reader.close();
+}
+
+// ── Forged index row count must not size a huge cache allocation ────────────
+
+TEST_F(FooterHardeningTest, CraftedFooterForgedRowCountDoesNotHangOrServe) {
+    fs::path path = writeSmallFile("crafted_rowcount.bcsv");
+
+    bcsv::PacketIndex index;
+    uint64_t rows = 0;
+    {
+        std::ifstream is(path, std::ios::binary);
+        bcsv::FileFooter footer;
+        ASSERT_TRUE(footer.read(is));
+        rows = footer.rowCount();
+        index.assign(footer.packetIndex().begin(), footer.packetIndex().end());
+    }
+    ASSERT_EQ(index.size(), 1u);
+
+    const uintmax_t fileSize = fs::file_size(path);
+    const uint64_t footerSize = bcsv::FileFooter(index, rows).encodedSize();
+    ASSERT_GT(fileSize, footerSize);
+    fs::resize_file(path, fileSize - footerSize);
+
+    const uint64_t forgedRows = 1ull << 40;
+    {
+        std::ofstream os(path, std::ios::binary | std::ios::app);
+        bcsv::FileFooter bad(index, forgedRows);
+        ASSERT_TRUE(bad.write(os));
+    }
+
+    bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+    ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+    EXPECT_EQ(reader.rowCount(), forgedRows);
+    // The index claims far more rows than the packet holds; loadPacket must
+    // detect the mismatch (and must not reserve memory for 2^40 entries).
+    EXPECT_FALSE(reader.read(0));
+    EXPECT_NE(reader.getErrorMsg().find("footer inconsistent"), std::string::npos)
+        << reader.getErrorMsg();
+    reader.close();
+}
+
+// ── Packet-boundary ZoH repeat (first row of a packet) is rejected ──────────
+
+TEST_F(FormatHardeningTest, ZoHRepeatAsFirstRowOfPacketRejected) {
+    bcsv::Layout layout({"v"}, {bcsv::ColumnType::INT32});
+
+    bcsv::RowCodecZoH001<bcsv::Layout> rowCodec;
+    rowCodec.setup(layout);
+    rowCodec.reset();
+    bcsv::Row row(layout);
+    row.set<int32_t>(0, 42);
+    bcsv::ByteBuffer buf;
+    auto wire = rowCodec.serialize(row, buf);
+
+    fs::path path = dir_ / "zoh_packet_repeat.bcsv";
+    {
+        std::ofstream os(path, std::ios::binary);
+        ASSERT_TRUE(os.good());
+
+        bcsv::FileHeader header(layout.columnCount(), 0);
+        header.setFlags(bcsv::FileFlags::ZERO_ORDER_HOLD);
+        header.writeToBinary(os, layout);
+
+        bcsv::FileCodecPacket001 codec;
+        codec.setupWrite(os, header);
+        codec.beginWrite(os, 0);               // open packet 0
+        codec.writeRow(os, wire);              // packet 0, row 0: full row
+        ASSERT_TRUE(codec.flushPacket(os, 1)); // opens packet 1 at row 1
+        codec.writeRow(os, std::span<const std::byte>{}); // ZoH repeat first in packet 1
+        codec.finalize(os, 2);
+        ASSERT_TRUE(os.good());
+    }
+
+    bcsv::Reader<bcsv::Layout> reader;
+    ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+    ASSERT_TRUE(reader.readNext());
+    EXPECT_EQ(reader.row().get<int32_t>(0), 42);
+    EXPECT_THROW(reader.readNext(), std::runtime_error);
+    reader.close();
+}
 
 }  // namespace

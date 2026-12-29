@@ -34,7 +34,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <random>
 #include <string>
 #include <vector>
@@ -1461,5 +1463,171 @@ TEST_F(DirectAccessTest, Interleave_ReadNextThenRead_ZoH) {
     ASSERT_TRUE(reader.read(200)) << reader.getErrorMsg();
     validateRow(reader.row(), 200);
 
+    reader.close();
+}
+
+// ============================================================================
+// NO_FILE_INDEX: minimal footer (rows > 0, empty index), index built on demand
+// ============================================================================
+
+TEST_F(DirectAccessTest, NoFileIndex_OpensAndBuildsIndexOnFirstIndexedRead) {
+    const size_t N = 6000;   // several 64 KB packets
+    struct Config { const char* name; size_t compression; bcsv::FileFlags flags; };
+    const std::vector<Config> configs = {
+        {"noindex_raw", 0, bcsv::FileFlags::NO_FILE_INDEX},
+        {"noindex_lz4", 1, bcsv::FileFlags::NO_FILE_INDEX},
+#ifdef BCSV_HAS_BATCH_CODEC
+        {"noindex_batch", 1, bcsv::FileFlags::NO_FILE_INDEX | bcsv::FileFlags::BATCH_COMPRESS},
+#endif
+    };
+    for (const auto& cfg : configs) {
+        for (const bool rebuildAtOpen : {false, true}) {
+            SCOPED_TRACE(std::string(cfg.name) + (rebuildAtOpen ? " rebuildFooter" : ""));
+            auto path = testFile(std::string(cfg.name) + ".bcsv");
+            writeTestFile(path, N, 64, cfg.compression, cfg.flags);
+
+            // The footer is valid and states the row count: the file opens.
+            bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+            ASSERT_TRUE(reader.open(path, rebuildAtOpen)) << reader.getErrorMsg();
+            EXPECT_TRUE(reader.getErrorMsg().empty()) << reader.getErrorMsg();
+            EXPECT_EQ(reader.rowCount(), N);
+            EXPECT_EQ(reader.fileFooter().packetIndex().empty(), !rebuildAtOpen);
+
+            // Sequential reading needs no index.
+            for (size_t i = 0; i < 10; ++i) {
+                ASSERT_TRUE(reader.readNext()) << reader.getErrorMsg();
+                validateRow(reader.row(), i);
+            }
+            EXPECT_EQ(reader.fileFooter().packetIndex().empty(), !rebuildAtOpen);
+
+            // The first indexed read walks the packets.
+            for (size_t i : {N / 2, size_t{0}, N - 1, size_t{1}}) {
+                ASSERT_TRUE(reader.read(i)) << "row " << i << ": " << reader.getErrorMsg();
+                validateRow(reader.row(), i);
+            }
+            EXPECT_GT(reader.fileFooter().packetIndex().size(), 1u);
+            EXPECT_EQ(reader.rowCount(), N);
+            EXPECT_FALSE(reader.read(N));
+            reader.close();
+        }
+    }
+}
+
+// The index is built from the packets, so it only serves rows if they agree
+// with the footer: a file that lost a packet must fail, not return other rows.
+TEST_F(DirectAccessTest, NoFileIndex_PacketsDisagreeWithFooter) {
+    const size_t N = 6000;
+    auto path = testFile("noindex_lost_packet.bcsv");
+    writeTestFile(path, N, 64, 0, bcsv::FileFlags::NO_FILE_INDEX);
+
+    // Find the last packet with an indexed read, then cut it out.
+    uint64_t lastPacket = 0;
+    {
+        bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+        ASSERT_TRUE(reader.open(path, true)) << reader.getErrorMsg();
+        ASSERT_GT(reader.fileFooter().packetIndex().size(), 1u);
+        lastPacket = reader.fileFooter().packetIndex().back().byte_offset;
+        reader.close();
+    }
+    std::string bytes;
+    {
+        std::ifstream in(path, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    const size_t footerSize = bcsv::FileFooter({}, N).encodedSize();
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out.write(bytes.data(), static_cast<std::streamsize>(lastPacket));
+        out.write(bytes.data() + bytes.size() - footerSize, static_cast<std::streamsize>(footerSize));
+    }
+
+    bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+    ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+    ASSERT_TRUE(reader.readNext());
+    validateRow(reader.row(), 0);
+    EXPECT_FALSE(reader.read(5));
+    EXPECT_NE(reader.getErrorMsg().find("packet index"), std::string::npos) << reader.getErrorMsg();
+    ASSERT_TRUE(reader.readNext());      // the failed attempt keeps the sequential position
+    validateRow(reader.row(), 1);
+    reader.close();
+}
+
+// flush() with no row since the previous flush() writes an empty packet with the
+// row-framed packet codecs. Every row must stay reachable, by index and in order.
+TEST_F(DirectAccessTest, RepeatedFlush_EmptyPacketsStayReadable) {
+    const size_t N = 300;
+    struct Config { const char* name; size_t compression; bcsv::FileFlags flags; };
+    const std::vector<Config> configs = {
+        {"raw", 0, bcsv::FileFlags::NONE},
+        {"lz4", 1, bcsv::FileFlags::NONE},
+#ifdef BCSV_HAS_BATCH_CODEC
+        {"batch", 1, bcsv::FileFlags::BATCH_COMPRESS},
+#endif
+    };
+    for (const auto& cfg : configs) {
+        for (const size_t rows : {size_t{0}, N}) {
+            SCOPED_TRACE(std::string(cfg.name) + " rows=" + std::to_string(rows));
+            auto path = testFile(std::string("reflush_") + cfg.name + ".bcsv");
+            {
+                bcsv::Writer<bcsv::Layout> writer(createLayout());
+                ASSERT_TRUE(writer.open(path, true, cfg.compression, 64, cfg.flags)) << writer.getErrorMsg();
+                writer.flush();
+                writer.flush();                       // before the first row
+                for (size_t i = 0; i < rows; ++i) {
+                    populateRow(writer, i);
+                    writer.writeRow();
+                    if (i % 100 == 50) {
+                        writer.flush();
+                        writer.flush();
+                        writer.flush();               // in the middle
+                    }
+                }
+                writer.flush();
+                writer.flush();                       // after the last row
+                writer.close();
+            }
+            bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+            ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+            ASSERT_EQ(reader.rowCount(), rows);
+            for (size_t i = rows; i-- > 0; ) {
+                ASSERT_TRUE(reader.read(i)) << "row " << i << ": " << reader.getErrorMsg();
+                validateRow(reader.row(), i);
+            }
+            reader.close();
+
+            bcsv::Reader<bcsv::Layout> sequential;
+            ASSERT_TRUE(sequential.open(path)) << sequential.getErrorMsg();
+            size_t i = 0;
+            while (sequential.readNext()) {
+                validateRow(sequential.row(), i++);
+            }
+            EXPECT_EQ(i, rows);
+            EXPECT_TRUE(sequential.getErrorMsg().empty()) << sequential.getErrorMsg();
+            sequential.close();
+        }
+    }
+}
+
+// The end of the file is not an error, also when an earlier call failed.
+TEST_F(DirectAccessTest, EndOfFileLeavesNoErrorMessage) {
+    auto path = testFile("eof_message.bcsv");
+    writeTestFile(path, 5);
+    bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+    ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+    EXPECT_FALSE(reader.read(99));
+    EXPECT_FALSE(reader.getErrorMsg().empty());
+    while (reader.readNext()) {}
+    EXPECT_TRUE(reader.getErrorMsg().empty()) << reader.getErrorMsg();
+    reader.close();
+}
+
+TEST_F(DirectAccessTest, NoFileIndex_EmptyFileAllowedWithoutRebuild) {
+    auto path = testFile("noindex_empty.bcsv");
+    writeTestFile(path, 0, 64, 0, bcsv::FileFlags::NO_FILE_INDEX);
+
+    bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+    ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+    EXPECT_EQ(reader.rowCount(), 0u);
+    EXPECT_FALSE(reader.read(0));
     reader.close();
 }

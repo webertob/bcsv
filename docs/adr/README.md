@@ -11,7 +11,7 @@ sequentially and captures the context, options considered, and rationale.
 | ADR | Title | Status | Date |
 |-----|-------|--------|------|
 | [001](0001-error-model-bool-plus-exceptions.md) | Dual error model: bool returns + exceptions | Accepted | 2026-04-19 |
-| [002](0002-no-version-compatibility-check-on-read.md) | No explicit version compatibility check on read | Accepted | 2026-04-19 |
+| [002](0002-no-version-compatibility-check-on-read.md) | No explicit version compatibility check on read | **Superseded** by VERSIONING Rules A/B/C + `tests/version_gate_test.cpp` | 2026-04-19 (superseded 2026-12-28) |
 | [003](0003-little-endian-only-wire-format.md) | Little-endian-only wire format | Accepted | 2026-04-19 |
 | [004](0004-uint32-for-within-row-offsets.md) | uint32_t for within-row offsets | Accepted | 2026-04-19 |
 | [005](0005-vle-pessimistic-buffer-allocation.md) | VLE pessimistic buffer allocation strategy | Accepted | 2026-04-19 |

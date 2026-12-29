@@ -27,12 +27,13 @@
  *   Writer hot-path cost is dominated by I/O + compression; a single indirect
  *   call (~2ns) is negligible.
  *
- * Five planned codecs:
+ * Five file codecs:
  *   FileCodecStream001        — no packets, no compression, per-row XXH32 checksums (embedded hard-RT)
  *   FileCodecStreamLZ4001     — no packets, streaming LZ4, per-row XXH32 checksums
  *   FileCodecPacket001        — packet framing + checksums, no compression
- *   FileCodecPacketLZ4001     — packet framing + streaming LZ4 (v1.3.0 default)
+ *   FileCodecPacketLZ4001     — packet framing + streaming LZ4
  *   FileCodecPacketLZ4Batch001— packet framing + batch LZ4 + async double-buffered I/O
+ *                              (default for Writer::open, flags=BATCH_COMPRESS|DELTA_ENCODING)
  */
 
 #include <concepts>
@@ -47,6 +48,19 @@
 #include "../file_footer.h"
 
 namespace bcsv {
+
+/// Wire-length cap for an LZ4-compressed row (LZ4_compressBound(MAX_ROW_LENGTH)).
+/// A valid uncompressed row is capped at MAX_ROW_LENGTH; its compressed block
+/// may be slightly larger for incompressible data, and that compressed length
+/// is what per-row-LZ4 codecs store in their VLE length prefix.
+inline constexpr size_t MAX_COMPRESSED_ROW_LENGTH =
+    MAX_ROW_LENGTH + MAX_ROW_LENGTH / 255 + 16;
+
+/// Out of line, so that building the message stays out of the per-row read path.
+[[noreturn]] BCSV_NOINLINE inline void throwDecompressedRowTooLong(const char* where, size_t size) {
+    throw std::runtime_error(std::string(where) + ": decompressed row exceeds MAX_ROW_LENGTH ("
+        + std::to_string(size) + " > " + std::to_string(MAX_ROW_LENGTH) + ")");
+}
 
 /**
  * @brief Concept constraining file-level codec types.

@@ -90,7 +90,10 @@ Repository = "https://github.com/webertob/bcsv"
 # import it — add "cp314t-*" here together with that marker once the
 # bindings are verified thread-safe under the GIL-free runtime.
 build = "cp311-* cp312-* cp313-* cp314-*"
-skip = "*-musllinux_* *-win32 *-manylinux_i686 cp314t-*"
+# musllinux (Alpine) x86_64/aarch64 wheels are built: PyPI has carried them all
+# along, because build-and-publish.yml used to override this list. Only the
+# 32-bit targets are skipped.
+skip = "*-musllinux_i686 *-manylinux_i686 *-win32 cp314t-*"
 test-requires = ["pytest", "pandas", "pyarrow"]
 # {package} = the pybcsv package dir inside the container. {project} resolves
 # to the copied repo root, whose tests/ are the C++ CLI integration tests:

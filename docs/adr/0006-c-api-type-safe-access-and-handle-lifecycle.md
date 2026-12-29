@@ -106,7 +106,10 @@ bytes:
 - **Vectorized `*_array` getters are unchanged from 1.5.19**: their type
   check lives in the core and is gated by `RANGE_CHECKING` (on by default);
   they are bulk fast-paths, not probes, and this decision does not extend
-  per-cell enforcement into them.
+  per-cell enforcement into them. *(Amended in 1.5.26: a build with
+  `RANGE_CHECKING=false` now checks the types in the C API instead, so the
+  `*_array` accessors refuse a wrong column in every build. With it on, the
+  core's check is still the only one.)*
 
 Error branches are `[[unlikely]]`-annotated and the mismatch paths are
 `[[noreturn]]` throws caught only at the wrapper macros, so the success trace

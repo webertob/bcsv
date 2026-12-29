@@ -38,9 +38,9 @@ struct Config {
     std::string data_mode     = "timeseries";  // timeseries | random
     size_t      rows          = 10000;
 
-    // Codec selection
-    std::string file_codec    = "packet_lz4_batch"; // packet_lz4_batch | packet_lz4 | packet | stream_lz4 | stream
-    std::string row_codec     = "delta";             // delta | zoh | flat
+    // Codec selection (shared defaults from cli_common.h)
+    std::string file_codec    = bcsv_cli::DEFAULT_FILE_CODEC;
+    std::string row_codec     = bcsv_cli::DEFAULT_ROW_CODEC;
     size_t      compression_level = bcsv::DEFAULT_COMPRESSION_LEVEL;
     size_t      block_size_kb     = bcsv::DEFAULT_PACKET_SIZE_KB;
 
@@ -85,7 +85,7 @@ int main(int argc, char* argv[]) {
         "  bcsvGenerator -p string_heavy --file-codec packet --row-codec flat -o strings.bcsv\n"
         "  bcsvGenerator --list");
 
-    CLI11_PARSE(app, argc, argv);
+    if (auto rc = bcsv_cli::parseHandled(app, argc, argv, 2)) return *rc;
 
     try {
         // ── List profiles ───────────────────────────────────────────
@@ -114,7 +114,7 @@ int main(int argc, char* argv[]) {
         if (cfg.output_file.empty()) {
             std::cerr << "Error: Output file is required (-o FILE). "
                          "Use --list to see profiles.\n";
-            return 1;
+            return 2;
         }
 
         // ── Resolve profile ─────────────────────────────────────────
@@ -124,7 +124,7 @@ int main(int argc, char* argv[]) {
         } catch (const std::runtime_error& e) {
             std::cerr << "Error: " << e.what() << "\n";
             std::cerr << "Use --list to see available profiles.\n";
-            return 1;
+            return 2;
         }
 
         const auto& layout = profile.layout;

@@ -7,10 +7,33 @@ from pathlib import Path
 import pytest
 
 
+def _has_tool(directory: Path, name: str) -> bool:
+    return (
+        directory.is_dir()
+        and ((directory / name).is_file() or (directory / (name + ".exe")).is_file())
+    )
+
+
 def _find_bin_dir() -> Path:
     """Locate the directory containing BCSV CLI binaries."""
     tests_dir = Path(__file__).resolve().parent
     repo_root = tests_dir.parent.parent  # tests/integration -> tests -> repo
+
+    # An explicitly requested build directory is authoritative: never fall
+    # back to a different (possibly stale) build when the requested tools are
+    # missing.
+    env_build = os.environ.get("BCSV_BUILD_DIR")
+    if env_build:
+        build_dir = Path(env_build).expanduser()
+        bin_dir = build_dir / "bin"
+        if not _has_tool(bin_dir, "csv2bcsv"):
+            raise RuntimeError(
+                f"BCSV_BUILD_DIR={env_build!r} is set, but csv2bcsv was not "
+                f"found in {bin_dir} (looked for csv2bcsv and csv2bcsv.exe). "
+                "Build the CLI tools or point BCSV_BUILD_DIR at the CMake "
+                "build directory that contains bin/."
+            )
+        return bin_dir
 
     # Check common build directories (preset builds first, then plain cmake)
     candidates = [
@@ -25,16 +48,8 @@ def _find_bin_dir() -> Path:
         repo_root / "build" / "bin",
     ]
 
-    # Also check BUILD_DIR environment variable
-    env_build = os.environ.get("BCSV_BUILD_DIR")
-    if env_build:
-        candidates.insert(0, Path(env_build) / "bin")
-
     for d in candidates:
-        if d.is_dir() and (d / "csv2bcsv").exists():
-            return d
-        # Windows: look for .exe
-        if d.is_dir() and (d / "csv2bcsv.exe").exists():
+        if _has_tool(d, "csv2bcsv"):
             return d
 
     # For multi-config generators (MSVC), binaries may be under bin/Debug or bin/Release
@@ -75,13 +90,22 @@ def tools(bin_dir):
         "bcsvValidate",
         "bcsvCompare",
         "bcsvCast",
+        "bcsvRepair",
     ]
     result = {}
+    missing = []
     for name in names:
         p = bin_dir / name
         if not p.exists():
             p = bin_dir / (name + ".exe")
+        if not p.is_file():
+            missing.append(name)
         result[name] = p
+    if missing:
+        raise RuntimeError(
+            f"Required BCSV CLI tool(s) missing from {bin_dir}: "
+            f"{', '.join(missing)}. Build the tools or check BCSV_BUILD_DIR."
+        )
     return result
 
 

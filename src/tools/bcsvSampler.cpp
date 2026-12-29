@@ -108,7 +108,7 @@ int main(int argc, char* argv[]) {
         "  bcsvSampler -c 'X[0][1] != X[-1][1]' -s 'X[0][0], X[0][1]' -m expand in.bcsv out.bcsv\n"
         "  bcsvSampler --disassemble -c 'X[0][0] > 0' data.bcsv");
 
-    CLI11_PARSE(app, argc, argv);
+    if (auto rc = bcsv_cli::parseHandled(app, argc, argv, 2)) return *rc;
 
     // Default output filename: <stem>_sampled.bcsv
     if (cfg.output_file.empty() && !cfg.input_file.empty()) {
@@ -127,7 +127,7 @@ int main(int argc, char* argv[]) {
         if (cfg.conditional.empty() && cfg.selection.empty() && !cfg.disassemble) {
             std::cerr << "Error: At least one of -c (conditional) or "
                          "-s (selection) is required.\n";
-            return 1;
+            return 2;
         }
 
         // Check overwrite safety
@@ -168,7 +168,7 @@ int main(int argc, char* argv[]) {
             if (!cr.success) {
                 printCompileError("conditional", cfg.conditional, cr);
                 reader.close();
-                return 1;
+                return 2;
             }
             if (cfg.verbose)
                 std::cerr << "Conditional compiled OK: " << cfg.conditional << "\n";
@@ -180,7 +180,7 @@ int main(int argc, char* argv[]) {
             if (!cr.success) {
                 printCompileError("selection", cfg.selection, cr);
                 reader.close();
-                return 1;
+                return 2;
             }
             if (cfg.verbose)
                 std::cerr << "Selection compiled OK: " << cfg.selection << "\n";

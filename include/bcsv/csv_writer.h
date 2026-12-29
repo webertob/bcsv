@@ -79,6 +79,7 @@ namespace bcsv {
         explicit CsvWriter(const LayoutType& layout, char delimiter = ',', char decimalSep = '.');
         ~CsvWriter();
 
+        /// Flushes and closes. Throws std::runtime_error if any output was lost (e.g. disk full).
         void                    close();
         const std::string&      getErrorMsg() const             { return err_msg_; }
         const FilePath&         filePath() const                { return file_path_; }

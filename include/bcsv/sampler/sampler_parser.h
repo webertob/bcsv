@@ -115,8 +115,11 @@ namespace bcsv {
         }
 
     private:
+        static constexpr size_t MAX_RECURSION_DEPTH = 256;
+
         const std::vector<Token>& tokens_;
         size_t                    current_ = 0;
+        size_t                    depth_   = 0;
         SamplerParseResult        result_;
 
         explicit SamplerParser(const std::vector<Token>& tokens) : tokens_(tokens) {}
@@ -255,6 +258,16 @@ namespace bcsv {
 
         AstNodePtr parseExpression(int minBP) {
             if (hasError()) return nullptr;
+            if (depth_ >= MAX_RECURSION_DEPTH) {
+                error("expression nesting too deep (exceeds " +
+                      std::to_string(MAX_RECURSION_DEPTH) + " levels)");
+                return nullptr;
+            }
+            struct DepthGuard {
+                size_t& depth;
+                ~DepthGuard() { --depth; }
+            } guard{depth_};
+            ++depth_;
 
             // Prefix
             AstNodePtr left = parsePrefix();
@@ -389,8 +402,21 @@ namespace bcsv {
                 error("expected integer row offset");
                 return nullptr;
             }
-            int64_t offset = tokens_[current_].int_value;
-            if (negative) offset = -offset;
+            const uint64_t offset_magnitude = tokens_[current_].uint_value;
+            int64_t offset = 0;
+            if (negative) {
+                if (offset_magnitude > 32768ULL) {
+                    error("row offset out of range (int16: -32768..32767)");
+                    return nullptr;
+                }
+                offset = -static_cast<int64_t>(offset_magnitude);
+            } else {
+                if (offset_magnitude > 32767ULL) {
+                    error("row offset out of range (int16: -32768..32767)");
+                    return nullptr;
+                }
+                offset = static_cast<int64_t>(offset_magnitude);
+            }
             current_++;
 
             consume(TokenType::RBRACKET, "expected ']' after row offset");
@@ -426,7 +452,11 @@ namespace bcsv {
                     error("expected column index, column name, or '*'");
                     return nullptr;
                 }
-                uint16_t col = static_cast<uint16_t>(tokens_[current_].int_value);
+                if (tokens_[current_].uint_value > std::numeric_limits<uint16_t>::max()) {
+                    error("column index out of range (0..65535)");
+                    return nullptr;
+                }
+                uint16_t col = static_cast<uint16_t>(tokens_[current_].uint_value);
                 current_++;
                 consume(TokenType::RBRACKET, "expected ']' after column index");
                 if (hasError()) return nullptr;

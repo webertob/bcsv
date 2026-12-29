@@ -23,6 +23,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <random>
 #include <array>
 #include <charconv>
 #include <filesystem>
@@ -32,6 +33,7 @@
 #include <vector>
 
 #include <bcsv/bcsv.h>
+#include "test_temp_utils.h"
 
 namespace fs = std::filesystem;
 
@@ -66,9 +68,9 @@ protected:
     void SetUp() override {
         // Per-test subdirectory prevents parallel TearDown races.
         const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
-        tmpDir_ = fs::temp_directory_path() / "bcsv_csv_test"
-                  / (std::string(info->test_suite_name()) + "_" + info->name());
-        fs::create_directories(tmpDir_);
+        tmpDir_ = bcsv_test::unique_temp_dir(
+            std::string("csv_test_") + info->test_suite_name() + "_" +
+            info->name());
     }
 
     void TearDown() override {
@@ -1811,5 +1813,382 @@ TEST_F(CsvReaderWriterTest, ParseErrorCounter_EmptyCellsNotCounted) {
     EXPECT_EQ(reader.row().get<int32_t>(0), 0);
     ASSERT_TRUE(reader.readNext());
     EXPECT_EQ(reader.parseErrorCount(), 0u);
+    reader.close();
+}
+
+// ============================================================================
+// Review hardening: trailing garbage and bool token validation
+// ============================================================================
+
+TEST_F(CsvReaderWriterTest, ParseErrorCounter_TrailingGarbageRejected) {
+    bcsv::Layout layout;
+    layout.addColumn({"i", bcsv::ColumnType::INT32});
+    layout.addColumn({"u", bcsv::ColumnType::UINT16});
+    layout.addColumn({"f", bcsv::ColumnType::FLOAT});
+    layout.addColumn({"d", bcsv::ColumnType::DOUBLE});
+
+    auto path = tmpFile("trailing_garbage.csv");
+    {
+        std::ofstream f(path);
+        f << "i,u,f,d\n";
+        f << "12abc,7xyz,1.5q,2.5e0z\n";
+        f << "42,7,1.5,2.5\n";
+    }
+
+    bcsv::CsvReader<bcsv::Layout> reader(layout);
+    ASSERT_TRUE(reader.open(path));
+
+    ASSERT_TRUE(reader.readNext());
+    EXPECT_EQ(reader.row().get<int32_t>(0), 0);
+    EXPECT_EQ(reader.row().get<uint16_t>(1), 0);
+    EXPECT_EQ(reader.row().get<float>(2), 0.0f);
+    EXPECT_EQ(reader.row().get<double>(3), 0.0);
+    EXPECT_EQ(reader.parseErrorCount(), 4u);
+    EXPECT_NE(reader.getErrorMsg().find("Invalid INT32"), std::string::npos);
+
+    ASSERT_TRUE(reader.readNext());
+    EXPECT_EQ(reader.row().get<int32_t>(0), 42);
+    EXPECT_EQ(reader.row().get<uint16_t>(1), 7);
+    EXPECT_FLOAT_EQ(reader.row().get<float>(2), 1.5f);
+    EXPECT_DOUBLE_EQ(reader.row().get<double>(3), 2.5);
+    EXPECT_EQ(reader.parseErrorCount(), 4u);
+
+    EXPECT_FALSE(reader.readNext());
+    reader.close();
+}
+
+TEST_F(CsvReaderWriterTest, Malformed_UnterminatedQuoteRejected) {
+    bcsv::Layout layout;
+    layout.addColumn({"i", bcsv::ColumnType::INT32});
+
+    auto path = tmpFile("unterminated_quote.csv");
+    {
+        std::ofstream f(path, std::ios::binary);
+        f << "i\n";
+        f << "\"12\n";
+    }
+
+    bcsv::CsvReader<bcsv::Layout> reader(layout);
+    ASSERT_TRUE(reader.open(path));
+    ASSERT_TRUE(reader.readNext());
+    EXPECT_EQ(reader.row().get<int32_t>(0), 0);
+    EXPECT_EQ(reader.parseErrorCount(), 1u);
+    EXPECT_NE(reader.getErrorMsg().find("Invalid INT32"), std::string::npos);
+    EXPECT_FALSE(reader.readNext());
+    reader.close();
+}
+
+TEST_F(CsvReaderWriterTest, Malformed_UnterminatedQuoteStringDoesNotHang) {
+    bcsv::Layout layout;
+    layout.addColumn({"s", bcsv::ColumnType::STRING});
+
+    auto path = tmpFile("unterminated_quote_string.csv");
+    {
+        std::ofstream f(path, std::ios::binary);
+        f << "s\n";
+        f << "\"abc\n";
+    }
+
+    bcsv::CsvReader<bcsv::Layout> reader(layout);
+    ASSERT_TRUE(reader.open(path));
+    ASSERT_TRUE(reader.readNext());
+    // Unterminated quotes are handed back verbatim at EOF, without hanging.
+    EXPECT_NE(reader.row().get<std::string>(0).find("abc"), std::string::npos);
+    EXPECT_FALSE(reader.readNext());
+    reader.close();
+}
+
+TEST_F(CsvReaderWriterTest, Malformed_EmbeddedNulRejectedInNumericCell) {
+    bcsv::Layout layout;
+    layout.addColumn({"i", bcsv::ColumnType::INT32});
+
+    auto path = tmpFile("embedded_nul.csv");
+    {
+        std::ofstream f(path, std::ios::binary);
+        f << "i\n";
+        const char row[] = {'1', '2', '\0', '\n'};
+        f.write(row, static_cast<std::streamsize>(sizeof(row)));
+    }
+
+    bcsv::CsvReader<bcsv::Layout> reader(layout);
+    ASSERT_TRUE(reader.open(path));
+    ASSERT_TRUE(reader.readNext());
+    EXPECT_EQ(reader.row().get<int32_t>(0), 0);
+    EXPECT_EQ(reader.parseErrorCount(), 1u);
+    EXPECT_NE(reader.getErrorMsg().find("Invalid INT32"), std::string::npos);
+    EXPECT_FALSE(reader.readNext());
+    reader.close();
+}
+
+TEST_F(CsvReaderWriterTest, Malformed_OversizedRecordRejected) {
+    bcsv::Layout layout;
+    layout.addColumn({"s", bcsv::ColumnType::STRING});
+
+    auto path = tmpFile("oversized_record.csv");
+    {
+        std::ofstream f(path, std::ios::binary);
+        f << "s\n";
+        std::string huge(bcsv::MAX_ROW_LENGTH + 64, 'x');
+        f.write(huge.data(), static_cast<std::streamsize>(huge.size()));
+        f << '\n';
+    }
+
+    bcsv::CsvReader<bcsv::Layout> reader(layout);
+    ASSERT_TRUE(reader.open(path));
+    EXPECT_FALSE(reader.readNext());
+    EXPECT_NE(reader.getErrorMsg().find("MAX_ROW_LENGTH"), std::string::npos)
+        << reader.getErrorMsg();
+    EXPECT_FALSE(reader.readNext());
+    reader.close();
+}
+
+// The decimal separator applies to integer columns as well: a spreadsheet with
+// ',' decimals writes 1,0 for the integer 1.
+TEST_F(CsvReaderWriterTest, DecimalComma_IntegralValuesInIntegerColumns) {
+    bcsv::Layout layout;
+    layout.addColumn({"i32", bcsv::ColumnType::INT32});
+    layout.addColumn({"u64", bcsv::ColumnType::UINT64});
+    layout.addColumn({"f64", bcsv::ColumnType::DOUBLE});
+
+    auto path = tmpFile("decimal_comma_int.csv");
+    {
+        std::ofstream f(path, std::ios::binary);
+        f << "i32;u64;f64\n"
+          << "1,0;42,00;1,5\n"
+          << "-7;3e2;2\n"
+          << "1,5;1,0,0;3\n";    // not integral / two separators: both are errors
+    }
+    bcsv::CsvReader<bcsv::Layout> reader(layout, ';', ',');
+    ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+    ASSERT_TRUE(reader.readNext());
+    EXPECT_EQ(reader.row().get<int32_t>(0), 1);
+    EXPECT_EQ(reader.row().get<uint64_t>(1), 42u);
+    EXPECT_DOUBLE_EQ(reader.row().get<double>(2), 1.5);
+    ASSERT_TRUE(reader.readNext());
+    EXPECT_EQ(reader.row().get<int32_t>(0), -7);
+    EXPECT_EQ(reader.row().get<uint64_t>(1), 300u);
+    EXPECT_EQ(reader.parseErrorCount(), 0u) << reader.getErrorMsg();
+    ASSERT_TRUE(reader.readNext());
+    EXPECT_EQ(reader.parseErrorCount(), 2u);
+    reader.close();
+}
+
+namespace {
+/// The characters that CsvReader gets from a file holding `text`: it opens the
+/// file in text mode, where Windows turns each CRLF into LF.
+std::string asRead(const std::string& text) {
+#ifdef _WIN32
+    std::string seen;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n') continue;
+        seen.push_back(text[i]);
+    }
+    return seen;
+#else
+    return text;
+#endif
+}
+
+/// One record per element, assembled one character at a time: the definition
+/// that the chunked CsvReader::fetchRecord() must match.
+std::vector<std::string> referenceRecords(const std::string& text) {
+    std::vector<std::string> records;
+    std::string record;
+    bool inQuotes = false;
+    const auto finish = [&] {
+        if (!record.empty() && record.back() == '\r') record.pop_back();
+        if (!record.empty()) records.push_back(record);
+        record.clear();
+    };
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        const bool lineEnd = c == '\n' || (c == '\r' && (i + 1 == text.size() || text[i + 1] != '\n'));
+        if (lineEnd && !inQuotes) {
+            finish();
+            continue;
+        }
+        if (c == '"') inQuotes = !inQuotes;
+        record.push_back(c);
+    }
+    finish();
+    return records;
+}
+} // namespace
+
+// The reader takes the file in 64 KB chunks. Line ends, quotes and line ends
+// inside quotes must mean the same wherever a chunk ends.
+TEST_F(CsvReaderWriterTest, RecordsAcrossChunkBoundaries) {
+    constexpr size_t CHUNK = 64 * 1024;
+    const std::vector<std::string> tails = {
+        "\r\nb\r\n", "\nb\n", "\rb\r", "\r\r\nb", "\n\n\r\n\rb",
+        "\"x\r\ny\"\r\nb\n", "\"x\ry\"\rb", "\"\"\"\"\nb", "\"open\nend", "\r", "\r\n", "",
+    };
+    bcsv::Layout empty;
+    auto path = tmpFile("chunks.csv");
+    for (size_t t = 0; t < tails.size(); ++t) {
+        for (size_t chunks = 1; chunks <= 2; ++chunks) {
+            for (int shift = -10; shift <= 2; ++shift) {
+                SCOPED_TRACE("tail " + std::to_string(t) + " chunks " + std::to_string(chunks) +
+                             " shift " + std::to_string(shift));
+                std::string text = "head\n";
+                text.append(chunks * CHUNK + static_cast<size_t>(shift + 16) - 16 - text.size(), 'a');
+                text += tails[t];
+                {
+                    std::ofstream f(path, std::ios::binary);
+                    f << text;
+                }
+                bcsv::CsvReader<bcsv::Layout> reader(empty, '\x01');   // no delimiter: one cell per record
+                ASSERT_TRUE(reader.open(path, /*hasHeader=*/false)) << reader.getErrorMsg();
+                std::vector<std::string> got;
+                while (reader.readNextRaw()) {
+                    ASSERT_EQ(reader.rawCells().size(), 1u);
+                    got.emplace_back(reader.rawCells()[0]);
+                }
+                ASSERT_EQ(got, referenceRecords(asRead(text)));
+                reader.close();
+            }
+        }
+    }
+}
+
+TEST_F(CsvReaderWriterTest, RecordsMatchReferenceOnRandomInput) {
+    std::mt19937 rng(20261229);
+    const std::string alphabet = "\n\r\"\r\nab";
+    bcsv::Layout empty;
+    auto path = tmpFile("random.csv");
+    for (int round = 0; round < 40; ++round) {
+        std::string text = "x\n";
+        const size_t size = 1000 + rng() % 150000;
+        const unsigned plain = 1 + rng() % 60;      // plain characters per special one
+        while (text.size() < size) {
+            text.push_back(rng() % plain == 0 ? alphabet[rng() % alphabet.size()] : 'c');
+        }
+        {
+            std::ofstream f(path, std::ios::binary);
+            f << text;
+        }
+        bcsv::CsvReader<bcsv::Layout> reader(empty, '\x01');
+        ASSERT_TRUE(reader.open(path, /*hasHeader=*/false)) << reader.getErrorMsg();
+        std::vector<std::string> got;
+        while (reader.readNextRaw()) {
+            got.emplace_back(reader.rawCells().empty() ? "" : std::string(reader.rawCells()[0]));
+        }
+        ASSERT_EQ(got, referenceRecords(asRead(text))) << "round " << round;
+        reader.close();
+    }
+}
+
+// A second open() must not serve what is left of the first file's chunk.
+TEST_F(CsvReaderWriterTest, ReopenStartsWithTheNewFile) {
+    bcsv::Layout layout;
+    layout.addColumn({"v", bcsv::ColumnType::INT32});
+    auto first = tmpFile("reopen_1.csv");
+    auto second = tmpFile("reopen_2.csv");
+    { std::ofstream f(first);  f << "v\n1\n2\n3\n"; }
+    { std::ofstream f(second); f << "v\n9\n"; }
+    bcsv::CsvReader<bcsv::Layout> reader(layout);
+    ASSERT_TRUE(reader.open(first));
+    ASSERT_TRUE(reader.readNext());
+    reader.close();
+    EXPECT_FALSE(reader.readNext());
+    ASSERT_TRUE(reader.open(second));
+    ASSERT_TRUE(reader.readNext());
+    EXPECT_EQ(reader.row().get<int32_t>(0), 9);
+    EXPECT_FALSE(reader.readNext());
+    reader.close();
+}
+
+// A full disk is visible in the stream state only. close() must report it;
+// it used to return normally and leave a truncated CSV file behind.
+TEST_F(CsvReaderWriterTest, CloseReportsLostOutput) {
+    struct FullDisk : std::streambuf {
+        std::streamsize room;
+        explicit FullDisk(std::streamsize n) : room(n) {}
+        int_type overflow(int_type c) override {
+            return room-- > 0 ? traits_type::not_eof(c) : traits_type::eof();
+        }
+        std::streamsize xsputn(const char*, std::streamsize n) override {
+            const auto done = std::min(room, n);
+            room -= done;
+            return done;
+        }
+    };
+    bcsv::Layout layout;
+    layout.addColumn({"v", bcsv::ColumnType::INT32});
+
+    for (const std::streamsize room : {std::streamsize{0}, std::streamsize{40}, std::streamsize{4096}}) {
+        SCOPED_TRACE(room);
+        FullDisk disk(room);
+        std::ostream os(&disk);
+        bcsv::CsvWriter<bcsv::Layout> writer(layout);
+        ASSERT_TRUE(writer.open(os));
+        for (int32_t i = 0; i < 100; ++i) {
+            writer.row().set(0, i);
+            writer.writeRow();
+        }
+        if (room >= 4096) {
+            EXPECT_NO_THROW(writer.close());
+            EXPECT_TRUE(writer.getErrorMsg().empty());
+        } else {
+            EXPECT_THROW(writer.close(), std::runtime_error);
+            EXPECT_FALSE(writer.getErrorMsg().empty());
+        }
+        EXPECT_FALSE(writer.isOpen());
+        EXPECT_NO_THROW(writer.close());   // already closed
+    }
+
+    // The writer is usable again after a failed close.
+    if (!fs::exists("/dev/full")) return;
+    bcsv::CsvWriter<bcsv::Layout> writer(layout);
+    ASSERT_TRUE(writer.open("/dev/full", true)) << writer.getErrorMsg();
+    writer.row().set(0, int32_t{7});
+    writer.writeRow();
+    EXPECT_THROW(writer.close(), std::runtime_error);
+    EXPECT_NE(writer.getErrorMsg().find("/dev/full"), std::string::npos) << writer.getErrorMsg();
+    const fs::path good = tmpFile("good.csv");
+    ASSERT_TRUE(writer.open(good, true)) << writer.getErrorMsg();
+    writer.row().set(0, int32_t{8});
+    writer.writeRow();
+    EXPECT_NO_THROW(writer.close());
+    std::ifstream in(good);
+    std::stringstream text;
+    text << in.rdbuf();
+    EXPECT_EQ(text.str(), "\"v\"\n8\n");
+}
+
+TEST_F(CsvReaderWriterTest, ParseErrorCounter_BoolInvalidToken) {
+    bcsv::Layout layout;
+    layout.addColumn({"b", bcsv::ColumnType::BOOL});
+
+    auto path = tmpFile("bool_tokens.csv");
+    {
+        std::ofstream f(path);
+        f << "b\n";
+        f << "true\n";
+        f << "false\n";
+        f << "1\n";
+        f << "0\n";
+        f << "TRUE\n";
+        f << "FALSE\n";
+        f << "yes\n";  // invalid -> false + parse error
+    }
+
+    bcsv::CsvReader<bcsv::Layout> reader(layout);
+    ASSERT_TRUE(reader.open(path));
+
+    const bool expected[] = {true, false, true, false, true, false};
+    for (bool want : expected) {
+        ASSERT_TRUE(reader.readNext());
+        EXPECT_EQ(reader.row().get<bool>(0), want);
+    }
+    EXPECT_EQ(reader.parseErrorCount(), 0u);
+    EXPECT_TRUE(reader.getErrorMsg().empty());
+
+    ASSERT_TRUE(reader.readNext());
+    EXPECT_EQ(reader.row().get<bool>(0), false);
+    EXPECT_EQ(reader.parseErrorCount(), 1u);
+    EXPECT_NE(reader.getErrorMsg().find("Invalid BOOL"), std::string::npos);
+
+    EXPECT_FALSE(reader.readNext());
     reader.close();
 }

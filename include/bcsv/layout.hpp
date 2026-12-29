@@ -382,6 +382,12 @@ namespace bcsv {
 
     inline void Layout::Data::setColumns(const std::vector<ColumnDefinition>& columns) {
         throwIfLocked("setColumns");
+        if (columns.size() > MAX_COLUMN_COUNT) [[unlikely]] {
+            throw std::runtime_error(
+                "Layout::Data::setColumns: column count (" +
+                std::to_string(columns.size()) + ") exceeds MAX_COLUMN_COUNT (" +
+                std::to_string(MAX_COLUMN_COUNT) + ")");
+        }
         // Build full replacement change list (compare old vs new at each index)
         const size_t oldSize = column_types_.size();
         const size_t newSize = columns.size();
@@ -390,10 +396,10 @@ namespace bcsv {
         std::vector<Change> changes;
         changes.reserve(maxSize);
         
-        for (uint16_t i = 0; i < maxSize; ++i) {
+        for (size_t i = 0; i < maxSize; ++i) {
             ColumnType oldType = (i < oldSize) ? column_types_[i] : ColumnType::VOID;
             ColumnType newType = (i < newSize) ? columns[i].type : ColumnType::VOID;
-            changes.push_back({i, oldType, newType});
+            changes.push_back({static_cast<uint16_t>(i), oldType, newType});
         }
         
         // Notify observers BEFORE making changes (they can query old layout)
@@ -424,6 +430,12 @@ namespace bcsv {
         throwIfLocked("setColumns");
         if (columnNames.size() != columnTypes.size()) {
             throw std::invalid_argument("Column names and types size mismatch");
+        }
+        if (columnNames.size() > MAX_COLUMN_COUNT) [[unlikely]] {
+            throw std::runtime_error(
+                "Layout::Data::setColumns: column count (" +
+                std::to_string(columnNames.size()) + ") exceeds MAX_COLUMN_COUNT (" +
+                std::to_string(MAX_COLUMN_COUNT) + ")");
         }
 
         std::vector<ColumnDefinition> columns;

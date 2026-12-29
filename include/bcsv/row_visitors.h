@@ -26,26 +26,17 @@
  * });
  * @endcode
  * 
- * Mutable visitor with fine-grained change tracking (3 parameters):
+ * Mutable visitor (2 parameters, non-const reference):
  * @code
- * row.visit([](size_t index, auto& value, bool& changed) {
- *     if constexpr (std::is_arithmetic_v<decltype(value)>) {
+ * row.visit([](size_t index, auto& value) {
+ *     using T = std::decay_t<decltype(value)>;
+ *     if constexpr (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
  *         value *= 2;
- *         changed = true;  // Mark this column as modified
- *     } else {
- *         changed = false; // Don't mark strings as changed
  *     }
  * });
  * @endcode
- * 
- * Legacy mutable visitor (2 parameters, all columns marked changed):
- * @code
- * row.visit([](size_t index, auto& value) {
- *     if constexpr (std::is_arithmetic_v<decltype(value)>) {
- *         value *= 2;
- *     }
- * }); // All visited columns automatically marked as changed
- * @endcode
+ * A string that the visitor makes longer than MAX_STRING_LENGTH is cut to that
+ * length and std::length_error is thrown.
  * 
  * @subsection typed_visitors Type-Specific Visitors
  * 
@@ -68,9 +59,8 @@
  * When columns share a known type, visit<T>() eliminates the runtime type switch:
  * @code
  * // 2x faster than visit() for homogeneous column ranges
- * row.visit<double>(0, [](size_t col, double& v, bool& changed) {
+ * row.visit<double>(0, [](size_t col, double& v) {
  *     v *= 2.0;
- *     changed = true;
  * }, 100);  // Process 100 consecutive double columns
  * 
  * // Read-only variant
@@ -162,8 +152,7 @@ concept RowStaticReadOnlyVisitor =
  * @brief Concept for typed mutable visitors used with visit<T>()
  * 
  * A TypedRowVisitor must be invocable with a SPECIFIC type T:
- * - (size_t index, T& value, bool& changed)   — with change tracking control
- * - (size_t index, T& value)                   — all visited columns marked changed
+ * - (size_t index, T& value)
  * 
  * Unlike the generic visit() which dispatches to the visitor with auto& (each
  * column's actual type), visit<T>() calls the visitor with a concrete T& for
@@ -177,9 +166,8 @@ concept RowStaticReadOnlyVisitor =
  * 
  * @code
  * // Scale 100 consecutive double columns by 2x
- * row.visit<double>(0, [](size_t, double& v, bool& changed) {
+ * row.visit<double>(0, [](size_t, double& v) {
  *     v *= 2.0;
- *     changed = true;
  * }, 100);
  * @endcode
  * 

@@ -39,12 +39,12 @@ cmake --build --preset ninja-release-build --target bcsv_c_api
 copy build\ninja-release\bin\bcsv_c_api.dll unity\Runtime\Plugins\Windows\x86_64\
 
 # Linux
-cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF
+cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DBUILD_BENCHMARKS=OFF
 cmake --build build --target bcsv_c_api
 cp build/libbcsv_c_api.so unity/Runtime/Plugins/Linux/x86_64/
 
 # macOS
-cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF
+cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DBUILD_BENCHMARKS=OFF
 cmake --build build --target bcsv_c_api
 cp build/libbcsv_c_api.dylib unity/Runtime/Plugins/macOS/
 ```
@@ -276,7 +276,7 @@ unity/
 │   │   ├── BcsvCsvWriter.cs     # CSV text writer
 │   │   ├── BcsvSampler.cs       # Expression filter/projection
 │   │   ├── BcsvColumns.cs       # Columnar bulk I/O
-│   │   ├── BcsvMetadata.cs      # Sidecar metadata companion reader
+│   │   ├── BcsvMetadata.cs      # Transitional .meta.json companion reader (replaced/retired with 1.6.0 in-format metadata)
 │   │   ├── BcsvDefaults.cs      # Shared writer defaults
 │   │   ├── BcsvSampleClock.cs   # Decides when a row is written
 │   │   ├── BcsvRecorder.cs      # Recording component
@@ -287,7 +287,7 @@ unity/
 │       ├── Windows/x86_64/      # bcsv_c_api.dll
 │       ├── Linux/x86_64/        # libbcsv_c_api.so
 │       ├── Linux/arm64/         # libbcsv_c_api.so
-│       └── macOS/               # libbcsv_c_api.dylib (universal)
+│       └── macOS/               # libbcsv_c_api.dylib (arm64)
 ├── Tests/
 │   └── Editor/                  # EditMode tests (opt in via `testables`)
 └── Samples~/
@@ -328,7 +328,7 @@ unity/
 
 - **Persistent Data**: `Application.persistentDataPath` - For save games, user data
 - **Streaming Assets**: `Application.streamingAssetsPath` - For read-only game data
-- **Temporary**: `Application.temporaryDataPath` - For cache files
+- **Temporary**: `Application.temporaryCachePath` - For cache files
 
 Example:
 ```csharp
@@ -338,13 +338,23 @@ string gameDataPath = Path.Combine(Application.streamingAssetsPath, "levels.bcsv
 
 ## Compression
 
-BCSV supports LZ4 compression controlled via the `compression` parameter when opening a writer:
+BCSV supports LZ4 compression controlled via the `compression` parameter when
+opening a writer (default **6**, `BcsvDefaults.CompressionLevel`; valid range
+**0–9**, values outside it are clamped):
+
 - **Level 0**: No compression (fastest writes)
-- **Level 1**: Fast compression (good balance, default for Unity)
-- **Level 9**: Maximum compression (smallest files)
+- **Levels 1–5**: `LZ4_compress_fast` with acceleration `10 - level`
+- **Levels 6–9**: On the default batch codec (`BcsvWriter` default
+  `FileFlags.BatchCompress`), switches to **LZ4HC** with hc level `level + 3`
+  (6→9 … 9→12). This is a size/CPU step change, not a smooth increment; 7–9 add
+  little size gain for substantially more CPU.
+- On the non-batch `packet_lz4`/`stream_lz4` codecs levels 1–9 stay on
+  `LZ4_compress_fast`.
+- The level is written in the header, but readers only test `level > 0`; any
+  file at any level 0–9 is readable by every 1.5.x reader.
 
 ```csharp
-writer.Open(filePath, overwrite: true, compression: 1);
+writer.Open(filePath, overwrite: true, compression: 6);  // default
 ```
 
 ## Building the Native Library
@@ -360,7 +370,11 @@ cmake --preset ninja-release
 cmake --build --preset ninja-release-build --target bcsv_c_api
 ```
 
-The output is at `build/ninja-release/bin/bcsv_c_api.dll` (Windows) or `build/libbcsv_c_api.so|.dylib`.
+Using the `ninja-release` preset, the output is at
+`build/ninja-release/bin/bcsv_c_api.dll` (Windows) or
+`build/ninja-release/libbcsv_c_api.so|.dylib` (Linux/macOS). A plain
+`cmake -G Ninja -B build ...` (as in Option C above) puts the Unix shared library
+at `build/libbcsv_c_api.so|.dylib`.
 
 ## Error Handling
 
@@ -408,6 +422,12 @@ else
 }
 ```
 
+`BcsvWriter.Close()` writes the last packet and the footer, so a full disk often
+shows only there: it throws `BcsvException` when the file could not be finished.
+`Dispose()`, and so the end of a `using` block, closes the file as well but never
+throws. Call `Close()` yourself when you need to know that the file is complete.
+`BcsvRecorder` does, and reports a failure with `Debug.LogError`.
+
 ## Troubleshooting
 
 ### Common Issues
@@ -436,7 +456,8 @@ custom assembly name, update `link.xml` accordingly.
 | Windows | x86_64 | ✅ Supported |
 | Linux | x86_64 | ✅ Supported |
 | Linux | ARM64 | ✅ Supported |
-| macOS | x86_64 + ARM64 | ✅ Universal binary |
+| macOS | ARM64 (Apple silicon) | ✅ Supported |
+| macOS | x86_64 (Intel) | Not shipped; build `bcsv_c_api` for x86_64 yourself |
 | Android / iOS | — | Not yet supported |
 
 ## License

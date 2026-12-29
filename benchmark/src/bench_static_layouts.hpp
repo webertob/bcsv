@@ -76,6 +76,9 @@ using LayoutFromTypeList_t = typename LayoutFromTypeList<TL>::type;
 // ============================================================================
 // LayoutStatic type aliases for all supported profiles
 // ============================================================================
+// Includes the wide layouts (BoolHeavy 132 cols, ArithmeticWide 200 cols,
+// RtlWaveform 290 cols). Target link steps compile these with /bigobj on MSVC
+// to stay below the COFF section limit.
 
 using MixedGenericLayoutStatic = bcsv::LayoutStatic<
     bool, bool, bool, bool, bool, bool,
@@ -95,6 +98,15 @@ using MixedGenericLayoutStatic = bcsv::LayoutStatic<
 using SparseEventsLayoutStatic = LayoutFromTypeList_t<ConcatTypeLists<
     RepeatAsTypeList<bool, 20>, RepeatAsTypeList<int32_t, 30>, RepeatAsTypeList<float, 20>,
     RepeatAsTypeList<double, 20>, RepeatAsTypeList<std::string, 10>
+>>;
+
+using BoolHeavyLayoutStatic = LayoutFromTypeList_t<ConcatTypeLists<
+    RepeatAsTypeList<bool, 128>, RepeatAsTypeList<uint32_t, 2>, RepeatAsTypeList<int64_t, 2>
+>>;
+
+using ArithmeticWideLayoutStatic = LayoutFromTypeList_t<ConcatTypeLists<
+    RepeatAsTypeList<int32_t, 40>, RepeatAsTypeList<int64_t, 40>, RepeatAsTypeList<uint32_t, 40>,
+    RepeatAsTypeList<float, 40>, RepeatAsTypeList<double, 40>
 >>;
 
 using SensorNoisyLayoutStatic = LayoutFromTypeList_t<ConcatTypeLists<
@@ -168,6 +180,11 @@ using MeasurementCampaignLayoutStatic = LayoutFromTypeList_t<ConcatTypeLists<
     RepeatAsTypeList<std::string, 6>
 >>;
 
+using RtlWaveformLayoutStatic = LayoutFromTypeList_t<ConcatTypeLists<
+    RepeatAsTypeList<uint64_t, 2>, RepeatAsTypeList<bool, 256>, RepeatAsTypeList<uint8_t, 16>,
+    RepeatAsTypeList<uint16_t, 8>, RepeatAsTypeList<uint32_t, 4>, RepeatAsTypeList<uint64_t, 4>
+>>;
+
 // ============================================================================
 // Profile → LayoutStatic dispatch
 // ============================================================================
@@ -178,6 +195,8 @@ template<typename Fn>
 bool dispatchStaticLayoutForProfile(const bench::DatasetProfile& profile, Fn&& fn) {
     if (profile.name == "mixed_generic")            { fn.template operator()<MixedGenericLayoutStatic>(); return true; }
     if (profile.name == "sparse_events")            { fn.template operator()<SparseEventsLayoutStatic>(); return true; }
+    if (profile.name == "bool_heavy")               { fn.template operator()<BoolHeavyLayoutStatic>(); return true; }
+    if (profile.name == "arithmetic_wide")          { fn.template operator()<ArithmeticWideLayoutStatic>(); return true; }
     if (profile.name == "sensor_noisy")             { fn.template operator()<SensorNoisyLayoutStatic>(); return true; }
     if (profile.name == "string_heavy")             { fn.template operator()<StringHeavyLayoutStatic>(); return true; }
     if (profile.name == "simulation_smooth")        { fn.template operator()<SimulationSmoothLayoutStatic>(); return true; }
@@ -188,7 +207,7 @@ bool dispatchStaticLayoutForProfile(const bench::DatasetProfile& profile, Fn&& f
     if (profile.name == "financial_orders")         { fn.template operator()<FinancialOrdersLayoutStatic>(); return true; }
     if (profile.name == "realistic_measurement")    { fn.template operator()<RealisticMeasurementLayoutStatic>(); return true; }
     if (profile.name == "measurement_campaign")     { fn.template operator()<MeasurementCampaignLayoutStatic>(); return true; }
-    // bool_heavy (132), arithmetic_wide (200), rtl_waveform (290) — dynamic only
+    if (profile.name == "rtl_waveform")             { fn.template operator()<RtlWaveformLayoutStatic>(); return true; }
     return false;
 }
 

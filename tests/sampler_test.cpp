@@ -36,6 +36,7 @@
 #include <bcsv/bcsv.h>
 #include <bcsv/sampler/sampler.h>
 #include <bcsv/sampler/sampler.hpp>
+#include "test_temp_utils.h"
 
 using namespace bcsv;
 namespace fs = std::filesystem;
@@ -48,9 +49,9 @@ class SamplerTest : public ::testing::Test {
 protected:
     void SetUp() override {
         const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
-        test_dir_ = (fs::temp_directory_path() / "bcsv_sampler_test"
-                     / (std::string(info->test_suite_name()) + "_" + info->name())).string();
-        fs::create_directories(test_dir_);
+        test_dir_ = bcsv_test::unique_temp_dir(
+            std::string("sampler_test_") + info->test_suite_name() + "_" +
+            info->name()).string();
         data_file_ = testFile("canonical.bcsv");
         writeCanonicalDataset();
     }
@@ -737,4 +738,328 @@ TEST(SamplerVMStringPool, InternOverflowThrows) {
     // We can't easily invoke the compiler at this point, but we verify the
     // pool size is accepted at the limit (no crash).
     EXPECT_EQ(bc.string_pool.size(), std::numeric_limits<uint16_t>::max());
+}
+
+// ============================================================================
+// Review hardening: scalar-only references, parser/VM bounds, integer overflow
+// ============================================================================
+
+namespace {
+SamplerBytecode makeIntDivMinusOneBytecode(SamplerOpcode intOp, bool negateFirst) {
+    SamplerBytecode bc;
+    bc.code.push_back(static_cast<uint8_t>(SamplerOpcode::LOAD_INT64));
+    bc.code.push_back(0); bc.code.push_back(0); // row offset 0
+    bc.code.push_back(0); bc.code.push_back(0); // col 0
+    if (negateFirst) {
+        bc.code.push_back(static_cast<uint8_t>(SamplerOpcode::NEG_INT));
+    } else {
+        bc.code.push_back(static_cast<uint8_t>(SamplerOpcode::CONST_INT));
+        const int64_t minus_one = -1;
+        const auto* p = reinterpret_cast<const uint8_t*>(&minus_one);
+        bc.code.insert(bc.code.end(), p, p + 8);
+        bc.code.push_back(static_cast<uint8_t>(intOp));
+    }
+    bc.code.push_back(static_cast<uint8_t>(SamplerOpcode::INT_TO_BOOL));
+    bc.code.push_back(static_cast<uint8_t>(SamplerOpcode::HALT_COND));
+    return bc;
+}
+} // namespace
+
+TEST_F(SamplerTest, CompileError_NonScalarReferences) {
+    Reader<Layout> reader;
+    reader.open(data_file_);
+    Sampler<Layout> sampler(reader);
+
+    // Whole-row reference cannot be used as a condition.
+    auto r = sampler.setConditional("X[0]");
+    EXPECT_FALSE(r.success);
+    EXPECT_FALSE(r.error_msg.empty());
+
+    // Wildcard cannot be used as a condition.
+    r = sampler.setConditional("X[0][*]");
+    EXPECT_FALSE(r.success);
+    EXPECT_FALSE(r.error_msg.empty());
+
+    // String condition is not boolean/testable.
+    r = sampler.setConditional("X[0][2]");
+    EXPECT_FALSE(r.success);
+    EXPECT_FALSE(r.error_msg.empty());
+
+    // Non-top-level row/wildcard references are rejected in selections.
+    auto sel = sampler.setSelection("X[0] + 1");
+    EXPECT_FALSE(sel.success);
+    sel = sampler.setSelection("X[0][*] + 1");
+    EXPECT_FALSE(sel.success);
+    sel = sampler.setSelection("X[0][0], X[0] + 1");
+    EXPECT_FALSE(sel.success);
+
+    // Top-level whole-row and wildcard selections remain valid.
+    sel = sampler.setSelection("X[0], X[0][*]");
+    EXPECT_TRUE(sel.success) << sel.error_msg;
+}
+
+TEST_F(SamplerTest, Parser_LiteralRangesAndRecursionLimit) {
+    auto parse = [](std::string_view src) {
+        return SamplerParser::parseConditional(src);
+    };
+
+    EXPECT_TRUE(parse("X[-32768][0] == 0").second.success);
+    EXPECT_TRUE(parse("X[32767][0] == 0").second.success);
+    EXPECT_TRUE(parse("X[0][65535] == 0").second.success);
+
+    auto bad = parse("X[32768][0] == 0");
+    EXPECT_FALSE(bad.second.success);
+    EXPECT_NE(bad.second.error_msg.find("row offset"), std::string::npos);
+
+    bad = parse("X[-32769][0] == 0");
+    EXPECT_FALSE(bad.second.success);
+
+    bad = parse("X[-9223372036854775808][0] == 0");
+    EXPECT_FALSE(bad.second.success);
+
+    bad = parse("X[0][65536] == 0");
+    EXPECT_FALSE(bad.second.success);
+    EXPECT_NE(bad.second.error_msg.find("column index"), std::string::npos);
+
+    std::string deep;
+    deep.reserve(700);
+    for (int i = 0; i < 300; ++i) deep += '(';
+    deep += "true";
+    for (int i = 0; i < 300; ++i) deep += ')';
+    bad = parse(deep);
+    EXPECT_FALSE(bad.second.success);
+    EXPECT_NE(bad.second.error_msg.find("nesting"), std::string::npos);
+}
+
+TEST(SamplerVMUnderflow, TopUnderflowThrows) {
+    SamplerBytecode bc;
+    bc.code.push_back(static_cast<uint8_t>(SamplerOpcode::NEG_INT));
+
+    Layout layout({{"x", ColumnType::INT32}});
+    Row row(layout);
+    row.set<int32_t>(0, 0);
+    auto accessor = [&](int16_t) -> const Row& { return row; };
+
+    SamplerVM vm(SamplerErrorPolicy::THROW);
+    bool result = false;
+    EXPECT_THROW(vm.evalConditional(bc, accessor, result), std::runtime_error);
+}
+
+TEST(SamplerVMBounds, MalformedJumpAndTruncatedInstruction) {
+    Layout layout({{"x", ColumnType::INT32}});
+    Row row(layout);
+    row.set<int32_t>(0, 1);
+    auto accessor = [&](int16_t) -> const Row& { return row; };
+
+    SamplerVM vm(SamplerErrorPolicy::THROW);
+    bool result = false;
+
+    // Conditional true, then jump backwards before bytecode start.
+    SamplerBytecode bc;
+    bc.code.push_back(static_cast<uint8_t>(SamplerOpcode::CONST_BOOL));
+    bc.code.push_back(1);
+    bc.code.push_back(static_cast<uint8_t>(SamplerOpcode::JUMP_IF_TRUE));
+    bc.code.push_back(0x00);
+    bc.code.push_back(0x80); // -32768
+    bc.code.push_back(static_cast<uint8_t>(SamplerOpcode::HALT_COND));
+    auto r = vm.evalConditional(bc, accessor, result);
+    EXPECT_FALSE(r.success);
+
+    // Conditional true, then jump past bytecode end.
+    bc.code.clear();
+    bc.code.push_back(static_cast<uint8_t>(SamplerOpcode::CONST_BOOL));
+    bc.code.push_back(1);
+    bc.code.push_back(static_cast<uint8_t>(SamplerOpcode::JUMP_IF_TRUE));
+    bc.code.push_back(0xFF);
+    bc.code.push_back(0x7F); // +32767
+    bc.code.push_back(static_cast<uint8_t>(SamplerOpcode::HALT_COND));
+    r = vm.evalConditional(bc, accessor, result);
+    EXPECT_FALSE(r.success);
+
+    // Truncated CONST_INT operand.
+    bc.code.clear();
+    bc.code.push_back(static_cast<uint8_t>(SamplerOpcode::CONST_INT));
+    bc.code.push_back(0); // only 1 of 8 operand bytes
+    r = vm.evalConditional(bc, accessor, result);
+    EXPECT_FALSE(r.success);
+}
+
+// The VM runs verified programs without per-instruction checks, so everything
+// the compiler produces must pass the verifier, and nothing malformed may.
+TEST(SamplerBytecodeVerifier, CompiledProgramsAreVerified) {
+    const auto compile = [](const Layout& layout, const std::string& text) {
+        auto [ast, parsed] = SamplerParser::parseConditional(text);
+        EXPECT_TRUE(parsed.success) << parsed.error_msg;
+        if (!parsed.success) return SamplerBytecode{};
+        TypeResolver<Layout> resolver(layout);
+        const auto resolved = resolver.resolve(*ast);
+        EXPECT_TRUE(resolved.success) << resolved.error_msg;
+        if (!resolved.success) return SamplerBytecode{};
+        return BytecodeCompiler<Layout>(layout).compileConditional(*ast);
+    };
+    Layout layout({{"b", ColumnType::BOOL}, {"i", ColumnType::INT32}, {"u", ColumnType::UINT16},
+                   {"d", ColumnType::DOUBLE}, {"s", ColumnType::STRING}});
+    const std::vector<std::string> conditions = {
+        "true", "X[0][0]", "X[0][1] > 3 && X[0][3] < 2.5", "X[0][1] > 3 || X[0][3] < 2.5 && X[0][0]",
+        "!(X[0][1] == 1 || (X[0][2] != 2 && X[0][4] == \"abc\"))", "-X[0][1] % 3 == ~X[0][1]",
+        "(X[0][1] << 2 | 1) > (X[-1][1] >> 1 ^ 7) & 3", "X[1][4] != X[-1][4]", "X[0][2] / 2.0 >= X[0][1]",
+    };
+    for (const auto& text : conditions) {
+        SCOPED_TRACE(text);
+        const auto bc = compile(layout, text);
+        EXPECT_TRUE(bc.verified);
+        EXPECT_EQ(verifySamplerBytecode(bc), SamplerBytecodeError::NONE);
+    }
+}
+
+TEST(SamplerBytecodeVerifier, RejectsMalformedPrograms) {
+    using Op = SamplerOpcode;
+    using Error = SamplerBytecodeError;
+    const auto op = [](Op o) { return static_cast<uint8_t>(o); };
+    const uint8_t T = op(Op::CONST_BOOL), JF = op(Op::JUMP_IF_FALSE), HC = op(Op::HALT_COND),
+                  POP = op(Op::POP), AND = op(Op::BOOL_AND);
+    struct Case { const char* name; std::vector<uint8_t> code; Error want; };
+    std::vector<Case> cases = {
+        {"valid", {T, 1, HC}, Error::NONE},
+        {"valid short circuit", {T, 1, JF, 3, 0, POP, T, 0, HC}, Error::NONE},
+        {"empty", {}, Error::EMPTY},
+        {"unknown opcode", {T, 1, 0xFF, HC}, Error::UNKNOWN_OPCODE},
+        {"unknown opcode after the end", {T, 1, HC, 0xFF}, Error::UNKNOWN_OPCODE},
+        {"truncated operand", {op(Op::CONST_INT), 0}, Error::TRUNCATED},
+        {"backward jump", {T, 1, JF, 0xFB, 0xFF, HC}, Error::BAD_JUMP},
+        {"jump past the end", {T, 1, JF, 0xFF, 0x7F, HC}, Error::BAD_JUMP},
+        {"jump to the end", {T, 1, JF, 1, 0, HC}, Error::BAD_JUMP},
+        {"jump into an instruction", {T, 1, JF, 2, 0, POP, T, 0, HC}, Error::BAD_JUMP},
+        {"jump to another stack depth", {T, 1, JF, 1, 0, POP, HC}, Error::BAD_JUMP},
+        {"missing string constant", {op(Op::CONST_STRING), 0, 0, POP, op(Op::HALT_SEL)}, Error::BAD_STRING_INDEX},
+        {"unary underflow", {op(Op::NEG_INT)}, Error::STACK_UNDERFLOW},
+        {"binary underflow", {T, 1, AND, HC}, Error::STACK_UNDERFLOW},
+        {"halt underflow", {HC}, Error::STACK_UNDERFLOW},
+        {"runs off the end", {T, 1}, Error::NOT_TERMINATED},
+    };
+    for (const size_t depth : {SAMPLER_MAX_STACK, SAMPLER_MAX_STACK + 1}) {
+        std::vector<uint8_t> code;
+        for (size_t i = 0; i < depth; ++i) { code.push_back(T); code.push_back(1); }
+        for (size_t i = 1; i < depth; ++i) code.push_back(AND);
+        code.push_back(HC);
+        cases.push_back({depth == SAMPLER_MAX_STACK ? "full stack" : "stack overflow", code,
+                         depth == SAMPLER_MAX_STACK ? Error::NONE : Error::STACK_OVERFLOW});
+    }
+
+    Layout layout({{"x", ColumnType::INT32}});
+    Row row(layout);
+    const auto accessor = [&](int16_t) -> const Row& { return row; };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.name);
+        SamplerBytecode bc;
+        bc.code = c.code;
+        EXPECT_EQ(verifySamplerBytecode(bc), c.want);
+
+        // The VM applies the same check to a program that is not marked verified.
+        SamplerVM vm(SamplerErrorPolicy::THROW);
+        bool result = false;
+        if (c.want == Error::STACK_UNDERFLOW || c.want == Error::STACK_OVERFLOW) {
+            EXPECT_THROW(vm.evalConditional(bc, accessor, result), std::runtime_error);
+        } else {
+            const auto r = vm.evalConditional(bc, accessor, result);
+            EXPECT_EQ(r.success, c.want == Error::NONE) << r.error;
+        }
+    }
+}
+
+TEST(SamplerVMOverflow, Int64MinSpecialCasesFollowPolicy) {
+    Layout layout({{"x", ColumnType::INT64}});
+    Row row(layout);
+    row.set<int64_t>(0, std::numeric_limits<int64_t>::min());
+    auto accessor = [&](int16_t) -> const Row& { return row; };
+
+    // THROW
+    {
+        SamplerVM vm(SamplerErrorPolicy::THROW);
+        bool result = false;
+        auto div_min = makeIntDivMinusOneBytecode(SamplerOpcode::DIV_INT, false);
+        EXPECT_THROW(vm.evalConditional(div_min, accessor, result), std::runtime_error);
+        auto mod_min = makeIntDivMinusOneBytecode(SamplerOpcode::MOD_INT, false);
+        EXPECT_THROW(vm.evalConditional(mod_min, accessor, result), std::runtime_error);
+        auto neg_min = makeIntDivMinusOneBytecode(SamplerOpcode::DIV_INT, true);
+        EXPECT_THROW(vm.evalConditional(neg_min, accessor, result), std::runtime_error);
+    }
+
+    // SKIP_ROW
+    {
+        SamplerVM vm(SamplerErrorPolicy::SKIP_ROW);
+        bool result = false;
+        for (auto bc : {makeIntDivMinusOneBytecode(SamplerOpcode::DIV_INT, false),
+                        makeIntDivMinusOneBytecode(SamplerOpcode::MOD_INT, false),
+                        makeIntDivMinusOneBytecode(SamplerOpcode::DIV_INT, true)}) {
+            auto r = vm.evalConditional(bc, accessor, result);
+            EXPECT_TRUE(r.success);
+            EXPECT_TRUE(r.skip_row);
+        }
+    }
+
+    // SATURATE
+    {
+        SamplerVM vm(SamplerErrorPolicy::SATURATE);
+        bool result = false;
+        auto div_min = makeIntDivMinusOneBytecode(SamplerOpcode::DIV_INT, false);
+        auto r = vm.evalConditional(div_min, accessor, result);
+        EXPECT_TRUE(r.success);
+        EXPECT_TRUE(result); // INT64_MAX != 0
+
+        auto mod_min = makeIntDivMinusOneBytecode(SamplerOpcode::MOD_INT, false);
+        r = vm.evalConditional(mod_min, accessor, result);
+        EXPECT_TRUE(r.success);
+        EXPECT_FALSE(result); // saturated modulo result is 0
+
+        auto neg_min = makeIntDivMinusOneBytecode(SamplerOpcode::DIV_INT, true);
+        r = vm.evalConditional(neg_min, accessor, result);
+        EXPECT_TRUE(r.success);
+        EXPECT_TRUE(result); // negation saturates to INT64_MAX != 0
+    }
+}
+
+TEST(SamplerCompilerBounds, JumpOffsetOverflowRejected) {
+    // Build a balanced expression tree (shallow recursion) whose bytecode
+    // exceeds INT16_MAX bytes, used as the right side of a short-circuit AND.
+    Layout layout({{"x", ColumnType::INT32}});
+    std::vector<AstNodePtr> nodes;
+    constexpr size_t leaves = 4096;
+    nodes.reserve(leaves);
+    for (size_t i = 0; i < leaves; ++i) {
+        LiteralNode ln;
+        ln.value = int64_t{1};
+        nodes.push_back(std::make_unique<AstNode>(std::move(ln), 0));
+    }
+    while (nodes.size() > 1) {
+        std::vector<AstNodePtr> next;
+        next.reserve((nodes.size() + 1) / 2);
+        for (size_t i = 0; i < nodes.size(); i += 2) {
+            if (i + 1 == nodes.size()) {
+                next.push_back(std::move(nodes[i]));
+            } else {
+                BinaryNode bn;
+                bn.op = BinaryOp::ADD;
+                bn.left = std::move(nodes[i]);
+                bn.right = std::move(nodes[i + 1]);
+                next.push_back(std::make_unique<AstNode>(std::move(bn), 0));
+            }
+        }
+        nodes = std::move(next);
+    }
+
+    LiteralNode trueLit;
+    trueLit.value = true;
+    BinaryNode andNode;
+    andNode.op = BinaryOp::AND;
+    andNode.left = std::make_unique<AstNode>(std::move(trueLit), 0);
+    andNode.right = std::move(nodes[0]);
+    auto root = std::make_unique<AstNode>(std::move(andNode), 0);
+
+    TypeResolver<Layout> resolver(layout);
+    auto rr = resolver.resolve(*root);
+    ASSERT_TRUE(rr.success) << rr.error_msg;
+
+    BytecodeCompiler<Layout> compiler(layout);
+    EXPECT_THROW(compiler.compileConditional(*root), std::runtime_error);
 }

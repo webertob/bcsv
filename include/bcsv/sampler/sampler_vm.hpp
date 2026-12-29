@@ -55,9 +55,13 @@ namespace bcsv {
         bool& cond_result,
         Row* output_row)
     {
-        const uint8_t* code = bc.code.data();
-        const uint8_t* ip = code;
-        const uint8_t* end = code + bc.code.size();
+        if (!bc.verified) [[unlikely]] {
+            SamplerVMResult check = verifyUntrusted<Mode>(bc);
+            if (!check.success) return check;
+        }
+        // From here on the program is known to be well-formed (see
+        // verifySamplerBytecode()): no opcode, operand, jump or stack checks.
+        const uint8_t* ip = bc.code.data();
 
 #if defined(__GNUC__) || defined(__clang__)    // ── Computed-goto path ──
 
@@ -96,14 +100,7 @@ namespace bcsv {
             &&L_HALT_COND,      &&L_EMIT,           &&L_HALT_SEL,
         };
 
-        #define VM_DISPATCH()                                       \
-            do {                                                    \
-                if (ip >= end) goto L_END;                          \
-                uint8_t op_ = *ip++;                                \
-                if (op_ >= sizeof(dispatch_table)/sizeof(void*))    \
-                    goto L_END;                                     \
-                goto *dispatch_table[op_];                          \
-            } while (0)
+        #define VM_DISPATCH() goto *dispatch_table[*ip++]
 
         VM_DISPATCH();  // initial dispatch
 
@@ -233,6 +230,15 @@ namespace bcsv {
                 } else {
                     throw std::runtime_error("Sampler: integer division by zero");
                 }
+            } else if (a.i == std::numeric_limits<int64_t>::min() && b.i == -1) {
+                if (policy_ == SamplerErrorPolicy::SATURATE) {
+                    a.i = std::numeric_limits<int64_t>::max();
+                } else if (policy_ == SamplerErrorPolicy::SKIP_ROW) {
+                    if constexpr (Mode == EvalMode::CONDITIONAL) cond_result = false;
+                    return SamplerVMResult{true, true, ""};
+                } else {
+                    throw std::runtime_error("Sampler: integer division overflow");
+                }
             } else {
                 a.i /= b.i;
             }
@@ -250,12 +256,36 @@ namespace bcsv {
                 } else {
                     throw std::runtime_error("Sampler: integer modulo by zero");
                 }
+            } else if (a.i == std::numeric_limits<int64_t>::min() && b.i == -1) {
+                if (policy_ == SamplerErrorPolicy::SATURATE) {
+                    a.i = 0;
+                } else if (policy_ == SamplerErrorPolicy::SKIP_ROW) {
+                    if constexpr (Mode == EvalMode::CONDITIONAL) cond_result = false;
+                    return SamplerVMResult{true, true, ""};
+                } else {
+                    throw std::runtime_error("Sampler: integer modulo overflow");
+                }
             } else {
                 a.i %= b.i;
             }
             VM_DISPATCH();
         }
-        L_NEG_INT:   top().i = -top().i; VM_DISPATCH();
+        L_NEG_INT: {
+            auto& v = top();
+            if (v.i == std::numeric_limits<int64_t>::min()) {
+                if (policy_ == SamplerErrorPolicy::SATURATE) {
+                    v.i = std::numeric_limits<int64_t>::max();
+                } else if (policy_ == SamplerErrorPolicy::SKIP_ROW) {
+                    if constexpr (Mode == EvalMode::CONDITIONAL) cond_result = false;
+                    return SamplerVMResult{true, true, ""};
+                } else {
+                    throw std::runtime_error("Sampler: integer negation overflow");
+                }
+            } else {
+                v.i = -v.i;
+            }
+            VM_DISPATCH();
+        }
         L_NEG_FLOAT: top().f = -top().f; VM_DISPATCH();
 
         // ── Bitwise ─────────────────────────────────────────────────
@@ -392,15 +422,13 @@ namespace bcsv {
             }
         }
 
-        L_END: ;  // fell off end of bytecode
-
         #undef VM_DISPATCH
 
 #pragma GCC diagnostic pop
 
 #else  // ── Switch-based fallback (MSVC, etc.) ──
 
-        while (ip < end) {
+        while (true) {
             auto op = static_cast<SamplerOpcode>(*ip++);
 
             switch (op) {
@@ -543,6 +571,15 @@ namespace bcsv {
                     } else {
                         throw std::runtime_error("Sampler: integer division by zero");
                     }
+                } else if (a.i == std::numeric_limits<int64_t>::min() && b.i == -1) {
+                    if (policy_ == SamplerErrorPolicy::SATURATE) {
+                        a.i = std::numeric_limits<int64_t>::max();
+                    } else if (policy_ == SamplerErrorPolicy::SKIP_ROW) {
+                        if constexpr (Mode == EvalMode::CONDITIONAL) cond_result = false;
+                        return SamplerVMResult{true, true, ""};
+                    } else {
+                        throw std::runtime_error("Sampler: integer division overflow");
+                    }
                 } else {
                     a.i /= b.i;
                 }
@@ -563,13 +600,36 @@ namespace bcsv {
                     } else {
                         throw std::runtime_error("Sampler: integer modulo by zero");
                     }
+                } else if (a.i == std::numeric_limits<int64_t>::min() && b.i == -1) {
+                    if (policy_ == SamplerErrorPolicy::SATURATE) {
+                        a.i = 0;
+                    } else if (policy_ == SamplerErrorPolicy::SKIP_ROW) {
+                        if constexpr (Mode == EvalMode::CONDITIONAL) cond_result = false;
+                        return SamplerVMResult{true, true, ""};
+                    } else {
+                        throw std::runtime_error("Sampler: integer modulo overflow");
+                    }
                 } else {
                     a.i %= b.i;
                 }
                 break;
             }
-            case SamplerOpcode::NEG_INT:
-                top().i = -top().i; break;
+            case SamplerOpcode::NEG_INT: {
+                auto& v = top();
+                if (v.i == std::numeric_limits<int64_t>::min()) {
+                    if (policy_ == SamplerErrorPolicy::SATURATE) {
+                        v.i = std::numeric_limits<int64_t>::max();
+                    } else if (policy_ == SamplerErrorPolicy::SKIP_ROW) {
+                        if constexpr (Mode == EvalMode::CONDITIONAL) cond_result = false;
+                        return SamplerVMResult{true, true, ""};
+                    } else {
+                        throw std::runtime_error("Sampler: integer negation overflow");
+                    }
+                } else {
+                    v.i = -v.i;
+                }
+                break;
+            }
             case SamplerOpcode::NEG_FLOAT:
                 top().f = -top().f; break;
 
@@ -772,15 +832,12 @@ namespace bcsv {
                 }
             }
 
+            default:
+                return makeError("Sampler: unknown bytecode opcode");
             } // switch
         } // while
 
 #endif  // computed-goto vs switch
-
-        if constexpr (Mode == EvalMode::CONDITIONAL)
-            return makeError("Sampler: conditional bytecode did not terminate with HALT_COND");
-        else
-            return makeError("Sampler: selection bytecode did not terminate with HALT_SEL");
     }
 
 } // namespace bcsv

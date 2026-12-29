@@ -59,13 +59,27 @@ namespace bcsv {
         if (os_ == nullptr) {
             return;
         }
+        // A full disk shows up in the stream state only: write() does not check it,
+        // and the last buffered bytes reach the OS here. Clean up first, then throw,
+        // so the writer never stays half-open (same as Writer::close()).
         os_->flush();
+        bool failed = os_->fail();
         if (stream_.is_open()) {
             stream_.close();
+            failed = failed || stream_.fail();
+            stream_.clear();
         }
         os_ = nullptr;
+        if (failed) {
+            err_msg_ = file_path_.empty()
+                ? std::string("Error: I/O failure while writing CSV output")
+                : "Error: I/O failure while writing CSV file: " + file_path_.string();
+        }
         file_path_.clear();
         row_cnt_ = 0;
+        if (failed) {
+            throw std::runtime_error(err_msg_);
+        }
     }
 
     template<LayoutConcept LayoutType>

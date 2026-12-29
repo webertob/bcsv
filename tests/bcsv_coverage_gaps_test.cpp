@@ -32,6 +32,7 @@
 #include <bcsv/codec_row/row_codec_flat001.hpp>
 #include <bcsv/codec_row/row_codec_delta002.h>
 #include <bcsv/codec_row/row_codec_delta002.hpp>
+#include "test_temp_utils.h"
 
 using namespace bcsv;
 namespace fs = std::filesystem;
@@ -44,9 +45,9 @@ class CoverageGapsTest : public ::testing::Test {
 protected:
     void SetUp() override {
         const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
-        test_dir_ = (fs::temp_directory_path() / "bcsv_coverage_gaps_test"
-                     / (std::string(info->test_suite_name()) + "_" + info->name())).string();
-        fs::create_directories(test_dir_);
+        test_dir_ = bcsv_test::unique_temp_dir(
+            std::string("coverage_gaps_test_") + info->test_suite_name() + "_" +
+            info->name()).string();
     }
 
     void TearDown() override {
@@ -489,8 +490,12 @@ TEST_F(CoverageGapsTest, CrashTruncation_MidPacketTruncation) {
             // Should recover some rows but fewer than the total
             EXPECT_GT(recovered, 0) << "Should recover at least some rows";
             EXPECT_LT(recovered, TOTAL_ROWS) << "Should not recover all rows from truncated file";
+        } else {
+            // A failed open is only acceptable if it reports why (e.g. a
+            // truncated header/footer), never a silent pass-through.
+            EXPECT_FALSE(reader.getErrorMsg().empty())
+                << "Reader::open failed on a truncated file without an error message";
         }
-        // Whether open succeeds or fails, the key assertion is no crash
     }
 }
 

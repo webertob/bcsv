@@ -15,6 +15,8 @@
 
 #include <cstdint>
 #include <cstring>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <sstream>
 #include <variant>
@@ -84,7 +86,112 @@ namespace bcsv {
     struct SamplerBytecode {
         std::vector<uint8_t>     code;
         std::vector<std::string> string_pool;
+        /// Set by BytecodeCompiler once verifySamplerBytecode() accepted the
+        /// program; the VM verifies any other program before each evaluation.
+        /// Reset it when code or string_pool is changed afterwards.
+        bool                     verified = false;
     };
+
+    // ── Bytecode Verifier ───────────────────────────────────────────
+
+    /// Depth of the VM's value stack.
+    inline constexpr size_t SAMPLER_MAX_STACK = 32;
+
+    enum class SamplerBytecodeError : uint8_t {
+        NONE, EMPTY, UNKNOWN_OPCODE, TRUNCATED, BAD_JUMP, BAD_STRING_INDEX,
+        STACK_UNDERFLOW, STACK_OVERFLOW, NOT_TERMINATED,
+    };
+
+    /// Operand bytes, values an instruction needs on the stack, and stack effect.
+    struct SamplerOpcodeInfo {
+        uint8_t operand_bytes;
+        uint8_t needs;
+        int8_t  effect;
+    };
+
+    constexpr SamplerOpcodeInfo samplerOpcodeInfo(SamplerOpcode op) {
+        using Op = SamplerOpcode;
+        if (op <= Op::LOAD_STRING) return {4, 0, +1};   // row offset i16 + column u16
+        switch (op) {
+            case Op::CONST_BOOL:    return {1, 0, +1};
+            case Op::CONST_INT:
+            case Op::CONST_UINT:
+            case Op::CONST_FLOAT:   return {8, 0, +1};
+            case Op::CONST_STRING:  return {2, 0, +1};
+            case Op::NEG_INT:               case Op::NEG_FLOAT:
+            case Op::BIT_NOT:               case Op::BOOL_NOT:
+            case Op::PROMOTE_INT_TO_FLOAT:  case Op::PROMOTE_UINT_TO_INT:
+            case Op::PROMOTE_UINT_TO_FLOAT: case Op::PROMOTE_BOOL_TO_INT:
+            case Op::INT_TO_BOOL:           case Op::UINT_TO_BOOL:
+            case Op::FLOAT_TO_BOOL:
+            case Op::HALT_COND:     return {0, 1, 0};
+            case Op::JUMP_IF_FALSE:
+            case Op::JUMP_IF_TRUE:  return {2, 1, 0};
+            case Op::POP:           return {0, 1, -1};
+            case Op::EMIT:          return {2, 1, -1};
+            case Op::HALT_SEL:      return {0, 0, 0};
+            default:                return {0, 2, -1};  // binary operators
+        }
+    }
+
+    /// Check a program once, so that the VM can run it without per-instruction
+    /// checks: known opcodes with complete operands, jumps that go forward to an
+    /// instruction, constants that exist, a stack that neither underflows nor
+    /// exceeds SAMPLER_MAX_STACK, and no path that runs off the end.
+    inline SamplerBytecodeError verifySamplerBytecode(const SamplerBytecode& bc) {
+        using Error = SamplerBytecodeError;
+        const size_t size = bc.code.size();
+        if (size == 0) return Error::EMPTY;
+
+        constexpr int UNREACHED = -1;
+        std::vector<int> depth_at(size, UNREACHED);      // stack depth at jump targets
+        size_t targets_ahead = 0;                        // jump targets not passed yet
+        int depth = 0;                                   // UNREACHED after a HALT
+
+        for (size_t ip = 0; ip < size; ) {
+            if (depth_at[ip] != UNREACHED) {
+                if (depth != UNREACHED && depth != depth_at[ip]) return Error::BAD_JUMP;
+                depth = depth_at[ip];
+                --targets_ahead;
+            }
+            const uint8_t raw = bc.code[ip];
+            if (raw > static_cast<uint8_t>(SamplerOpcode::HALT_SEL)) return Error::UNKNOWN_OPCODE;
+            const auto op = static_cast<SamplerOpcode>(raw);
+            const SamplerOpcodeInfo info = samplerOpcodeInfo(op);
+            const size_t next = ip + 1 + info.operand_bytes;
+            if (next > size) return Error::TRUNCATED;
+
+            if (depth != UNREACHED) {
+                if (depth < info.needs) return Error::STACK_UNDERFLOW;
+                depth += info.effect;
+                if (depth > static_cast<int>(SAMPLER_MAX_STACK)) return Error::STACK_OVERFLOW;
+
+                const auto operand = [&bc, ip] {
+                    return static_cast<uint16_t>(bc.code[ip + 1] | (bc.code[ip + 2] << 8));
+                };
+                if (op == SamplerOpcode::CONST_STRING && operand() >= bc.string_pool.size()) {
+                    return Error::BAD_STRING_INDEX;
+                }
+                if (op == SamplerOpcode::JUMP_IF_FALSE || op == SamplerOpcode::JUMP_IF_TRUE) {
+                    const uint16_t offset = operand();       // i16: the high bit means backward
+                    if (offset > 0x7FFF || offset >= size - next) return Error::BAD_JUMP;
+                    int& target = depth_at[next + offset];
+                    if (target == UNREACHED) {
+                        target = depth;
+                        ++targets_ahead;
+                    } else if (target != depth) {
+                        return Error::BAD_JUMP;
+                    }
+                }
+                if (op == SamplerOpcode::HALT_COND || op == SamplerOpcode::HALT_SEL) {
+                    depth = UNREACHED;
+                }
+            }
+            ip = next;
+        }
+        if (targets_ahead != 0) return Error::BAD_JUMP;      // target inside an instruction
+        return depth == UNREACHED ? Error::NONE : Error::NOT_TERMINATED;
+    }
 
     // ── Bytecode Compiler ───────────────────────────────────────────
     //
@@ -105,7 +212,7 @@ namespace bcsv {
             // Ensure top of stack is bool
             ensureBool(root);
             emit(SamplerOpcode::HALT_COND);
-            return std::move(bc_);
+            return finish();
         }
 
         /// Compile a selection expression → bytecode ending with HALT_SEL
@@ -141,7 +248,7 @@ namespace bcsv {
             }
 
             emit(SamplerOpcode::HALT_SEL);
-            return std::move(bc_);
+            return finish();
         }
 
         /// Disassemble bytecode to human-readable string
@@ -226,6 +333,13 @@ namespace bcsv {
         const LayoutType& layout_;
         SamplerBytecode   bc_;
 
+        /// An expression that needs more than SAMPLER_MAX_STACK stays unverified:
+        /// the VM reports the stack overflow when it evaluates the first row.
+        SamplerBytecode finish() {
+            bc_.verified = verifySamplerBytecode(bc_) == SamplerBytecodeError::NONE;
+            return std::move(bc_);
+        }
+
         // ── Emit helpers ────────────────────────────────────────────
 
         void emit(SamplerOpcode op) { bc_.code.push_back(static_cast<uint8_t>(op)); }
@@ -273,6 +387,21 @@ namespace bcsv {
             bc_.code[pos + 1] = static_cast<uint8_t>(u >> 8);
         }
 
+        /// Patch a forward conditional jump whose i16 operand starts at patch_pos.
+        void patchJump(size_t patch_pos) {
+            const size_t after_operand = patch_pos + 2;
+            const size_t target = codePos();
+            if (target < after_operand) {
+                throw std::runtime_error("Sampler: invalid backward jump in expression");
+            }
+            const size_t distance = target - after_operand;
+            if (distance > static_cast<size_t>(std::numeric_limits<int16_t>::max())) {
+                throw std::runtime_error(
+                    "Sampler: expression too large (jump offset exceeds 32767 bytes)");
+            }
+            patchI16(patch_pos, static_cast<int16_t>(distance));
+        }
+
         static int16_t readI16(const std::vector<uint8_t>& code, size_t pos) {
             uint16_t u = static_cast<uint16_t>(code[pos]) |
                          (static_cast<uint16_t>(code[pos + 1]) << 8);
@@ -313,18 +442,28 @@ namespace bcsv {
         // ── AST compilation ─────────────────────────────────────────
 
         void compileNode(const AstNode& node) {
+            if (node.resolved_type == ExprType::UNRESOLVED) {
+                throw std::runtime_error("Sampler: whole-row, wildcard, or unresolved value cannot be compiled as a scalar expression");
+            }
             std::visit([&](const auto& payload) {
                 using T = std::decay_t<decltype(payload)>;
                 if      constexpr (std::is_same_v<T, CellRef>)     compileCellRef(node, payload);
                 else if constexpr (std::is_same_v<T, LiteralNode>) compileLiteral(node, payload);
                 else if constexpr (std::is_same_v<T, BinaryNode>)  compileBinary(node, payload);
                 else if constexpr (std::is_same_v<T, UnaryNode>)   compileUnary(node, payload);
-                else if constexpr (std::is_same_v<T, RowRef>)      {} // handled by selection
+                else if constexpr (std::is_same_v<T, RowRef>)
+                    throw std::runtime_error("Sampler: whole-row reference cannot be compiled as a scalar expression");
             }, node.kind);
         }
 
         void compileCellRef(const AstNode& /*node*/, const CellRef& cr) {
+            if (cr.is_wildcard) {
+                throw std::runtime_error("Sampler: wildcard column reference cannot be compiled as a scalar expression");
+            }
             ColumnType ct = layout_.columnType(cr.col_index);
+            if (ct == ColumnType::VOID || columnTypeToExprType(ct) == ExprType::UNRESOLVED) {
+                throw std::runtime_error("Sampler: column has unresolved/void type");
+            }
             emitLoad(cr.row_offset, cr.col_index, ct);
         }
 
@@ -369,8 +508,7 @@ namespace bcsv {
                 emit(SamplerOpcode::POP); // discard A (it was true)
                 compileNode(*bn.right);
                 ensureBool(*bn.right);
-                int16_t offset = static_cast<int16_t>(codePos() - (patch_pos + 2));
-                patchI16(patch_pos, offset);
+                patchJump(patch_pos);
                 return;
             }
 
@@ -383,8 +521,7 @@ namespace bcsv {
                 emit(SamplerOpcode::POP); // discard A (it was false)
                 compileNode(*bn.right);
                 ensureBool(*bn.right);
-                int16_t offset = static_cast<int16_t>(codePos() - (patch_pos + 2));
-                patchI16(patch_pos, offset);
+                patchJump(patch_pos);
                 return;
             }
 
@@ -450,6 +587,8 @@ namespace bcsv {
             if (t == ExprType::INT)   { emit(SamplerOpcode::INT_TO_BOOL);   return; }
             if (t == ExprType::UINT)  { emit(SamplerOpcode::UINT_TO_BOOL);  return; }
             if (t == ExprType::FLOAT) { emit(SamplerOpcode::FLOAT_TO_BOOL); return; }
+            throw std::runtime_error(std::string("Sampler: cannot convert ") + toString(t) +
+                                     " value to Bool");
         }
 
         // ── Promotion helpers ───────────────────────────────────────

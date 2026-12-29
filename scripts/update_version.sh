@@ -37,14 +37,14 @@ show_usage() {
     echo "  VERSION.txt                      (single source of truth)"
     echo "  unity/package.json               (Unity Package Manager)"
     echo "  csharp/src/Bcsv/Bcsv.csproj      (NuGet)"
+    echo "  README.md                        (Current Version banner and version badge)"
     echo "  python/VERSION.txt               (generated; refreshed only if present)"
     echo ""
     echo "Arguments:"
     echo "  VERSION    Version to set, X.Y.Z (e.g. 1.5.13)"
     echo ""
     echo "Example:"
-    echo "  $0 1.5.13"
-    echo "  git commit -am 'release: 1.5.13' && git tag v1.5.13"
+    echo "  $0 1.5.13     (then commit and tag as it prints)"
     echo ""
 }
 
@@ -101,6 +101,20 @@ if not re.search(r"<Version>[^<]+</Version>", text):
     sys.exit("csharp/src/Bcsv/Bcsv.csproj has no <Version> element")
 csproj.write_text(re.sub(r"<Version>[^<]+</Version>", f"<Version>{version}</Version>", text, count=1))
 print(f"  csharp/src/Bcsv/Bcsv.csproj -> {version}")
+
+readme = pathlib.Path("README.md")
+text = readme.read_text()
+for label, pattern, replacement in (
+    ("'**Current Version:** vX.Y.Z' line",
+     r"^\*\*Current Version:\*\* v.+$", f"**Current Version:** v{version}"),
+    ("version badge",
+     r"(img\.shields\.io/badge/version-)[^-)]+-", rf"\g<1>{version}-"),
+):
+    text, count = re.subn(pattern, replacement, text, count=1, flags=re.MULTILINE)
+    if count != 1:
+        sys.exit(f"README.md has no {label}")
+readme.write_text(text)
+print(f"  README.md -> v{version}")
 PY
     print_success "Packaging manifests updated"
 
@@ -117,7 +131,10 @@ PY
     echo ""
     print_success "Version set to $target_version"
     print_info "Next steps - commit before tagging, the release workflows verify the order:"
-    echo "    git commit -am \"release: $target_version\""
+    echo "    git status --short            # new files are listed as '??'"
+    echo "    git add -u                    # changes to tracked files"
+    echo "    git add <each new file>       # 'git commit -a' would leave these out"
+    echo "    git commit -m \"release: $target_version\""
     echo "    git tag v$target_version"
     echo "    git push origin master --tags"
     print_warning "Remember to add a CHANGELOG.md entry (and unity/CHANGELOG.md if the package changed)."

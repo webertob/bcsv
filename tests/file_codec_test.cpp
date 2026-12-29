@@ -26,8 +26,10 @@
 #include <gtest/gtest.h>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <cmath>
 #include <bcsv/bcsv.h>
+#include "test_temp_utils.h"
 
 using namespace bcsv;
 namespace fs = std::filesystem;
@@ -41,9 +43,9 @@ protected:
     void SetUp() override {
         // Per-test subdirectory prevents parallel TearDown races.
         const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
-        test_dir_ = (fs::temp_directory_path() / "bcsv_file_codec_test"
-                     / (std::string(info->test_suite_name()) + "_" + info->name())).string();
-        fs::create_directories(test_dir_);
+        test_dir_ = bcsv_test::unique_temp_dir(
+            std::string("file_codec_test_") + info->test_suite_name() + "_" +
+            info->name()).string();
     }
 
     void TearDown() override {
@@ -684,4 +686,53 @@ TEST_F(FileCodecTest, StreamLZ4_ChecksumCorruption_Throws) {
         EXPECT_THROW(reader.readNext(), std::runtime_error);
         reader.close();
     }
+}
+
+// ============================================================================
+// Build capability query + optional-codec scan error
+// ============================================================================
+
+TEST_F(FileCodecTest, FileCodecSupportedInBuildQuery) {
+    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::STREAM_001));
+    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::STREAM_LZ4_001));
+    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::PACKET_001));
+    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::PACKET_LZ4_001));
+#ifdef BCSV_HAS_BATCH_CODEC
+    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::PACKET_LZ4_BATCH_001));
+#else
+    EXPECT_FALSE(fileCodecSupportedInBuild(FileCodecId::PACKET_LZ4_BATCH_001));
+#endif
+}
+
+#ifndef BCSV_HAS_BATCH_CODEC
+TEST_F(FileCodecTest, ScanPacketsReportsUnsupportedBatchCodec) {
+    FileHeader header(1, 1);
+    header.setFlags(FileFlags::BATCH_COMPRESS);
+    std::istringstream is(std::string(), std::ios::binary);
+    const auto report = scanPackets(is, header, 0, false);
+    EXPECT_FALSE(report.error.empty());
+    EXPECT_TRUE(report.index.empty());
+    EXPECT_EQ(report.rows, 0u);
+    EXPECT_FALSE(report.has_tail);
+}
+#endif
+
+// ============================================================================
+// VLE non-EOF errors must not be swallowed as EOF
+// ============================================================================
+
+TEST_F(FileCodecTest, StreamVleNonEofErrorIsNotSwallowed) {
+    FileCodecStream001 codec;
+    std::istringstream is(std::string("x"), std::ios::binary);
+    is.setstate(std::ios::failbit);
+    EXPECT_THROW(codec.readRow(is), std::runtime_error);
+}
+
+TEST_F(FileCodecTest, StreamLz4VleNonEofErrorIsNotSwallowed) {
+    FileCodecStreamLZ4001 codec;
+    FileHeader header(1, 1);
+    std::istringstream is(std::string("x"), std::ios::binary);
+    codec.setupRead(is, header);
+    is.setstate(std::ios::failbit);
+    EXPECT_THROW(codec.readRow(is), std::runtime_error);
 }
