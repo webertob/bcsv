@@ -1,16 +1,15 @@
 # BCSV 1.6.0-rc.1: delivery plan
 
-**Status:** draft 2, matched to [`ARCHITECTURE.md`](ARCHITECTURE.md) and ADRs 0008–0015 as committed in `9de783a`.
-An independent architecture review is running; §8 says which packages a change would hit.
-**Input:** `DevelopmentTask_1.6.0.md` (F1–F9), owner addition F10 (compressed header definition),
-candidates found on 2026-12-29 (issue #10, `write_from_arrow`, `from_csv`).
+**Status:** draft 3, matched to [`ARCHITECTURE.md`](ARCHITECTURE.md), [`docs/FORMAT.md`](../../FORMAT.md) and ADRs 0008–0016 as of `33c90c3`.
+The architecture review is worked in.
+**Input:** `DevelopmentTask_1.6.0.md` (F1–F9), owner additions: F10 (compressed header definition), the compatibility
+contract K1–K6 (A§1.1), the downgrade to 1.5.
 **Deliverable:** tag `v1.6.0-rc.1` pushed, all GitHub runs for it green, nothing of 1.6 published on
 PyPI, TestPyPI, NuGet, GitHub Packages, GitHub Releases or the `upm` branch.
-**Running beside it:** patch release 1.5.27 from master (pybcsv writers store wrong integers). It is not
-part of this plan, only its merge is (§2).
+**Running beside it:** patch release 1.5.27 from master. Only its merge is part of this plan (§2).
 
-This plan says who builds what, in which order, and how it is checked. The format and the APIs are defined in
-`ARCHITECTURE.md` ("A§n" below). If the two disagree, stop and ask the lead.
+This plan says who builds what, in which order, and how it is checked. The file format is defined in `docs/FORMAT.md`
+("F§n" below), code structure and APIs in `ARCHITECTURE.md` ("A§n"). If they disagree with this plan, stop and ask the lead.
 
 Statements marked *verified* were tried on 2026-12-29. Statements marked *unverified* come from
 documentation or experience.
@@ -21,105 +20,147 @@ documentation or experience.
 
 | # | Decision | By |
 |---|---|---|
-| D1 | `VERSION.txt` is bumped before any format change lands (package 1.0). It becomes `1.6.0-rc.0`, because the rehearsal tag of D2 must match it; 5.1 sets `1.6.0-rc.1`. The numeric version is 1.6.0 in both. | Lead |
+| D1 | The new file magic `BCS1` and the version bump are **one commit**, the first of package 1.0. `VERSION.txt` becomes `1.6.0-rc.0`, because the rehearsal tag of D2 must match it; 5.1 sets `1.6.0-rc.1`. The numeric version is 1.6.0 in both. | Lead, architect |
 | D2 | Only `ci.yml` gets the branch trigger `ci/**`. The three packagers get the rc tag pattern and no branch trigger, so the written rule stays. The tag pipeline is rehearsed with `v1.6.0-rc.0`. | Lead |
-| D3 | F10 replaces "do not compress schema names" in the brief. File size rule: without metadata and new column types never larger than with 1.5.26. | Owner, lead |
+| D3 | F10 replaces "do not compress schema names" in the brief. File size rule: without metadata and new column types, and with the same codec, never larger than with 1.5.26. | Owner, lead |
 | D4 | Every shipped artifact contains zstd (vendored, ADR-0013). Only embedded builds switch it off. | Lead |
 | D5 | The format freezes at rc.1. Files of rc builds are declared unsupported. | Lead |
 | D6 | `write_from_arrow(table, filename)`. The old order is recognised by type, still works in 1.6 and raises a `DeprecationWarning`. | Lead |
-| D7 | `from_csv`: only the empty cell is missing. `NA`, `null`, `None` stay strings. `csv_kwargs` still override. | Lead |
-| D8 | win-arm64 as wheel and NuGet native. Unity only if its `.meta` can use the version 2 layout; otherwise deferred. | Lead |
-| D9 | FP8 ships with both types, `FLOAT8_E4M3` and `FLOAT8_E5M2`. This settles A§12.2. | Owner |
-| D10 | The pybcsv write side is fixed in 1.5.27, not in 1.6. | Owner |
+| D7 | `from_csv` and the texts `NA`, `null`, `None`: see O1. | Lead |
+| D8 | win-arm64 as wheel and NuGet native ships in 1.5.27; the commit is also in 0.2. Unity on win-arm64 is deferred unless its `.meta` can use the version 2 layout. | Lead |
+| D9 | FP8 ships with both types, `FLOAT8_E4M3` and `FLOAT8_E5M2`. | Owner |
+| D10 | 1.5 programs never read 1.6 files and say so clearly. 1.6 programs read the files of release 1.2 and later, and refuse 1.0 and 1.1 with a clear text, because no such files exist. A downgrade to 1.5 exists only on explicit request. (K1–K6) | Owner |
+| D11 | All bugs that can be fixed without breaking 1.5 are fixed in 1.5.27, not here. | Owner |
 
 Open:
 
 | # | Question | Who, by when |
 |---|---|---|
-| O1 | Nulls in `write_from_arrow`: a null in an int32 column is silently stored as −2147483648 (*verified*, 1.5.26). It is the same kind of defect as D10. Recommendation: refuse such nulls in 1.5.27; 0.6 then adds a `null_policy` argument with the values and the default (`reject`) of `parquet_to_bcsv`. | Lead, before 1.5.27 is tagged |
-| O2 | 1.5 programs with `Reader<LayoutStatic<…>>` refuse a sectioned 1.6 file with "Column count mismatch" instead of the version text (A§12.1). The architect suggests moving the gate forward if another 1.5.x patch appears anyway. 1.5.27 is that patch, but the owner approved it for the integer fix only. | Owner, before 1.5.27 is tagged; otherwise accept and document |
+| O1 | The first decision for D7 was "only the empty cell is missing, in every column". 1.5.27 now has its own rule in work: such texts are missing in numeric columns and stay text in string columns. Recommendation: 1.6 keeps the rule of 1.5.27. A second change right after it would only confuse users. | Lead, before 0.6 starts |
 
 ---
 
 ## 2. Rules for all packages
 
-**Branches.** One worktree and branch per package: `tmp/wt/<id>`, `1.6/<id>`. Agents commit on their
-branch and never push. The lead merges into `1.6.0-dev`, one package at a time, and reruns the gate
-after each merge. Agents rebase before asking for the merge. Where a table says "merged first", that commit is a
-merge of its own.
+### Starting an agent
 
-**Merging 1.5.27.** Once `v1.5.27` is tagged and published, the lead merges master into `1.6.0-dev`.
+An agent that is started or resumed by a lead whose shell sits in a worktree can inherit that directory. So every brief
 
-- Best before 1.0 bumps the version. If 1.0 is merged already, keep `1.6.0-rc.0` in `VERSION.txt`, README, `package.json`
-  and `Bcsv.csproj`. A stamp of 1.5.27 on this branch would make 1.6 code write files marked 1.5 (risk 1).
-  `check_versions.py` only finds a mix, not a consistent wrong version, so look at `VERSION.txt` after the merge.
-- The scripts changed by 0.1 win over their 1.5 versions. `CHANGELOG.md` takes the 1.5.27 entry as it is.
-- `bindings.cpp` and `pandas_utils.py` change in both lines: **0.6 starts after this merge.** 0.5, 0.4, 1.0 and 1.1 do not wait.
-- The golden corpus stays as it is: files and `reference_1.5.26.tsv` from the released versions. 1.5.27 adds a set only if it
-  changes the C++ core. The same holds for the benchmark baseline (1.5.26) and the old programs of 1.4 (1.5.25, 1.5.26).
-- Untagged Python builds then call themselves `1.5.28.devN` until the first rehearsal tag.
+- uses **absolute paths** only and names the worktree (`<repo>/tmp/wt/<id>`) and the branch (`1.6/<id>`);
+- starts with a check that must print the branch: `git -C <repo>/tmp/wt/<id> rev-parse --abbrev-ref HEAD`;
+- names the files the agent owns, and the F§/A§ sections that apply.
 
-**Line budget.** Net production lines (added minus removed, without tests, docs, comment-only changes and vendored
-files), from A§10. An agent that is about to exceed its budget by 50% stops and reports.
+`<repo>` below stands for `<repo>`.
 
-**Host.** Development host: 8 physical cores, 16 threads. At most four agents
-build at once.
+### Branches
 
-- `-j4`, and `-DBUILD_BENCHMARKS=OFF` unless the package needs benchmarks. The two largest benchmark
-  sources take about 110 CPU seconds each of the 677 for a full debug build.
-- Builds take a shared lock, benchmarks an exclusive one:
-  `flock -s <repo>/tmp/bench.lock cmake --build ...` and `flock -x <repo>/tmp/bench.lock python3 benchmark/...`
-  (`<repo>` is the main checkout, so all worktrees use the same file).
-- Disk: a full debug tree is 1.9 GB, a release tree 0.36 GB, about 60 GB free. At most six worktrees with
-  build trees; delete a worktree when its package is merged. Stop when less than 15 GB is free.
-- the ARM64 hosts are not usable from this host today: a second ARM64 host does not resolve, the ARM64 host fails host key
-  verification. If the owner fixes this, they take the ARM test runs. Nothing in this plan depends on them.
+One worktree and branch per package. Agents commit on their branch and never push. The lead merges into `1.6.0-dev`,
+one package at a time, and reruns the gate after each merge. Agents rebase before asking for the merge. Where a table says
+"merged first", that commit is a merge of its own.
 
-**Gate G0, for every merge**
+### Merging 1.5.27
+
+1.5.27 is built in two parts, `release/1.5.27` (Python bindings) and `fix/1.5.27-core` (C++ core), and is merged into `1.6.0-dev`
+**before package 1.0 starts**. 1.0, 1.4 and 0.6 build on it.
+
+| 1.5.27 brings | Effect here |
+|---|---|
+| Version check before the schema is parsed; `BCS1` refused with the version text | 1.0 and 1.4 extend `requireReadable()` and `IncompatibleVersionError` instead of writing them. Keep the names of 1.5.27. |
+| Reader and writer refuse to go on after a failed row; unknown flag bits dropped by the writer | Invariants 6 and 7 hold from the start. No package here changes that code; the tests of Delta003 must cover both. |
+| Writers and readers of pybcsv never change a value silently; Arrow nulls refused | 0.6 shrinks to the read side and D6 |
+| win-arm64 | The runner is proven before our rehearsal |
+
+- `VERSION.txt` then says 1.5.27. That is correct until the first commit of 1.0. After it, any later merge from master must keep
+  `1.6.0-rc.0` in all manifests; `static_assert(version::MINOR >= 6)` next to the magic stops a mistake at compile time.
+- Expected conflicts: `tests/CMakeLists.txt` (0.3), `VERSIONING.md` and the version scripts (0.1), workflows and `Bcsv.targets` (0.2),
+  `test_parquet_conversion.py` (0.2). The 1.6 side wins in the version scripts and workflows.
+- The golden corpus keeps the files of released versions. Benchmark baseline stays 1.5.26. `tests/compat` additionally gets
+  the programs of 1.5.27 (1.4).
+
+### Line budget
+
+Net production lines (added minus removed, without tests, docs, comment-only changes and vendored
+files), from A§10; the sum over all packages is about +2570. An agent that is about to exceed its budget by 50% stops and reports.
+
+### Main host
+
+Development host: 8 physical cores, 16 threads. At most four agents build at once.
+
+- `-j4`, and `-DBUILD_BENCHMARKS=OFF` unless the package needs benchmarks.
+- Builds take a shared lock, benchmarks an exclusive one. **Always with `-o`**, so that a process left behind cannot keep the lock:
+
+  ```bash
+  flock -s -o <repo>/tmp/bench.lock cmake --build <worktree>/build/ninja-debug -j4
+  flock -s -o <repo>/tmp/bench.lock dotnet test <project> -f net10.0 --disable-build-servers
+  flock -x -o <repo>/tmp/bench.lock python3 <worktree>/benchmark/gates.py
+  ```
+
+  A leaked .NET build server has already blocked the benchmark lock once. If the lock hangs, find the holder with
+  `fuser -v <repo>/tmp/bench.lock` and tell the lead; stop only processes you started yourself.
+- A command that may wait for the lock runs in the background: a benchmark holds it longer than a foreground command may last.
+- Disk: a full debug tree is 1.9 GB, a release tree 0.36 GB, 59 GB free. Delete a worktree when its package is
+  merged. Stop when less than 15 GB is free.
+
+### ARM64 host the ARM64 host
+
+aarch64, 8 cores, 14 GB of memory of which about 4 GB were free (*verified*). It runs the owner's services, so it gets test runs only:
+
+- Everything runs inside one Docker container with fixed limits, started by the lead. Proposal: `--cpus=4 --memory=3g --memory-swap=3g`, `-j2`,
+  `BUILD_BENCHMARKS=OFF`. Nothing is installed on the host, and no other container or process is touched.
+- One run at a time. The source comes as `git archive` of a commit into an own directory; results come back as text.
+- **When:** 1.5.27 before its tag; the merged state after every wave; in addition 1.2 and 2.3 before their merge, because they contain
+  floating-point rules.
+- **What:** CTest with golden and compat tests, and pybcsv once per wave. From wave 2 on also: the same input written on ARM64 and x86-64 gives **equal bytes**
+  (F§7.5 forbids NaN predictions for this reason; `char` is unsigned there).
+- Its timings are no gate. The rc.1 report may quote them as information.
+- a second ARM64 host does not resolve and is not used. If the ARM64 host is busy or gone, the GitHub ARM64 runners of the rehearsal cover Linux ARM64 later.
+
+### Gate G0, for every merge
 
 ```bash
-flock -s <repo>/tmp/bench.lock cmake --build --preset ninja-debug-build -j4
-ctest --test-dir build/ninja-debug --output-on-failure -j4   # includes golden_compat, version_gate
+flock -s -o <repo>/tmp/bench.lock cmake --build --preset ninja-debug-build -j4     # in the worktree
+ctest --test-dir <worktree>/build/ninja-debug --output-on-failure -j4              # with golden_compat, version_gate, compat
 clang build of the same tree, warnings are errors
 python3 scripts/check_versions.py && python3 scripts/check_csharp_parity.py
 ```
 
-Packages that touch `python/`, `csharp/` or `unity/` also run those suites. `python/tests` is not part of
-CTest. Unity EditMode tests run locally with `scripts/run-unity-tests.sh` (editor 6000.3.30f1 is installed;
-whether its licence works in batch mode is *unverified*, package 0.5 finds out).
+- Packages that touch `python/`, `csharp/` or `unity/` also run those suites. `python/tests` is not part of CTest.
+- Unity EditMode tests run locally with `scripts/run-unity-tests.sh` (whether the licence works in batch mode is *unverified*).
+- `-DBCSV_REQUIRE_OLD_READER=ON` (0.2) in G0 and in the Linux jobs of `ci.yml`, so that the tests with old programs cannot skip.
+- Whoever changes the format changes `docs/FORMAT.md` in the same commit (invariant 15). Its hex examples are tests.
 
-From package 1.4 on, G0 includes the old-program tests of A§9 invariant 2. They skip themselves when the release
-tags are missing; a skip counts as a failure in G0 and in the Linux jobs of `ci.yml`.
-
-**Review depth**
+### Review depth
 
 - **R1:** the lead reads the diff.
-- **R2:** a fresh agent (sonnet, high) reviews the diff against the brief, the ADR and the line budget.
+- **R2:** a fresh agent (sonnet, high) reviews the diff against the brief, F§/A§ and the line budget.
 - **R3:** a fresh agent (opus, high) reviews with the task to break it: hostile input, state after an
-  exception, threads, old and new files. It gets the code and the ADR, not the author's summary.
+  exception, threads, old and new files. It gets the code and the documents, not the author's summary.
 
 ### Serialisation points
 
 | File | Order of owners |
 |---|---|
-| `definitions.h` | 1.0 only: flags, types, codec ids, `isFooterMagic()`, `visitColumnType()`, `storageType()`, recipes. Later changes through the lead. |
-| `file_header.*`, `reader.*`, `bcsvRepair.cpp`, `packet_scan.h` | 1.4 → 2.1 (same agent) |
-| `writer.*`, `file_footer.h` | 2.1 only |
-| `codec_file/*` | 1.3 → 2.1 (footer section, `isFooterMagic()`) |
-| `row_codec_dispatch.h` | 1.0 → 2.2 → 2.3 |
+| `definitions.h` | 1.5.27 → 1.0, then only through the lead |
+| `file_header.*` | 1.5.27 → 1.0 (magic, flags) → 1.4 → 2.1 |
+| `reader.*`, `bcsvRepair.cpp`, `packet_scan.h` | 1.5.27 → 1.4 → 2.1. `packet_scan.h` also 1.3b. |
+| `writer.*` | 1.5.27 → 2.1 → 2.4 (`visitWriter()`) |
+| `file_footer.h` | 2.1 only |
+| `codec_file/*` | 1.3b → 2.1 (footer section, `isFooterMagic()`) |
+| `row_codec_dispatch.h` | 1.0 → 2.2b → 2.3 |
 | `row_codec_delta002.*` | 2.2a (moves the primitives out) → 1.2 |
 | `layout.*`, `row.*` | 1.2. If 2.2 needs access to the `RowStatic` tuple, 1.2 adds the friend line. |
-| `csv_reader.*`, `csv_cell.h`, `csv2bcsv.cpp` | 0.4 → 1.2 → 3.5 |
-| `cli_common.h`, `src/tools/CMakeLists.txt`, `CLI_TOOLS.md` | 1.2 → 3.5 (3.5a merged first) → 3.6 |
-| `bcsv_c_api.h` / `.cpp` | 1.0 (enum values) → 3.1 |
+| `csv_reader.*`, `csv_cell.h`, `csv2bcsv.cpp`, `type_probe.h` | 0.4 → 1.2 → 3.5 |
+| `cli_common.h`, `src/tools/CMakeLists.txt`, `CLI_TOOLS.md` | 1.2 → 2.4 (`withWriter()` moves out) → 3.5 → 3.6 |
+| `bcsv_c_api.h` / `.cpp` | 1.5.27 → 1.0 (enum values) → 3.1 |
 | `python/pybcsv/bindings.cpp`, `*.pyi` | 1.5.27 → 0.6 → 3.2 → 3.4 |
-| `python/pyproject.toml` | 0.1 → 0.2 → 3.4 (console script) |
+| `python/pyproject.toml` | 0.2 → 3.4 (console script) |
 | `csharp/src` and `unity/Runtime/Scripts` | Always the same agent for both trees: 0.5 → 3.3 |
-| Root `CMakeLists.txt`, `python/CMakeLists.txt`, `LICENSE` and its two copies | 0.1 → 1.3 |
-| `.github/workflows/**` | 0.2 → 1.3 (only if a native build needs it, and the text of the include zip) |
-| `src/shared/test_datasets.hpp` | 1.2 only |
-| `tests/CMakeLists.txt` | 0.3 adds a glob over `tests/v16/*.cpp`. New tests go there; nobody else edits the file. |
-| `benchmark/**` | 0.7. New workloads are new sources; existing ones stay unchanged so that finished baseline binaries remain comparable. |
+| Root `CMakeLists.txt`, `python/CMakeLists.txt`, `LICENSE` and its two copies | 1.3a |
+| `.github/workflows/**` | 0.2 → 1.3a (only if a native build needs it, and the text of the include zip) |
+| `tests/compat/` | 0.3 → 0.2 → 1.4 |
+| `tests/golden/` | 0.8 → 1.4b (expectations) → 5.1 |
+| `tests/CMakeLists.txt` | 1.5.27 merge only. New tests go to `tests/v16/*.cpp`, which are found by a glob. |
+| `benchmark/**` | 0.7, then only new sources; existing ones stay unchanged so that finished baseline binaries remain comparable. Exception: the B4 cases of 2.1. |
 | `CHANGELOG.md`, `unity/CHANGELOG.md`, `ToDo.md` | The merge of 1.5.27, then only 4.3. Each package adds `docs/design/1.6.0/changes/<id>.md`; 4.3 merges and deletes them. |
 | `VERSION.txt` and the manifests | 1.0 and 5.1 only |
 
@@ -128,177 +169,176 @@ tags are missing; a skip counts as a failure in G0 and in the Linux jobs of `ci.
 ## 3. Waves
 
 ```
-wave 0   0.1 → 0.2 │ 0.3 │ 0.7        running: 0.1, 0.3, 0.7
-         0.4 │ 0.5 │ 1.1              can start now
-         1.5.27 merged → 0.6
-wave 1   1.0 → 1.3 │ 1.4 │ 2.2a → 1.2 │ 2.2b
-              rehearsal: tag v1.6.0-rc.0
-wave 2   2.1 (after 1.1, 1.3, 1.4) → 2.4 │ 2.3 (after 2.2)
-wave 3   3.1 → 3.3 │ 3.2 → 3.4 │ 3.5a → 3.5b │ 3.6
-              rehearsal: move v1.6.0-rc.0 here
+wave 0   merged:   0.1, 0.3
+         running:  0.2 │ 0.4 │ 0.5 │ 0.7 │ 0.8 │ (1.5.27)
+         start now, as slots get free:  1.1 │ 2.2a → 2.2b │ 1.3a
+         ── 1.5.27 merged ──
+wave 1   1.0 → 1.4 │ 1.3b │ 1.2 │ 0.6
+               rehearsal: tag v1.6.0-rc.0
+wave 2   2.1 (after 1.1, 1.3b, 1.4a) → 2.4a │ 2.3 (after 2.2b) → 2.4b
+wave 3   3.1 → 3.3 │ 3.2 → 3.4 │ 3.5 │ 3.6
+               rehearsal: move v1.6.0-rc.0 here
 wave 4   4.1 │ 4.3 │ 4.4 │ 4.5, then 4.2 on the idle host
 wave 5   5.1 → 5.2 → 5.3
 ```
 
-The longest chain is 0.1 → 1.0 → 1.4 → 2.1 → 2.4 → 3.1 → 3.3 → wave 4. When slots are short, its packages go first.
-1.1 needs only new files, so it can start before 1.0; its limits live in its own headers.
+**Longest chain:** 1.5.27 → 1.0 → 1.4 → 2.1 → 2.4 → 3.1 → 3.3 → wave 4. When slots are short, its packages go first.
 
-After every wave the lead pushes the merged state to `ci/1.6.0-w<N>` and waits for green. This covers C++ with MSVC and
-Apple Clang and pybcsv on Linux. It does **not** cover wheels on Windows and macOS, the NuGet tests and the Unity natives:
+**Order of the next starts:** (1) 1.1, (2) 2.2, (3) 1.3a; as soon as 1.5.27 is merged: (4) 1.0 before everything else, (5) 1.4,
+(6) 1.3b, (7) 1.2, (8) 0.6, (9) 2.1. Seven packages are running, so a slot must be free first.
+
+The first three need no change to an existing 1.5 interface: 1.1 and 1.3a are new files, 2.2a moves code within the Delta codec, and 2.2b is
+developed and tested on the codec class alone. Its flag and dispatch entry come from 1.0.
+
+After every wave the lead pushes the merged state to `ci/1.6.0-w<N>` and waits for green, and runs it on the ARM64 host. This covers C++ with MSVC and
+Apple Clang, C++ on ARM64, and pybcsv on Linux. It does **not** cover wheels on Windows and macOS, the NuGet tests and the Unity natives:
 these run only for the rc tag, which is why the rehearsal is done twice (§5).
 
 ### Wave 0
 
-| ID | Goal | Files owned | Needs | Model, effort | Budget | Review |
-|---|---|---|---|---|---|---|
-| **0.1** Pre-release versions (running) | §4 | `scripts/*version*`, `cmake/GetGitVersion.cmake`, version blocks of the CMake files, `tag_regex`, `VERSIONING.md` | – | sonnet, high | – | R2 |
-| **0.2** CI without publishing, win-arm64 | §5 | `.github/workflows/**`, `[tool.cibuildwheel]`, `csharp/src/Bcsv/build/Bcsv.targets`, `check_versions.py` (`dumpbin` path only), `copilot-instructions.md` | 0.1 | opus, high | – | R3 |
-| **0.3** Test infrastructure (running) | ASan preset, `tests/v16/`, reader of 1.5.26, corruption helper | `CMakePresets.json`, `tests/CMakeLists.txt`, `tests/v16/support/`, `tests/compat/`, `tests/README.md` | – | sonnet, high | – | R2 |
-| **0.4** One CSV parser (F8) | `parseCell<T>()` in `csv_cell.h` (A§6.5) used by `CsvReader` and `csv2bcsv`; `parseCellChecked` deleted | `csv_cell.h`, `csv_reader.*`, `csv2bcsv.cpp`, their tests | – | opus, medium | −110 | R2 |
-| **0.5** C#/Unity errors and parity (F8) | `ReadNext()`, `foreach` and `ReadBatch()` throw on a corrupt row (A§7.5); `KNOWN_DIVERGENCE` has no open entry | `csharp/**` (not `Bcsv.targets`), `unity/**`, `check_csharp_parity.py` | – | sonnet, high | +80 | R2 |
-| **0.6** pybcsv read side and arguments | Cell reads check index and type and raise (A§7.4); D6; D7; `null_policy` (O1); tests skip cleanly without PyArrow | `python/pybcsv/**`, `python/tests/**`, `python/README.md` | 1.5.27 merged | sonnet, high | +40 | R2 |
-| **0.7** Benchmark gates (running) | `benchmark/gates.py` for B1, B3, B4; new workloads | `benchmark/**` | – | sonnet, medium | – | R1 |
+| ID | Goal | State | Model, effort | Budget | Review |
+|---|---|---|---|---|---|
+| **0.1** Pre-release versions | §4 | merged | – | – | – |
+| **0.2** CI without publishing | §5 | running | opus, high | – | R3 |
+| **0.3** Test infrastructure | ASan preset, `tests/v16/`, reader of 1.5.26, corruption helper | merged | – | – | – |
+| **0.4** One CSV parser (F8) | A§6.5: `csv_cell.h` used by `CsvReader` and `csv2bcsv`; `parseCellChecked` deleted | running | opus, medium | −110 | R2 |
+| **0.5** C#/Unity errors and parity (F8) | A§7.5: throw on a corrupt row; no known divergence | running | sonnet, high | +80 | R2 |
+| **0.6** pybcsv read side | A§7.4: cell reads check index and type and raise; D6; `null_policy` for `write_from_arrow` as in `parquet_to_bcsv` | after the 1.5.27 merge | sonnet, medium | +40 | R2 |
+| **0.7** Benchmark gates | `benchmark/gates.py` for B1, B3, B4; new workloads | running | sonnet, medium | – | R1 |
+| **0.8** Golden files 1.0–1.4 | Files written by the real releases, branch `1.6/golden-1x` | running | sonnet, high | – | R2 |
 
-Tests that must exist and pass:
-
-- **0.1** Unit tests for the version parser. In a scratch clone tagged `v1.6.0-rc.1`: CMake with `BCSV_STRICT_VERSION=ON`,
-  `check_versions.py` with `--tag`, `--native` and `--python`, an sdist and a wheel. The same **one commit after** the tag.
 - **0.2** The checklist in §5; `check_action_pins.py`; then a green run of `ci/1.6.0-w0`.
-- **0.3** `clang-asan` runs the whole suite. A 1.5.26 file with a patched minor version gives "Incompatible file version".
 - **0.4** One table of cells × types runs through both the library and `csv2bcsv` with equal results: bool
   tokens, quoted numbers, overflow, decimal comma, empty cells. Gate B1 for CSV.
 - **0.5** A damaged packet throws in all three reader classes; a clean end does not; earlier rows stay valid.
   `BcsvRecorder`, `BcsvPlayer` and the samples handle the exception.
 - **0.6** Every getter × type. Both argument orders of `write_from_arrow`; nulls in int, bool, float and string columns
-  under each `null_policy`. `from_csv` with `NA`, `null`, `None`, `nan` and empty cells in string, int and float columns.
-  The writer tests of 1.5.27 still pass.
-- **0.7** The gate passes for 1.5.26 against itself, and fails for a build with an artificial slowdown.
+  under each `null_policy`. All tests of 1.5.27 still pass.
+- **0.7** The gate passes for 1.5.26 against itself, and fails for a build with an artificial slowdown. **B4 needs the allowance of §6.**
+- **0.8** Full set for 1.2.0, 1.3.0 and 1.4.x: all their column types, with and without `ZERO_ORDER_HOLD`, compressed and not, more than
+  one packet, crashed writers. For 1.0 and 1.1 one file each, for the refusal. Expected values come from a formula, not from a reader.
+  Until 1.4b is merged, the test expects a refusal for 1.2.0.
 
 ### Wave 1: foundations
 
 | ID | Goal | Files owned | Needs | Model, effort | Budget | Review |
 |---|---|---|---|---|---|---|
-| **1.0** Registry | First commit: `VERSION.txt` → `1.6.0-rc.0`. Then flags, types, codec ids, helpers and the new codec recipe (A§6.1); `RowCodecDispatch::bind()`; C enum values. Codecs that do not exist yet are refused with a clear text. No format change. | `definitions.h`, `row_codec_dispatch.h`, enum blocks of `bcsv_c_api.h`, `SKILLS.md` (recipe), `version_gate_test.cpp`, `codec_dispatch_test.cpp` | 0.1 | opus, medium | −60 plus enums | R3 |
-| **1.1** Section and metadata | A§3.2, A§4. No file I/O. | `section.h`, `metadata.h/.hpp`, `tests/v16/section_*`, `tests/v16/metadata_*` | ADRs | opus, high | +460 | R3 |
-| **1.2** Small floats (F7) | Two merges: (a) the equal `ColumnType` switches use `visitColumnType()`, no change in behaviour, merged first; (b) `FLOAT16`, `FLOAT8_E4M3`, `FLOAT8_E5M2` | `small_float.h`, `layout.*`, `row.*`, `row_visitors.h`, the flat, ZoH and Delta002 codecs, `csv_*`, `sampler/**`, `type_probe.h`, `spec_parse.h`, `cli_common.h`, `test_datasets.hpp`, `nan_inf_test.cpp` | 1.0, 0.4, 2.2a | opus, high | +240 | R3 |
-| **1.3** zstd (F5) | A§6.3: template over the block codec, vendored `zstd.c`, CMake option | `codec_file/**`, `zstd_block.hpp`, `include/zstd-1.6.0/`, `scripts/vendor_zstd.sh`, root and Python CMake, `bcsvConfig.cmake.in`, `sync_headers.py`, `LICENSE` ×3, build notes in `README.md`, `VERSIONING.md` and the include-zip text of `release-publish.yml` | 1.0 | opus, high | +200 | R3 |
-| **1.4** Header reader | No format change: gate inside `readFromBinary()`, one schema parser, `headerSize()`, `getBinarySize()` removed (ADR-0011). Extends `tests/compat` with `bcsvRepair` and the readers of 1.5.25 and 1.5.26 | `file_header.*`, `reader.*`, `packet_scan.h`, `bcsvRepair.cpp`, `tests/compat/`, their tests | 1.0, 0.3 | opus, high | −30 | R3 |
+| **1.0** Magic, version, registry | (a) **one commit, merged first:** `BCS1`, `VERSION.txt` → `1.6.0-rc.0`, `static_assert`, magic/version check of F§2.1, `validateFlags()` called on reading and writing (A§6.1). (b) Flags, types, codec ids, `isFooterMagic()`, `visitColumnType()`, `storageType()`, new codec recipe; `RowCodecDispatch::bind()`; `resolve…CodecId()` without `fileMinor`; C enum values | `definitions.h`, magic and flag check in `file_header.*`, `row_codec_dispatch.h`, enum blocks of `bcsv_c_api.h`, `SKILLS.md`, tests that contain the magic or a minor | 1.5.27 merged | opus, high | −60 plus enums | R3 |
+| **1.1** Section and metadata | A§3.1, A§4, F§4, F§5. No file I/O. Limits live in these headers | `section.h`, `metadata.h/.hpp`, `tests/v16/section_*`, `tests/v16/metadata_*` | – | opus, high | +490 | R3 |
+| **1.2** Small floats (F7) | A§6.4: (a) equal `ColumnType` switches use `visitColumnType()`, no change in behaviour, merged first; (b) `FLOAT16`, `FLOAT8_E4M3`, `FLOAT8_E5M2` | `small_float.h`, `layout.*`, `row.*`, `row_visitors.h`, the flat, ZoH and Delta002 codecs, `csv_*`, `sampler/**`, `type_probe.h`, `spec_parse.h`, `cli_common.h`, `test_datasets.hpp`, `nan_inf_test.cpp` | 1.0, 0.4, 2.2a | opus, high | +240 | R3 |
+| **1.3** zstd (F5) | A§6.3: (a) vendored `zstd.c`, build option, `BlockCodec` as a unit; (b) the batch codec and `scanPacket()` use it, file renamed | (a) `block_codec.hpp`, `include/zstd-1.6.0/`, `scripts/vendor_zstd.sh`, root and Python CMake, `bcsvConfig.cmake.in`, `sync_headers.py`, `LICENSE` ×3, build notes in `README.md`, `VERSIONING.md` and the include-zip text of `release-publish.yml`; (b) `codec_file/**` | (b) 1.0 | opus, high | +210 | R3 |
+| **1.4** Header reader and old headers | (a) A§3.2: one schema parser on a memory span, `headerSize()`; `getBinarySize()` and `printBinaryLayout()` removed; `tests/compat` gets the programs of A§10: 1.5.27, 1.5.26, 1.5.25 `bcsvRepair`, 1.5.0. (b) K4, A§3.3, F§A: the short header of release 1.2 is read, 1.0 and 1.1 are refused by name | `file_header.*`, `reader.*`, `packet_scan.h`, `bcsvRepair.cpp`, `legacy_1x.h`, `tests/compat/`, `golden_compat_test.cpp` | 1.0; (b) 0.8 | opus, high | +10 (−60 and +70) | R3 |
 
-A§10 puts the header work into 1.0. It is split off as 1.4 because it touches other files, so 1.3, 2.2 and 1.2 need not wait for it.
+A§10 names one header package. Here the magic is in 1.0, because it cannot be separated from the version, and the rest is 1.4, so that 1.2 and
+1.3b need not wait for it. 1.4b is small and touches the same function as 1.4a, so it is not a package of its own; 2.1 needs only 1.4a.
 
-- **1.0** All old tests pass at minor 6; golden files still read; every flag combination valid in 1.5 selects the 1.5 codec at
-  minor 5 **and** 6. Files written now are refused by the 1.5.26 reader. Gate B1, because the dispatch is on the hot path.
-- **1.1** The header/metadata row of §8 of the brief; every rejection of A§3.2 and A§4.1 has a test; limits checked
-  before allocation; equal input gives equal bytes; the 35-pair example within its size target. A libFuzzer
-  target runs 10 minutes clean under ASan and UBSan.
+- **1.0** Golden files read as before; new files start with `BCS1`; the 1.5.26 reader refuses them with "Invalid magic number".
+  `BCS1` with minor 5 and `BCSV` with minor 6 are rejected. A file with a higher minor and random bytes after the header gives the
+  version text (K3). Every flag combination that 1.5 writers produce is accepted and selects the same codec; every other one of F§2.2 is
+  rejected in `BCS1` files and cleared in `BCSV` files. Packets written now equal those of 1.5.26. Gate B1.
+- **1.1** The examples of F§9 as test vectors; every rejection of F§4 and F§5 has a test; the bomb of the review (78,705 bytes) and the one with tiny
+  entries are refused with bounded memory; nothing is allocated before the size checks; five attributes on 65,535 columns fit; `selectColumns()`
+  keeps unknown keys; equal content gives equal bytes. A libFuzzer target runs 10 minutes clean under ASan and UBSan.
 - **1.2** All 65,536 FP16 patterns and all 256 of each FP8 type round-trip in every codec; conversion checked exhaustively
-  against a reference, with overflow (infinity, NaN for E4M3) and ties; CSV round trip; rows in `nan_inf_test`. Gate B1 after
-  each merge.
-- **1.3** Round trip, damaged packets, crash recovery and footer rebuild as for LZ4 batch; `clang-tsan`; a build with
-  the option OFF refuses a zstd file with the text of A§6.3; the sdist builds without network; PyArrow and pybcsv in one process both
-  decompress; `test_installed_package`; export surface unchanged. Gates B1, B6.
-- **1.4** Golden files, all of `repair_test`; damaged and cut headers for `Layout` and `LayoutStatic` give the same decision.
-  The version text of the reader is unchanged to the byte.
+  against a reference, with overflow (infinity, NaN for E4M3) and ties, also on ARM64; CSV round trip; rows in `nan_inf_test`. Gate B1 after each merge.
+- **1.3** Round trip, damaged packets, crash recovery and footer rebuild as for LZ4 batch; a frame with a wrong or missing content size, two
+  frames, a hostile window size, `raw_size` above the expansion limit; `clang-tsan`; a build with the option OFF refuses a zstd file with the text of
+  A§6.3; the sdist builds without network; PyArrow and pybcsv in one process both decompress; `test_installed_package`; export surface unchanged. Gates B1, B6.
+- **1.4a** Golden files, all of `repair_test`; damaged and cut headers for `Layout` and `LayoutStatic` give the same decision; declared name
+  sizes are compared with the file size before allocation. **K1:** 1.5.27 programs, static layouts included, refuse 1.6 files with the version text.
+  **K2:** the 1.5.26 reader and `bcsvRepair` 1.5.25 refuse, and the file stays unchanged to the byte.
+- **1.4b** Every 1.2.0 file of 0.8 through `Reader`, `ReaderDirectAccess` and each reading tool, all values compared, also after `bcsvRepair` of a crashed one.
+  1.0 and 1.1 files get the text that names these releases. A 1.5 file is never taken for an old one. Cut and damaged short headers; fuzzing of the recognition.
 
 ### Wave 2: format
 
 | ID | Goal | Files owned | Needs | Model, effort | Budget | Review |
 |---|---|---|---|---|---|---|
-| **2.1** Header and footer (F1, F10, storage for F2/F3) | A§3.1, A§3.3, A§4.3, A§5: carriers, header and footer metadata, `BID2`, creation time, repair | as 1.4, plus `writer.*`, `file_footer.h`, `finalize()` and `isFooterMagic()` in `codec_file/*` | 1.1, 1.3, 1.4 | opus, xhigh; the agent of 1.4 | +150 | R3 + 4.4 |
-| **2.2** Delta003: idle columns (F4) | (a) delta primitives move out of Delta002, output unchanged, merged first; (b) the codec of A§6.2. String cells are always literals (`ref` = 0), which is already valid final format | `delta_primitives.h`, `row_codec_delta002.*` (2.2a only), `row_codec_delta003.*`, `row_codec_dispatch.h` | 1.0 | opus, xhigh | +330 with 2.3 | R3 |
-| **2.3** Delta003: dictionary (F6) | The encoder writes references, the decoder resolves them | `row_codec_delta003.*` | 2.2 | the agent of 2.2 | in 2.2 | R3 |
-| **2.4** `rewriteFile()` (F9) | A§8, C++ API only | `file_rewrite.h`, own tests | 2.1 | opus, high | +180 | R3 |
+| **2.1** Header and footer (F1, F10, storage for F2/F3) | F§3, F§8, A§3.2, A§4.3, A§5: schema section, header and footer metadata, `BID2`, footer verified in `open()`, creation time, repair | `file_header.*`, `file_footer.h`, `reader.*`, `writer.*`, `packet_scan.h`, `bcsvRepair.cpp`, `finalize()` and `isFooterMagic()` in `codec_file/*`, metadata cases of the open-time benchmark | 1.1, 1.3b, 1.4a | opus, xhigh; the agent of 1.4 | +150 | R3 + 4.4 |
+| **2.2** Delta003: idle columns (F4) | (a) delta primitives move out of Delta002, output unchanged, merged first; (b) F§7 with string cells always as literals, which is valid final format; dispatch entry after 1.0 | `delta_primitives.h`, `row_codec_delta002.*` (2.2a only), `row_codec_delta003.*`, `row_codec_dispatch.h` | (a) –; (b) hook-up: 1.0 | opus, xhigh | +500 with 2.3 | R3 |
+| **2.3** Delta003: dictionary (F6) | F§7.4: the encoder writes references, the decoder resolves them | `row_codec_delta003.*` | 2.2 | the agent of 2.2 | in 2.2 | R3 |
+| **2.4** `convertFile()` (F9, K5) | A§8.1, A§8.2, C++ API: (a) copy in both directions with a new header and footer; (b) recode, for new codecs and for the downgrade | `file_convert.h`, `visitWriter()` in `writer.*` (moved from `cli_common.h`), own tests | (a) 2.1; (b) 1.2, 1.3b, 1.4b, 2.3 | opus, high | +300 | R3 |
 
-2.2 starts in wave 1, right after 1.0. It touches neither `writer.hpp` nor the file codecs. The decoder of 2.2 must reject `ref` ≥ 1
-until 2.3 is merged. **2.3 must be merged before the freeze:** the dictionary cannot be added to Delta003 later.
+Delta003 is about 600 lines, the largest single piece. If moving the primitives slows Delta002 down (gate B1), 2.2a is dropped and Delta003 gets its own
+copy (A§6.2); that adds about 100 lines and is no reason to stop. The decoder of 2.2 must reject references until 2.3 is merged.
+**2.3 must be merged before the freeze:** the dictionary cannot be added to Delta003 later.
 
-- **2.1** Old programs (1.4) on 1.6 files with metadata, compressed schema, each small float type, 1 and 65,535 columns, K > 1, and
-  random sections that begin and end with whitespace bytes: version text for dynamic readers, a clean refusal for
-  `LayoutStatic`, all packets kept by `bcsvRepair` 1.5.25. Every rule of A§3.3 and A§4.3 has a test. Repair on closed,
+- **2.1** The complete file of F§9 is written and read byte for byte. Every rule of F§3, F§8 and A§4.3 has a test. A damaged or missing footer:
+  `open()` succeeds, `hasFooter()` is false, `ReaderDirectAccess` fails with its text of today. Repair on closed,
   crashed and damaged files of 1.5 and 1.6 keeps the metadata. File cut after every byte of the header. A reused writer
-  starts without metadata. Stream files refuse footer metadata; `NO_FILE_INDEX` output is unchanged. Gates B1, B3, B4.
+  starts without metadata. Stream files refuse footer metadata; `NO_FILE_INDEX` output is unchanged. K1 and K2 again, on files with a schema
+  section, metadata and each small float type. Gates B1, B3, B4.
 - **2.2a** Delta002 output byte-identical on all profiles. Gate B1.
-- **2.2b, 2.3** Values equal to Delta002 on all profiles and on random data, for `Layout` and `LayoutStatic`, with equal bytes from
-  both. A flush after every row; backward direct access; a row rejected for its length (writer poisoned, then `flush()`);
-  crash and repair; a long stream file; dictionary exactly at both limits; every rejection of A§6.2; fuzzing. Gate B2.
-- **2.4** Every golden file; twice in a row with equal bytes; cut and damaged input; failure of the output leaves no file under the
-  final name; memory independent of file size. Gate B5.
+- **2.2b, 2.3** The rows of F§9. Values equal to Delta002 on all profiles and on random data, for `Layout` and `LayoutStatic`, with equal bytes from
+  both and on ARM64. A flush after every row; backward direct access; a row rejected for its length (writer poisoned, then `flush()`); after a
+  damaged row the rest of the packet is refused, the next packet reads correctly; crash and repair; a long stream file; dictionary exactly at each of the
+  four limits and closed for good after the first refused literal; every rejection of F§7.6; random rows under ASan. Gate B2.
+- **2.4** Every golden file of 1.2–1.5 to 1.6, twice with equal bytes. **K5:** to 1.5 and back with equal values; the reader of 1.5.26 and the one of
+  1.5.0 read the result. Metadata and small floats are refused without their option, before an output exists, and the error names them. Unknown flag
+  bits of old files are not carried over. Cut and damaged input; a full disk; a failure leaves no file under the final name and no temporary
+  file. Memory independent of file size. Gate B5.
 
 ### Wave 3: surfaces
 
 | ID | Goal | Files owned | Needs | Model, effort | Budget | Review |
 |---|---|---|---|---|---|---|
-| **3.1** C API | A§7.3 and the C column of A§7.1 | `bcsv_c_api.h/.cpp`, `tests/*.c` | 1.2, 2.3, 2.4 | opus, high | 3.1–3.3 together +420 | R3 |
-| **3.2** pybcsv | A§7.4 without Parquet | `bindings.cpp`, `*.pyi`, `pandas_utils.py`, `polars_utils.py`, tests | 0.6, 1.2, 2.3, 2.4 | sonnet, high | (3.1) | R2 |
-| **3.3** C# and Unity | A§7.5; `ReadCompanion` and `MiniJson` deleted | `csharp/**`, `unity/**`, `check_csharp_parity.py` | 0.5, 3.1 | sonnet, high | (3.1) | R2 |
+| **3.1** C API | A§7.3 and the C column of A§7.1, with `bcsv_convert_file` and `bcsv_writer_create_ex` | `bcsv_c_api.h/.cpp`, `tests/*.c` | 1.2, 2.3, 2.4 | opus, high | 3.1–3.3 together +510 | R3 |
+| **3.2** pybcsv | A§7.4 without Parquet, `convert_file()` | `bindings.cpp`, `*.pyi`, `pandas_utils.py`, `polars_utils.py`, tests | 0.6, 1.2, 2.3, 2.4 | sonnet, high | (3.1) | R2 |
+| **3.3** C# and Unity | A§7.5, `BcsvFile.Convert`; `ReadCompanion` and `MiniJson` deleted | `csharp/**`, `unity/**`, `check_csharp_parity.py` | 0.5, 3.1 | sonnet, high | (3.1) | R2 |
 | **3.4** Parquet and companion (F3) | Metadata both ways, checked null restore, `dictionary=True`, `companion.py`, `bcsv-import-companion`, `read_metadata_json` removed | `parquet_utils.py`, `companion.py`, `__init__.py(i)`, `[project.scripts]`, `test_parquet_*` | 3.2 | opus, high | −80 | R2 |
-| **3.5** Tools | (a) `copyMetadata()` and `writeViaTemp()` in `cli_common.h`, merged first; (b) the table in A§8 | `src/tools/**` except `bcsvRepair.cpp` and `bcsvConvert.cpp`, `CLI_TOOLS.md`, `tests/integration/**` | 1.2, 2.1, 2.3 | sonnet, high | +130 | R2 |
-| **3.6** `bcsvConvert` (F9) | A§8. No JSON parser, no companion import | `bcsvConvert.cpp`, its CMake lines and tests, its part of `CLI_TOOLS.md` | 2.3, 2.4, 3.5a | sonnet, high | +260 | R3 |
+| **3.5** Tools | A§8.4; `writeViaTemp()` moves to `cli_common.h`, merged first | `src/tools/**` except `bcsvRepair.cpp` and `bcsvConvert.cpp`, `CLI_TOOLS.md`, `tests/integration/**` | 1.2, 2.1, 2.3 | sonnet, high | +90 | R2 |
+| **3.6** `bcsvConvert` (F9, K5) | A§8.3: `--to 1.6` and `--to 1.5`. A thin shell around `convertFile()`; no conversion logic of its own | `bcsvConvert.cpp`, its CMake lines and tests, its part of `CLI_TOOLS.md` | 2.4, `writeViaTemp()` | sonnet, medium | +200 | R2 |
 
-3.1 and 3.2 run side by side: pybcsv uses the C++ core, not the C API. The +420 are A§10's binding columns for F1, F4, F5, F7
-and F9, of which C# gives back 300. The names in A§7.1 are binding for all three.
+3.1 and 3.2 run side by side: pybcsv uses the C++ core, not the C API. The +510 are A§10's binding columns for F1, F4, F5, F7
+and F9, of which C# gives back 280. The names in A§7.1 are binding for all three. Codecs do not use hints in rc.1 (A§11).
 
-**Codec use of hints (former 3.7) is not part of rc.1.** Hints ship as data (A§4.2). It can come later in a patch release,
-with a benchmark that shows a gain. This is less than F2 of the brief asks for, and A§11 does not list it yet.
-
-- **3.1** Getter × type matrix extended; lifetime and error tests; export surface `bcsv_*` only; values with NUL
-  bytes keep their length.
-- **3.2–3.4** The same metadata set written by each language is byte-equal. The new types follow the write rules of 1.5.27: a
-  value that does not fit raises. Ten Parquet footer pairs come back identical. A restore of nulls is refused when the NaN count
-  differs, and names the column. `bcsv.` keys are refused. A companion with a wrong digest is not imported.
-- **3.5** Each tool on a 1.5 file, a 1.6 file and a crashed file. Metadata survives, or its loss is requested
-  by a flag. `bcsvSampler` renumbers the columns.
-- **3.6** Every golden file converts and compares equal with `bcsvCompare`. Killing the process at any time leaves the source
-  intact, also with `--in-place`. A second run gives equal bytes. Gate B5 on a file of several GB.
+- **3.1** Getter × type matrix extended; lifetime and error tests; `bcsv_convert_options_t` with a smaller size field is accepted; export surface
+  `bcsv_*` only; values with NUL bytes keep their length.
+- **3.2–3.4** The same metadata set written by each language is byte-equal, and copying keeps unknown `bcsv.*` keys. The new types follow the write rules of
+  1.5.27: a value that does not fit raises. Each binding converts to 1.5 and reports what changed. Ten Parquet footer pairs come back identical.
+  A restore of nulls is refused when the NaN count differs, and names the column. A companion with a wrong digest is not imported.
+- **3.5** Each tool on a 1.2, a 1.5, a 1.6 and a crashed file. Metadata survives, or its loss is requested by a flag. `bcsvSampler` renumbers the columns.
+- **3.6** Every option of A§8.3. Killing the process at any time leaves the source intact, also with `--in-place`. The report of a downgrade names
+  everything that changed. Gate B5 on a file of several GB.
 
 ### Wave 4: whole-system verification
 
 | ID | Goal | Needs | Model, effort | Review |
 |---|---|---|---|---|
-| **4.1** Fuzzing and sanitizers | ASan, UBSan and TSan over the full suite; fuzz header, footer, metadata, Delta003 and zstd packets; fixes go through the lead | wave 3 | opus, high | R2 on fixes |
+| **4.1** Fuzzing and sanitizers | ASan, UBSan and TSan over the full suite; fuzz header (short ones too), footer, metadata, Delta003 and zstd packets; fixes go through the lead | wave 3 | opus, high | R2 on fixes |
 | **4.2** Benchmark campaign | Report for rc.1 with all gates of §6, exclusive lock | 4.1 merged | sonnet, medium | R1 |
-| **4.3** Documentation | Root `ARCHITECTURE.md`, `API_OVERVIEW.md`, `INTEROPERABILITY.md`, `SKILLS.md`, migration guide, compatibility matrix, changelogs, `ToDo.md`, status of the ADRs, differences to the brief | wave 3 | sonnet, medium | R1 |
-| **4.4** Two independent reviews | Read-only. First: decode files by hand from `ARCHITECTURE.md` alone, then attack the parser. Second: code growth against A§10, duplication and structure against `LEAN_CHECKLIST.md` | wave 3 | 2 × opus, xhigh | – |
-| **4.5** Cross-language matrix | Each writer (C++, C, Python, C#) × each reader × type × codec × metadata; equal bytes (A§9 invariant 11) | wave 3 | sonnet, high | R2 |
+| **4.3** Documentation | Root `ARCHITECTURE.md` points to `FORMAT.md`, `API_OVERVIEW.md`, `INTEROPERABILITY.md`, `SKILLS.md`, `VERSIONING.md` (Rule B, magic), migration guide, compatibility matrix, changelogs, `ToDo.md`, status of the ADRs | wave 3 | sonnet, medium | R1 |
+| **4.4** Two independent reviews | Read-only. First: write a small decoder from `FORMAT.md` alone and read real files with it, then attack the parser. Second: code growth against A§10, duplication and structure against `LEAN_CHECKLIST.md` | wave 3 | 2 × opus, xhigh | – |
+| **4.5** Cross-language matrix | Each writer (C++, C, Python, C#) × each reader × type × codec × metadata; equal bytes (invariant 12); every binding reads the golden files of 1.2–1.5 (K4) and downgrades (K5) | wave 3 | sonnet, high | R2 |
 
-Release notes must say: 1.5 readers refuse 1.6 files; `bcsvRepair` up to 1.5.25 must not touch them (it drops footer
-metadata and the last packet of a zstd file); a 1.5 `LayoutStatic` reader refuses with "Column count mismatch" (unless O2
-changes that for 1.5.27).
+The migration guide and the release notes must say:
+
+- No 1.5 program reads 1.6 files. **Update to 1.5.27 first:** it says so with the version. Older ones say "Invalid magic number", and their
+  `bcsvRepair` refuses and leaves the file alone.
+- The way back is `bcsvConvert --to 1.5` or the function of the binding; it refuses metadata and small floats unless told otherwise.
+- 1.6 reads the files of release 1.2 and later. A file of 1.0 or 1.1 has to be read with a release of that time.
+- C# and Unity readers throw where a loop used to end.
 
 `tests/golden/data/1.6.0-rc.1/` is generated after 4.4 and committed with 5.1, not before.
 
 ### Wave 5: release candidate (lead)
 
-- **5.1** Format freeze. Master is merged up to the last 1.5.x. Golden files of rc.1. All stamps say `1.6.0-rc.1`.
-- **5.2** Push `ci/1.6.0-rc.1` and wait until `ci.yml` is green on exactly this commit.
+- **5.1** Format freeze; `FORMAT.md` loses its draft mark. Master is merged up to the last 1.5.x. Golden files of rc.1. All stamps say `1.6.0-rc.1`.
+- **5.2** Push `ci/1.6.0-rc.1` and wait until `ci.yml` is green on exactly this commit; the same commit passes on the ARM64 host.
 - **5.3** Push the tag as in §5 and check the list "after the tag".
 
 ---
 
 ## 4. Version strings
 
-Spelling in `VERSION.txt`, tag, NuGet and Unity: `1.6.0-rc.1`. Python shows the same version as `1.6.0rc1`
-(PEP 440). C++ `MAJOR/MINOR/PATCH` and the file header are 1.6.0. The column "Before" is what happened with
-`1.6.0-rc.1` before package 0.1.
+Done by 0.1, checked by `tests/integration/test_versions.py`; the rules are in `VERSIONING.md`, "Release candidates".
+`VERSION.txt`, tag, `bcsv_version()`, NuGet and Unity say `1.6.0-rc.1`, Python says `1.6.0rc1`, the file header and
+`MAJOR/MINOR/PATCH` say 1.6.0. `release-publish.yml` accepts only `X.Y.Z`; **keep it so**, it is the second lock against
+publishing an rc.
 
-| Place | Before | Change (package 0.1 unless noted) |
-|---|---|---|
-| `update_version.sh` | **Refused**, "Invalid version format" (*verified*) | Accept `X.Y.Z` or `X.Y.Z-rc.N` |
-| `check_versions.py` | **Refused**, not X.Y.Z (*verified*) | Same pattern; one helper for the PEP 440 form, used by `--python` |
-| `GetGitVersion.cmake` | **Fatal error** (*verified*) | Same pattern; numbers from the first three parts. Its tag search already finds rc tags and demands an exact match (*verified*). |
-| Root `CMakeLists.txt`, `project(VERSION)` | **Fatal error**, "format invalid" (*verified* with a minimal project) | Pass `MAJOR.MINOR.PATCH`; `version::STRING` keeps the suffix |
-| `python/CMakeLists.txt` | Refused, same regular expression (read, not run) | Same pattern |
-| `pyproject.toml`, `tag_regex` | **Build fails** at the tag **and on every later commit** (*verified*, setuptools-scm 10.3.4) | New pattern gives `1.6.0rc1` at the tag and `1.6.0rc2.dev1` after it (*verified*) |
-| Wheel checks in `build-and-publish.yml` (two places) | Would compare `1.6.0rc1` with `1.6.0-rc.1` and fail | Use the helper of `check_versions.py` (0.2) |
-| `run_pybcsv_benchmarks.py` | Same comparison | Same helper |
-| README badge | The dash breaks the URL pattern and the regular expressions of both scripts | `1.6.0--rc.1` in the badge |
-| NuGet | `dotnet pack` makes `Bcsv.1.6.0-rc.1.nupkg` (*verified*) | None |
-| Unity `package.json` | Valid SemVer; not opened in an editor | None; 0.5 imports it once |
-| `release-publish.yml` | Accepts only `X.Y.Z` | **Keep.** It is the second lock against publishing an rc. |
-
-From 1.0 until the first rehearsal tag, untagged Python builds are named after the last 1.5 tag (`1.5.27.devN` or
-`1.5.28.devN`) while the extension reports `1.6.0-rc.0`; after it, `1.6.0rc1.devN`. That is the known behaviour of
-development trees (`VERSIONING.md`), not a defect.
+From the magic commit until the first rehearsal tag, untagged Python builds are named after the last 1.5 tag
+(`1.5.28.devN`) while the extension reports `1.6.0-rc.0`; after it, `1.6.0rc1.devN`. That is the known behaviour of
+development trees, not a defect.
 
 ---
 
@@ -308,49 +348,31 @@ development trees (`VERSIONING.md`), not a defect.
 
 | Push | `ci.yml` | wheels, NuGet, Unity | `release-publish.yml` | `benchmark.yml` |
 |---|---|---|---|---|
-| any branch, today | no | no | no | no |
-| branch `ci/**`, after 0.2 | **yes** | no | no | no |
-| tag `v1.6.0-rc.N`, today | no | no, excluded by `!v*-*` | no | no |
-| tag `v1.6.0-rc.N`, after 0.2 | no | **yes, without TestPyPI** | no | no |
+| branch `ci/**` (with 0.2) | **yes** | no | no | no |
+| any other branch | no | no | no | no |
+| tag `v1.6.0-rc.N` (with 0.2) | no | **yes, without TestPyPI** | no | no |
 | tag `vX.Y.Z`, such as `v1.5.27` | no | yes, and TestPyPI | **publishes everything** | yes |
 
 A push runs the workflow files of the pushed commit, so nothing has to be merged to master first.
-`workflow_dispatch` needs the web page or the API and is not used here.
 
 ### Package 0.2
 
-```yaml
-# ci.yml                          # the three packagers
-on:                               on:
-  push:                             push:
-    branches: ['ci/**']               tags:
-                                        - 'v*.[0-9]*.[0-9]*'   # unchanged
-                                        - '!v*-*'              # unchanged
-                                        - 'v*-rc.[0-9]+'       # new, after the exclusion: the last match decides
-```
+What must be true, whoever changes the workflows later:
 
-1. **`publish-testpypi` in `build-and-publish.yml` runs on every `v*` tag.** With the new pattern it would
-   upload the rc. Its condition gets `&& !contains(github.ref_name, '-')`, and so does `smoke-test`.
-2. `release-publish.yml` and `upm-branch.yml` keep their triggers. The hub ignores the tag, so no release run exists
-   and the `upm` branch does not move. An `*-upm` tag does not match `v*-rc.[0-9]+`.
-3. The header comment of `ci.yml` ("never on push") and the workflow section of `copilot-instructions.md` describe the new
-   rule: `ci/**` starts `ci.yml` only; rc tags start the packagers and publish nothing; packagers still have no branch trigger.
-4. The build jobs of `ci.yml` check out without tags. The old-program tests would skip there, so the Linux jobs get
-   `fetch-depth: 0`, and a skip of these tests fails the job.
-5. No wrapper workflow that calls the packagers with `workflow_call`: the called file contains a job that asks for
+1. The packagers match `v*-rc.[0-9]+` after the exclusion `!v*-*`; the last matching pattern decides.
+2. `publish-testpypi` and `smoke-test` in `build-and-publish.yml` need a tag **without** `-`. Otherwise the rc lands on TestPyPI.
+3. `release-publish.yml` keeps its triggers. `upm-branch.yml` starts only after the hub or by hand, and refuses an rc version and `ci/` branches.
+4. The Linux jobs of `ci.yml` fetch the tags and require the old programs.
+5. No wrapper that calls the packagers with `workflow_call`: the called file contains a job that asks for
    `id-token: write`, and GitHub refuses the run unless the caller grants it (*unverified*, from experience).
 6. No tags such as `ci-1.6.0-3`: setuptools-scm finds every tag that contains a digit and fails (*verified*).
-7. win-arm64: runner `windows-11-arm` (*unverified* for this repository). PyArrow has no win_arm64
-   wheel for Python 3.11, 3.12 or 3.14; NumPy, pandas and Polars have (*verified* on PyPI). So `test-requires`
-   needs a platform marker, and `test_parquet_conversion.py` must skip without PyArrow (0.6). NuGet needs
-   `arch: arm64` for MSVC, a `dumpbin` path for arm64 hosts in `check_versions.py`, and the RID in four lists of
-   `csharp-nuget.yml`. If the runner is not available, drop the arm64 package, not the release.
+7. PyArrow has no win_arm64 wheel (*verified* on PyPI for Python 3.11, 3.12, 3.14), so its tests skip there.
 
 Checklist before the first push, by the reviewer of 0.2:
 
 - [ ] Every job with `environment:`, `id-token: write`, `packages: write` or `contents: write` is listed
       with the event that starts it. None starts for `ci/**` or `v*-rc.*`.
-- [ ] The tag filters of `release-publish.yml` and the trigger of `upm-branch.yml` are byte-identical to 1.5.26.
+- [ ] The tag filters of `release-publish.yml` and the triggers of `upm-branch.yml` are byte-identical to 1.5.26.
 
 ### Rehearsal with `v1.6.0-rc.0`
 
@@ -358,10 +380,10 @@ Nothing but the tag runs the packagers, so the tag pipeline is tried before it m
 
 | When | What it answers |
 |---|---|
-| End of wave 1 | Does the pattern start exactly three runs? Does TestPyPI stay out? Do versions agree in all artifacts? Do all native builds compile zstd? Does the arm64 runner exist? |
+| End of wave 1 | Does the pattern start exactly three runs? Does TestPyPI stay out? Do versions agree in all artifacts? Do all native builds compile zstd? |
 | End of wave 3 | Do the new APIs pass in the wheels, NuGet and Unity builds on every platform? |
 
-If wave 1 is held up by 1.2, do the first rehearsal as soon as 0.2, 0.6, 1.0 and 1.3 are merged. For the second one the lead
+If wave 1 is held up, do the first rehearsal as soon as 0.2, 0.6, 1.0 and 1.3 are merged. For the second one the lead
 moves the tag (`git tag -f -a v1.6.0-rc.0 <sha>`, `git push -f origin refs/tags/v1.6.0-rc.0`). `VERSION.txt` stays
 `1.6.0-rc.0` until 5.1.
 
@@ -394,34 +416,31 @@ Suggestion for the owner (web page only): required reviewers on the environments
 
 ## 6. Benchmark gates
 
-Baseline: `tmp/wt/baseline` (commit `43301a2`, release build, read-only). `benchmark/gates.py` (0.7) measures B1, B3 and B4
+Baseline: `tmp/wt/baseline` (1.5.26, commit `43301a2`, release build, read-only). `benchmark/gates.py` (0.7) measures B1, B3 and B4
 with `compare_versions.py`, which compiles the harness against the `include/` of both trees; its cache is `tmp/bench-cache`.
-B2, B5 and B6 are measured and reported by their packages.
-
-```bash
-flock -x <repo>/tmp/bench.lock python3 benchmark/gates.py
-```
-
-The 1.5.26 report was made on a different CPU (Ryzen 9 5900X). Its absolute numbers cannot be used here.
+B2, B5 and B6 are measured and reported by their packages. The lead bundles gate runs, because each one stops all builds.
 
 | Gate | When | Pass |
 |---|---|---|
-| **B1** Existing modes | 0.4, 1.0, 1.2, 1.3, 2.1, 2.2a, final | Median per mode at most 1% slower than the baseline, read and write, beyond the *control*. A single profile above +5% is measured again with three code alignments; the average counts. |
-| **B2** Delta003 | 2.2, 2.3, final | **Size** against Delta002: on the recordings and profiles of the table in A§6.2 within 1 percentage point of the prototype; with LZ4 HC nowhere more than 0.5% larger. After 2.2 this applies to the recordings, after 2.3 also to the string profiles. **Speed**, never measured so far: decoding of wide idle data not slower than Delta002. Everything else is reported to the lead, who decides; the codec is not the default. |
-| **B3** File size | 2.1, final | Without metadata and new column types no file of any profile and mode is larger than with 1.5.26. |
-| **B4** Open time | 2.1, final | At most 10 µs more for 1 KiB of metadata, 25 µs for 16 KiB (limits for Zen 3; record the host). Schema: not slower than the baseline above 100 columns. `open()` now also reads the footer trailer; that cost is part of the measurement. 2.1 adds the metadata cases to the gate program. |
-| **B5** Conversion | 2.4, 3.6, final | Fast path at least 1 GB/s or limited by the disk; memory at most 64 MiB. |
+| **B1** Existing modes | 0.4, 1.5.27 merge, 1.0, 1.2, 1.3b, 2.1, 2.2a, final | Median per mode at most 1% slower than the baseline, read and write, beyond the *control*. A single profile above +5% is measured again with three code alignments; the average counts. |
+| **B2** Delta003 | 2.2b, 2.3, final | **Size** against Delta002: on the recordings and profiles of the table in A§6.2 within 1 percentage point of the prototype; uncompressed no profile larger; with LZ4 HC nowhere more than 0.5% larger. After 2.2b this applies to data without strings, after 2.3 to all. **Speed**, never measured so far: decoding of wide idle data not slower than Delta002. Everything else is reported to the lead, who decides; the codec is not the default. |
+| **B3** File size | 1.0, 2.1, final | Without metadata and new column types no file of any profile and mode is larger than with 1.5.26. |
+| **B4** Open time | 1.4a, 2.1, final | `open()` now verifies the whole footer, which costs about 1–4 µs of about 7 µs (A§5). So: at most **4 µs + 1%** slower than the baseline for every column count. On top of that at most 10 µs for 1 KiB of metadata and 25 µs for 16 KiB (limits for Zen 3; record the host). |
+| **B5** Conversion | 2.4, 3.6, final | Copying at least 1 GB/s or limited by the disk; memory at most 64 MiB plus the index. |
 | **B6** zstd | 1.3, final | Size and speed for the levels 1, 3, 6 and 9 against LZ4 and Parquet+ZSTD. The documented recommendation is chosen from this table. |
 
-The brief expects F4 to save about 30% of an uncompressed 950-column file and 60% of the row headers. The prototype
-reached 25% and 57% on 680 columns. The gate uses the prototype's figures; the report names both.
+`gates.py` as written by 0.7 allows only 1% in B4 and would fail for the intended change. 0.7 adds the allowance if it is still open, else 2.1.
+
+The brief expects F4 to save about 30% of an uncompressed 950-column file. The prototype reached 25% on 680 columns. The gate uses the
+prototype's figures; the report names both.
 
 In the 1.5.26 report the control moved by up to 0.4% in the median but 7.7% in a single profile, and code
 placement alone moved single profiles by up to 13%. A gate of 1% is therefore only valid for medians. If the
-control itself exceeds 1% on this laptop CPU, the run is repeated, not interpreted.
+control itself exceeds 1% on this laptop CPU, the run is repeated, not interpreted. That report comes from another CPU; its
+absolute numbers cannot be used here.
 
 Real recordings (`<private recordings>`) are read-only inputs for B2 and B6. They and their names stay
-out of the repository; only the numbers go into the report. Parquet comparisons use PyArrow, because the
+out of the repository and off the ARM64 host; only the numbers go into the report. Parquet comparisons use PyArrow, because the
 Arrow C++ packages are not installed here.
 
 ---
@@ -430,40 +449,36 @@ Arrow C++ packages are not installed here.
 
 | # | Risk | Answer |
 |---|---|---|
-| 1 | Files stamped 1.5 with 1.6 content, readable by 1.5 without an error. The merge of 1.5.27 could bring this back | Version bump is the first commit of 1.0; look at `VERSION.txt` after every merge from master |
-| 2 | Old programs misread or damage 1.6 files. The carrier format rests on tests with prototype files | Real programs of 1.5.25 and 1.5.26 in `tests/compat` (1.4) before 2.1 writes the first sectioned file; they run in CI and may not skip |
-| 3 | The rc uploads to TestPyPI, or a stray `v1.6.0` tag publishes everything | §5 item 1; hub unchanged; push tags by name; environment reviewers |
+| 1 | Everything on the longest chain waits for 1.5.27 | 1.1, 2.2 and 1.3a do not; start them now. Merge the release as soon as it is tagged |
+| 2 | Files with 1.6 content that 1.5 programs accept, or a magic that does not fit the version | One commit for both, `static_assert`, both wrong combinations tested (1.0) |
+| 3 | The rc uploads to TestPyPI, or a stray `v1.6.0` tag publishes everything | §5; hub unchanged; push tags by name; environment reviewers |
 | 4 | Packagers fail at the tag, because nothing else runs them | Two rehearsals with rc.0 |
-| 5 | The rc tag breaks all later Python builds | 0.1 is merged before the first rehearsal |
-| 6 | Delta003 is too slow. Its speed is unknown and its format freezes at rc.1 | 2.2 starts right after 1.0 and reports first speed numbers before it is finished; a change of the format is still cheap then |
-| 7 | F6 misses the freeze and can then never join Delta003 | 2.3 follows 2.2 with the same agent; if it slips, rc.1 waits or the owner drops Delta003 as a whole |
-| 8 | MSVC and Apple Clang failures appear late; 1.5.26 needed several fixes | `ci/**` run after every wave |
-| 9 | F7 adds three types in about 40 places and five APIs and collides with everything | 1.0 adds all values; the switch clean-up (1.2a) is merged alone |
-| 10 | Hot loops get slower through the dispatch, the moved primitives or the batch template | B1 at each of these merges |
-| 11 | Hostile sizes in the new sections | One decoder (1.1), fuzzed before 2.1 uses it |
-| 12 | zstd clashes with another copy in the process, or is missing in one channel | Hidden symbols, PyArrow test (1.3), rehearsal, 4.5 |
-| 13 | 1.5.27 takes long and holds up 0.6, and through it 3.2 and 3.4 | Not on the longest chain; if it is still open at the end of wave 1, 0.6 starts from the release branch |
-| 14 | Code grows beyond the plan | Budgets with a stop at +50%; 4.4 checks the total against about +2200 |
-| 15 | Benchmarks disturbed by parallel builds or heat; disk full | Exclusive lock, control column, limits in §2 |
-| 16 | Unity tests are skipped in CI without a licence | Local run in 0.5, 3.3 and 5.1; otherwise state it in the rc report |
+| 5 | Delta003 is too slow. Its speed is unknown and its format freezes at rc.1 | 2.2 starts now and reports first speed numbers before it is finished; a change of the format is still cheap then |
+| 6 | F6 misses the freeze and can then never join Delta003 | 2.3 follows 2.2 with the same agent; if it slips, rc.1 waits or the owner drops Delta003 as a whole |
+| 7 | A downgrade loses something silently | Refusal by default, report of every change, 1.5.26 and 1.5.0 read the result (2.4) |
+| 8 | An old or a damaged file is taken for one of 1.2, because its version bytes are unreliable | Recognition by structure, files from the real releases with values from a formula (0.8), fuzzing (1.4b) |
+| 9 | MSVC, Apple Clang and ARM64 failures appear late; 1.5.26 needed several fixes | `ci/**` and the ARM64 host after every wave |
+| 10 | F7 adds three types in about 40 places and five APIs and collides with everything | 1.0 adds all values; the switch clean-up (1.2a) is merged alone |
+| 11 | Hot loops get slower through the dispatch, the moved primitives or the block codec | B1 at each of these merges |
+| 12 | Hostile sizes in the new sections, expansion in metadata, dictionary and zstd | One section decoder, fuzzed before 2.1 uses it; limits are part of the format |
+| 13 | zstd clashes with another copy in the process, or is missing in one channel | Hidden symbols, PyArrow test (1.3), rehearsal, 4.5 |
+| 14 | `file_header.*` and `reader.*` pass through four hands | Fixed order in §2; 1.4 and 2.1 by the same agent |
+| 15 | Code grows beyond the plan | Budgets with a stop at +50%; 4.4 checks the total against about +2570 |
+| 16 | Agents work in the wrong directory, or a leftover process blocks the lock | Brief rules and `flock -o` in §2 |
+| 17 | A test run disturbs the owner's services on the ARM64 host | One container with fixed limits, one run at a time |
+| 18 | Benchmarks disturbed by heat; disk full; Unity tests skipped in CI without a licence | Control column; limits in §2; local Unity run in 0.5, 3.3 and 5.1, otherwise stated in the rc report |
 
-**Next steps:** merge 0.1; start 0.2 and 1.0; in the free slots 1.1, then 0.4, 0.5; 0.6 after the 1.5.27 merge. After 0.2: first
-push of `ci/1.6.0-w0`.
-
-**If something has to go,** ask the owner in this order: Unity win-arm64, then win-arm64 as a whole. F1–F10 stay in, FP8 included.
+**If something has to go,** only Unity on win-arm64 is optional. F1–F10 stay in, FP8 included; anything else is a question for the owner.
 
 ---
 
-## 8. If the architecture review changes something
+## 8. Where the compatibility contract is built and proven
 
-| Change in | Packages hit | Still cheap until |
+| | Built in | Proven in |
 |---|---|---|
-| Section framing, metadata payload or keys (A§3.2, A§4) | 1.1 | 2.1 starts |
-| Carriers, choice of header shape (A§3.1, A§3.3) | 2.1; the tests of 1.4 stay | 2.1 starts |
-| Footer (A§5) | 2.1, 2.4 | 2.1 starts |
-| Flags, codec selection (A§6.1) | 1.0, then everything after it | 1.0 is merged |
-| Delta003 (A§6.2) | 2.2, 2.3 | 2.2b is merged |
-| zstd source or framing (A§6.3) | 1.3 | 1.3 is merged |
-| API names (A§7) | 3.1–3.4 | 3.1 starts |
-
-So the review should settle A§6.1 first, because 1.0 is next. A§3.2 and A§4 come second, because 1.1 is ready to start.
+| K1: 1.5.27 names the version of a 1.6 file | release 1.5.27 | 1.4a, again in 2.1 with every header form |
+| K2: 1.5.26 and older refuse, repair leaves the file alone | 1.0 (magic) | 1.0, 1.4a, 2.1 |
+| K3: later 1.x files keep magic, time and version offsets | 1.0 | 1.0 |
+| K4: 1.6 reads files of 1.2 and later, refuses 1.0 and 1.1 | 1.4b | 0.8 + 1.4b, tools in 3.5, all bindings in 4.5 |
+| K5: downgrade on explicit request | 2.4, 3.1–3.3, 3.6 | 2.4, all bindings in 4.5 |
+| K6: writers never write 1.5 | 1.0 (`static_assert`) | 4.4 (no writer API takes a version) |
