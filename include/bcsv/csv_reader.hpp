@@ -15,69 +15,17 @@
  */
 
 #include "csv_reader.h"
+#include "csv_cell.h"
 #include "row.hpp"
-#include "std_charconv_compat.h"
 #include <algorithm>
 #include <cassert>
-#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
-#include <limits>
 #include <stdexcept>
 #include <streambuf>
-#include <type_traits>
 
 namespace bcsv {
-
-    namespace detail {
-        // Integer cells must be consumed completely ("12abc" is an error).
-        // Preserve the long-standing compatibility with whole-valued decimal
-        // syntax (e.g. "1.0", which csv2bcsv's inference narrows to integers)
-        // by accepting a finite, integral floating-point spelling that fits T
-        // exactly.
-        template<typename T>
-        inline bool parseCsvIntegerCell(std::string_view cell, T& out, char decimalSep = '.') {
-            const char* b = cell.data();
-            const char* e = b + cell.size();
-            T v{};
-            auto [ptr, ec] = std::from_chars(b, e, v);
-            if (ptr == e && ec == std::errc{}) {
-                out = v;
-                return true;
-            }
-            // Same decimal separator as the FLOAT/DOUBLE columns: "1,0" is 1 with ','.
-            std::string normalized;
-            if (decimalSep != '.') {
-                if (const size_t pos = cell.find(decimalSep); pos != std::string_view::npos) {
-                    normalized.assign(cell);
-                    normalized[pos] = '.';
-                    b = normalized.data();
-                    e = b + normalized.size();
-                }
-            }
-            double d = 0.0;
-            auto [dp, dec] = compat::from_chars(b, e, d);
-            if (dp != e || dec != std::errc{} || !std::isfinite(d) || std::trunc(d) != d) {
-                return false;
-            }
-            const long double ld = static_cast<long double>(d);
-            if constexpr (std::is_same_v<T, uint64_t>) {
-                if (d < 0.0 || d >= 18446744073709551616.0) return false;
-            } else if constexpr (std::is_same_v<T, int64_t>) {
-                if (d < -9223372036854775808.0 || d >= 9223372036854775808.0) return false;
-            } else {
-                if (ld < static_cast<long double>(std::numeric_limits<T>::lowest()) ||
-                    ld > static_cast<long double>(std::numeric_limits<T>::max())) {
-                    return false;
-                }
-            }
-            const T casted = static_cast<T>(d);
-            if (static_cast<long double>(casted) != ld) return false;
-            out = casted;
-            return true;
-        }
-    } // namespace detail
 
     // ── Constructor / Destructor ────────────────────────────────────────
 
@@ -198,7 +146,9 @@ namespace bcsv {
             splitLine(line_buf_);
 
             if (!parseCells()) {
-                // Parse error — skip this line and try next (iterative, no recursion)
+                // Wrong number of cells — count and skip this line, try the next one
+                // (iterative, no recursion)
+                ++parse_error_count_;
                 err_msg_ = "Warning: Failed to parse CSV line at file line " +
                            std::to_string(file_line_) + " (data row " + std::to_string(row_pos_) + ")";
                 if constexpr (DEBUG_OUTPUTS) {
@@ -350,10 +300,14 @@ namespace bcsv {
     /// Record a typed-cell parse failure: count it, keep a message only for the first one
     /// (avoids a per-bad-cell string allocation on pathological input).
     template<LayoutConcept LayoutType>
-    void CsvReader<LayoutType>::noteParseError(const char* type_name, size_t column) {
+    void CsvReader<LayoutType>::noteParseError(ColumnType type, size_t column) {
         ++parse_error_count_;
         if (parse_error_count_ == 1) {
-            err_msg_ = std::string("Warning: Invalid ") + type_name + " value at file line " +
+            std::string type_name(toString(type));
+            for (char& c : type_name) {
+                if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+            }
+            err_msg_ = "Warning: Invalid " + type_name + " value at file line " +
                        std::to_string(file_line_) + ", column " + std::to_string(column);
         }
     }
@@ -453,172 +407,10 @@ namespace bcsv {
         }
 
         for (size_t i = 0; i < cells_.size(); ++i) {
-            std::string_view cell = cells_[i];
-
-            // Strip leading/trailing whitespace for non-string types only
-            // String types preserve whitespace (Item 12.b requirement)
-            std::string_view trimmedCell = cell;
-            if (lay.columnType(i) != ColumnType::STRING) {
-                // Trim whitespace for numeric/bool parsing
-                while (!trimmedCell.empty() && trimmedCell.front() == ' ') trimmedCell.remove_prefix(1);
-                while (!trimmedCell.empty() && trimmedCell.back() == ' ') trimmedCell.remove_suffix(1);
-            }
-
-            switch (lay.columnType(i)) {
-                case ColumnType::BOOL: {
-                    bool val = false;
-                    if (trimmedCell.empty()) {
-                        val = false; // empty cell keeps the default without a parse error
-                    } else if (trimmedCell == "true" || trimmedCell == "1" ||
-                               trimmedCell == "TRUE" || trimmedCell == "True") {
-                        val = true;
-                    } else if (trimmedCell == "false" || trimmedCell == "0" ||
-                               trimmedCell == "FALSE" || trimmedCell == "False") {
-                        val = false;
-                    } else {
-                        noteParseError("BOOL", i);
-                    }
-                    row_.set(i, val);
-                    break;
-                }
-                case ColumnType::INT8: {
-                    int8_t v = 0;
-                    if (!trimmedCell.empty() &&
-                        !detail::parseCsvIntegerCell(trimmedCell, v, decimal_sep_)) {
-                        noteParseError("INT8", i);
-                        v = 0;
-                    }
-                    row_.set(i, v);
-                    break;
-                }
-                case ColumnType::INT16: {
-                    int16_t v = 0;
-                    if (!trimmedCell.empty() &&
-                        !detail::parseCsvIntegerCell(trimmedCell, v, decimal_sep_)) {
-                        noteParseError("INT16", i);
-                        v = 0;
-                    }
-                    row_.set(i, v);
-                    break;
-                }
-                case ColumnType::INT32: {
-                    int32_t v = 0;
-                    if (!trimmedCell.empty() &&
-                        !detail::parseCsvIntegerCell(trimmedCell, v, decimal_sep_)) {
-                        noteParseError("INT32", i);
-                        v = 0;
-                    }
-                    row_.set(i, v);
-                    break;
-                }
-                case ColumnType::INT64: {
-                    int64_t v = 0;
-                    if (!trimmedCell.empty() &&
-                        !detail::parseCsvIntegerCell(trimmedCell, v, decimal_sep_)) {
-                        noteParseError("INT64", i);
-                        v = 0;
-                    }
-                    row_.set(i, v);
-                    break;
-                }
-                case ColumnType::UINT8: {
-                    uint8_t v = 0;
-                    if (!trimmedCell.empty() &&
-                        !detail::parseCsvIntegerCell(trimmedCell, v, decimal_sep_)) {
-                        noteParseError("UINT8", i);
-                        v = 0;
-                    }
-                    row_.set(i, v);
-                    break;
-                }
-                case ColumnType::UINT16: {
-                    uint16_t v = 0;
-                    if (!trimmedCell.empty() &&
-                        !detail::parseCsvIntegerCell(trimmedCell, v, decimal_sep_)) {
-                        noteParseError("UINT16", i);
-                        v = 0;
-                    }
-                    row_.set(i, v);
-                    break;
-                }
-                case ColumnType::UINT32: {
-                    uint32_t v = 0;
-                    if (!trimmedCell.empty() &&
-                        !detail::parseCsvIntegerCell(trimmedCell, v, decimal_sep_)) {
-                        noteParseError("UINT32", i);
-                        v = 0;
-                    }
-                    row_.set(i, v);
-                    break;
-                }
-                case ColumnType::UINT64: {
-                    uint64_t v = 0;
-                    if (!trimmedCell.empty() &&
-                        !detail::parseCsvIntegerCell(trimmedCell, v, decimal_sep_)) {
-                        noteParseError("UINT64", i);
-                        v = 0;
-                    }
-                    row_.set(i, v);
-                    break;
-                }
-                case ColumnType::FLOAT: {
-                    float v = 0;
-                    std::string cellStr;
-                    if (decimal_sep_ != '.') {
-                        cellStr.assign(trimmedCell.data(), trimmedCell.size());
-                        for (char& c : cellStr) {
-                            if (c == decimal_sep_) { c = '.'; break; }
-                        }
-                        auto [ptr, ec] = compat::from_chars(cellStr.data(), cellStr.data() + cellStr.size(), v);
-                        if (!cellStr.empty() &&
-                            (ec != std::errc{} || ptr != cellStr.data() + cellStr.size())) {
-                            noteParseError("FLOAT", i);
-                            v = 0;
-                        }
-                    } else {
-                        auto [ptr, ec] = compat::from_chars(trimmedCell.data(), trimmedCell.data() + trimmedCell.size(), v);
-                        if (!trimmedCell.empty() &&
-                            (ec != std::errc{} || ptr != trimmedCell.data() + trimmedCell.size())) {
-                            noteParseError("FLOAT", i);
-                            v = 0;
-                        }
-                    }
-                    row_.set(i, v);
-                    break;
-                }
-                case ColumnType::DOUBLE: {
-                    double v = 0;
-                    std::string cellStr;
-                    if (decimal_sep_ != '.') {
-                        cellStr.assign(trimmedCell.data(), trimmedCell.size());
-                        for (char& c : cellStr) {
-                            if (c == decimal_sep_) { c = '.'; break; }
-                        }
-                        auto [ptr, ec] = compat::from_chars(cellStr.data(), cellStr.data() + cellStr.size(), v);
-                        if (!cellStr.empty() &&
-                            (ec != std::errc{} || ptr != cellStr.data() + cellStr.size())) {
-                            noteParseError("DOUBLE", i);
-                            v = 0;
-                        }
-                    } else {
-                        auto [ptr, ec] = compat::from_chars(trimmedCell.data(), trimmedCell.data() + trimmedCell.size(), v);
-                        if (!trimmedCell.empty() &&
-                            (ec != std::errc{} || ptr != trimmedCell.data() + trimmedCell.size())) {
-                            noteParseError("DOUBLE", i);
-                            v = 0;
-                        }
-                    }
-                    row_.set(i, v);
-                    break;
-                }
-                case ColumnType::STRING: {
-                    // Unquote but preserve all content including whitespace
-                    str_buf_ = unquote(cell);
-                    row_.set(i, str_buf_);
-                    break;
-                }
-                default:
-                    return false; // unknown type
+            const ColumnType type = lay.columnType(i);
+            const CellStatus status = parseCellInto(type, cells_[i], decimal_sep_, row_, i, str_buf_);
+            if (status >= CellStatus::OUT_OF_RANGE) [[unlikely]] {
+                noteParseError(type, i);
             }
         }
         return true;
@@ -627,17 +419,9 @@ namespace bcsv {
     /// Unquote a CSV field: removes outer quotes and unescapes doubled quotes
     template<LayoutConcept LayoutType>
     std::string CsvReader<LayoutType>::unquote(std::string_view cell) {
-        if (cell.size() >= 2 && cell.front() == '"' && cell.back() == '"') {
-            std::string result(cell.data() + 1, cell.size() - 2);
-            // Unescape doubled quotes
-            size_t pos = 0;
-            while ((pos = result.find("\"\"", pos)) != std::string::npos) {
-                result.erase(pos, 1);
-                pos += 1;
-            }
-            return result;
-        }
-        return std::string(cell);
+        std::string result;
+        detail::unquoteCell(cell, result);
+        return result;
     }
 
 } // namespace bcsv

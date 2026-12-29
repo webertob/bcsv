@@ -83,6 +83,7 @@ both (see `README.md` § Installation).
 | `reader_concept.h`, `writer_concept.h` | Reader/Writer concept definitions |
 | `reader.h` / `reader.hpp` | `Reader<>`, `ReaderDirectAccess<>` |
 | `writer.h` / `writer.hpp` | `Writer<>` (default Delta002) and codec aliases |
+| `csv_cell.h` | `parseCell<T>()`, `CellStatus`: the rules for typed CSV cells (`CsvReader` and `csv2bcsv`) |
 | `csv_reader.h` / `csv_reader.hpp` | `CsvReader` |
 | `csv_writer.h` / `csv_writer.hpp` | `CsvWriter` |
 | `file_header.h` / `file_header.hpp` | `FileHeader` — fixed 24-byte header + variable schema section |

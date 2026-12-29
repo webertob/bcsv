@@ -23,7 +23,6 @@
 
 #include <algorithm>
 #include <bit>
-#include <cerrno>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -536,56 +535,17 @@ struct CellValue {
     double   d = 0.0;
 };
 
-/// True when `s` is one of the boolean tokens {true, false, 1, 0}
-/// (case-insensitive); the parsed value is stored in `out`.
-inline bool parseBoolToken(std::string_view s, bool& out) {
-    switch (s.size()) {
-        case 1:
-            if (s[0] == '1') { out = true;  return true; }
-            if (s[0] == '0') { out = false; return true; }
-            return false;
-        case 4:
-            if ((s[0] == 't' || s[0] == 'T') && (s[1] == 'r' || s[1] == 'R') &&
-                (s[2] == 'u' || s[2] == 'U') && (s[3] == 'e' || s[3] == 'E')) {
-                out = true;
-                return true;
-            }
-            return false;
-        case 5:
-            if ((s[0] == 'f' || s[0] == 'F') && (s[1] == 'a' || s[1] == 'A') &&
-                (s[2] == 'l' || s[2] == 'L') && (s[3] == 's' || s[3] == 'S') &&
-                (s[4] == 'e' || s[4] == 'E')) {
-                out = false;
-                return true;
-            }
-            return false;
-        default:
-            return false;
-    }
-}
-
 /// Classify one trimmed, unquoted CSV cell. Integer syntax is parsed exactly
 /// via from_chars<uint64/int64> FIRST so large IDs keep full precision (strtod
 /// would round anything above 2^53). `scratch` is a reusable buffer for the
 /// decimal-separator normalization (only touched when decimal_sep != '.').
-/// A single leading '+' is accepted (strtod semantics; from_chars rejects it).
+/// `out.d` holds every numeric cell; HugeFloat gives ±infinity, or ~0 on underflow.
 inline CellClass classifyCell(std::string_view cell, char decimal_sep,
                               std::string& scratch, CellValue& out) {
     if (cell.empty())
         return CellClass::Empty;
 
-    if (decimal_sep != '.' && cell.find(decimal_sep) != std::string_view::npos) {
-        scratch.assign(cell);
-        scratch[scratch.find(decimal_sep)] = '.';
-        cell = scratch;
-    }
-
-    if (cell.front() == '+') {
-        cell.remove_prefix(1);
-        if (cell.empty() || cell.front() == '-' || cell.front() == '+')
-            return CellClass::NonNumeric;
-    }
-
+    cell = bcsv::detail::withDecimalPoint(cell, decimal_sep, scratch);
     const char* b = cell.data();
     const char* e = b + cell.size();
 
@@ -607,35 +567,26 @@ inline CellClass classifyCell(std::string_view cell, char decimal_sep,
     if (int_syntax) {
         // Exact integer parse (uint64 covers all non-negatives).
         if (cell.front() != '-') {
-            auto [p, ec] = std::from_chars(b, e, out.u);
-            if (p == e && ec == std::errc{})
+            if (std::from_chars(b, e, out.u).ec == std::errc{}) {
+                out.d = static_cast<double>(out.u);
                 return CellClass::IntUnsigned;
-            return CellClass::HugeInt;   // pure digits, > uint64 max
-        }
-        auto [p, ec] = std::from_chars(b, e, out.i);
-        if (p == e && ec == std::errc{})
+            }
+        } else if (std::from_chars(b, e, out.i).ec == std::errc{}) {
+            out.d = static_cast<double>(out.i);
             return CellClass::IntSigned;
-        return CellClass::HugeInt;       // < int64 min
+        }
     }
 
     auto [p, ec] = bcsv::compat::from_chars(b, e, out.d);
-    if (p == e) {
-        if (ec == std::errc{})
-            return std::isfinite(out.d) ? CellClass::FloatNum : CellClass::NonFinite;
-        if (ec == std::errc::result_out_of_range) {
-            // Overflow vs underflow: from_chars reports both as out_of_range
-            // without a value. strtod distinguishes: ±HUGE_VAL = overflow,
-            // anything else is an underflow-to-(sub)normal/zero we accept.
-            errno = 0;
-            char*  end = nullptr;
-            double d   = std::strtod(std::string(cell).c_str(), &end);
-            if (d == HUGE_VAL || d == -HUGE_VAL)
-                return CellClass::HugeFloat;
-            out.d = d;
-            return CellClass::FloatNum;
-        }
-    }
-    return CellClass::NonNumeric;
+    if (p != e)
+        return CellClass::NonNumeric;
+    if (ec != std::errc{})   // overflow or underflow, reported alike and without a value
+        out.d = std::strtod(std::string(cell).c_str(), nullptr);
+    if (int_syntax)
+        return CellClass::HugeInt;
+    if (ec != std::errc{})
+        return CellClass::HugeFloat;
+    return std::isfinite(out.d) ? CellClass::FloatNum : CellClass::NonFinite;
 }
 
 /// Streaming type-inference probe over raw CSV cells for one column.
@@ -698,7 +649,8 @@ struct CsvColumnProbe {
         // Once the bool ladder is dead, the token check only matters for the
         // textual_bool flag on non-numeric cells (handled below).
         const bool is_bool_token = (all_bool || cls == CellClass::NonNumeric) &&
-                                   parseBoolToken(trimmed_cell, bool_val);
+                                   bcsv::parseCell(trimmed_cell, decimal_sep, bool_val, scratch) ==
+                                       bcsv::CellStatus::OK;
         if (!is_bool_token)
             all_bool = false;
 
@@ -761,16 +713,20 @@ struct CsvColumnProbe {
             return bcsv::ColumnType::STRING;             // clearly strings — no warning
         if (numericOverflow())
             return bcsv::ColumnType::STRING;             // numeric overflow — warning
+        // BOOL needs bool tokens (all_bool above): "0.0" and "01" are numbers.
+        const auto number = [](bcsv::ColumnType t) {
+            return t == bcsv::ColumnType::BOOL ? bcsv::ColumnType::UINT8 : t;
+        };
         if (pure_int) {
             if (!saw_negative)
-                return ColumnProbeState::deriveIntUnsigned(0, umax);
-            return ColumnProbeState::deriveIntSigned(smin, smax);
+                return number(ColumnProbeState::deriveIntUnsigned(0, umax));
+            return number(ColumnProbeState::deriveIntSigned(smin, smax));
         }
         if (core.f_ladder_alive) {
             if (core.int_all_positive)
-                return ColumnProbeState::deriveIntUnsigned(
-                    0, static_cast<uint64_t>(core.int_max < 0 ? 0 : core.int_max));
-            return ColumnProbeState::deriveIntSigned(core.int_min, core.int_max);
+                return number(ColumnProbeState::deriveIntUnsigned(
+                    0, static_cast<uint64_t>(core.int_max < 0 ? 0 : core.int_max)));
+            return number(ColumnProbeState::deriveIntSigned(core.int_min, core.int_max));
         }
         return core.f_float_roundtrip ? bcsv::ColumnType::FLOAT : bcsv::ColumnType::DOUBLE;
     }

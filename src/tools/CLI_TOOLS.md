@@ -191,14 +191,20 @@ become `UINT64`, not a lossy `DOUBLE`), whole-number columns narrow to the
 smallest integer type, and `FLOAT` is chosen over `DOUBLE` only when every value
 survives the double→float round-trip (within `--tolerance`).
 
+**Cell rules** (the same as in the library's `CsvReader`, defined in `csv_cell.h`):
+spaces around a non-string cell are ignored and quoted numbers are unquoted;
+bools are `1`, `0`, `true` and `false` in any case, so a column of `1.0`/`0.0` is
+`UINT8`, not `BOOL`; numbers have no leading `+` (such a column stays `STRING`).
+
 **Every row is validated during conversion.** If a later cell exceeds the
 inferred type, csv2bcsv re-scans the whole file and converts once more with the
 widened types (at most one retry; expect roughly one extra read+write of the
 file, reported as `"passes":3` in the benchmark JSON):
 
 - integers widen along `UINT8→…→UINT64` / `INT8→…→INT64`, floats to `DOUBLE`;
-- a numeric value that fits no 64-bit integer nor a double keeps the column
-  `STRING` **with a warning** (the text is preserved verbatim);
+- a numeric value that fits no 64-bit integer nor a double (also one that would
+  underflow to 0, and an integer that a `DOUBLE` column would round) keeps the
+  column `STRING` **with a warning** (the text is preserved verbatim);
 - a clearly non-numeric cell widens the column to `STRING` silently.
 
 For known-hostile data (e.g. auto-incrementing IDs that outgrow the sample),
