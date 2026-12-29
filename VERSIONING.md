@@ -39,7 +39,8 @@ A version is spelled `X.Y.Z`, or `X.Y.Z-rc.N` for a release candidate
 A file written by a release candidate therefore carries the same version stamp
 as one written by the final release. Python builds after an rc tag call
 themselves after the next candidate (`1.6.0rc2.dev1`). The release hub
-(`release-publish.yml`) accepts only `X.Y.Z`, so an rc tag publishes no release.
+(`release-publish.yml`) accepts only `X.Y.Z`, so an rc tag publishes no release:
+it only makes the three packagers build, test and archive.
 
 The rule is `VERSION_RE` in `scripts/check_versions.py`. The CMake files and
 `tag_regex` in `python/pyproject.toml` repeat it;
@@ -183,7 +184,7 @@ bcsv/
 │   ├── csharp-nuget.yml         # NuGet natives + package (spoke)
 │   ├── unity-package.yml        # Unity natives + .tgz (spoke)
 │   ├── upm-branch.yml           # Unity install-by-git-URL branch (follows hub)
-│   ├── ci.yml                   # Manual/weekly cross-platform CI + version checks
+│   ├── ci.yml                   # Manual/weekly/`ci/**` cross-platform CI + version checks
 │   └── benchmark.yml            # Manual/tag benchmark runs
 ├── cmake/
 │   ├── GetGitVersion.cmake      # Reads VERSION.txt, verifies against git tags

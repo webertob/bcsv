@@ -131,21 +131,29 @@ format (Added/Changed/Fixed/Removed sections).
 Pipeline layout (rationale: header comment of `release-publish.yml`):
 
 - **Spokes** (`build-and-publish.yml`, `csharp-nuget.yml`, `unity-package.yml`) are
-  build-test-archive only — they never publish. Triggers: `vX.Y.Z` tags, PRs, manual.
+  build-test-archive only — they never publish. Triggers: `vX.Y.Z` and `vX.Y.Z-rc.N`
+  tags, PRs, manual. One exception: `vX.Y.Z` tags also upload the wheels to TestPyPI.
 - **Hub** (`release-publish.yml`, display name "Release Ship") is the *single* publisher:
   a gate job polls all three spokes' tag runs and refuses to ship unless every one is
   green; then publishes GitHub Release (include zip with generated header + `LICENSE`
   and the Unity `.tgz`), PyPI, and NuGet (in parallel, after the gate).
 - `upm-branch.yml` follows the hub (never a spoke alone). Every tag trigger carries
-  `'!v*-*'` so the CI-authored `*-upm` tags never start a run — keep it.
-- `ci.yml` is **on-demand only** (manual dispatch + weekly cron): no push/PR triggers, so
-  a branch with no CI runs is not a red flag. Benchmarks run on release tags + manual only.
+  `'!v*-*'` so the CI-authored `*-upm` tags never start a run — keep it. In the spokes
+  `'v*-rc.[0-9]+'` follows it: the last matching pattern decides.
+- **Release candidates** (`vX.Y.Z-rc.N`) start the three spokes and publish nothing: the
+  hub ignores the tag, the TestPyPI job skips it, `upm-branch.yml` refuses the version.
+  Push the tag by name, never with `--tags`.
+- `ci.yml` is **on-demand only** (manual dispatch, weekly cron, push to a `ci/**` branch):
+  no other push and no PR starts it, so a branch with no CI runs is not a red flag. To
+  check a commit on every platform: `git push origin HEAD:refs/heads/ci/<topic>`. That
+  starts `ci.yml` only. Benchmarks run on release tags + manual only.
 - **Retry a failed ship:** fix on master, then move the tag (`git tag -f -a vX.Y.Z <sha>`,
   `git push -f origin vX.Y.Z`). Re-shipping is safe — every publish step skips files that
   already landed. The hub runs its YAML from the tag commit; `upm-branch.yml` from master.
 
-Invariant when editing any workflow: a spoke must never gain a publish job, and no
-branch-push trigger should be re-added to the packagers.
+Invariants when editing any workflow: a spoke must never gain a publish job; no
+branch-push trigger should be re-added to the packagers; nothing may publish for a
+release candidate or a `ci/**` branch.
 
 ## Architectural Decision Records (ADRs)
 
