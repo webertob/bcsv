@@ -129,7 +129,7 @@ namespace bcsv {
         const FileFooter& fileFooter()const { return file_footer_; }
 
     protected:
-        void    buildFileFooter(std::istream& stream);
+        void    buildFileFooter();
         bool    buildMissingIndex();
         bool    loadPacket(size_t packetIdx);
         bool    deserializeCachedRow(size_t rowInPacket, size_t index);

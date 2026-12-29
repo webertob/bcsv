@@ -384,7 +384,7 @@ namespace bcsv {
                     if constexpr (DEBUG_OUTPUTS) {
                         std::cerr << Base::err_msg_ << "\n";
                     }
-                    buildFileFooter(Base::stream_);
+                    buildFileFooter();
                     Base::err_msg_.clear();  // Clear warning after successful rebuild
                 }
             }
@@ -698,18 +698,18 @@ namespace bcsv {
      * moves forward and nothing is allocated beyond what the file holds.
      */
     template<LayoutConcept LayoutType>
-    void ReaderDirectAccess<LayoutType>::buildFileFooter(std::istream& stream) {
+    void ReaderDirectAccess<LayoutType>::buildFileFooter() {
         // open() restores the read position afterwards; the failed footer
         // read may have left eof/fail set, which both scans clear.
         if (Base::file_header_.hasFlag(FileFlags::STREAM_MODE)) {
             // No packets, so no index: rowCount() and readNext() work, read(index) cannot.
-            const StreamScan scan = scanStreamRows(stream, Base::file_header_,
+            const StreamScan scan = scanStreamRows(Base::stream_, Base::file_header_,
                                                    Base::file_header_.getBinarySize(Base::layout()),
                                                    Base::layout().columnCount());
             file_footer_ = FileFooter(PacketIndex{}, scan.rows);
             return;
         }
-        PacketScanReport report = scanPackets(stream, Base::file_header_,
+        PacketScanReport report = scanPackets(Base::stream_, Base::file_header_,
                                               Base::file_header_.getBinarySize(Base::layout()),
                                               /*verifyAll=*/false);
         if (!report.error.empty()) {
@@ -719,8 +719,7 @@ namespace bcsv {
     }
 
     /// Build the packet index of a file written with NO_FILE_INDEX, by walking its
-    /// packets once.  Uses a stream of its own: after readNext() the batch codec's
-    /// background thread may be reading ahead on stream_.  Fails (with an error
+    /// packets once.  Keeps the position of readNext().  Fails (with an error
     /// message) when the packets do not hold the rows that the footer states.
     template<LayoutConcept LayoutType>
     bool ReaderDirectAccess<LayoutType>::buildMissingIndex() {
@@ -730,13 +729,13 @@ namespace bcsv {
         }
         const uint64_t expectedRows = file_footer_.rowCount();
         const FileFooter minimalFooter = file_footer_;
+        // After readNext() the batch codec may be reading ahead on this stream.
+        Base::file_codec_.waitForStream();
+        Base::stream_.clear();
+        const auto position = Base::stream_.tellg();
         std::string problem;
         try {
-            std::ifstream stream(Base::file_path_, std::ios::binary);
-            if (!stream) {
-                throw std::runtime_error("cannot open the file again");
-            }
-            buildFileFooter(stream);
+            buildFileFooter();
             if (file_footer_.rowCount() != expectedRows) {
                 problem = "packets hold " + std::to_string(file_footer_.rowCount()) +
                           " rows, footer states " + std::to_string(expectedRows);
@@ -746,6 +745,8 @@ namespace bcsv {
         } catch (const std::exception& ex) {
             problem = ex.what();
         }
+        Base::stream_.clear();
+        Base::stream_.seekg(position);
         if (problem.empty()) {
             return true;
         }

@@ -1678,6 +1678,34 @@ TEST_F(DirectAccessTest, NoFileIndex_IndexIsBuiltWhileReadingAhead) {
 }
 #endif
 
+#ifndef _WIN32
+// The open file is read, not whatever has its name now.
+TEST_F(DirectAccessTest, NoFileIndex_FileRemovedOrReplacedAfterOpen) {
+    const auto path = testFile("noindex_gone.bcsv");
+    const auto other = testFile("noindex_other.bcsv");
+    for (bool replace : {false, true}) {
+        for (const auto flags : {bcsv::FileFlags::NONE, bcsv::FileFlags::BATCH_COMPRESS}) {
+            writeTestFile(path, 5000, 64, 1, flags | bcsv::FileFlags::NO_FILE_INDEX);
+            bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+            ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+            for (size_t i = 0; i < 3000; ++i) {
+                ASSERT_TRUE(reader.readNext());
+                validateRow(reader.row(), i);
+            }
+            if (replace) {
+                writeTestFile(other, 10, 64, 0, bcsv::FileFlags::NO_FILE_INDEX);
+                fs::rename(other, path);
+            } else {
+                fs::remove(path);
+            }
+            ASSERT_TRUE(reader.read(4999)) << reader.getErrorMsg();
+            validateRow(reader.row(), 4999);
+            reader.close();
+        }
+    }
+}
+#endif
+
 TEST_F(DirectAccessTest, NoFileIndex_EmptyFileAllowedWithoutRebuild) {
     auto path = testFile("noindex_empty.bcsv");
     writeTestFile(path, 0, 64, 0, bcsv::FileFlags::NO_FILE_INDEX);

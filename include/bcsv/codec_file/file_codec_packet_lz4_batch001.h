@@ -340,6 +340,13 @@ public:
         return packet_boundary_crossed_;
     }
 
+    /// Wait until the BG thread has finished reading ahead. Then the stream belongs
+    /// to the main thread until the next packet boundary; it must be put back to
+    /// where it was.
+    void waitForStream() {
+        if (bg_thread_.joinable()) waitForBgIdle();
+    }
+
     void reset() noexcept {
         // No streaming LZ4 context to reset — block mode is stateless.
         // Individual packet checksums are handled per-packet in the BG thread.
@@ -593,6 +600,9 @@ private:
     /// Rethrow a captured BG exception, if any.  Safe to call at
     /// any time (slot is accessed under mutex_), but only used at packet
     /// boundaries / flush / finalize — never on the per-row fast path.
+    /// A reader takes the exception.  For a writer it stays until the next
+    /// setupWrite(): the packet is missing or half written in the file, so
+    /// nothing after it may look like a success, close() least of all.
     void rethrowBgException() {
         std::exception_ptr ex;
         {
@@ -600,9 +610,6 @@ private:
             ex = os_ptr_ ? bg_exception_ : std::exchange(bg_exception_, nullptr);
         }
         if (ex) {
-    /// A reader takes the exception.  For a writer it stays until the next
-    /// setupWrite(): the packet is missing or half written in the file, so
-    /// nothing after it may look like a success, close() least of all.
             std::rethrow_exception(ex);
         }
     }
