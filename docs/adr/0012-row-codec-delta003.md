@@ -1,0 +1,47 @@
+# ADR-0012: One new row codec for idle columns and repeated strings
+
+**Status:** Proposed
+**Date:** 2026-12-29
+**Features:** F4 (E1), F6 (E4)
+
+## Context
+
+In wide recordings most columns never change within a packet but still cost header bits in every row. Categorical strings
+are written again and again. The brief asks for a bitmap of idle columns per packet and a dictionary per packet.
+
+Both are known only at the end of the packet, but `Writer::writeRow()` serializes each row at once. In the uncompressed packet
+mode, where the feature is worth most, the row then goes straight to the file. That keeps `writeRow()` constant in time
+and files readable after a crash.
+
+## Decision
+
+1. **One** new codec Delta003, flag `DELTA_SPARSE`, name `delta_sparse`.
+2. **Nobody buffers a packet.** The first row of a packet codes all columns. After it, every column is idle and costs nothing
+   until the first row in which it changes. That row lists the newly active columns; from then on they have header bits.
+3. Strings: the first occurrence in a packet is written in full and gets a number; repeats write the number. A column's
+   dictionary stops growing at 4096 entries or 64 KiB of text.
+4. Header bits and payload follow a fixed column order, not the order of activation.
+5. One implementation serves `Layout` and `LayoutStatic`.
+6. **Flags select the codec, never the minor version.** The recipe in `SKILLS.md` (`fileMinor >= 7 ? DELTA003 : DELTA002`) is
+   replaced. With it, unchanged Delta002 packets in a file stamped 1.6 (ADR-0015) would be read with the wrong codec.
+7. **The default stays Delta002 with batch LZ4.** A later switch would not change the format, so a patch release can do it.
+
+## Options considered
+
+- **Bitmap and dictionary at the packet start.** Rejected: needs the whole packet in memory first, delays every row, and
+  loses more in a crash.
+- **Two codecs or flags for F4 and F6.** Rejected: both need the same per-packet state, and separate switches would give
+  four combinations to test in five languages. Price: F4 and F6 are built one after the other, not in parallel.
+- **Order of activation.** Rejected after measuring: 2.1 % larger with LZ4 on one file; with the fixed order no recording got larger.
+- **A count byte in every row.** Rejected after measuring: up to 2.3 % larger on narrow files. One marker bit costs nothing measurable.
+- **Dictionaries for numbers.** Rejected: no measurement asks for it.
+
+## Consequences
+
+- Measured on six recordings: raw 0 to −33 %, LZ4 HC 0 to −6.4 %. Generated data with repeated strings: raw −35 to −78 %,
+  LZ4 HC −5 to −68 %. Unique strings: LZ4 HC +0.2 %.
+- Constant work per row, crash behaviour, `flush()` and repair are those of Delta002.
+- A stream file never crosses a packet boundary, so the state lives as long as the file. The dictionary limits bound the
+  memory; a column that was active once stays active, which is never worse than Delta002.
+- Both parts must be complete at rc.1. A dictionary cannot be added to Delta003 after the freeze.
+- Speed is not measured yet.
