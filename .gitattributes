@@ -44,3 +44,7 @@
 # surface rather than being auto-resolved; scripts/check-unity-package.sh asserts
 # the guids are present, well-formed and unique.
 *.meta    eol=lf
+
+# golden files of released versions: never convert or diff them
+*.bcsv binary
+tests/golden/data/*.tsv eol=lf

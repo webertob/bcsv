@@ -6,7 +6,7 @@ Tests for the BCSV C++20 library, C API and CLI tools.
 
 - **Framework:** Google Test (GTest) for C++ tests; four standalone C programs for
   the C API; pytest for CLI integration.
-- **What CTest registers:** every GTest case (over 1,050, compiled from **35
+- **What CTest registers:** every GTest case (over 1,050, compiled from **36
   `.cpp` sources**, plus the optional `lz4_stress_test.cpp` behind
   `BCSV_ENABLE_STRESS_TESTS=ON`), 4 C API executables, 1 ELF export-surface
   script test, 11 self-validating examples, and on Linux/macOS 7 Python
@@ -20,18 +20,18 @@ Tests for the BCSV C++20 library, C API and CLI tools.
 > **Orphan note:** `tests/vle_test.cpp` exists in the source tree but is **not
 > listed in `tests/CMakeLists.txt`** and is not compiled or run. VLE coverage
 > lives in `vle_template_test.cpp` and the codec/row tests. Treat `vle_test.cpp`
-> as orphaned; do not count it among the 35 compiled sources.
+> as orphaned; do not count it among the 36 compiled sources.
 
 ---
 
 ## Test Files
 
-### Compiled GTest sources (35)
+### Compiled GTest sources (36)
 
 | Area | Sources |
 |------|---------|
 | Row/Layout/API | `row_parameterized_test.cpp`, `vectorized_access_test.cpp`, `visit_test.cpp`, `layout_sync_test.cpp`, `layout_guard_test.cpp`, `bitset_test.cpp`, `nan_inf_test.cpp`, `charconv_compat_test.cpp`, `type_probe_test.cpp` |
-| Integration/format | `bcsv_comprehensive_test.cpp`, `writer_reader_test.cpp`, `csv_reader_writer_test.cpp`, `file_header_byte_buffer_test.cpp`, `file_footer_test.cpp`, `format_hardening_test.cpp`, `version_gate_test.cpp` |
+| Integration/format | `bcsv_comprehensive_test.cpp`, `writer_reader_test.cpp`, `csv_reader_writer_test.cpp`, `file_header_byte_buffer_test.cpp`, `file_footer_test.cpp`, `format_hardening_test.cpp`, `version_gate_test.cpp`, `golden_compat_test.cpp` |
 | Codecs | `row_codec_flat001_test.cpp`, `row_codec_zoh001_test.cpp`, `row_codec_delta002_test.cpp`, `codec_dispatch_test.cpp`, `file_codec_test.cpp`, `lz4_stream_test.cpp`, `batch_codec_recovery_test.cpp`, `vle_template_test.cpp` |
 | Random access/recovery | `direct_access_test.cpp`, `repair_test.cpp`, `unclosed_file_test.cpp`, `flush_async_test.cpp` |
 | Features/validation | `sampler_test.cpp`, `stream_operator_test.cpp`, `error_handling_test.cpp`, `review_fixes_test.cpp`, `bcsv_coverage_gaps_test.cpp`, `test_cast.cpp`, `bench_dataset_profiles_test.cpp` |
@@ -39,6 +39,15 @@ Tests for the BCSV C++20 library, C API and CLI tools.
 
 Notable contracts pinned by these files:
 
+- **Released-version compatibility** (`golden_compat_test.cpp`): reads the
+  committed files in `golden/data/<version>/`, written by the released sources of
+  1.5.0, 1.5.15, 1.5.17 and 1.5.26 (all row codecs x all file codecs, all column
+  types, `NO_FILE_INDEX`, empty packets, narrow/wide/long-string layouts, crashed
+  writers). Values are checked against the formula in `golden/golden_spec.hpp`;
+  row and packet counts and CSV hashes against `golden/data/reference_1.5.26.tsv`;
+  `bcsvRepair`/`bcsvValidate` run on the crashed files. The files are frozen:
+  a failure means the reader changed. `golden/generate_golden.sh` regenerates
+  them (only needed when the cases change).
 - **Version gate** (`version_gate_test.cpp`): Rule A (major must match), Rule B
   (newer minor refused before packet parsing, including with an unknown flag bit),
   Rule C (patch accepted in both directions); an unknown flag bit alone is not a
