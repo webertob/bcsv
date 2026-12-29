@@ -244,7 +244,8 @@ namespace bcsv {
                     return false;
                 }
                 window_->advanceDrain();
-                if (evalCurrentRow()) return true;
+                source_row_pos_ = reader_.rowPos() - window_->drainsRemaining();
+                if (window_->ready() && evalCurrentRow()) return true;
                 continue;
             }
 
@@ -268,7 +269,7 @@ namespace bcsv {
                 if (!window_->ready()) continue;
             }
 
-            source_row_pos_ = reader_.rowPos();
+            source_row_pos_ = reader_.rowPos() - (window_ ? window_->lookahead() : 0);
 
             if (evalCurrentRow()) return true;
         }

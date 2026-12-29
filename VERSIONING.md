@@ -329,12 +329,18 @@ Rule C — Patch is compatible in both directions.
          BCSV 1.6.5 can read files from 1.6.2 and 1.6.7.
 ```
 
-Implemented in `Reader::readFileHeader()`:
+Implemented in `FileHeader::readFromBinary()`, before anything behind the fixed
+24-byte header is read, so it holds for every reader and tool:
 ```cpp
-if (file_header.versionMajor() != version::MAJOR ||     // Rule A
-    file_header.versionMinor() > version::MINOR)         // Rule B
-    → reject                                             // Rule C: patch not checked
+if (magic == BCSV_MAGIC_1_6 ||                // "BCS1": files of bcsv 1.6 and later
+    versionMajor() != version::MAJOR ||       // Rule A
+    versionMinor() > version::MINOR)          // Rule B
+    → reject                                  // Rule C: patch not checked
 ```
+Files of releases 1.0 to 1.2 have a shorter fixed header without the creation time
+and are not supported; they are recognised by it, not by their version bytes, and
+refused with a message that says so. A newer format must keep the version bytes at their offsets (12, 13, 14) and start
+with one of the two magics; then every 1.5.27+ reader names its version.
 
 All three rules are covered by `tests/version_gate_test.cpp`, which stamps
 patched version bytes into real files.  **This gate is what makes a MINOR safe.**
@@ -345,13 +351,10 @@ the tests also pin: `FileHeader::readFromBinary` does *not* validate `FileFlags`
 so an unknown feature bit alone is not a gate — a feature bit must ship with the
 `version::MINOR` bump that gates it.
 
-Callers that bypass this gate must be kept in sync with any header change:
-`bcsvRepair` (`src/tools/bcsvRepair.cpp`) calls `FileHeader::readFromBinary`
-directly, and `FileHeader::getBinarySize(layout)` is a layout-only first-packet
-offset used by `bcsvRepair` and `ReaderDirectAccess::buildFileFooter()`
-(`packet_scan`). Update those callers with any new header section or
-header-size API. `FileHeader::readFromBinary` itself remains structure-only and
-does not validate `FileFlags`.
+One function must be kept in sync with any header change:
+`FileHeader::getBinarySize(layout)` is a layout-only first-packet offset used by `bcsvRepair` and `ReaderDirectAccess::buildFileFooter()` (`packet_scan`). Update it with any new header section or header-size API.
+`FileHeader::readFromBinary` does not validate `FileFlags`; `Writer::open` drops
+bits this version does not define.
 
 ## Codec Registry
 

@@ -49,6 +49,8 @@ namespace bcsv {
         RowCodeDisptch          row_codec_;      // Runtime codec dispatch (Item 11 Phase 7)
         size_t                  row_pos_;                // postion of current row in file (0-based row counter)
         RowType                 row_;                   // current row, decoded data
+        bool                    position_moved_ = false; // ReaderDirectAccess::read() took the stream elsewhere: readNext() cannot go on
+        bool                    row_failed_ = false;     // the last row could not be read: what follows it in the packet cannot be decoded
 
         
     public:
@@ -65,12 +67,13 @@ namespace bcsv {
         
         bool                    isOpen() const              { return stream_.is_open(); }
         bool                    open(const FilePath& filepath);
-        bool                    readNext();                 // false at the end of the file (no error message) or when not open; throws on damaged data
+        bool                    readNext();                 // false at the end of the file (no error message); false with an error message right after a failed row, or after ReaderDirectAccess::read(); false when not open; throws on damaged data, and then for every row until the next packet starts
         const RowType&          row() const                 { return row_; }
         size_t                  rowPos() const              { return row_pos_; } // sequential: rows consumed (1 after first row); direct: 0-based index of last read()
         
     protected:
         bool                    readFileHeader();
+        void                    setEndMessage();
     };
 
     /**

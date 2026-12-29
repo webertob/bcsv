@@ -176,9 +176,16 @@ public:
             return;
         }
 
+        const size_t row_start = raw_active_->size();
         vleEncode<uint64_t, true>(static_cast<uint64_t>(rowData.size()), *raw_active_);
         size_t offset = raw_active_->size();
-        raw_active_->resize(offset + rowData.size());
+        try {
+            raw_active_->resize(offset + rowData.size());
+        } catch (...) {
+            // A length without its row would make the rest of the packet unreadable.
+            raw_active_->resize(row_start);
+            throw;
+        }
         std::memcpy(raw_active_->data() + offset, rowData.data(), rowData.size());
     }
 
@@ -331,6 +338,13 @@ public:
 
     bool packetBoundaryCrossed() const noexcept {
         return packet_boundary_crossed_;
+    }
+
+    /// Wait until the BG thread has finished reading ahead. Then the stream belongs
+    /// to the main thread until the next packet boundary; it must be put back to
+    /// where it was.
+    void waitForStream() {
+        if (bg_thread_.joinable()) waitForBgIdle();
     }
 
     void reset() noexcept {
@@ -583,14 +597,17 @@ private:
         cv_.wait(lk, [this] { return bg_task_ == BgTask::IDLE; });
     }
 
-    /// Take and rethrow a captured BG exception, if any.  Safe to call at
+    /// Rethrow a captured BG exception, if any.  Safe to call at
     /// any time (slot is accessed under mutex_), but only used at packet
     /// boundaries / flush / finalize — never on the per-row fast path.
+    /// A reader takes the exception.  For a writer it stays until the next
+    /// setupWrite(): the packet is missing or half written in the file, so
+    /// nothing after it may look like a success, close() least of all.
     void rethrowBgException() {
         std::exception_ptr ex;
         {
             std::lock_guard<std::mutex> lk(mutex_);
-            ex = std::exchange(bg_exception_, nullptr);
+            ex = os_ptr_ ? bg_exception_ : std::exchange(bg_exception_, nullptr);
         }
         if (ex) {
             std::rethrow_exception(ex);

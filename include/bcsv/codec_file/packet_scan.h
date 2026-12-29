@@ -187,4 +187,53 @@ inline PacketScanReport scanPackets(std::istream& is, const FileHeader& header,
     return report;
 }
 
+/// Result of scanStreamRows().
+struct StreamScan {
+    uint64_t rows = 0;   ///< rows the sequential reader delivers before the end or the first damage
+    uint64_t end  = 0;   ///< offset just past the last of them; the file size if the file is complete
+};
+
+/**
+ * @brief Count the rows of a stream-mode file, which has neither packets nor a footer.
+ *
+ * Checks the framing and the checksum of every row but decodes none.
+ * @param is              the file, opened in binary mode; position and state are not restored
+ * @param header          its file header
+ * @param firstRowOffset  FileHeader::getBinarySize(layout)
+ * @param columnCount     number of columns: only rows without columns are empty in every row codec
+ */
+inline StreamScan scanStreamRows(std::istream& is, const FileHeader& header,
+                                 uint64_t firstRowOffset, size_t columnCount) {
+    const size_t maxRowLength = header.getCompressionLevel() > 0 ? MAX_COMPRESSED_ROW_LENGTH : MAX_ROW_LENGTH;
+    StreamScan scan;
+    scan.end = firstRowOffset;
+    ByteBuffer row;
+    is.clear();
+    is.seekg(static_cast<std::streamoff>(firstRowOffset));
+    while (true) {
+        uint64_t rowLen = 0;
+        uint64_t size   = 0;
+        try {
+            size = vleDecode<uint64_t, true>(is, rowLen);
+        } catch (const std::exception&) {
+            return scan;
+        }
+        if (rowLen == 0) {   // repeats the row before
+            const bool valid = columnCount == 0 ||
+                               (header.hasFlag(FileFlags::ZERO_ORDER_HOLD) && scan.rows > 0);
+            if (!valid) return scan;
+        } else {
+            if (rowLen > maxRowLength) return scan;
+            uint32_t expected = 0;
+            row.resize(static_cast<size_t>(rowLen));
+            is.read(reinterpret_cast<char*>(row.data()), static_cast<std::streamsize>(rowLen));
+            is.read(reinterpret_cast<char*>(&expected), sizeof(expected));
+            if (!is || Checksum::compute32(row.data(), row.size()) != expected) return scan;
+            size += rowLen + sizeof(expected);
+        }
+        ++scan.rows;
+        scan.end += size;
+    }
+}
+
 } // namespace bcsv

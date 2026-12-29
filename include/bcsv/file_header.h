@@ -12,6 +12,7 @@
 #include <string>
 #include <istream>
 #include <ostream>
+#include <stdexcept>
 #include <cstdint>
 
 #include "definitions.h"
@@ -22,6 +23,13 @@ namespace bcsv {
     class Layout;
     template<typename... ColumnTypes>
     class LayoutStatic;
+
+    namespace detail {
+        /// FileHeader::readFromBinary() on a file of a version this library must not read.
+        struct IncompatibleVersionError : std::runtime_error {
+            using std::runtime_error::runtime_error;
+        };
+    }
 
     /**
      * @brief Represents the file header with controlled memory layout for direct I/O
@@ -157,6 +165,7 @@ namespace bcsv {
          * @brief File format constants and limits
          */
         static constexpr size_t FIXED_HEADER_SIZE  = sizeof(ConstSection);  ///< Size of fixed header: 24 bytes
+        static constexpr size_t SHORT_HEADER_SIZE  = 12;                    ///< Fixed header of releases 1.0-1.2, no longer read
         static constexpr size_t COLUMN_TYPE_SIZE   = sizeof(uint8_t);       ///< Size per column type: 1 byte  
         static constexpr size_t COLUMN_LENGTH_SIZE = sizeof(uint16_t);      ///< Size per name length: 2 bytes
         
@@ -226,7 +235,8 @@ namespace bcsv {
          * @brief Read complete header from binary stream
          * @param stream Input stream to read from
          * @param columnLayout Column layout to populate from stream
-         * @throws std::runtime_error on error or invalid data
+         * @throws std::runtime_error on error or invalid data; a file of an incompatible
+         *         version is refused before anything behind the fixed header is read
          */
         void readFromBinary(std::istream& stream, Layout& columnLayout);
 
@@ -256,6 +266,11 @@ namespace bcsv {
         void printBinaryLayout(const LayoutType& columnLayout) const;
 
     private:
+        /// Magic and version gate of readFromBinary(). Uses only the magic and the version bytes,
+        /// which newer versions keep in place; the rest of a newer header may mean anything.
+        void requireReadable() const;
+        void refuseShortHeader() const;
+
         ConstSection const_section_;
     };
 

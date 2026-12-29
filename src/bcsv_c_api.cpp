@@ -159,6 +159,7 @@ WriterHandle* createWriterHandle(WriterHandle::Type type, W* writer) {
 // ---- Sampler handle -------------------------------------------------------
 struct SamplerHandle {
     bcsv::Sampler<bcsv::Layout>* sampler;
+    const bcsv::Reader<bcsv::Layout>* reader;   // the source, not owned
     std::string                  error_msg;  // cached error message
 };
 
@@ -1780,6 +1781,7 @@ bcsv_sampler_t bcsv_sampler_create(bcsv_reader_t reader) {
         auto* r = static_cast<bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader);
         auto* h = new SamplerHandle();
         h->sampler = new bcsv::Sampler<bcsv::Layout>(*r);
+        h->reader = r;
         return static_cast<bcsv_sampler_t>(reg_register(h, HandleKind::Sampler));
     })())
 }
@@ -1871,9 +1873,12 @@ bool bcsv_sampler_next(bcsv_sampler_t sampler) {
     try {
         auto* h = static_cast<SamplerHandle*>(sampler);
         const bool ok = h->sampler->next();
-        // false is the end of the data: errors arrive as exceptions
-        clear_last_error();
+        // Errors arrive as exceptions, or as false with a message of the reader:
+        // false without one is the end of the data.
         h->error_msg.clear();
+        if (!ok) h->error_msg = h->reader->getErrorMsg();
+        if (h->error_msg.empty()) clear_last_error();
+        else                      set_last_error_raw(h->error_msg);
         return ok;
     } catch (const std::exception& ex) {
         set_last_error("bcsv_sampler_next", ex);
@@ -2029,6 +2034,10 @@ size_t bcsv_reader_read_columns(bcsv_reader_t reader, void** bufs,
                 }
             }
             ++row_idx;
+        }
+        // Stopped short: the end of the data has no message, everything else has.
+        if (row_idx < max_rows && !r->getErrorMsg().empty()) {
+            set_last_error_raw(r->getErrorMsg());
         }
         return row_idx;
     } catch (const std::exception& ex) {

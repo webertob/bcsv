@@ -54,6 +54,7 @@ set(TEST_SOURCES
     batch_codec_recovery_test.cpp
     flush_async_test.cpp
     format_hardening_test.cpp
+    failed_row_test.cpp
     version_gate_test.cpp
     nan_inf_test.cpp
     charconv_compat_test.cpp
