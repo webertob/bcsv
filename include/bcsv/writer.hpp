@@ -122,7 +122,7 @@ namespace bcsv {
             if (file_codec_.flushPacket(stream_, row_cnt_)) {
                 row_codec_.reset();
                 // Packet boundary: the reader resets its row codec here too,
-                // so a poisoned encoder state (rejected oversized row) is
+                // so a poisoned encoder state (a row that failed) is
                 // resynchronized and writing may continue.
                 write_poisoned_ = false;
             }
@@ -280,8 +280,8 @@ namespace bcsv {
         }
         if (write_poisoned_) [[unlikely]] {
             throw std::runtime_error(
-                "Writer::writeRow: writer poisoned by a previously rejected "
-                "oversized row (codec state desynced); call flush() to "
+                "Writer::writeRow: writer poisoned by a row that failed before, "
+                "e.g. an oversized one (codec state desynced); call flush() to "
                 "resynchronize or close()");
         }
 
@@ -291,6 +291,13 @@ namespace bcsv {
             row_codec_.reset();
         }
 
+        // Until the row is written, any exception leaves the writer poisoned:
+        // the serializer may have taken the row into its ZoH/Delta reference
+        // state, which then no longer matches what the decoder will
+        // reconstruct. A packet boundary resynchronizes both sides (flush());
+        // rows written so far remain valid.
+        write_poisoned_ = true;
+
         // 1. Serialize row to codec's internal buffer via row codec
         auto& buf = file_codec_.writeBuffer();
         buf.clear();
@@ -299,14 +306,7 @@ namespace bcsv {
         // Enforce the format's row-size limit at write time — every read
         // path rejects rows above MAX_ROW_LENGTH, so writing one would
         // produce a file the library itself cannot read back.
-        //
-        // The serializer has already committed this row into the codec's
-        // ZoH/Delta reference state, so the encoder no longer matches what
-        // the decoder will reconstruct — the writer is poisoned until a
-        // packet boundary resynchronizes both sides (flush()) or the file
-        // is closed (rows written so far remain valid).
         if (actRow.size() > MAX_ROW_LENGTH) [[unlikely]] {
-            write_poisoned_ = true;
             throw std::runtime_error(
                 "Writer::writeRow: serialized row length exceeds MAX_ROW_LENGTH ("
                 + std::to_string(actRow.size()) + " > " + std::to_string(MAX_ROW_LENGTH)
@@ -317,6 +317,7 @@ namespace bcsv {
         // 2. Write row via file codec (handles VLE, compression, checksum, I/O)
         file_codec_.writeRow(stream_, actRow);
 
+        write_poisoned_ = false;
         row_cnt_++;
     }
 

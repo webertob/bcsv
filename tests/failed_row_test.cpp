@@ -353,3 +353,66 @@ TEST_F(FailedRowTest, MalformedZoHRow) {
 }
 
 }  // namespace
+
+// ── Writer ──────────────────────────────────────────────────────────────────
+
+/// Fails after the row went into the codec's state, as a failed allocation
+/// for a string or for the output buffer does.
+struct FailingDelta : bcsv::RowCodecDelta002<bcsv::Layout> {
+    using Base = bcsv::RowCodecDelta002<bcsv::Layout>;
+    static inline bool fail = false;
+    std::span<std::byte> serialize(const bcsv::Row& row, bcsv::ByteBuffer& buffer) {
+        auto wire = Base::serialize(row, buffer);
+        if (fail) throw std::bad_alloc();
+        return wire;
+    }
+};
+template<>
+struct bcsv::RowCodecFileFlags<FailingDelta> {
+    static constexpr FileFlags value = FileFlags::DELTA_ENCODING;
+};
+
+namespace {
+
+TEST_F(FailedRowTest, WriterStopsAfterAFailedRow) {
+    for (const auto& c : kFileCodecs) {
+        SCOPED_TRACE(c.name);
+        const fs::path path = dir_ / "writer.bcsv";
+        bcsv::Writer<bcsv::Layout, FailingDelta> w(makeLayout<bcsv::Layout>());
+        ASSERT_TRUE(w.open(path, true, c.level, 64, c.flags)) << w.getErrorMsg();
+        const auto put = [&](int64_t i) { fillRow(w.row(), i); w.writeRow(); };
+        std::vector<int64_t> written;
+        for (int64_t i = 0; i < 5; ++i) { put(i); written.push_back(i); }
+
+        FailingDelta::fail = true;
+        EXPECT_THROW(put(5), std::bad_alloc);
+        FailingDelta::fail = false;
+        EXPECT_TRUE(w.isPoisoned());
+        EXPECT_THROW(put(6), std::runtime_error);
+        EXPECT_EQ(w.rowCount(), 5u);
+
+        w.flush();   // a packet boundary resynchronises; stream files have none
+        EXPECT_EQ(w.isPoisoned(), isStream(c));
+        for (int64_t i = 7; i < 12; ++i) {
+            try { put(i); written.push_back(i); }
+            catch (const std::runtime_error&) { EXPECT_TRUE(isStream(c)); }
+        }
+        w.close();
+
+        bcsv::Reader<bcsv::Layout> r;
+        ASSERT_TRUE(r.open(path)) << r.getErrorMsg();
+        for (int64_t i : written) {
+            ASSERT_TRUE(r.readNext());
+            EXPECT_EQ(rowNumber(r.row()), i);
+        }
+        EXPECT_FALSE(r.readNext());
+
+        // A new file starts clean.
+        ASSERT_TRUE(w.open(path, true, c.level, 64, c.flags)) << w.getErrorMsg();
+        EXPECT_FALSE(w.isPoisoned());
+        EXPECT_NO_THROW(put(0));
+        w.close();
+    }
+}
+
+}  // namespace

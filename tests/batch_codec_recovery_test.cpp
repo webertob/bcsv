@@ -30,6 +30,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+#include <sstream>
 #include <string>
 #include <vector>
 #include "test_temp_utils.h"
@@ -273,6 +275,37 @@ TEST_F(BatchCodecRecoveryTest, DiskFullIsReported) {
     EXPECT_TRUE(failureReported) << "disk-full write completed 'successfully'";
 }
 #endif  // __linux__
+
+// Out of memory between the length of a row and its data: 1.5.26 left the length
+// in the packet, and the reader failed there and lost the rows after it.
+TEST_F(BatchCodecRecoveryTest, FailedAllocationLeavesNoHalfRow) {
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    GTEST_SKIP() << "the sanitizer's malloc() ends the process instead";
+#elif defined(__has_feature)
+#  if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+    GTEST_SKIP() << "the sanitizer's malloc() ends the process instead";
+#  endif
+#endif
+    if (sizeof(size_t) < 8) GTEST_SKIP() << "needs a size that no allocation can satisfy";
+    const std::byte data[3] = {std::byte{1}, std::byte{2}, std::byte{3}};
+    const volatile size_t impossible = std::numeric_limits<size_t>::max() / 16;
+
+    bcsv::FileHeader header(1, 1);
+    header.setFlags(bcsv::FileFlags::BATCH_COMPRESS);
+    std::stringstream file(std::ios::in | std::ios::out | std::ios::binary);
+    {
+        bcsv::FileCodecPacketLZ4Batch001 codec;
+        codec.setupWrite(file, header);
+        codec.writeRow(file, data);
+        EXPECT_THROW(codec.writeRow(file, {data, impossible}), std::exception);
+        codec.writeRow(file, data);
+        codec.finalize(file, 2);
+    }
+    bcsv::FileCodecPacketLZ4Batch001 codec;
+    codec.setupRead(file, header);
+    for (int i = 0; i < 2; ++i) EXPECT_EQ(codec.readRow(file).size(), 3u);
+    EXPECT_EQ(codec.readRow(file).data(), bcsv::EOF_SENTINEL.data());
+}
 
 }  // namespace
 

@@ -176,9 +176,16 @@ public:
             return;
         }
 
+        const size_t row_start = raw_active_->size();
         vleEncode<uint64_t, true>(static_cast<uint64_t>(rowData.size()), *raw_active_);
         size_t offset = raw_active_->size();
-        raw_active_->resize(offset + rowData.size());
+        try {
+            raw_active_->resize(offset + rowData.size());
+        } catch (...) {
+            // A length without its row would make the rest of the packet unreadable.
+            raw_active_->resize(row_start);
+            throw;
+        }
         std::memcpy(raw_active_->data() + offset, rowData.data(), rowData.size());
     }
 

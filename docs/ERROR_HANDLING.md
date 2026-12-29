@@ -105,6 +105,9 @@ try {
 }
 ```
 
+After `writeRow()` failed on a row, `isPoisoned()` is true and further rows are refused
+until `flush()` starts a new packet. Stream-mode files have no packets: close the writer.
+
 > **Error message storage (both Reader & Writer):** `std::string errMsg_` accessed via `getErrorMsg()`. Populated on all error paths. Stderr output controlled by `DEBUG_OUTPUTS`.
 
 ### 3. Static Interface Validation ✅
@@ -189,10 +192,10 @@ and errors travel through a thread-local channel:
   channel. The end of the file clears it, and the reader's own message, so a
   loop that ends with an empty `bcsv_last_error()` has read everything.
   `bcsv_sampler_next` clears both on every row and at the end of the data.
+  `false` with an error text is never the end of the data.
 - **`bcsv_writer_close` returns nothing but can fail**: it writes the last packet
   and the footer. Check `bcsv_last_error()` after it (empty: the file is
   complete), before any other call. The C# and Unity `BcsvWriter.Close()` do that
-  `false` with an error text is never the end of the data.
   and throw `BcsvException`; their `Dispose()` stays silent.
 
 ---
