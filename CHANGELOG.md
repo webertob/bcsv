@@ -46,7 +46,9 @@ wire compatibility, tests, benchmark harness, documentation, build/release).
   contract. `bcsv_reader_next` and `bcsv_sampler_next` clear the error channel at
   the end of the data, so a loop can tell the end from a failure. Out-of-range
   compression levels and block sizes are still clamped, not rejected (a negative
-  block size now gives 64 KB packets instead of 1 GB).
+  block size now gives 64 KB packets instead of 1 GB). The
+  array functions (`bcsv_row_get_*_array`, `bcsv_row_set_*_array`) check `count`
+  before they build a view of the buffer.
 - **Malformed-file hardening**: `FileHeader` static-layout reads now enforce
   `MAX_PACKET_SIZE` and cumulative name limits; names longer than `uint16_t`
   are rejected instead of corrupting headers; batch-LZ4 decompression validates

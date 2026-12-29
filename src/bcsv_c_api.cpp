@@ -400,10 +400,13 @@ inline void row_set_string_checked(
 }
 
 /// Validate a contiguous array operation before handing it to Row: negative
-/// start column, missing buffer, and the range of an empty operation (which
-/// never reaches Row). Row's span get/set checks the range and the type of every
-/// column itself when RANGE_CHECKING is on (the default); for builds without it
-/// both checks are made here, so the C API checks them in every build (ADR-0006).
+/// start column, missing buffer, and the column range. The range must be checked
+/// here, before the caller builds a std::span: a span over (buf, count) with a
+/// count beyond the buffer is undefined behaviour in itself, and the debug
+/// standard libraries of MSVC and GCC stop the program on it. Row's span get/set
+/// checks the type of every column itself when RANGE_CHECKING is on (the default);
+/// for builds without it that check is made here too, so the C API has it in every
+/// build (ADR-0006).
 template<typename T>
 inline void check_row_array(
         const bcsv::Row* r, int start_col, const void* buf,
@@ -412,12 +415,12 @@ inline void check_row_array(
     if (count != 0 && !buf) [[unlikely]] {
         throw std::invalid_argument(std::string(fn) + ": buffer is NULL");
     }
-    if (count == 0 || !bcsv::RANGE_CHECKING) {
-        const auto sc = static_cast<size_t>(start_col);
-        const size_t cols = r->layout().columnCount();
-        if (sc > cols || count > cols - sc) [[unlikely]] {
-            throw std::out_of_range(std::string(fn) + ": column range out of bounds");
-        }
+    const auto sc = static_cast<size_t>(start_col);
+    const size_t cols = r->layout().columnCount();
+    if (sc > cols || count > cols - sc) [[unlikely]] {
+        throw std::out_of_range(std::string(fn) + ": column range out of bounds");
+    }
+    if constexpr (!bcsv::RANGE_CHECKING) {
         const auto wanted = bcsv::toColumnType<T>();
         for (size_t c = sc; c < sc + count; ++c) {
             if (r->layout().columnType(c) != wanted) [[unlikely]]
