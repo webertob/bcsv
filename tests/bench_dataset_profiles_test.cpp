@@ -8,6 +8,8 @@
  */
 
 #include "test_datasets.hpp"
+#include "../benchmark/src/bench_round_trip.hpp"
+#include "../benchmark/src/bench_static_layouts.hpp"
 
 #include <gtest/gtest.h>
 
@@ -51,8 +53,8 @@ void assertStringColumnsArePopulatedByGenerators(const bench::DatasetProfile& pr
     }
 }
 
-template <typename RowType>
-bool columnValuesDiffer(const RowType& lhs, const RowType& rhs, const bcsv::Layout& layout, size_t column) {
+template <typename RowLhs, typename RowRhs>
+bool columnValuesDiffer(const RowLhs& lhs, const RowRhs& rhs, const bcsv::Layout& layout, size_t column) {
     switch (layout.columnType(column)) {
         case bcsv::ColumnType::VOID: return false;
         case bcsv::ColumnType::BOOL: return lhs.template get<bool>(column) != rhs.template get<bool>(column);
@@ -172,4 +174,56 @@ TEST(BenchmarkProfiles, FinancialOrdersSchemaMatchesProposalShape) {
         [&profile](bcsv::Row& row, size_t index) { profile.generateTimeSeries(row, index); },
         {0u, 1u, 2u, 5u, 10u, 11u, 18u}
     );
+}
+
+// The Static benchmark modes only measure the same work as the Flexible ones when the converted
+// rows are identical. Two small layouts are enough here: instantiating all of them takes minutes
+// to compile, and bench_macro_datasets makes the same check for every profile it runs.
+template <typename StaticLayout>
+void expectStaticPoolEqualsFlexiblePool(const char* profileName) {
+    const auto profile = bench::getProfile(profileName);
+    for (const char* data : {"timeseries", "volatile"}) {
+        const auto pool = bench::makeRowPool(profile, 20, data);
+        const auto staticPool = bench::toStaticPool<StaticLayout>(pool);
+        ASSERT_EQ(staticPool.rows.size(), pool.rows.size());
+        for (size_t row = 0; row < pool.rows.size(); ++row)
+            for (size_t column = 0; column < profile.layout.columnCount(); ++column)
+                EXPECT_FALSE(columnValuesDiffer(pool.rows[row], staticPool.rows[row], profile.layout, column))
+                    << "profile=" << profileName << " data=" << data << " row=" << row
+                    << " col=" << profile.layout.columnName(column);
+    }
+}
+
+TEST(BenchmarkProfiles, StaticPoolHoldsTheSameRowsAsTheFlexiblePool) {
+    expectStaticPoolEqualsFlexiblePool<bench_static::IotFleetLayoutStatic>("iot_fleet");
+    expectStaticPoolEqualsFlexiblePool<bench_static::WeatherTimeseriesLayoutStatic>("weather_timeseries");
+}
+
+TEST(BenchmarkProfiles, StaticPoolRejectsAnotherProfilesLayout) {
+    const auto pool = bench::makeRowPool(bench::getProfile("weather_timeseries"), 1, "timeseries");
+    EXPECT_THROW(bench::toStaticPool<bench_static::IotFleetLayoutStatic>(pool), std::runtime_error);
+}
+
+// Pins the identity recorded with every benchmark result, and with it what the library
+// default writer is: a changed default must show up here and in every comparison.
+TEST(BenchmarkProfiles, DefaultWriterIdentityIsReadFromTheFileHeader) {
+    const auto profile = bench::getProfile("weather_timeseries");
+    const auto pool = bench::makeRowPool(profile, 100, "timeseries");
+    bench::RoundTripOptions options;
+    options.numRows = 250;  // more rows than the pool: exercises the wrap-around
+    const auto results = bench::benchmarkMode<bcsv::Writer<bcsv::Layout>, bcsv::Reader<bcsv::Layout>>(
+        profile, pool, "identity test", "timeseries", ".bcsv", 0, bench::allScenarios(), options,
+        [](auto& writer, const std::string& path) { return writer.open(path, true); });
+
+    ASSERT_EQ(results.size(), bench::allScenarios().size());
+    for (const auto& r : results) {
+        EXPECT_EQ(r.status, "ok") << r.validation_error;
+        EXPECT_EQ(r.row_codec, "delta");
+#ifdef BCSV_HAS_BATCH_CODEC
+        EXPECT_EQ(r.file_codec, "packet_batch_lz4");
+#endif
+        EXPECT_EQ(r.packet_kb, bcsv::DEFAULT_PACKET_SIZE_KB);
+        EXPECT_EQ(r.compression_level, static_cast<int>(bcsv::DEFAULT_COMPRESSION_LEVEL));
+    }
+    EXPECT_NEAR(results[4].processed_row_ratio, 0.1, 1e-9);  // sample_every_n10
 }

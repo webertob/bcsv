@@ -1024,3 +1024,218 @@ class TestReviewRegressions:
                           csv_path, tmp_dir / "typo.bcsv", check=False)
         assert result.returncode == 2
         assert "5:10" in result.stderr  # points at the ':' syntax
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Exit codes: parse and argument errors (2), runtime/file errors (1)
+# ═══════════════════════════════════════════════════════════════════════
+
+ALL_TOOLS = [
+    "csv2bcsv", "bcsv2csv", "bcsvHead", "bcsvTail", "bcsvHeader",
+    "bcsvGenerator", "bcsvSampler", "bcsvValidate", "bcsvCompare",
+    "bcsvCast", "bcsvRepair",
+]
+
+
+class TestExitCodes:
+    @pytest.mark.parametrize("tool", ALL_TOOLS)
+    def test_unknown_option_exits_2(self, tools, tool):
+        r = run_tool(tools[tool], "--definitely-not-an-option", check=False)
+        assert r.returncode == 2, (
+            f"{tool}: expected exit 2 for parse error, got {r.returncode}\n"
+            f"stderr: {r.stderr}"
+        )
+
+    @pytest.mark.parametrize("tool", [
+        "csv2bcsv", "bcsv2csv", "bcsvHead", "bcsvTail", "bcsvHeader",
+        "bcsvSampler",
+    ])
+    def test_missing_required_input_exits_2(self, tools, tool):
+        r = run_tool(tools[tool], check=False)
+        assert r.returncode == 2, (
+            f"{tool}: expected exit 2 for missing input, got {r.returncode}\n"
+            f"stderr: {r.stderr}"
+        )
+
+    def test_bcsv2csv_firstrow_gt_lastrow_exits_2(self, tools, canon_csv, tmp_path):
+        r = run_tool(tools["bcsv2csv"], "--firstRow", "5", "--lastRow", "2",
+                     canon_csv["bcsv"], "-o", tmp_path / "bad.csv", check=False)
+        assert r.returncode == 2
+        assert "firstRow" in r.stderr
+
+    @pytest.mark.parametrize("bad_slice", ["bogus", "1:2:0", "1:2:-1"])
+    def test_bcsv2csv_invalid_slice_exits_2(self, tools, canon_csv, tmp_path,
+                                            bad_slice):
+        r = run_tool(tools["bcsv2csv"], "--slice", bad_slice,
+                     canon_csv["bcsv"], "-o", tmp_path / "bad.csv", check=False)
+        assert r.returncode == 2
+
+    def test_csv2bcsv_invalid_argument_exits_2(self, tools, canon_csv, tmp_path):
+        r = run_tool(tools["csv2bcsv"], "--row-codec", "bogus",
+                     canon_csv["csv"], tmp_path / "bad.bcsv", check=False)
+        assert r.returncode == 2
+
+    def test_generator_missing_output_exits_2(self, tools):
+        r = run_tool(tools["bcsvGenerator"], check=False)
+        assert r.returncode == 2
+
+    def test_generator_invalid_profile_exits_2(self, tools, tmp_path):
+        r = run_tool(tools["bcsvGenerator"], "-o", tmp_path / "gen.bcsv",
+                     "-p", "no_such_profile", check=False)
+        assert r.returncode == 2
+
+    def test_sampler_missing_expression_exits_2(self, tools, canon_csv, tmp_path):
+        r = run_tool(tools["bcsvSampler"], canon_csv["bcsv"],
+                     tmp_path / "out.bcsv", check=False)
+        assert r.returncode == 2
+
+    def test_sampler_bad_expression_exits_2(self, tools, canon_csv, tmp_path):
+        r = run_tool(tools["bcsvSampler"], "-c", "X[0][999] > 0",
+                     canon_csv["bcsv"], tmp_path / "out.bcsv", check=False)
+        assert r.returncode == 2
+
+    def test_compare_missing_files_exits_2(self, tools):
+        r = run_tool(tools["bcsvCompare"], check=False)
+        assert r.returncode == 2
+
+    def test_cast_conflicting_modes_exits_2(self, tools, canon_csv):
+        r = run_tool(tools["bcsvCast"], "--scan", "--optimize",
+                     canon_csv["bcsv"], check=False)
+        assert r.returncode == 2
+
+    def test_validate_missing_input_exits_2(self, tools):
+        r = run_tool(tools["bcsvValidate"], check=False)
+        assert r.returncode == 2
+
+    def test_bcsvtail_missing_file_nonzero(self, tools, tmp_path):
+        missing = tmp_path / "does_not_exist_xyz.bcsv"
+        r = run_tool(tools["bcsvTail"], missing, check=False)
+        assert r.returncode != 0, "bcsvTail must not exit 0 on a missing input"
+        assert "Cannot open BCSV file" in r.stderr
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# bcsvRepair when the disk is full
+# ═══════════════════════════════════════════════════════════════════════
+
+class TestRepairDiskFull:
+    """A file size limit stands in for a full disk: writes beyond it fail.
+
+    The other repair tests are in tests/repair_test.cpp.
+    """
+
+    @staticmethod
+    def _run_limited(limit, *args):
+        import json
+        import signal
+        import subprocess
+        resource = pytest.importorskip("resource")   # POSIX only
+
+        def limit_file_size():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)   # fail the write, do not kill
+            resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+        r = subprocess.run([str(a) for a in args], preexec_fn=limit_file_size,
+                           capture_output=True, text=True)
+        return r, json.loads(r.stdout)
+
+    @pytest.fixture
+    def no_footer(self, tools, tmp_path):
+        """A file that has lost its footer, and only that."""
+        pytest.importorskip("resource")
+        path = tmp_path / "broken.bcsv"
+        run_tool(tools["bcsvGenerator"], "-p", "mixed_generic", "-n", "2000",
+                 "--file-codec", "packet", "--block-size", "64", "-o", path, "-f")
+        data = path.read_bytes()
+        path.write_bytes(data[:data.rindex(b"BIDX")])
+        return path
+
+    def test_copy_without_room_for_the_footer_fails(self, tools, no_footer, tmp_path):
+        """The rows fit, the footer does not: exit code 0 and no footer, before 1.5.26."""
+        out = tmp_path / "repaired.bcsv"
+        size = no_footer.stat().st_size
+        r, report = self._run_limited(size + 10, tools["bcsvRepair"],
+                                      "-i", no_footer, "-o", out, "--json")
+        assert r.returncode == 1
+        assert report["success"] is False
+        assert "disk full" in report["error"]
+        assert not out.exists(), "half a repair must not pass for a repaired file"
+
+        r, report = self._run_limited(size + 10_000, tools["bcsvRepair"],
+                                      "-i", no_footer, "-o", out, "--json")
+        assert r.returncode == 0
+        assert report["success"] is True
+        r = run_tool(tools["bcsvRepair"], "-i", out, "--dry-run", "--json")
+        assert '"had_damage": false' in r.stdout
+
+    def test_in_place_without_room_changes_nothing(self, tools, no_footer):
+        before = no_footer.read_bytes()
+        r, report = self._run_limited(len(before) + 10, tools["bcsvRepair"],
+                                      "-i", no_footer, "--in-place", "--json")
+        assert r.returncode == 1
+        assert report["success"] is False
+        assert no_footer.read_bytes() == before
+
+        r = run_tool(tools["bcsvRepair"], "-i", no_footer, "--in-place")
+        assert r.returncode == 0
+        r = run_tool(tools["bcsvRepair"], "-i", no_footer, "--dry-run", "--json")
+        assert '"had_damage": false' in r.stdout
+        assert '"rows_recovered": 2000,' in r.stdout
+
+    def test_failed_backup_leaves_the_file_alone(self, tools, no_footer):
+        before = no_footer.read_bytes()
+        r, report = self._run_limited(len(before) // 2, tools["bcsvRepair"],
+                                      "-i", no_footer, "--in-place", "--backup", "--json")
+        assert r.returncode == 1
+        assert "backup" in report["error"]
+        assert no_footer.read_bytes() == before
+        assert [p.name for p in no_footer.parent.iterdir()] == [no_footer.name]
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# CSV output when the disk is full
+# ═══════════════════════════════════════════════════════════════════════
+
+class TestCsvDiskFull:
+    """Half a CSV file with exit code 0, before 1.5.26."""
+
+    @staticmethod
+    def _recording(tools, path, *extra):
+        run_tool(tools["bcsvGenerator"], "-p", "mixed_generic", "-n", "500",
+                 *extra, "-o", path, "-f")
+        return path
+
+    def test_bcsv2csv_to_a_file(self, tools, tmp_path):
+        import signal
+        import subprocess
+        resource = pytest.importorskip("resource")   # POSIX only
+        path = self._recording(tools, tmp_path / "in.bcsv")
+        full = tmp_path / "full.csv"
+        run_tool(tools["bcsv2csv"], path, full)
+
+        def limit_file_size():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            half = full.stat().st_size // 2
+            resource.setrlimit(resource.RLIMIT_FSIZE, (half, half))
+
+        cut = tmp_path / "cut.csv"
+        r = subprocess.run([str(tools["bcsv2csv"]), str(path), str(cut)],
+                           preexec_fn=limit_file_size, capture_output=True, text=True)
+        assert r.returncode == 1
+        assert "I/O failure" in r.stderr
+        assert "Successfully" not in r.stderr
+
+    @pytest.mark.parametrize("tool, mode, output", [
+        ("bcsv2csv", "packet", ["-"]), ("bcsvHead", "packet", []), ("bcsvTail", "packet", []),
+        ("bcsvTail", "stream", []),   # no footer: rows are buffered and printed at the end
+    ])
+    def test_to_stdout(self, tools, tmp_path, tool, mode, output):
+        import subprocess
+        if not Path("/dev/full").exists():
+            pytest.skip("no /dev/full")
+        path = self._recording(tools, tmp_path / "in.bcsv", "--file-codec", mode)
+        with open("/dev/full", "w") as disk:
+            r = subprocess.run([str(tools[tool]), str(path), *output], stdout=disk,
+                               stderr=subprocess.PIPE, text=True)
+        assert r.returncode == 1
+        assert "I/O failure" in r.stderr

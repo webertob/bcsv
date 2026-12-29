@@ -111,6 +111,42 @@ namespace bcsv {
             return !packet_index_.empty() && const_section_.row_count > 0;
         }
 
+        /// A NO_FILE_INDEX file has a checksummed minimal footer with
+        /// row_count > 0 and an empty packet index.  Direct access needs a
+        /// real index; ReaderDirectAccess builds it on the first read(index).
+        bool needsIndexRebuild() const {
+            return const_section_.row_count > 0 && packet_index_.empty();
+        }
+
+        /// Structural invariants of an index read from disk: the first packet
+        /// starts at row 0, first_row never decreases and never exceeds
+        /// row_count, and byte_offset strictly increases.
+        ///
+        /// Consecutive entries MAY share a first_row, anywhere in the index:
+        /// that is an empty packet, which the row-framed packet codecs write
+        /// for every flush() with no row since the previous one (also at the
+        /// start of a file, and in a file that ends with 0 rows). findPacket()
+        /// returns the last entry with a given first_row, i.e. the packet that
+        /// holds the row.  (Byte offsets are additionally checked against the
+        /// file bounds by ReaderDirectAccess::open.)  An empty index with
+        /// rows > 0 is the legitimate NO_FILE_INDEX minimal footer.
+        bool validateIndexInvariants() const {
+            if (packet_index_.empty()) {
+                return true;
+            }
+            if (packet_index_.front().first_row != 0 ||
+                packet_index_.back().first_row > const_section_.row_count) {
+                return false;
+            }
+            for (size_t i = 1; i < packet_index_.size(); ++i) {
+                if (packet_index_[i].first_row   <  packet_index_[i - 1].first_row ||
+                    packet_index_[i].byte_offset <= packet_index_[i - 1].byte_offset) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         /**
          * @brief Find the packet containing a given row index (binary search).
          * @param rowIndex 0-based file-wide row index
@@ -223,7 +259,7 @@ namespace bcsv {
          * 
          * Reads and validates the complete index structure.
          * 
-         * @param stream Input stream positioned at footer (-28 bytes from EOF)
+         * @param stream Input stream positioned at footer (trailer is -24 bytes from EOF)
          * @return true if read successful and checksums valid
          */
         bool read(std::istream& stream) {
@@ -292,10 +328,16 @@ namespace bcsv {
             checksum.update(&const_section_, sizeof(ConstSection) - sizeof(const_section_.checksum));
             uint64_t calculatedChecksum = checksum.finalize();
             if (calculatedChecksum != const_section_.checksum) {
+                packet_index_.clear();
                 stream.seekg(originalPos);
                 return false;
             }
             const_section_.checksum = calculatedChecksum;
+            if (!validateIndexInvariants()) {
+                packet_index_.clear();
+                stream.seekg(originalPos);
+                return false;
+            }
             return true;
         }
                 

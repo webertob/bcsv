@@ -69,6 +69,53 @@
 
 namespace bcsv {
 
+    namespace detail {
+        [[noreturn]] inline void throwStringTooLong(size_t got) {
+            throw std::length_error("String exceeds MAX_STRING_LENGTH ("
+                + std::to_string(MAX_STRING_LENGTH) + " bytes): got "
+                + std::to_string(got) + " bytes");
+        }
+
+        /// Assign @p value to a string cell. The length is checked first, so an
+        /// oversized value never touches the cell.
+        /// A std::string source uses operator=(const std::string&), not
+        /// assign(ptr, len): the latter is what the codecs call to decode string
+        /// cells, and a second caller in the same translation unit makes GCC stop
+        /// inlining it there (measured: +29 % instructions per string-heavy row).
+        template<typename T>
+        BCSV_ALWAYS_INLINE void assignString(std::string& cell, const T& value) {
+            if constexpr (std::is_same_v<std::decay_t<T>, std::string>) {
+                if (value.size() <= MAX_STRING_LENGTH) [[likely]] {
+                    cell = value;
+                    return;
+                }
+            }
+            std::string_view sv = value;
+            if (sv.size() > MAX_STRING_LENGTH) [[unlikely]] {
+                if constexpr (STRING_OVERFLOW_THROWS) {
+                    throwStringTooLong(sv.size());
+                } else {
+                    sv = sv.substr(0, MAX_STRING_LENGTH);
+                }
+            }
+            cell = sv;
+        }
+
+        /// Enforce the limit on a cell a visitor has just written in place. The
+        /// cell is cut to MAX_STRING_LENGTH before throwing, so the row stays
+        /// serializable; its previous value is not kept (that would cost a string
+        /// copy per visited cell).
+        BCSV_ALWAYS_INLINE void enforceStringLimit(std::string& cell) {
+            if (cell.size() > MAX_STRING_LENGTH) [[unlikely]] {
+                [[maybe_unused]] const size_t got = cell.size();
+                cell.resize(MAX_STRING_LENGTH);
+                if constexpr (STRING_OVERFLOW_THROWS) {
+                    throwStringTooLong(got);
+                }
+            }
+        }
+    }
+
     // ========================================================================
     // Row Implementation
     // ========================================================================
@@ -246,7 +293,8 @@ namespace bcsv {
         static_assert(std::is_arithmetic_v<T>, "vectorized get() supports arithmetic types only");
         constexpr ColumnType targetType = toColumnType<T>();
 
-        if (index + dst.size() > layout_.columnCount()) [[unlikely]] {
+        const size_t columnCount = layout_.columnCount();
+        if (index > columnCount || dst.size() > columnCount - index) [[unlikely]] {
             throw std::out_of_range("vectorized get(): range out of bounds");
         }
 
@@ -382,17 +430,7 @@ namespace bcsv {
     if constexpr (isBoolLike) {
         bits_[offset] = static_cast<bool>(value);
     } else if constexpr (isStringLike) {
-        std::string& str = strg_[offset];
-        str = value;
-        if (str.size() > MAX_STRING_LENGTH) {
-            if constexpr (STRING_OVERFLOW_THROWS) {
-                throw std::length_error("String exceeds MAX_STRING_LENGTH ("
-                    + std::to_string(MAX_STRING_LENGTH) + " bytes): got "
-                    + std::to_string(str.size()) + " bytes");
-            } else {
-                str.resize(MAX_STRING_LENGTH);
-            }
-        }
+        detail::assignString(strg_[offset], value);
     } else {
         // Use memcpy to write the scalar value into the byte buffer.
         // This implicitly creates a T object at the target offset (P0593R6),
@@ -410,13 +448,15 @@ namespace bcsv {
         static_assert(std::is_arithmetic_v<T>, "Only primitive arithmetic types are supported for vectorized set");
 
         if constexpr (RANGE_CHECKING) {
-            if (index + values.size() > layout_.columnCount()) [[unlikely]] {
-                throw std::out_of_range("vectorized set() range [" + std::to_string(index) + ", "
-                    + std::to_string(index + values.size()) + ") exceeds columnCount " + std::to_string(layout_.columnCount()));
+            const size_t columnCount = layout_.columnCount();
+            if (index > columnCount || values.size() > columnCount - index) [[unlikely]] {
+                throw std::out_of_range("vectorized set() range starting at " + std::to_string(index)
+                    + " with size " + std::to_string(values.size())
+                    + " exceeds columnCount " + std::to_string(columnCount));
             }
-            for (size_t i = 0; i < values.size(); ++i) {
-                const ColumnType &targetType = layout_.columnType(index + i);
-                if (toColumnType<T>() != targetType) [[unlikely]]{
+            const ColumnType* types = layout_.columnTypes().data();
+            for (size_t i = index; i < index + values.size(); ++i) {
+                if (toColumnType<T>() != types[i]) [[unlikely]]{
                     throw std::runtime_error("vectorized set() types must match exactly");
                 }
             }
@@ -447,14 +487,16 @@ namespace bcsv {
         if (count == 0) 
             return;
         
-        size_t endIndex = startIndex + count;
+        const size_t columnCount = layout_.columnCount();
         if constexpr (RANGE_CHECKING) {
-            if (endIndex > layout_.columnCount()) {
+            if (startIndex > columnCount || count > columnCount - startIndex) {
                 throw std::out_of_range("Row::visit: Invalid start index " + std::to_string(startIndex));
             }
         } else {
-            assert(endIndex <= layout_.columnCount() && "Row::visit: Start index out of bounds");
+            assert(startIndex <= columnCount && count <= columnCount - startIndex &&
+                   "Row::visit: Start index out of bounds");
         }
+        size_t endIndex = startIndex + count;
         
         const ColumnType* types   = layout_.columnTypes().data();
         const uint32_t*   offsets = layout_.columnOffsets().data();
@@ -521,15 +563,16 @@ namespace bcsv {
     BCSV_ALWAYS_INLINE void Row::visit(size_t startIndex, Visitor&& visitor, size_t count) {
         if (count == 0) return;
         
-        size_t endIndex = startIndex + count;
-        
+        const size_t columnCount = layout_.columnCount();
         if constexpr (RANGE_CHECKING) {
-            if (endIndex > layout_.columnCount()) {
+            if (startIndex > columnCount || count > columnCount - startIndex) {
                 throw std::out_of_range("Row::visit: Invalid start index " + std::to_string(startIndex));
             }
         } else {
-            assert(endIndex <= layout_.columnCount() && "Row::visit: Start index out of bounds");
+            assert(startIndex <= columnCount && count <= columnCount - startIndex &&
+                   "Row::visit: Start index out of bounds");
         }
+        size_t endIndex = startIndex + count;
         
         const ColumnType* types   = layout_.columnTypes().data();
         const uint32_t*   offsets = layout_.columnOffsets().data();
@@ -545,15 +588,7 @@ namespace bcsv {
             } else if (type == ColumnType::STRING) {
                 std::string& str = strg_[offset];
                 visitor(i, str);
-                if (str.size() > MAX_STRING_LENGTH) {
-                    if constexpr (STRING_OVERFLOW_THROWS) {
-                        throw std::length_error("String exceeds MAX_STRING_LENGTH ("
-                            + std::to_string(MAX_STRING_LENGTH) + " bytes): got "
-                            + std::to_string(str.size()) + " bytes");
-                    } else {
-                        str.resize(MAX_STRING_LENGTH);
-                    }
-                }
+                detail::enforceStringLimit(str);
             } else {
                 auto dispatch = [&](auto& value) {
                     visitor(i, value);
@@ -611,6 +646,15 @@ namespace bcsv {
     inline void Row::visit(size_t startIndex, Visitor&& visitor, size_t count) {
         if (count == 0) return;
 
+        const size_t columnCount = layout_.columnCount();
+        if constexpr (RANGE_CHECKING) {
+            if (startIndex > columnCount || count > columnCount - startIndex) [[unlikely]] {
+                throw std::out_of_range("Row::visit<T>: Range out of bounds");
+            }
+        } else {
+            assert(startIndex <= columnCount && count <= columnCount - startIndex &&
+                   "Row::visit<T>: Range out of bounds");
+        }
         size_t endIndex = startIndex + count;
         const ColumnType* types   = layout_.columnTypes().data();
         const uint32_t*   offsets = layout_.columnOffsets().data();
@@ -634,15 +678,7 @@ namespace bcsv {
             } else if constexpr (std::is_same_v<T, std::string>) {
                 std::string& str = strg_[offset];
                 visitor(i, str);
-                if (str.size() > MAX_STRING_LENGTH) {
-                    if constexpr (STRING_OVERFLOW_THROWS) {
-                        throw std::length_error("String exceeds MAX_STRING_LENGTH ("
-                            + std::to_string(MAX_STRING_LENGTH) + " bytes): got "
-                            + std::to_string(str.size()) + " bytes");
-                    } else {
-                        str.resize(MAX_STRING_LENGTH);
-                    }
-                }
+                detail::enforceStringLimit(str);
             } else {
                 T& value = *reinterpret_cast<T*>(&data_[offset]);
                 visitor(i, value);
@@ -655,6 +691,15 @@ namespace bcsv {
     inline void Row::visitConst(size_t startIndex, Visitor&& visitor, size_t count) const {
         if (count == 0) return;
 
+        const size_t columnCount = layout_.columnCount();
+        if constexpr (RANGE_CHECKING) {
+            if (startIndex > columnCount || count > columnCount - startIndex) [[unlikely]] {
+                throw std::out_of_range("Row::visitConst<T>: Range out of bounds");
+            }
+        } else {
+            assert(startIndex <= columnCount && count <= columnCount - startIndex &&
+                   "Row::visitConst<T>: Range out of bounds");
+        }
         size_t endIndex = startIndex + count;
         const ColumnType* types   = layout_.columnTypes().data();
         const uint32_t*   offsets = layout_.columnOffsets().data();
@@ -793,7 +838,11 @@ namespace bcsv {
         }
     }
 
-    inline Row& Row::operator=(const Row& other)
+    // Self-contained because Writer::write(row) copies every row through here. When
+    // GCC does not inline the string assignment, each string cell costs a call into
+    // the C++ library: +10 to +19 % time to write string-heavy rows, triggered by
+    // unrelated changes elsewhere in the program (measured, GCC 16).
+    BCSV_SELF_CONTAINED inline Row& Row::operator=(const Row& other)
     {
         if(this == &other) {
             return *this;
@@ -957,7 +1006,7 @@ namespace bcsv {
     template<typename... ColumnTypes>
     template<typename T, size_t Extent>
     void RowStatic<ColumnTypes...>::get(size_t index, std::span<T, Extent> &dst) const {
-        if (index + dst.size() > COLUMN_COUNT) [[unlikely]] {
+        if (index > COLUMN_COUNT || dst.size() > COLUMN_COUNT - index) [[unlikely]] {
             throw std::out_of_range("RowStatic::get(span): Access range exceeds column count");
         }
         for (size_t i = 0; i < dst.size(); ++i) {
@@ -1023,9 +1072,7 @@ namespace bcsv {
                 std::string_view sv = value;
                 if (sv.size() > MAX_STRING_LENGTH) {
                     if constexpr (STRING_OVERFLOW_THROWS) {
-                        throw std::length_error("String exceeds MAX_STRING_LENGTH ("
-                            + std::to_string(MAX_STRING_LENGTH) + " bytes): got "
-                            + std::to_string(sv.size()) + " bytes");
+                        detail::throwStringTooLong(sv.size());
                     } else {
                         sv = sv.substr(0, MAX_STRING_LENGTH);
                     }
@@ -1059,7 +1106,10 @@ namespace bcsv {
             if constexpr (std::is_assignable_v<ColType&, const DecayedT&> || 
                           std::is_same_v<DecayedT, std::span<char>> ||
                           std::is_same_v<DecayedT, std::span<const char>>) {
-                if constexpr (std::is_arithmetic_v<ColType> && std::is_arithmetic_v<DecayedT>) {
+                if constexpr (std::is_same_v<ColType, std::string> &&
+                              std::is_convertible_v<const DecayedT&, std::string_view>) {
+                    detail::assignString(colValue, value);
+                } else if constexpr (std::is_arithmetic_v<ColType> && std::is_arithmetic_v<DecayedT>) {
                     colValue = static_cast<ColType>(value);
                 } else if constexpr (!std::is_arithmetic_v<DecayedT> || std::is_arithmetic_v<ColType>) {
                     colValue = value;
@@ -1086,11 +1136,12 @@ namespace bcsv {
     template<typename T, size_t Extent>
     void RowStatic<ColumnTypes...>::set(size_t index, std::span<const T, Extent> values) {
         if constexpr (RANGE_CHECKING) {
-            if (index + values.size() > COLUMN_COUNT) {
+            if (index > COLUMN_COUNT || values.size() > COLUMN_COUNT - index) {
                 throw std::out_of_range("RowStatic::set(span): Span exceeds column count");
             }
         } else {
-            assert(index + values.size() <= COLUMN_COUNT && "RowStatic::set(span): Span exceeds column count");
+            assert(index <= COLUMN_COUNT && values.size() <= COLUMN_COUNT - index &&
+                   "RowStatic::set(span): Span exceeds column count");
         }
 
         for(size_t i = 0; i < values.size(); ++i) {
@@ -1107,17 +1158,17 @@ namespace bcsv {
     void RowStatic<ColumnTypes...>::visitConst(size_t startIndex, Visitor&& visitor, size_t count) const {
         if (count == 0) return;
         
-        size_t endIndex = startIndex + count;
-        
         if constexpr (RANGE_CHECKING) {
-            if (endIndex > COLUMN_COUNT) {
-                throw std::out_of_range("RowStatic::visit: Range [" + std::to_string(startIndex) +
-                    ", " + std::to_string(endIndex) + ") exceeds column count " +
-                    std::to_string(COLUMN_COUNT));
+            if (startIndex > COLUMN_COUNT || count > COLUMN_COUNT - startIndex) {
+                throw std::out_of_range("RowStatic::visit: Range starting at " +
+                    std::to_string(startIndex) + " with count " + std::to_string(count) +
+                    " exceeds column count " + std::to_string(COLUMN_COUNT));
             }
         } else {
-            assert(endIndex <= COLUMN_COUNT && "RowStatic::visit: Range out of bounds");
+            assert(startIndex <= COLUMN_COUNT && count <= COLUMN_COUNT - startIndex &&
+                   "RowStatic::visit: Range out of bounds");
         }
+        size_t endIndex = startIndex + count;
         
         using Self = RowStatic<ColumnTypes...>;
         using VisitorRef = Visitor&;
@@ -1146,17 +1197,17 @@ namespace bcsv {
     void RowStatic<ColumnTypes...>::visit(size_t startIndex, Visitor&& visitor, size_t count) {
         if (count == 0) return;
         
-        size_t endIndex = startIndex + count;
-        
         if constexpr (RANGE_CHECKING) {
-            if (endIndex > COLUMN_COUNT) {
-                throw std::out_of_range("RowStatic::visit: Range [" + std::to_string(startIndex) +
-                    ", " + std::to_string(endIndex) + ") exceeds column count " +
-                    std::to_string(COLUMN_COUNT));
+            if (startIndex > COLUMN_COUNT || count > COLUMN_COUNT - startIndex) {
+                throw std::out_of_range("RowStatic::visit: Range starting at " +
+                    std::to_string(startIndex) + " with count " + std::to_string(count) +
+                    " exceeds column count " + std::to_string(COLUMN_COUNT));
             }
         } else {
-            assert(endIndex <= COLUMN_COUNT && "RowStatic::visit: Range out of bounds");
+            assert(startIndex <= COLUMN_COUNT && count <= COLUMN_COUNT - startIndex &&
+                   "RowStatic::visit: Range out of bounds");
         }
+        size_t endIndex = startIndex + count;
         
         using Self = RowStatic<ColumnTypes...>;
         using VisitorRef = Visitor&;
@@ -1165,7 +1216,14 @@ namespace bcsv {
         static constexpr auto handlers = []<size_t... I>(std::index_sequence<I...>) {
             return std::array<DispatchFunc, COLUMN_COUNT>{
                 +[](VisitorRef v, Self& self) {
-                    v(I, std::get<I>(self.data_));
+                    using ColType = std::tuple_element_t<I, std::tuple<ColumnTypes...>>;
+                    if constexpr (std::is_same_v<ColType, std::string>) {
+                        auto& str = std::get<I>(self.data_);
+                        v(I, str);
+                        detail::enforceStringLimit(str);
+                    } else {
+                        v(I, std::get<I>(self.data_));
+                    }
                 }...
             };
         }(std::make_index_sequence<COLUMN_COUNT>{});

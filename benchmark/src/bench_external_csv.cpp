@@ -325,7 +325,8 @@ void cleanupProfile(const bench::DatasetProfile& profile) {
 // ============================================================================
 
 int main(int argc, char* argv[]) {
-    auto args = bench::parseArgs(argc, argv);
+    auto args = bench::parseArgs(argc, argv, {
+        "list", "rows", "size", "output", "profile", "quiet", "no-cleanup", "build-type"});
 
     if (bench::hasArg(args, "list")) {
         for (const auto& name : bench::getProfileNames()) {
@@ -353,6 +354,7 @@ int main(int argc, char* argv[]) {
     std::string profileFilter = bench::getArgString(args, "profile", "");
     bool quiet = bench::hasArg(args, "quiet");
     bool noCleanup = bench::hasArg(args, "no-cleanup");
+    if (noCleanup) bench::TempDir::process().keep();
     std::string buildType = bench::getArgString(args, "build-type", "Release");
 
     std::vector<bench::DatasetProfile> profiles;

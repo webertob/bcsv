@@ -36,13 +36,7 @@
 #include <limits>
 #include <string>
 #include <vector>
-
-#ifdef _WIN32
-#include <process.h>
-#define getpid _getpid
-#else
-#include <unistd.h>
-#endif
+#include "test_temp_utils.h"
 
 namespace {
 
@@ -270,10 +264,7 @@ class NanInfFileTest : public ::testing::Test {
 protected:
     void SetUp() override {
         const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
-        dir_ = fs::temp_directory_path() /
-               (std::string("bcsv_naninf_") + info->name() + "_" +
-                std::to_string(static_cast<unsigned long>(::getpid())));
-        fs::create_directories(dir_);
+        dir_ = bcsv_test::unique_temp_dir(std::string("naninf_") + info->name());
     }
     void TearDown() override {
         std::error_code ec;

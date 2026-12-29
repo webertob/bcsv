@@ -31,13 +31,7 @@
 #include <iterator>
 #include <string>
 #include <vector>
-
-#ifdef _WIN32
-#include <process.h>
-#define getpid _getpid
-#else
-#include <unistd.h>
-#endif
+#include "test_temp_utils.h"
 
 namespace {
 
@@ -49,10 +43,8 @@ class FlushAsyncTest : public ::testing::Test {
 protected:
     void SetUp() override {
         const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
-        dir_ = fs::temp_directory_path() /
-               (std::string("bcsv_flush_async_") + info->name() + "_" +
-                std::to_string(static_cast<unsigned long>(::getpid())));
-        fs::create_directories(dir_);
+        dir_ = bcsv_test::unique_temp_dir(
+            std::string("flush_async_") + info->name());
     }
     void TearDown() override {
         std::error_code ec;

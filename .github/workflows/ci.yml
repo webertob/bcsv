@@ -37,7 +37,9 @@ jobs:
         with:
           fetch-depth: 0
       - name: Check every version stamp against VERSION.txt
-        run: python3 scripts/check_versions.py
+        run: |
+          python3 scripts/check_versions.py
+          python3 scripts/check_action_pins.py
 
   # The NuGet and Unity C# bindings are the same code in two namespaces and
   # cannot be merged into one source: NuGet publishes `namespace Bcsv;` and
@@ -126,6 +128,8 @@ jobs:
       - name: Fetch CMake 3.20.6 (the floor)
         run: |
           wget -q https://github.com/Kitware/CMake/releases/download/v3.20.6/cmake-3.20.6-linux-x86_64.tar.gz -O /tmp/cmake.tar.gz
+          # Official SHA-256 from cmake-3.20.6-SHA-256.txt (Kitware release).
+          echo "458777097903b0f35a0452266b923f0a2f5b62fe331e636e2dcc4b636b768e36  /tmp/cmake.tar.gz" | sha256sum -c -
           mkdir -p /opt/min-cmake
           tar xzf /tmp/cmake.tar.gz -C /opt/min-cmake
           echo "/opt/min-cmake/cmake-3.20.6-linux-x86_64/bin" >> "$GITHUB_PATH"

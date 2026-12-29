@@ -653,10 +653,32 @@ namespace BCSV
             }
         }
 
-        internal static void ThrowWithError(string message, IntPtr errPtr)
+        /// <summary>
+        /// Why the last native call on this thread failed; never empty. Read it before
+        /// any other native call: nearly all of them reset the channel, the
+        /// bcsv_*_error_msg getters included. Those getters are no substitute either:
+        /// a handle keeps the text of an older failure when a call is refused before
+        /// it reaches the handle.
+        /// </summary>
+        internal static string LastError()
         {
-            var err = PtrToStringUtf8(errPtr);
-            throw new BcsvException($"{message}: {err}");
+            var err = PtrToStringUtf8(bcsv_last_error());
+            return string.IsNullOrEmpty(err) ? "the native library gave no reason" : err;
+        }
+
+        internal static void ThrowLastError(string message) =>
+            throw new BcsvException($"{message}: {LastError()}");
+
+        /// <summary>
+        /// Why the bcsv_*_close call just made on this thread could not finish its file,
+        /// or null if it did. A call the library ignored because the handle is already
+        /// gone (bcsv_shutdown closed it) lost nothing and is not an error.
+        /// </summary>
+        internal static string CloseError()
+        {
+            var err = PtrToStringUtf8(bcsv_last_error());
+            return string.IsNullOrEmpty(err) || err.EndsWith("(call ignored)", StringComparison.Ordinal)
+                ? null : err;
         }
     }
 

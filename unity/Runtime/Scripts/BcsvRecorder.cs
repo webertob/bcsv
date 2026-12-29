@@ -697,6 +697,10 @@ namespace BCSV
         }
 
         /// <summary>Closes the file. Safe to call when not recording.</summary>
+        /// <remarks>
+        /// Does not throw: a file that could not be finished, for example because the
+        /// disk is full, is reported with <c>Debug.LogError</c>.
+        /// </remarks>
         public void EndRecording()
         {
             if (!IsRecording && _writer == null && _layout == null) return;
@@ -707,13 +711,27 @@ namespace BCSV
             long failed = FailedRows;
 
             IsRecording = false;
-            if (_writer != null) { _writer.Dispose(); _writer = null; }
+            string closeProblem = null;
+            if (_writer != null)
+            {
+                // The last rows and the footer are written here, so this is where a
+                // full disk shows. Dispose() alone would not say so.
+                try { _writer.Close(); }
+                catch (BcsvException ex) { closeProblem = ex.Message; }
+                _writer.Dispose(); _writer = null;
+            }
             if (_layout != null) { _layout.Dispose(); _layout = null; }
             _clock = null;
             _filtered.Clear();
             CurrentPath = null;
 
-            if (failed > 0)
+            if (closeProblem != null)
+                Debug.LogError(name + " (BcsvRecorder): could not finish " + path + " — " +
+                               closeProblem + ". The end of the recording is missing" +
+                               (failed > 0 ? ", and " + failed + " rows were dropped earlier " +
+                                             "because a getter failed" : string.Empty) +
+                               ". bcsvRepair can salvage what was written.", this);
+            else if (failed > 0)
                 Debug.LogError(name + " (BcsvRecorder): wrote " + rows + " rows to " + path +
                                " and dropped " + failed + " because a getter failed. The " +
                                "recording has gaps.", this);

@@ -11,8 +11,8 @@ Fast, compact time-series storage with streaming row-by-row I/O, columnar bulk a
 - **Sampler** — bytecode VM for expression-based row filtering and column projection (`BcsvSampler`)
 - **CSV Interop** — read/write plain CSV files through the same row API (`BcsvCsvReader`/`BcsvCsvWriter`)
 - **Typed Accessors** — `GetInt32()`, `GetDouble()`, `GetString()`, generic `Get<T>()`, vectorized `GetDoubles()`, etc. Wrong-typed reads throw `BcsvException` (no silent zeros since 1.5.20); `GetDouble()` widens the exactly-representable types (ADR-0006).
-- **LZ4 Compression** — transparent compression with configurable level
-- **Zero-Order Hold Encoding** — skip unchanged rows for slowly-varying time-series
+- **LZ4 Compression** — transparent compression, levels 0–9 (default 6; 6–9 use LZ4HC on the default batch codec)
+- **Row codecs** — Delta002 default, plus flat and Zero-Order Hold (`"flat"`, `"zoh"`, `"delta"`)
 - **xxHash64 Checksums** — data integrity verification
 - **Crash Recovery** — recoverable streaming format with per-packet checksums
 - **Cross-platform** — Windows x64, Linux x64/ARM64, macOS x64/ARM64
@@ -29,7 +29,7 @@ dotnet add package Bcsv
 using Bcsv;
 
 // Define a schema
-var layout = new BcsvLayout();
+using var layout = new BcsvLayout();
 layout.AddColumn("timestamp", ColumnType.Double);
 layout.AddColumn("temperature", ColumnType.Float);
 layout.AddColumn("label", ColumnType.String);
@@ -37,15 +37,15 @@ layout.AddColumn("label", ColumnType.String);
 // Write rows
 using var writer = new BcsvWriter(layout);
 writer.Open("data.bcsv");
-var row = writer.NewRow();
-row.Set(0, 1.0);
-row.Set(1, 23.5f);
-row.Set(2, "sensor-A");
-writer.WriteRow(row);
+writer.Row.SetDouble(0, 1.0);
+writer.Row.SetFloat(1, 23.5f);
+writer.Row.SetString(2, "sensor-A");
+writer.WriteRow();
 writer.Close();
 
 // Read rows
-using var reader = new BcsvReader("data.bcsv");
+using var reader = new BcsvReader();
+reader.Open("data.bcsv");
 while (reader.ReadNext())
 {
     double ts = reader.Row.GetDouble(0);
@@ -59,6 +59,7 @@ while (reader.ReadNext())
 Read any row by index in O(1) time:
 
 ```csharp
+using System;
 using Bcsv;
 
 using var reader = new BcsvReader();
@@ -79,18 +80,33 @@ Console.WriteLine($"Total rows: {reader.RowCount}");
 For high-throughput scenarios, use `BcsvColumns` to read/write entire columns at once with pinned arrays and a single P/Invoke call:
 
 ```csharp
+using System;
+using System.Collections.Generic;
 using Bcsv;
 
-// Write columnar data
+using var layout = new BcsvLayout();
+layout.AddColumn("timestamp", ColumnType.Double);
+layout.AddColumn("temperature", ColumnType.Float);
+layout.AddColumn("label", ColumnType.String);
+
+// Write columnar data: dictionary is column index -> array of the column's type
 double[] timestamps = { 1.0, 2.0, 3.0 };
 float[] temperatures = { 20.1f, 21.3f, 19.8f };
 string[] labels = { "a", "b", "c" };
+var columns = new Dictionary<int, Array>
+{
+    [0] = timestamps,
+    [1] = temperatures,
+    [2] = labels,
+};
+BcsvColumns.WriteColumns("data.bcsv", layout, columns, rowCount: 3, overwrite: true);
 
-BcsvColumns.Write("data.bcsv", layout,
-    new object[] { timestamps, temperatures, labels });
-
-// Read columnar data
-var columns = BcsvColumns.Read("data.bcsv");
+// Read columnar data: returns ColumnData (owns its Layout; dispose when done)
+using var data = BcsvColumns.ReadColumns("data.bcsv");
+double[] ts = data.GetColumn<double>(0);
+float[] temps = data.GetColumn<float>(1);
+string[] names = data.GetStringColumn(2);
+Console.WriteLine($"Read {data.RowCount} rows × {data.ColumnCount} columns");
 ```
 
 ## Sampler (Filter & Project)
@@ -98,6 +114,7 @@ var columns = BcsvColumns.Read("data.bcsv");
 Apply expression-based filtering and column projection over a reader, powered by a bytecode VM:
 
 ```csharp
+using System;
 using Bcsv;
 
 using var reader = new BcsvReader();
@@ -119,6 +136,19 @@ while (sampler.Next())
 }
 ```
 
+## Errors and closing files
+
+Failures throw `BcsvException` with the native library's reason. `TryOpen` returns
+`false` instead; `ErrorMessage` then holds the reason.
+
+`BcsvWriter.Close()` writes the last packet and the footer, so a full disk often
+shows only there: it throws `BcsvException` when the file could not be finished.
+`Dispose()`, and so the end of a `using` block, closes the file as well but never
+throws. Call `Close()` yourself when you need to know that the file is complete.
+
+`BcsvReader.Layout` stays readable after `Close()`, until the reader is disposed or
+opens another file.
+
 ## CSV Interop
 
 Read and write plain CSV files through the same row API:
@@ -126,7 +156,7 @@ Read and write plain CSV files through the same row API:
 ```csharp
 using Bcsv;
 
-var layout = new BcsvLayout();
+using var layout = new BcsvLayout();
 layout.AddColumn("id", ColumnType.Int32);
 layout.AddColumn("name", ColumnType.String);
 layout.AddColumn("value", ColumnType.Double);
@@ -138,6 +168,7 @@ while (csvReader.ReadNext())
 {
     int id = csvReader.Row.GetInt32(0);
     string name = csvReader.Row.GetString(1);
+    double value = csvReader.Row.GetDouble(2);
 }
 
 // Write CSV
@@ -161,7 +192,8 @@ csvWriter.WriteRow();
 | `BcsvSampler` | Expression-based filter/project over a reader |
 | `BcsvCsvReader` | Read CSV files through the BCSV row API |
 | `BcsvCsvWriter` | Write CSV files through the BCSV row API |
-| `BcsvColumns` | Columnar bulk read/write with pinned arrays |
+| `BcsvColumns` | Columnar bulk read/write with pinned arrays (`WriteColumns`/`ReadColumns` → `ColumnData`) |
+| `BcsvMetadata` | Transitional `.meta.json` companion reader (replaced/retired with 1.6.0 in-format metadata) |
 
 ## Supported Platforms
 

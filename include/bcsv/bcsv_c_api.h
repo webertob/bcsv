@@ -128,8 +128,8 @@ void            bcsv_layout_destroy         (bcsv_layout_t layout);
 bool            bcsv_layout_has_column      (const_bcsv_layout_t layout, const char* name);
 size_t          bcsv_layout_column_count    (const_bcsv_layout_t layout);
 size_t          bcsv_layout_column_index    (const_bcsv_layout_t layout, const char* name);
-const char*     bcsv_layout_column_name     (const_bcsv_layout_t layout, size_t index);
-bcsv_type_t     bcsv_layout_column_type     (const_bcsv_layout_t layout, size_t index);
+const char*     bcsv_layout_column_name     (const_bcsv_layout_t layout, size_t index); // NULL on bad handle/index
+bcsv_type_t     bcsv_layout_column_type     (const_bcsv_layout_t layout, size_t index); // (bcsv_type_t)255 on bad handle/index
 
 bool            bcsv_layout_set_column_name (bcsv_layout_t layout, size_t index, const char* name);
 void            bcsv_layout_set_column_type (bcsv_layout_t layout, size_t index, bcsv_type_t type);
@@ -137,7 +137,7 @@ bool            bcsv_layout_add_column      (bcsv_layout_t layout, size_t index,
 void            bcsv_layout_remove_column   (bcsv_layout_t layout, size_t index);
 void            bcsv_layout_clear           (bcsv_layout_t layout);
 bool            bcsv_layout_is_compatible   (const_bcsv_layout_t layout1, const_bcsv_layout_t layout2);
-void            bcsv_layout_assign          (bcsv_layout_t dest, const_bcsv_layout_t src);
+void            bcsv_layout_assign          (bcsv_layout_t dest, const_bcsv_layout_t src); // self-assign is a no-op
 size_t          bcsv_layout_column_count_by_type(const_bcsv_layout_t layout, bcsv_type_t type); // count columns of given type
 const char*     bcsv_layout_to_string       (const_bcsv_layout_t layout);                       // debug string (thread-local buffer, valid until next call)
 
@@ -156,12 +156,12 @@ const wchar_t*      bcsv_reader_filename(const_bcsv_reader_t reader);
 #else
 const char*         bcsv_reader_filename(const_bcsv_reader_t reader);
 #endif
-const_bcsv_layout_t bcsv_reader_layout  (const_bcsv_reader_t reader);    // returns layout of opened file, or NULL if not open
+const_bcsv_layout_t bcsv_reader_layout  (const_bcsv_reader_t reader);    // layout of the open file; NULL if not open (incl. after close)
 
 bool                bcsv_reader_next    (bcsv_reader_t reader);          // read next row sequentially, returns true if row available
 bool                bcsv_reader_read    (bcsv_reader_t reader, size_t index); // random-access read by row index, returns true on success
 const_bcsv_row_t    bcsv_reader_row     (const_bcsv_reader_t reader);    // returns reference to internal row (no copy)
-size_t              bcsv_reader_index   (const_bcsv_reader_t reader);    // returns current row index (0-based)
+size_t              bcsv_reader_index   (const_bcsv_reader_t reader);    // sequential: rows consumed (1 after first next()); direct read: 0-based index
 size_t              bcsv_reader_count_rows(const_bcsv_reader_t reader);  // total row count from file footer
 
 const char*         bcsv_reader_error_msg       (const_bcsv_reader_t reader);    // per-handle error message
@@ -170,6 +170,7 @@ uint8_t             bcsv_reader_compression_level(const_bcsv_reader_t reader);  
 // ============================================================================
 // Writer API (BCSV binary files)
 // ============================================================================
+// A NULL layout creates a writer with an empty schema (same as an empty Layout).
 bcsv_writer_t       bcsv_writer_create      (bcsv_layout_t layout);           // flat (no row codec) writer
 bcsv_writer_t       bcsv_writer_create_zoh  (bcsv_layout_t layout);           // zero-order hold writer
 bcsv_writer_t       bcsv_writer_create_delta(bcsv_layout_t layout);           // delta + VLE writer
@@ -184,6 +185,9 @@ void                bcsv_writer_flush   (bcsv_writer_t writer);
 // that packet: bcsv_writer_flush, bcsv_writer_flush_async with new rows, a write
 // at a packet boundary, or close. Other file codecs flush synchronously here.
 void                bcsv_writer_flush_async(bcsv_writer_t writer);
+// Out-of-range values are clamped, not rejected: compress to 0..9 (0 = no
+// compression, a negative value means 9) and block_size_kb to 64..1048576
+// (so 0 or a negative value gives the smallest packets, 64 KB).
 bool                bcsv_writer_open    (bcsv_writer_t writer, const char* filename, bool overwrite, int compress, int block_size_kb, bcsv_file_flags_t flags);
 bool                bcsv_writer_is_open (const_bcsv_writer_t writer);
 // True after bcsv_writer_next/bcsv_writer_write rejected a row for exceeding
@@ -215,6 +219,7 @@ int                 bcsv_writer_file_flags      (const_bcsv_writer_t writer);
 // ============================================================================
 // CSV Reader API
 // ============================================================================
+// A NULL layout creates a reader/writer with an empty schema.
 bcsv_csv_reader_t       bcsv_csv_reader_create  (bcsv_layout_t layout, char delimiter, char decimal_sep);
 void                    bcsv_csv_reader_destroy  (bcsv_csv_reader_t reader);
 
@@ -236,6 +241,7 @@ const char*             bcsv_csv_reader_error_msg(const_bcsv_csv_reader_t reader
 // ============================================================================
 // CSV Writer API
 // ============================================================================
+// A NULL layout creates a writer with an empty schema.
 bcsv_csv_writer_t       bcsv_csv_writer_create   (bcsv_layout_t layout, char delimiter, char decimal_sep);
 void                    bcsv_csv_writer_destroy   (bcsv_csv_writer_t writer);
 
@@ -309,9 +315,10 @@ void                bcsv_row_set_double (bcsv_row_t row, int col, double      va
 void                bcsv_row_set_string (bcsv_row_t row, int col, const char* value);
 
 // Vectorized access - bulk get/set multiple consecutive columns of the same type
-// dst/src: pointer to array buffer
-// start_col: starting column index (0-based)
-// count: number of consecutive columns to read/write
+// dst/src: pointer to array buffer (may be NULL only when count == 0)
+// start_col: starting column index (0-based; negative or out-of-range is an error)
+// count: number of consecutive columns to read/write (bounds checked overflow-safely)
+// Every column in range must have the exact type of the call; checked in every build.
 void                bcsv_row_get_bool_array   (const_bcsv_row_t row, int start_col, bool*     dst, size_t count);
 void                bcsv_row_get_uint8_array  (const_bcsv_row_t row, int start_col, uint8_t*  dst, size_t count);
 void                bcsv_row_get_uint16_array (const_bcsv_row_t row, int start_col, uint16_t* dst, size_t count);
@@ -424,8 +431,9 @@ size_t              bcsv_reader_column_strings_packed(bcsv_reader_t reader, size
 bool                bcsv_writer_write_columns   (bcsv_writer_t writer, const void** bufs,
                                                  size_t num_cols, size_t num_rows);
 
-// Return the compact data size in bytes for a single row (sum of fixed-size
-// column widths — excludes strings).  Useful for buffer pre-allocation.
+// Return the compact wire payload size in bytes for one row: the sum of the
+// fixed-size column widths (excludes STRING cells and alignment padding).
+// Useful for buffer pre-allocation, not as sizeof(Row's aligned scalar buffer).
 size_t              bcsv_layout_row_data_size   (const_bcsv_layout_t layout);
 
 // Retrieve file flags as reported by the reader (only valid after open).

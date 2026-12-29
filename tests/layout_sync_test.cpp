@@ -10,10 +10,15 @@
  */
 
 #include <gtest/gtest.h>
+#include <utility>
+#include <unordered_set>
+#include <chrono>
 #include <bcsv/bcsv.h>
 #include <bcsv/codec_row/row_codec_flat001.h>
 #include <bcsv/codec_row/row_codec_flat001.hpp>
+#include <limits>
 #include <set>
+#include <span>
 #include <string>
 
 class LayoutSyncTest : public ::testing::Test {
@@ -501,4 +506,162 @@ TEST_F(LayoutSyncTest, Clone_WireMetadata_AfterRemoveColumn) {
     EXPECT_EQ(codecCloned.wireStrgCount(), codecOrig.wireStrgCount());
     EXPECT_EQ(codecCloned.wireFixedSize(), codecOrig.wireFixedSize());
     validateSync(cloned, "After removeColumn + clone");
+}
+
+// ============================================================================
+// Review hardening: duplicate suffix resolution, name caps, column limits
+// ============================================================================
+
+TEST_F(LayoutSyncTest, SetColumns_ManyDuplicates_ResolveUniquely) {
+    bcsv::Layout layout;
+    std::vector<std::string> names(20, "a");
+    std::vector<bcsv::ColumnType> types(20, bcsv::ColumnType::INT32);
+    layout.setColumns(names, types);
+    validateSync(layout, "After 20 duplicate 'a' columns");
+
+    EXPECT_EQ(layout.columnName(0), "a");
+    EXPECT_EQ(layout.columnName(1), "a.1");
+    EXPECT_EQ(layout.columnName(9), "a.9");
+    EXPECT_EQ(layout.columnName(10), "a.10");
+    EXPECT_EQ(layout.columnName(19), "a.19");
+    for (size_t i = 0; i < 20; ++i) {
+        EXPECT_EQ(layout.columnIndex(layout.columnName(i)), i);
+        const std::string expected = (i == 0) ? "a" : "a." + std::to_string(i);
+        EXPECT_EQ(layout.columnIndex(expected), i);
+    }
+}
+
+// Which suffix a duplicate gets is part of the file (column names are stored):
+// the smallest free one above its own. The expected names are those of 1.5.25.
+TEST_F(LayoutSyncTest, SetColumns_DuplicateSuffixesAreStable) {
+    const std::vector<std::pair<std::vector<std::string>, std::vector<std::string>>> cases = {
+        {{"a", "a", "a"},                {"a", "a.1", "a.2"}},
+        {{"a", "a.1", "a", "a"},         {"a", "a.1", "a.2", "a.3"}},
+        {{"a.5", "a.5", "a", "a"},       {"a.5", "a.6", "a", "a.1"}},
+        {{"a.1", "a.2", "a.1", "a.1", "a.2", "a", "a"},
+         {"a.1", "a.2", "a.3", "a.4", "a.5", "a", "a.6"}},
+        {{"a.3", "a.1", "a", "a", "a", "a"}, {"a.3", "a.1", "a", "a.2", "a.4", "a.5"}},
+        {{"a.1.1", "a.1.1", "a.1", "a.1"},   {"a.1.1", "a.1.2", "a.1", "a.2"}},
+    };
+    for (const auto& [names, want] : cases) {
+        std::vector<bcsv::ColumnDefinition> columns;
+        for (const auto& name : names) columns.push_back({name, bcsv::ColumnType::INT32});
+        bcsv::Layout layout(columns);
+        ASSERT_EQ(layout.columnCount(), want.size());
+        for (size_t i = 0; i < want.size(); ++i) {
+            EXPECT_EQ(layout.columnName(i), want[i]) << "column " << i << " of " << names[0] << "...";
+            EXPECT_EQ(layout.columnIndex(want[i]), i);
+        }
+    }
+}
+
+// Building a layout must not take quadratic time in the number of duplicates.
+// The patterns take milliseconds now and took many seconds with a search that starts
+// again from the first suffix for every duplicate.
+TEST_F(LayoutSyncTest, SetColumns_DuplicatesTakeLinearTime) {
+    constexpr size_t N = 12000;
+    const auto build = [](const std::vector<std::string>& names) {
+        std::vector<bcsv::ColumnDefinition> columns;
+        columns.reserve(names.size());
+        for (const auto& name : names) columns.push_back({name, bcsv::ColumnType::BOOL});
+        const auto start = std::chrono::steady_clock::now();
+        bcsv::Layout layout(columns);
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        std::unordered_set<std::string> unique;
+        for (size_t i = 0; i < layout.columnCount(); ++i) unique.insert(std::string(layout.columnName(i)));
+        EXPECT_EQ(unique.size(), names.size());
+        return std::chrono::duration<double>(elapsed).count();
+    };
+    std::vector<std::string> same(N, "a");
+    std::vector<std::string> suffixed;      // a.1 ... a.n, then each of them again
+    for (int round = 0; round < 2; ++round) {
+        for (size_t i = 1; i <= N / 2; ++i) suffixed.push_back("a." + std::to_string(i));
+    }
+    EXPECT_LT(build(same), 1.0);
+    EXPECT_LT(build(suffixed), 1.0);
+}
+
+TEST_F(LayoutSyncTest, SetColumns_DuplicateLongNames_CappedAtMax) {
+    bcsv::Layout layout;
+    const std::string maxName(bcsv::MAX_STRING_LENGTH, 'L');
+    std::vector<std::string> names = {maxName, maxName, maxName};
+    std::vector<bcsv::ColumnType> types(3, bcsv::ColumnType::INT32);
+    EXPECT_NO_THROW(layout.setColumns(names, types));
+    validateSync(layout, "After duplicate MAX_STRING_LENGTH names");
+
+    for (size_t i = 0; i < layout.columnCount(); ++i) {
+        EXPECT_LE(layout.columnName(i).size(), bcsv::MAX_STRING_LENGTH);
+    }
+    EXPECT_EQ(layout.columnName(0).size(), bcsv::MAX_STRING_LENGTH);
+    EXPECT_EQ(layout.columnName(1).size(), bcsv::MAX_STRING_LENGTH);
+    EXPECT_EQ(layout.columnName(2).size(), bcsv::MAX_STRING_LENGTH);
+    EXPECT_NE(layout.columnName(1), layout.columnName(0));
+    EXPECT_NE(layout.columnName(2), layout.columnName(0));
+    EXPECT_NE(layout.columnName(2), layout.columnName(1));
+}
+
+TEST_F(LayoutSyncTest, SetColumns_ExceedsMaxColumnCountThrows) {
+    bcsv::Layout layout;
+    layout.addColumn({"keep", bcsv::ColumnType::INT32});
+
+    std::vector<bcsv::ColumnDefinition> cols(
+        bcsv::MAX_COLUMN_COUNT + 1, bcsv::ColumnDefinition{"x", bcsv::ColumnType::BOOL});
+    EXPECT_THROW(layout.setColumns(cols), std::runtime_error);
+    EXPECT_EQ(layout.columnCount(), 1u);
+    EXPECT_EQ(layout.columnName(0), "keep");
+
+    std::vector<std::string> names(bcsv::MAX_COLUMN_COUNT + 1, "x");
+    std::vector<bcsv::ColumnType> types(bcsv::MAX_COLUMN_COUNT + 1, bcsv::ColumnType::BOOL);
+    EXPECT_THROW(layout.setColumns(names, types), std::runtime_error);
+    EXPECT_EQ(layout.columnCount(), 1u);
+}
+
+// set() checks the length first: the cell keeps its value. A visitor writes the
+// cell itself, so an oversized result is cut to the limit before the throw: the
+// row stays serializable, and visiting costs no copy of every string.
+TEST_F(LayoutSyncTest, RowOversizedString_SetKeepsCell_VisitorIsCut) {
+    bcsv::Layout layout;
+    layout.addColumn({"s", bcsv::ColumnType::STRING});
+    layout.addColumn({"x", bcsv::ColumnType::INT32});
+    bcsv::Row row(layout);
+    row.set<std::string_view>(0, "keep");
+
+    const std::string huge(bcsv::MAX_STRING_LENGTH + 1, 'Z');
+    EXPECT_THROW(row.set(0, huge), std::length_error);
+    EXPECT_EQ(row.get<std::string>(0), "keep");
+
+    auto oversizeVisitor = [](size_t, auto& val) {
+        using T = std::decay_t<decltype(val)>;
+        if constexpr (std::is_same_v<T, std::string>) {
+            val = std::string(bcsv::MAX_STRING_LENGTH + 1, 'Q');
+        }
+    };
+    EXPECT_THROW(row.visit(0, oversizeVisitor, 1), std::length_error);
+    EXPECT_EQ(row.get<std::string>(0), std::string(bcsv::MAX_STRING_LENGTH, 'Q'));
+    row.set<std::string_view>(0, "again");
+    EXPECT_THROW(row.visit<std::string>(0, oversizeVisitor, 1), std::length_error);
+    EXPECT_EQ(row.get<std::string>(0), std::string(bcsv::MAX_STRING_LENGTH, 'Q'));
+
+    size_t hugeIndex = std::numeric_limits<size_t>::max() - 1;
+    std::span<int32_t> span;
+    EXPECT_THROW(row.get<int32_t>(hugeIndex, span), std::out_of_range);
+}
+
+TEST_F(LayoutSyncTest, RowStaticOversizedString_SetKeepsCell_VisitorIsCut) {
+    bcsv::LayoutStatic<int32_t, std::string> layout({"x", "s"});
+    bcsv::RowStatic<int32_t, std::string> row(layout);
+    row.set<1>(std::string("keep"));
+
+    const std::string huge(bcsv::MAX_STRING_LENGTH + 1, 'Z');
+    EXPECT_THROW(row.set(1, huge), std::length_error);
+    EXPECT_EQ(row.get<std::string>(1), "keep");
+
+    auto oversizeVisitor = [](size_t, auto& val) {
+        using T = std::decay_t<decltype(val)>;
+        if constexpr (std::is_same_v<T, std::string>) {
+            val = std::string(bcsv::MAX_STRING_LENGTH + 1, 'Q');
+        }
+    };
+    EXPECT_THROW(row.visit(1, oversizeVisitor, 1), std::length_error);
+    EXPECT_EQ(row.get<std::string>(1), std::string(bcsv::MAX_STRING_LENGTH, 'Q'));
 }

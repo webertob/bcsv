@@ -11,6 +11,7 @@ public sealed class BcsvWriter : IDisposable
     private int _disposed;   // Interlocked claim flag: 0 = live
     private BcsvLayout? _layout;  // borrowed, not owned
     private BcsvRow _row;
+    private string? _error;   // why the last failed call failed; null: ask the handle
 
     /// <param name="layout">Layout defining columns. Must remain alive while writer is in use.</param>
     /// <param name="rowCodec">"flat", "zoh", or "delta" (default).</param>
@@ -53,6 +54,7 @@ public sealed class BcsvWriter : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         var handle = _handle;
         _handle = 0;
+        _layout = null;          // borrowed from the handle that dies here
         if (handle != 0)
         {
             // Close before destroy so the file footer is written even when
@@ -89,12 +91,14 @@ public sealed class BcsvWriter : IDisposable
                      int blockSizeKb = BcsvDefaults.BlockSizeKb,
                      FileFlags flags = FileFlags.BatchCompress)
     {
-        if (!NativeMethods.bcsv_writer_open(_handle, filename, overwrite,
-                compression, blockSizeKb, (int)flags))
-            NativeMethods.ThrowWithError("Failed to open writer", NativeMethods.bcsv_writer_error_msg(_handle));
+        if (!TryOpen(filename, overwrite, compression, blockSizeKb, flags))
+            throw new BcsvException($"Failed to open writer: {_error}");
     }
 
-    /// <summary>Tries to open a file. Returns false on failure (no exception).</summary>
+    /// <summary>
+    /// Tries to open a file. Returns false on failure (no exception);
+    /// <see cref="ErrorMessage"/> then says why.
+    /// </summary>
     /// <remarks>
     /// The row-codec bits of <paramref name="flags"/> are ignored exactly as they
     /// are by <see cref="Open"/> — see its remarks.
@@ -104,8 +108,10 @@ public sealed class BcsvWriter : IDisposable
                         int blockSizeKb = BcsvDefaults.BlockSizeKb,
                         FileFlags flags = FileFlags.BatchCompress)
     {
-        return NativeMethods.bcsv_writer_open(_handle, filename, overwrite,
+        bool ok = NativeMethods.bcsv_writer_open(_handle, filename, overwrite,
             compression, blockSizeKb, (int)flags);
+        _error = ok ? null : NativeMethods.LastError();
+        return ok;
     }
 
     /// <summary>The flags actually written to the file header.</summary>
@@ -117,7 +123,30 @@ public sealed class BcsvWriter : IDisposable
     /// </remarks>
     public FileFlags FileFlags => (FileFlags)NativeMethods.bcsv_writer_file_flags(_handle);
 
-    public void Close() => NativeMethods.bcsv_writer_close(_handle);
+    /// <summary>
+    /// Writes the last packet and the footer, and closes the file. Does nothing
+    /// when no file is open.
+    /// </summary>
+    /// <remarks>
+    /// Call this rather than leaving it to <see cref="Dispose()"/> when the data
+    /// matters: most of a short recording reaches the disk only here, and
+    /// <see cref="Dispose()"/> (so also the end of a <c>using</c> block) closes the
+    /// file too but has to stay silent about a failure.
+    /// </remarks>
+    /// <exception cref="BcsvException">
+    /// The file could not be finished, for example because the disk is full. The
+    /// writer is closed all the same; the file is incomplete, and bcsvRepair can
+    /// salvage the packets that were written.
+    /// </exception>
+    public void Close()
+    {
+        if (_handle == 0) return;
+        NativeMethods.bcsv_writer_close(_handle);
+        _error = NativeMethods.CloseError();
+        if (_error != null)
+            throw new BcsvException($"Close failed: {_error}");
+    }
+
     public void Flush() => NativeMethods.bcsv_writer_flush(_handle);
 
     /// <summary>
@@ -153,8 +182,9 @@ public sealed class BcsvWriter : IDisposable
         }
     }
 
+    /// <summary>Why the last open, write or close failed; empty if nothing did.</summary>
     public string ErrorMessage =>
-        NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_writer_error_msg(_handle));
+        _error ?? NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_writer_error_msg(_handle));
 
     public byte CompressionLevel => NativeMethods.bcsv_writer_compression_level(_handle);
 
@@ -164,23 +194,28 @@ public sealed class BcsvWriter : IDisposable
     /// <summary>Writes the current internal row to file.</summary>
     public void WriteRow()
     {
-        if (!NativeMethods.bcsv_writer_next(_handle))
-            NativeMethods.ThrowWithError("WriteRow failed", NativeMethods.bcsv_writer_error_msg(_handle));
+        if (NativeMethods.bcsv_writer_next(_handle)) return;
+        _error = NativeMethods.LastError();
+        throw new BcsvException($"WriteRow failed: {_error}");
     }
 
     /// <summary>Writes an external row to file.</summary>
     public void Write(BcsvRow row)
     {
-        if (!NativeMethods.bcsv_writer_write(_handle, row.Handle))
-            NativeMethods.ThrowWithError("Write failed", NativeMethods.bcsv_writer_error_msg(_handle));
+        if (NativeMethods.bcsv_writer_write(_handle, row.Handle)) return;
+        _error = NativeMethods.LastError();
+        throw new BcsvException($"Write failed: {_error}");
     }
 
+    /// <summary>The columns this writer was created with. Empty once disposed.</summary>
     public BcsvLayout Layout
     {
         get
         {
-            _layout ??= new BcsvLayout(NativeMethods.bcsv_writer_layout(_handle), ownsHandle: false);
-            return _layout;
+            // A disposed writer has no layout to borrow; never keep that answer.
+            if (_layout == null && _handle != 0)
+                _layout = new BcsvLayout(NativeMethods.bcsv_writer_layout(_handle), ownsHandle: false);
+            return _layout ?? new BcsvLayout(0, ownsHandle: false);
         }
     }
 

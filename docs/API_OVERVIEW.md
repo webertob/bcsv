@@ -8,7 +8,7 @@ This document provides a comprehensive comparison of all BCSV APIs across differ
 
 | Feature | C++ API | C API | Python API | C# API |
 |---------|---------|-------|------------|--------|
-| **Type** | Header-only | Shared library | Pip package | NuGet package |
+| **Type** | C++20 headers + CMake package (bundled LZ4/xxHash) | Shared library (`libbcsv_c_api`) | Pip package | NuGet package |
 | **Performance** | Fastest | Fast | Fast (native bindings) | Fast (P/Invoke) |
 | **Type Safety** | Compile-time (static) / Runtime (flexible) | Runtime | Runtime | Runtime |
 | **Memory Management** | RAII / Manual | Manual | Automatic (GC) | Automatic (GC) |
@@ -19,7 +19,8 @@ This document provides a comprehensive comparison of all BCSV APIs across differ
 
 ## C++ API (Native)
 
-**Type:** Header-only C++20 library  
+**Type:** C++20 header-based library (CMake target `bcsv::bcsv`; generated
+version header + bundled LZ4/xxHash linked)  
 **Documentation:** [README.md](../README.md), [examples/](../examples/)  
 **Performance:** Fastest (zero abstraction overhead)
 
@@ -35,17 +36,26 @@ This document provides a comprehensive comparison of all BCSV APIs across differ
 
 ```cpp
 #include <bcsv/bcsv.h>
+#include <iostream>
+#include <string>
 
 // Static interface (compile-time schema)
 using Layout = bcsv::LayoutStatic<int32_t, double, std::string>;
-auto layout = Layout::create({"id", "value", "name"});
+Layout layout({"id", "value", "name"});
 
-bcsv::Writer<Layout> writer(layout);
-writer.open("data.bcsv", /*overwrite=*/true);
-writer.row().set<0>(42);
-writer.row().set<1>(3.14);
-writer.row().set<2>("Alice");
-writer.writeRow();
+int main() {
+    bcsv::Writer<Layout> writer(layout);
+    if (!writer.open("data.bcsv", /*overwrite=*/true)) {
+        std::cerr << writer.getErrorMsg() << "\n";
+        return 1;
+    }
+    writer.row().set<0>(42);
+    writer.row().set<1>(3.14);
+    writer.row().set<2>(std::string("Alice"));
+    writer.writeRow();
+    writer.close();
+    return 0;
+}
 ```
 
 ### When to Use
@@ -66,15 +76,16 @@ writer.writeRow();
 
 ### Key Features
 
-- **C89 compatible**: Works with any C compiler
+- **C99 compatible**: Uses `<stdbool.h>`, `<stdint.h>` and `//` comments; works with C99+ compilers
 - **Opaque handles**: Encapsulated state management
 - **Manual memory management**: Explicit create/destroy
 - **Language binding foundation**: Base for Python, C#, etc.
-- **Stable ABI**: Binary compatibility across versions
+- **Stable C ABI**: Only `bcsv_*` symbols are exported from the shared library (ADR-0007); additions follow the C API contract (ADR-0006)
 
 ### Quick Example
 
 ```c
+#include <stdio.h>
 #include <bcsv/bcsv_c_api.h>
 
 // Create layout
@@ -82,9 +93,9 @@ bcsv_layout_t layout = bcsv_layout_create();
 bcsv_layout_add_column(layout, 0, "id", BCSV_TYPE_INT32);
 bcsv_layout_add_column(layout, 1, "value", BCSV_TYPE_DOUBLE);
 
-// Create writer (flat, ZOH, or delta codec)
+// Create flat writer (use bcsv_writer_create_zoh / _delta for ZoH / Delta)
 bcsv_writer_t writer = bcsv_writer_create(layout);
-bcsv_writer_open(writer, "data.bcsv", true, 0, 0, BCSV_FLAG_NONE);
+bcsv_writer_open(writer, "data.bcsv", true, /*compress=*/0, /*block_size_kb=*/8192, BCSV_FLAG_NONE);
 
 // Write row
 bcsv_row_t row = bcsv_writer_row(writer);
@@ -92,8 +103,10 @@ bcsv_row_set_int32(row, 0, 42);
 bcsv_row_set_double(row, 1, 3.14);
 bcsv_writer_next(writer);
 
-// Cleanup — close first so the file is complete even if destroy is skipped
+// Cleanup — close first so the file is complete even if destroy is skipped.
+// It writes the last packet and the footer: a full disk shows here.
 bcsv_writer_close(writer);
+if (bcsv_last_error()[0] != '\0') fprintf(stderr, "%s\n", bcsv_last_error());
 bcsv_writer_destroy(writer);
 bcsv_layout_destroy(layout);
 ```
@@ -109,8 +122,11 @@ bcsv_layout_destroy(layout);
 ### Additional Features
 
 - **Version API**: `bcsv_version()` returns the library version string (unified with file format version since v1.5.0).
+- **Writer settings**: `bcsv_writer_open()` clamps out-of-range values instead of rejecting them: `compress` to 0–9 (negative: 9), `block_size_kb` to 64–1048576.
 - **Writer codecs**: `bcsv_writer_create(layout)` (flat), `bcsv_writer_create_zoh(layout)` (zero-order hold), `bcsv_writer_create_delta(layout)` (delta + VLE encoding).
-- **Extended reader**: `bcsv_reader_open_ex(reader, filename, rebuild_footer)` opens with optional footer rebuild (indexes the complete packets of a file whose writer never reached close(); see `src/tools/CLI_TOOLS.md` § bcsvRepair); `bcsv_reader_read(reader, index)` provides random-access by row index.
+- **Extended reader**: `bcsv_reader_open_ex(reader, filename, rebuild_footer)` opens with optional footer rebuild (indexes the complete packets of a file whose writer never reached close(); see `src/tools/CLI_TOOLS.md` § bcsvRepair); `bcsv_reader_read(reader, index)` provides random-access by row index. A `NO_FILE_INDEX` file needs no rebuild to open: the first `bcsv_reader_read()` builds the index from the packets, and fails with `Cannot build the packet index: ...` if they disagree with the footer's row count.
+- **Row position semantics**: `bcsv_reader_index()` returns the core `rowPos()`. It starts at 0; after each successful sequential `bcsv_reader_next()` it is **1-based** (the count of rows consumed, so the current row is `bcsv_reader_index() - 1`), while after random-access `bcsv_reader_read(reader, index)` it is the **0-based** `index` passed to `read()`. `bcsv_sampler_source_row_pos()` follows the sequential convention (1-based after a matching row). Python `Reader.row_pos()` follows the same sequential convention (0 before reading, 1-based count of rows consumed after `read_next()`).
+- **Handle ownership**: layout handles passed to writer/CSV-writer creation are borrowed, as is a reader passed to the sampler; keep the owner alive until the borrower is destroyed. `bcsv_writer_row()` / `bcsv_reader_row()` return borrowed handles that must not be destroyed. `bcsv_shutdown()` closes/destroys all live handles in kind order at exit (ADR-0006).
 - **CSV reader/writer**: `bcsv_csv_reader_create(layout, delimiter, decimal_sep)` and `bcsv_csv_writer_create(layout, delimiter, decimal_sep)` for reading and writing plain CSV files through the same row API.
 - **File flags**: `bcsv_file_flags_t` enum supports `BCSV_FLAG_NONE`, `BCSV_FLAG_ZOH`, `BCSV_FLAG_NO_FILE_INDEX`, `BCSV_FLAG_STREAM_MODE`, `BCSV_FLAG_BATCH_COMPRESS`, `BCSV_FLAG_DELTA_ENCODING`.
 - **Error API**: `bcsv_last_error()` returns the thread-local last error string.
@@ -299,15 +315,15 @@ layout.AddColumn("label", ColumnType.String);
 // Write data
 using var writer = new BcsvWriter(layout);
 writer.Open("data.bcsv");
-var row = writer.NewRow();
-row.Set(0, 1.0);
-row.Set(1, 23.5f);
-row.Set(2, "sensor-A");
-writer.WriteRow(row);
+writer.Row.SetDouble(0, 1.0);
+writer.Row.SetFloat(1, 23.5f);
+writer.Row.SetString(2, "sensor-A");
+writer.WriteRow();
 writer.Close();
 
 // Read data
-using var reader = new BcsvReader("data.bcsv");
+using var reader = new BcsvReader();
+reader.Open("data.bcsv");
 while (reader.ReadNext())
 {
     double ts = reader.Row.GetDouble(0);
@@ -366,27 +382,26 @@ For Unity game engine integration, BCSV provides a dedicated set of C# bindings 
 
 ## Performance Comparison
 
-### Write Performance (1M rows, 10 columns)
+The authoritative current numbers are in
+[benchmark/BENCHMARK_REPORT_1.5.26.md](../benchmark/BENCHMARK_REPORT_1.5.26.md)
+and the operating guide in [benchmark/README.md](../benchmark/README.md).
+The report covers the C++ core (15 dataset profiles, all codecs, flexible and static
+layouts, CSV for comparison), the sampler and the C API. It has no table for Python
+and C#.
 
-| API | Time | Throughput | Notes |
-|-----|------|------------|-------|
-| C++ Static | 150ms | 6.7M rows/sec | Compile-time optimization |
-| C++ Flexible | 280ms | 3.6M rows/sec | Runtime schema |
-| C API | 300ms | 3.3M rows/sec | Thin wrapper overhead |
-| Python (native) | 350ms | 2.9M rows/sec | nanobind bindings |
-| C# (Unity) | 450ms | 2.2M rows/sec | P/Invoke marshaling |
+Medians on an AMD Ryzen 9 5900X with 100,000 rows per profile:
 
-### Read Performance (1M rows, 10 columns)
+| | Size vs CSV | Write (rows/s) | Read (rows/s) |
+|---|---:|---:|---:|
+| CSV | 100% | 0.8 M | 0.8 M |
+| Default writer (Delta, LZ4 level 6) | 12% | 0.9 M | 13.8 M |
+| Delta, LZ4 level 1 | 16% | 3.1 M | 6.3 M |
+| ZoH, LZ4 level 1 | 35% | 2.8 M | 5.5 M |
+| Flat, LZ4 level 1 | 32% | 3.6 M | 8.1 M |
 
-| API | Time | Throughput | Notes |
-|-----|------|------------|-------|
-| C++ Static | 130ms | 7.7M rows/sec | Zero-copy access |
-| C++ Flexible | 200ms | 5.0M rows/sec | Type conversions |
-| C API | 220ms | 4.5M rows/sec | Minimal overhead |
-| Python (native) | 280ms | 3.6M rows/sec | Native bindings |
-| C# (Unity) | 400ms | 2.5M rows/sec | Marshaling cost |
-
-*Benchmarks run on AMD Zen3 CPU, Release build, single-threaded*
+Static layouts write 3–11% faster and read 1.4–1.6 times as fast with Flat and ZoH;
+with Delta they read slower (0.76 times). To compare library versions, use
+`benchmark/compare_versions.py`.
 
 ---
 
@@ -524,13 +539,20 @@ See [INTEROPERABILITY.md](INTEROPERABILITY.md) for cross-language examples and b
 | Columnar bulk I/O | ❌ | ✅ | ✅ | ✅ |
 | Pandas integration | N/A | N/A | ✅ | N/A |
 | Polars integration | N/A | N/A | ✅ | N/A |
-| Header-only | ✅ | ❌ | ❌ | ❌ |
+| C++ header API (CMake + generated version header + LZ4/xxHash) | ✅ | ❌ | ❌ | ❌ |
 
 **Reading this table.** All five distribution channels ship the *same version
-number* — it is also the file-format version (see [VERSIONING.md](../VERSIONING.md)).
-Version parity is not feature parity: this table is the record of what each
-binding actually exposes at that version. A `❌` here means "not surfaced in this
-language", not "the format cannot do it".
+number* from `VERSION.txt` — it is also the file-format version (see
+[VERSIONING.md](../VERSIONING.md)). Version parity is not feature parity: this
+table is the record of what each binding actually exposes at that version. A `❌`
+here means "not surfaced in this language", not "the format cannot do it".
+
+**Version checks.** `scripts/check_versions.py` (and wrapper
+`scripts/validate_version.sh`) verifies the committed stamps (`README.md` Current
+Version, `unity/package.json`, `csharp/src/Bcsv/Bcsv.csproj`, optional
+`python/VERSION.txt`) against `VERSION.txt`; `--tag vX.Y.Z`, `--native <lib>` and
+`--python <interpreter>` add release/artifact checks. See
+[VERSIONING.md](../VERSIONING.md) for the release procedure and troubleshooting.
 
 Notes on the current gaps:
 
@@ -559,9 +581,11 @@ Notes on the current gaps:
   earlier stage stamped `source_sha256` into that Parquet's footer leaves a
   second, different digest under that name inside `key_value_metadata`. Parse
   the JSON directly when you need the document level. All of this is a stopgap:
-  the format gains an in-format metadata section in 1.6.0, after which
-  `BcsvMetadata` is deleted — see item E12 in `ToDo.md`. Do not build long-lived
-  code against it.
+  the format gains an in-format metadata section in 1.6.0, and the transitional
+  companion APIs (`BcsvMetadata`/`ReadCompanion`, `pybcsv.read_metadata_json`)
+  are retired in that same release with a migration path from `.meta.json` — see
+  item E12 in `ToDo.md` and `DevelopmentTask_1.6.0.md` F1. Do not build long-lived
+  code against the companion.
 
 ---
 

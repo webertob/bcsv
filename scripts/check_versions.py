@@ -107,16 +107,82 @@ def check_readme_version(expected: str) -> list[str]:
     path = ROOT / "README.md"
     if not path.exists():
         return [f"{path.name} not found"]
-    match = re.search(r"^\*\*Current Version:\*\* v(.+)$", path.read_text(),
-                      re.MULTILINE)
-    if not match:
-        return [
-            "README.md has no '**Current Version:** vX.Y.Z' line - if it moved, "
-            "update check_readme_version() rather than dropping the check"
-        ]
-    if match.group(1) != expected:
-        return [f"README.md says v{match.group(1)}, expected v{expected}"]
-    return []
+    text = path.read_text()
+    problems: list[str] = []
+    for label, pattern in (
+        ("'**Current Version:** vX.Y.Z' line", r"^\*\*Current Version:\*\* v(.+)$"),
+        ("version badge", r"img\.shields\.io/badge/version-([^-)]+)-"),
+    ):
+        match = re.search(pattern, text, re.MULTILINE)
+        if not match:
+            problems.append(
+                f"README.md has no {label} - if it moved, update "
+                f"check_readme_version() rather than dropping the check"
+            )
+        elif match.group(1) != expected:
+            problems.append(f"README.md {label} says {match.group(1)}, "
+                            f"expected {expected}")
+    return problems
+
+
+def warn_untracked_references() -> None:
+    """Point out new files that tracked files already refer to.
+
+    `git commit -a` leaves untracked files behind, so a release commit can miss
+    a file the build needs while everything works in the author's own tree.
+    A warning, not a failure: work in progress legitimately looks like this. It
+    prints nothing in a clean checkout, without git, or where git refuses the
+    directory.
+    """
+    def git(*args: str) -> str:
+        try:
+            return subprocess.run(["git", "-C", str(ROOT), *args], text=True,
+                                  capture_output=True, timeout=60).stdout
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    listed = git("ls-files", "-z", "--others", "--exclude-standard")
+    found: list[str] = []
+    for rel in sorted(filter(None, listed.split("\0"))):
+        name = Path(rel).name
+        patterns = [re.escape(name)]
+        if name.endswith(".py"):  # imported by module name, not by file name
+            patterns.append(rf"(from|import)[[:space:]].*\b{re.escape(name[:-3])}\b")
+        args = [arg for pattern in patterns for arg in ("-e", pattern)]
+        users = git("grep", "-lIE", *args).split()
+        if users:
+            more = f" and {len(users) - 1} more" if len(users) > 1 else ""
+            found.append(f"{rel} (used by {users[0]}{more})")
+    if found:
+        print("WARN untracked files that tracked files refer to - `git add` them, "
+              "`git commit -a` does not:")
+        for line in found:
+            print(f"  - {line}")
+
+
+def check_license_copies() -> list[str]:
+    """Packaged license copies must be byte-identical to the root LICENSE.
+
+    The root LICENSE carries the MIT grant plus the LZ4/xxHash/CLI11 notices
+    required for binary redistribution. python/LICENSE ships in the sdist/wheel
+    metadata and unity/LICENSE.md ships in the UPM package; both are synced
+    copies, so drift means a package silently distributing stale attribution.
+    """
+    root = ROOT / "LICENSE"
+    if not root.exists():
+        return ["LICENSE not found at repository root"]
+    expected = root.read_bytes()
+    problems: list[str] = []
+    for rel in ("python/LICENSE", "unity/LICENSE.md"):
+        path = ROOT / rel
+        if not path.exists():
+            problems.append(f"{rel} not found (copy root LICENSE)")
+        elif path.read_bytes() != expected:
+            problems.append(
+                f"{rel} differs from root LICENSE - run python/sync_headers.py "
+                f"and copy LICENSE to unity/LICENSE.md"
+            )
+    return problems
 
 
 def check_tag(expected: str, tag: str) -> list[str]:
@@ -163,7 +229,7 @@ def check_native_self_contained(lib_path: str) -> list[str]:
     """Self-contained packaging artifacts must carry their own C++ runtime:
     a consumer cannot be asked to install one, and a foreign runtime in the
     same process is the interposition failure of docs/adr/0007. Opt-in:
-    builds that pair with a host runtime deliberately (local dev, NuGet linux)
+    builds that pair with a host runtime deliberately (local dev, NuGet win-x64)
     omit the flag."""
     path = Path(lib_path)
     if not path.exists():
@@ -383,6 +449,8 @@ def main() -> int:
         problems += check_python_version_file(expected)
         problems += check_csproj(expected)
         problems += check_readme_version(expected)
+        problems += check_license_copies()
+        warn_untracked_references()
     if args.tag:
         problems += check_tag(expected, args.tag)
     for lib in args.native:

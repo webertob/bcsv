@@ -1,7 +1,9 @@
 # BCSV — Copilot Instructions
 
-Binary-CSV (BCSV): C++20 header-only library for fast, compact time-series storage.
-Streaming row-by-row I/O, constant-time writes, crash resilient. Targets STM32 to desktop.
+Binary-CSV (BCSV): C++20 header-based library (CMake package; generated
+`version_generated.h` + bundled LZ4/xxHash compiled/linked) for fast, compact
+time-series storage. Streaming row-by-row I/O, constant-time writes, crash
+resilient. Targets STM32 to desktop.
 
 Minimum toolchains: GCC 13+, Clang 16+/libstdc++13, MSVC 2022 17.4+, Xcode 15.4+,
 Arm GNU 13.2+ (STM32 Linux), Vitis/PetaLinux 2024.1+ (AMD/Xilinx Linux).
@@ -25,8 +27,9 @@ ctest --test-dir build/ninja-debug --output-on-failure
 # Filter specific test suite
 ./build/ninja-debug/bin/bcsv_gtest --gtest_filter="ComprehensiveTest.*"
 
-# C API tests
-./build/ninja-debug/bin/test_c_api && ./build/ninja-debug/bin/test_row_api
+# C API tests (all four executables are also registered with CTest)
+./build/ninja-debug/bin/test_c_api && ./build/ninja-debug/bin/test_row_api \
+  && ./build/ninja-debug/bin/test_c_api_full && ./build/ninja-debug/bin/test_c_api_defects_1520
 
 # Quick micro benchmark
 python3 benchmark/run.py wip --type=MICRO --no-report
@@ -46,26 +49,34 @@ cmake --build --preset ninja-release-build --target bcsvSampler -j$(nproc)
 rm -rf build/ninja-debug && cmake --preset ninja-debug && cmake --build --preset ninja-debug-build -j$(nproc)
 
 # System-wide install (Ubuntu / CachyOS — requires sudo)
-bash scripts/install.sh                  # installs to /usr/local
-bash scripts/install.sh --prefix ~/local # user-local install
-bash scripts/install.sh --uninstall      # remove installed files
+bash scripts/install.sh                  # installs to /usr/local (uses sudo if needed)
+bash scripts/install.sh --prefix ~/.local # user-local install, no sudo/ldconfig
+bash scripts/install.sh --prefix ~/.local --uninstall
 ```
 
-The install script builds the `ninja-release` preset, then runs `cmake --install` and `ldconfig`.
-Installed locations: `$PREFIX/bin/` (11 CLI tools), `$PREFIX/lib/libbcsv_c_api.so`, `$PREFIX/include/bcsv/`, `$PREFIX/lib/cmake/bcsv/`.
+The install script does a minimal raw CMake Release build in `build/install` (tools ON,
+tests/benchmarks/examples OFF so it does not fetch GTest/Benchmark; works on CMake 3.20),
+then runs `cmake --install` and updates `ldconfig` only for system prefixes.
+Installed locations: `$PREFIX/bin/` (11 CLI tools), `$PREFIX/lib/libbcsv_c_api.so`,
+`$PREFIX/include/bcsv/`, `$PREFIX/lib/cmake/bcsv/`, `$PREFIX/share/doc/bcsv/LICENSE`.
 
 ## Project Layout
 
 ```
-include/bcsv/         # Header-only C++ library (.h = declarations, .hpp = implementations)
-  codec_row/           # Row codecs (flat001, zoh001, delta002)
-  codec_file/          # File codecs (stream, packet, LZ4 variants)
+include/bcsv/         # C++20 headers (.h = declarations, .hpp = implementations); version_generated.h is generated into build tree/release zip
+  codec_row/           # Row codecs (flat001, zoh001, delta002) + dispatch
+  codec_file/          # File codecs (stream, packet, LZ4 variants) + packet_scan
   sampler/             # Bytecode VM for row filtering/projection
+include/lz4-1.10.0/   # Bundled LZ4 (compiled/linked by CMake; system liblz4 >= 1.9.4 used if found)
+include/xxHash-0.8.3/ # Bundled xxHash (XXH_INLINE_ALL)
+include/CLI11-2.6.2/  # Bundled CLI11 (tools only)
 src/tools/             # 11 CLI tools (csv2bcsv, bcsv2csv, bcsvHead/Tail/Header, bcsvSampler, bcsvGenerator, bcsvValidate, bcsvRepair, bcsvCast, bcsvCompare)
-tests/                 # GTest suite (35 .cpp) + C API tests (3 .c) + shell integration tests
-benchmark/             # Python orchestrator + Google Benchmark executables
-python/                # nanobind bindings + pandas integration
-unity/                 # C# / Unity bindings (P/Invoke)
+src/shared/            # Shared test/benchmark datasets, validation/comparison helpers
+tests/                 # GTest suite (35 compiled .cpp; optional lz4_stress_test.cpp; vle_test.cpp is orphaned/not built) + C API tests (4 .c) + Python integration tests (7 pytest modules)
+benchmark/             # Python orchestrator + benchmark executables + 1.5.26 report
+python/                # nanobind bindings + pandas/Polars/Parquet integration
+csharp/                # C# / NuGet bindings (P/Invoke)
+unity/                 # Unity bindings (same C# code in BCSV namespace)
 examples/              # 11 C++ example programs
 ```
 
@@ -108,8 +119,14 @@ Use `tmp/` under project root for scratch work — it's gitignored.
 
 ## Release Workflow (hub-and-spoke ship gate)
 
-When tagging a release version, update `CHANGELOG.md` with the changes since the last tag.
-Follow [Keep a Changelog](https://keepachangelog.com/) format (Added/Changed/Fixed/Removed sections).
+Version bumps start from `VERSION.txt` (single source of truth): run
+`scripts/update_version.sh X.Y.Z` to update `VERSION.txt`, `README.md`'s
+`**Current Version:**` banner and version badge, `unity/package.json` and
+`csharp/src/Bcsv/Bcsv.csproj` (plus generated `python/VERSION.txt` if present)
+and verify stamps; update `CHANGELOG.md` in the same commit, and `git add` new
+files explicitly (`git commit -a` skips them; `check_versions.py` warns). Tag
+`vX.Y.Z` **after** the bump commit (see `VERSIONING.md`). Follow [Keep a Changelog](https://keepachangelog.com/)
+format (Added/Changed/Fixed/Removed sections).
 
 Pipeline layout (rationale: header comment of `release-publish.yml`):
 
@@ -117,7 +134,8 @@ Pipeline layout (rationale: header comment of `release-publish.yml`):
   build-test-archive only — they never publish. Triggers: `vX.Y.Z` tags, PRs, manual.
 - **Hub** (`release-publish.yml`, display name "Release Ship") is the *single* publisher:
   a gate job polls all three spokes' tag runs and refuses to ship unless every one is
-  green; then publishes GitHub Release, PyPI, and NuGet (in parallel, after the gate).
+  green; then publishes GitHub Release (include zip with generated header + `LICENSE`
+  and the Unity `.tgz`), PyPI, and NuGet (in parallel, after the gate).
 - `upm-branch.yml` follows the hub (never a spoke alone). Every tag trigger carries
   `'!v*-*'` so the CI-authored `*-upm` tags never start a run — keep it.
 - `ci.yml` is **on-demand only** (manual dispatch + weekly cron): no push/PR triggers, so
@@ -142,6 +160,7 @@ re-litigating settled decisions.
 - `ARCHITECTURE.md` — design philosophy, binary format spec, roadmap
 - `docs/adr/README.md` — architectural decision records (ADRs)
 - `src/tools/CLI_TOOLS.md` — all 11 CLI tools with options and examples
-- `tests/README.md` — test infrastructure details
-- `benchmark/README.md` — benchmark orchestrator and profiles
+- `tests/README.md` — test infrastructure details and current counts
+- `benchmark/README.md` — benchmark orchestrator and profiles;
+  `benchmark/BENCHMARK_REPORT_1.5.26.md` — current baseline report
 - `ToDo.md` — open roadmap items (shipped work lives in `CHANGELOG.md`)

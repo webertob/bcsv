@@ -58,9 +58,14 @@ process-wide structures exist, both off the per-row hot path:
   double-free — but it does NOT make the handle itself safe for concurrent
   use. `bcsv_shutdown()` follows the same rule: call it from one thread when
   no other thread is inside this API.
-- **Error channel**: `bcsv_last_error()` is thread-local (along with the
-  string buffers backing `bcsv_row_get_string` / `bcsv_row_to_string`), so
-  threads never observe each other's errors.
+- **Error channel**: `bcsv_last_error()` is thread-local, as are the reusable
+  debug-string buffers backing `bcsv_row_to_string()` and
+  `bcsv_layout_to_string()` (valid until the next call on that thread), so
+  threads never observe each other's errors or debug strings.
+  `bcsv_row_get_string()` is different: it returns a pointer into the Row's own
+  internal string storage, valid until that cell changes — it is **not** a
+  thread-local buffer and carries the handle's one-owner rule, like every other
+  Row accessor.
 - **Columnar read state** (`bcsv_reader_read_columns`): process-wide table
   keyed by reader handle, mutex-guarded at lookup only; the per-batch
   dereference still assumes the one-owner rule.

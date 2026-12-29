@@ -82,7 +82,7 @@ Technical design, requirements, and implementation roadmap
 | Metric | Target | Status | Implementation |
 |--------|--------|--------|----------------|
 | **Idle file growth** | <1 KB/s (1000ch@10KHz) | ✅ With ZoH | Counter-only recording |
-| **Compression ratio** | <30% of CSV | ✅ 15-25% typical | LZ4 + type optimization |
+| **Compression ratio** | <30% of CSV | ✅ 12% default, 16–35% other codecs (medians, 1.5.26 report) | LZ4 + delta/ZoH |
 | **ZoH compression** | <5% of CSV | ✅ 3-4% typical | Sparse/constant data |
 | **Packet overhead** | <2% | ✅ 0.3-1% | 16-byte header per 8MB |
 
@@ -90,7 +90,7 @@ Technical design, requirements, and implementation roadmap
 
 | Metric | Target | Status | Platform |
 |--------|--------|--------|----------|
-| **Desktop sequential** | ≥1M rows/sec | ✅ 3.6–7.5M | Zen3 CPU |
+| **Desktop sequential** | ≥1M rows/sec | ✅ 5–14M (median per mode), 1.5M slowest | Zen3 CPU, 1.5.26 report |
 | **Random access latency** | <10 ms | ✅ v1.3.0 | FileFooter + ReaderDirectAccess |
 | **Decompression speed** | ≥500 MB/s | ✅ ~650 MB/s | LZ4 decompression |
 | **Checksum validation** | ≥10 GB/s | ✅ ~13 GB/s | xxHash64 |
@@ -137,11 +137,11 @@ Technical design, requirements, and implementation roadmap
 - ✅ Zero-Order Hold (ZoH) for constant values
 - ✅ Streaming compression (v1.3.0)
 - ✅ Variable-Length Encoding (via RowCodecDelta002)
-- 🔄 Dictionary encoding for strings (v2.0.0+)
+- 🔄 Generic per-packet dictionary encoding, starting with strings (planned for v1.6.0; see `ToDo.md` / `DevelopmentTask_1.6.0.md`)
 
 #### FR5: Multi-Language Support
-- ✅ C++ (header-only library)
-- ✅ C API (shared library .dll/.so)
+- ✅ C++ (header-based C++20 library; CMake package + bundled LZ4/xxHash)
+- ✅ C API (shared library `libbcsv_c_api` .dll/.so/.dylib)
 - ✅ Python (pandas integration)
 - ✅ C# (Unity integration)
 - ✅ CLI tools (csv2bcsv, bcsv2csv)
@@ -162,11 +162,11 @@ Technical design, requirements, and implementation roadmap
 - **Little-endian** file format (dominant platform)
 
 #### NFR3: Maintainability
-- **Header-only library** (easy integration)
+- **Header-based C++ library** (CMake target `bcsv::bcsv`, generated version header, bundled LZ4/xxHash)
 - **Modern C++** (concepts, templates, smart pointers)
-- **Comprehensive tests** (continuously validated in CI)
-- **Automated versioning** (git tag-based)
-- **CI/CD pipeline** (GitHub Actions)
+- **Comprehensive tests** (CI on manual dispatch/weekly schedule and every release packaging tag run)
+- **Automated versioning** (`VERSION.txt` verified against git tags; release stamps checked)
+- **CI/CD pipeline** (GitHub Actions hub-and-spoke release pipeline)
 
 #### NFR4: Performance
 - **Zero-copy design** where possible
@@ -181,8 +181,8 @@ Technical design, requirements, and implementation roadmap
 
 ### Wire format 1.5.x (current)
 
-Unchanged across every 1.5 release — 1.5.9 through 1.5.17 were explicitly
-format-neutral, so this section is versioned by the format, not by the library.
+Unchanged across every 1.5 release (through 1.5.26) — patch releases since 1.5.0
+were format-neutral, so this section is versioned by the format, not by the library.
 
 ```
 ┌─────────────────────────────────────────────────────────┐
@@ -246,8 +246,10 @@ format-neutral, so this section is versioned by the format, not by the library.
 - **PacketHeader slim-down**: 16 bytes (was 20). Removed `rowCount` (derived from next
   packet or terminator) and `payloadSize` (streaming format). Checksum is xxHash32.
 - **FileHeader**: 24-byte ConstSection includes `creation_time` and `packet_size` fields.
-- **FileFooter**: Appended at EOF on `Writer::close()`. Optional (flag `NO_FILE_INDEX`
-  suppresses it for embedded use). The 24-byte ConstSection is always at `EOF - 24`.
+- **FileFooter**: Appended at EOF on `Writer::close()` for packet codecs (stream
+  codecs write no footer). `NO_FILE_INDEX` skips packet-index entries but still
+  writes the minimal 28-byte footer (BIDX + EIDX ConstSection, row count only);
+  the 24-byte ConstSection is always at `EOF - 24` when a footer exists.
 - **start_offset** is `uint32_t` — it measures the footer size (EOF to BIDX), not a
   file position. This allows ~4 GB footers (~268 M packets), well beyond practical limits.
   File-level addressing uses `PacketIndexEntry::byte_offset` (`uint64_t`).
@@ -298,21 +300,21 @@ in-memory data storage.
 The file codec determines how rows are encoded on disk:
 
 ```
-Writer ──── RowCodecType ──▶ RowCodecFlat001  or  RowCodecZoH001  or  RowCodecDelta002
-            (compile-time)   (Writer knows what it writes)
+Writer ──── RowCodec template parameter ──▶ RowCodecDelta002 (default), Flat001 or ZoH001
+            (compile-time)                    (Writer knows what it writes)
 
 Reader ──── RowCodecDispatch ──▶ RowCodecFlat001  or  RowCodecZoH001  or  RowCodecDelta002
-            (runtime)         (file flags determine codec)
+            (runtime)            (file flags determine codec; type-erased heap context + function pointers)
 ```
 
 #### Codec Classes
 
 | Class | File | Encoding | State |
 |-------|------|----------|-------|
-| `RowCodecFlat001<Layout>` | `row_codec_flat001.h/hpp` | Dense flat encoding | Wire metadata + per-column offsets |
-| `RowCodecZoH001<Layout>` | `row_codec_zoh001.h/hpp` | Zero-Order-Hold delta | Composes `RowCodecFlat001` for first-row; internal `wire_bits_` for change header |
-| `RowCodecDelta002<Layout>` | `row_codec_delta002.h/hpp` | Delta + VLE encoding | Type-grouped loops, combined header codes, per-column gradient/prev state |
-| `RowCodecDispatch<Layout>` | `row_codec_dispatch.h` | Runtime dispatch | Heap allocation + function pointers |
+| `RowCodecFlat001<Layout>` | `codec_row/row_codec_flat001.h/.hpp` | Dense flat encoding | Wire metadata + per-column offsets |
+| `RowCodecZoH001<Layout>` | `codec_row/row_codec_zoh001.h/.hpp` | Zero-Order-Hold delta | Composes `RowCodecFlat001` for first-row; internal `wire_bits_` for change header |
+| `RowCodecDelta002<Layout>` | `codec_row/row_codec_delta002.h/.hpp` | Delta + VLE encoding | Type-grouped loops, combined header codes, per-column gradient/prev state |
+| `RowCodecDispatch<Layout>` | `codec_row/row_codec_dispatch.h` | Runtime dispatch | Type-erased heap context + function pointers (not a union) |
 
 Each codec provides:
 - `setup(layout)` — compute wire-format metadata from the layout
@@ -351,9 +353,9 @@ Wire-format metadata (`rowHeaderSize`, `wireDataSize`, `wireStrgCount`,
 
 #### Codec Selection
 
-**Writer** holds `RowCodecType<Layout>` — a compile-time selected codec.
-The Writer knows what format it writes. All serialize calls are direct member
-function calls, fully inlined.
+**Writer** holds its `RowCodec` template instantiation — a compile-time selected
+codec, defaulting to `RowCodecDelta002<Layout>`. The Writer knows what format it
+writes. All serialize calls are direct member function calls, fully inlined.
 
 **Reader** holds `RowCodecDispatch<Layout>` — runtime codec selection via
 function pointers. At `open()` time, `selectCodec(fileMinor, flags, layout)`
@@ -366,13 +368,16 @@ predictor learns the target after the first row.
 
 #### Codec Selection Flow
 
-**Writer** — compile-time selection via type alias:
-- `Writer<Layout>` → `Writer<Layout, RowCodecFlat001<Layout>>` (flat encoding)
+**Writer** — compile-time selection via template parameter/type aliases:
+- `Writer<Layout>` → `Writer<Layout, RowCodecDelta002<Layout>>` (**default: delta encoding**)
+- `WriterFlat<Layout>` → `Writer<Layout, RowCodecFlat001<Layout>>` (flat encoding)
 - `WriterZoH<Layout>` → `Writer<Layout, RowCodecZoH001<Layout>>` (ZoH encoding)
-- `WriterDelta<Layout>` → `Writer<Layout, RowCodecDelta002<Layout>>` (delta encoding)
-- The caller passes the appropriate `FileFlags` (`ZERO_ORDER_HOLD` or
-  `DELTA_ENCODING`) to `Writer::open()` which records the flag in the file
-  header for readers to detect.
+- `WriterDelta<Layout>` → `Writer<Layout, RowCodecDelta002<Layout>>` (same as default)
+- `Writer::open()` defaults to flags `BATCH_COMPRESS | DELTA_ENCODING`; the
+  writer strips the row-codec bits (`ZERO_ORDER_HOLD`, `DELTA_ENCODING`) from
+  caller flags and sets them from its compile-time codec (`RowCodecFileFlags`),
+  so the header flags always match the encoded rows. The file codec is then
+  selected at runtime from compression level, `STREAM_MODE` and `BATCH_COMPRESS`.
 
 **Reader** — version-gated runtime selection from file header:
 - `Reader::open()` reads the file header, then calls
@@ -408,40 +413,49 @@ Static-layout codecs (`RowCodecFlat001<LayoutStatic<Ts...>, P>`) use
 ### Source Layout
 
 ```
-include/bcsv/           C++ header-only library (all core types)
+include/bcsv/           C++20 headers (generated version_generated.h lives in build tree / release zip)
   bcsv.h                 Umbrella include
-  definitions.h          Constants, enums (ColumnType, FileFlags, format version)
+  definitions.h          Constants, enums (ColumnType, FileFlags, format version), codec registry
   layout.h / layout.hpp  Layout, LayoutStatic — column schema
   layout_guard.h         LayoutGuard — RAII structural lock
   row.h / row.hpp        Row, RowStatic — in-memory storage
-  row_codec_flat001.h/hpp  RowCodecFlat001 — dense flat encoding
-  row_codec_zoh001.h/hpp   RowCodecZoH001 — ZoH delta encoding
-  row_codec_delta002.h/hpp RowCodecDelta002 — delta + VLE encoding
-  row_codec_dispatch.h     RowCodecDispatch — runtime codec selection
-  writer.h / writer.hpp   Writer, WriterFlat, WriterZoH, WriterDelta
-  reader.h / reader.hpp   Reader, ReaderDirectAccess
-  file_header.h/hpp      FileHeader (24-byte ConstSection)
+  row_visitors.h         Row visitor concepts (ConstRowVisitor, MutableRowVisitor)
+  reader_concept.h, writer_concept.h  Reader/Writer concepts
+  writer.h / writer.hpp  Writer (default Delta002), WriterFlat, WriterZoH, WriterDelta
+  reader.h / reader.hpp  Reader, ReaderDirectAccess
+  csv_reader.h / .hpp    CsvReader
+  csv_writer.h / .hpp    CsvWriter
+  file_header.h / file_header.hpp  FileHeader (24-byte ConstSection + variable schema)
   packet_header.h        PacketHeader (16-byte struct)
-  file_footer.h/hpp      FileFooter (24-byte ConstSection + PacketIndex)
+  file_footer.h          FileFooter (24-byte ConstSection + PacketIndex)
+  codec_row/             Row codec headers/implementations: flat001, zoh001, delta002, dispatch
+  codec_file/            File codec headers: concept, dispatch, stream/packet/LZ4/batch, packet_scan.h
+  sampler/               Sampler API (compiler, parser, tokenizer, VM, window)
   lz4_stream.hpp         LZ4CompressionStream, LZ4DecompressionStream (non-movable)
+  lz4_block.hpp          Stateless LZ4 block compressor/decompressor (batch codec)
   vle.hpp                Variable-Length / Block-Length Encoding
   bitset.h / bitset.hpp  Dynamic & static bitset with SOO
   byte_buffer.h          ByteBuffer utility
-  checksum.h             Streaming xxHash64/xxHash32 wrapper
-  bcsv_c_api.h           C API header (stable ABI)
-  sampler/               Sampler API (filter & project)
-  codec_file/            File codec headers (packet, stream, LZ4, batch)
-  codec_row/             Row codec headers (flat, ZoH, delta)
+  column_name_index.h/.hpp  Name → index flat map
+  checksum.hpp           Checksum / Checksum::Streaming — xxHash64/32 wrapper
+  std_charconv_compat.h  std::to_chars/from_chars compatibility
+  bcsv_c_api.h           C API header (C99; bcsv_* export surface)
+  version_generated.h    Generated only: <build>/include/bcsv/version_generated.h from VERSION.txt
+include/lz4-1.10.0/     Bundled LZ4 sources/headers (compiled/linked by CMake)
+include/xxHash-0.8.3/   Bundled xxHash sources/headers (compiled/linked by CMake)
+include/CLI11-2.6.2/    Bundled CLI11 (CLI tools only)
 
 src/
   bcsv_c_api.cpp         C API shared library implementation
   tools/                 CLI tools (11 utilities: csv2bcsv, bcsv2csv, bcsvHead, bcsvTail, bcsvHeader, bcsvSampler, bcsvGenerator, bcsvValidate, bcsvRepair, bcsvCompare, bcsvCast)
+  shared/                Shared test/benchmark datasets, validation, comparison helpers
 
 examples/               Usage examples (flexible, static, ZoH, visitors, sampler)
-tests/                  GTest suite, C API tests, Row API tests
-benchmark/              Macro/micro benchmarks, Python orchestrator
+tests/                  GTest suite, C API tests, Python integration tests
+benchmark/              Macro/micro benchmarks, Python orchestrator, 1.5.26 report
 python/pybcsv/          nanobind Python bindings
-csharp/                 C# / Unity integration
+csharp/                 C# bindings (NuGet)
+unity/                  Unity package (same C# bindings in BCSV namespace)
 ```
 
 ### Packet Size Strategy
@@ -506,8 +520,8 @@ Clamped to `MIN_PACKET_SIZE` (64 KB) – `MAX_PACKET_SIZE` (1 GB).
 - ✅ Total footer size = 28 + N×16 bytes
 - ✅ O(log N) random access via binary search (`ReaderDirectAccess`)
 - ✅ Instant row count (no file scan)
-- ✅ Optional (`FileFlags::NO_FILE_INDEX` suppresses footer for embedded use)
-- ✅ Backward compatible (Reader detects presence via EIDX magic at EOF - 24)
+- ✅ `FileFlags::NO_FILE_INDEX` skips packet-index entries; packet codecs still write the minimal 28-byte footer (BIDX + EIDX ConstSection with row count; no random-access index entries); stream codecs write no footer
+- ✅ Backward compatible (Reader detects footer presence via EIDX magic at EOF - 24)
 
 ---
 
@@ -519,8 +533,8 @@ Clamped to `MIN_PACKET_SIZE` (64 KB) – `MAX_PACKET_SIZE` (1 GB).
 - `Stream-Raw` — no packets, no compression, per-row XXH32 checksums (embedded hard-RT)
 - `Stream-LZ4` — no packets, streaming LZ4, per-row XXH32 checksums
 - `Packet-Raw` — packet framing + checksums, no compression
-- `Packet-LZ4-Streaming` — packet framing + streaming LZ4 (v1.3.0 default)
-- `Packet-LZ4-Batch` — packet framing + batch LZ4, async double-buffered I/O (opt-in via `BATCH_COMPRESS` flag)
+- `Packet-LZ4-Streaming` — packet framing + streaming LZ4 (used when `BATCH_COMPRESS` is off)
+- `Packet-LZ4-Batch` — packet framing + batch LZ4, async double-buffered I/O (selected by `BATCH_COMPRESS` + level > 0; default in `Writer::open`)
 
 **Batch codec wire format** (per packet):
 ```
@@ -552,17 +566,30 @@ PacketHeader (16 B) | uint32_t uncompressed_size | uint32_t compressed_size
 - ✅ `WriterDelta<Layout>` compile-time writer alias
 - ✅ `DELTA_ENCODING` file flag (bit 4) for reader auto-detection
 
-**Performance** (median across 14 profiles, 50K rows):
+**Historical performance** (pre-1.5.25 measurement, median across the then 14
+profiles, 50K rows — superseded by the 15-profile report):
 - StrmLZ4+Delta: 1,238 Krow/s write, 1,861 Krow/s read, 2.3% of CSV file size
 - Comparable throughput to ZoH with better compression (0.023 vs 0.030 ratio)
+- Current 1.5.26 numbers and conditions: `benchmark/BENCHMARK_REPORT_1.5.26.md`
 
-**Wire format**: See `docs/PHASE3_DELTA_REPORT.md` for full specification.
+**Wire format**: See `codec_row/row_codec_delta002.h/.hpp` and `VERSIONING.md`
+§ Codec Registry (the old `PHASE3_DELTA_REPORT.md` link is gone).
 
 **Design decisions**:
 - CHIMP/GORILLA bit-level encoding rejected (designed for columnar stores, poor fit for row-major format)
 - Column hints deferred (not needed for current compression levels)
 
 ---
+
+### Phase 5.5: Release 1.6.0 📌 **Planned**
+
+Planned as the coordinated format/API release scoped in
+`DevelopmentTask_1.6.0.md` (F1–F9) and tracked in `ToDo.md`: in-format typed
+metadata + column attributes, source-nullability provenance, idle-column
+elision, optional zstd codec, generic per-packet dictionary encoding (strings
+first), FP16/FP8 types, unified typed CSV parsing, and a 1.5 → 1.6 conversion
+tool. 1.6 readers read 1.5.x files; 1.5 readers reject 1.6 files under Rule B.
+(Deferred: E2 stats, E6/E7/E14 APIs, legacy header/name compression.)
 
 ### Phase 6: Stable Release (v2.0.0) 📌 **Reserved — not scheduled**
 
@@ -575,8 +602,8 @@ PacketHeader (16 B) | uint32_t uncompressed_size | uint32_t compressed_size
 - Full documentation overhaul
 - Performance validation against all targets
 - Community feedback integration
-- String dictionary compression (per-packet, 16-bit indices)
 - SIMD gradient computation (layout memory is SIMD-ready)
+- (String dictionary encoding moved to the planned v1.6.0 scope, not v2.0.0.)
 
 **Compatibility policy**:
 - v2.x.y: Patch versions fully compatible
@@ -615,25 +642,28 @@ PacketHeader (16 B) | uint32_t uncompressed_size | uint32_t compressed_size
 
 ---
 
-### 3. Why header-only library?
+### 3. Why a header-based C++ library?
 
 **Advantages**:
-- ✅ Easy integration (just copy include/)
-- ✅ No ABI compatibility issues
+- ✅ Easy integration via headers + CMake target (generated version header and
+  bundled LZ4/xxHash are handled by CMake)
+- ✅ No ABI compatibility issues for the C++ API
 - ✅ Compiler can optimize across boundaries
-- ✅ No separate compilation step
 - ✅ Template metaprogramming (compile-time optimization)
 
 **Disadvantages**:
 - ⚠️ Longer compile times
 - ⚠️ Code bloat if used in many translation units
 - ⚠️ Binary size increase
+- ⚠️ Not a dependency-free single header: generated `version_generated.h` and
+  compiled/linked LZ4/xxHash are required
 
 **Mitigation**:
-- Provide C API shared library (.dll/.so) for:
+- Provide CMake package (`bcsv::bcsv`), installed headers/targets and release include zip
+- Provide C API shared library (`libbcsv_c_api` .dll/.so) for:
   - Other languages (Python, C#)
   - Reducing binary size
-  - Stable ABI for plugins
+  - Stable C ABI for plugins
 
 ---
 
@@ -728,8 +758,11 @@ PacketHeader (16 B) | uint32_t uncompressed_size | uint32_t compressed_size
 ### Benchmark Suite
 
 **Macro benchmarks** (`benchmark/src/bench_macro_datasets.cpp`):
-- 14 dataset profiles covering diverse real-world schemas
-- Multiple mode combinations: storage (flexible/static) × codec (dense/ZoH)
+- 15 dataset profiles (`src/shared/test_datasets.hpp`), including
+  `measurement_campaign` (84 columns), `bool_heavy` (132 columns) and the
+  string-heavy reference workloads (`event_log`, `iot_fleet`, `financial_orders`)
+- Mode families: storage (flexible/static) × codec (dense/zoh/delta), plus a CSV
+  baseline; static modes require a compile-time layout dispatch
 - Configurable row count: `--size=S|M|L|XL` (10K/100K/500K/2M)
 
 **Micro benchmarks** (`benchmark/src/bench_micro_types.cpp`):
@@ -737,13 +770,17 @@ PacketHeader (16 B) | uint32_t uncompressed_size | uint32_t compressed_size
 - Codec-level serialize/deserialize throughput
 
 **Orchestrator**: `benchmark/run.py` — builds, runs, generates reports
-- CPU pinning (`taskset -c 0`), warm-up runs, JSON output
+- CPU pinning (two physical cores by default), JSON output, repetitions
 - Result persistence under `benchmark/results/<hostname>/<timestamp>/`
 
-**Key metrics**:
-- Rows per second (read/write)
-- Compression ratio
-- Speedup vs CSV baseline (fair `std::to_chars` implementation)
+**Version comparison**: `benchmark/compare_versions.py` — same harness built against
+several library versions, interleaved, with the baseline measured twice as a control
+
+**Key metrics / current baseline**:
+- Rows per second (read/write), compression ratio, speedup vs CSV baseline
+- 1.5.26 baseline report: `benchmark/BENCHMARK_REPORT_1.5.26.md` (15 profiles,
+  100,000 rows, sizes at 10,000 rows, 5-rep median on an AMD Ryzen 9 5900X
+  (Zen 3); see report for conditions and caveats)
 
 ### Platform-Specific Testing
 
@@ -799,9 +836,14 @@ Xcode 15.4 (May 2024). Prior Xcode 15.x releases lack these headers entirely.
 | **Versal** | Cortex-A72 (64-bit) | Vitis / PetaLinux | **2024.1+** (GCC 13+) | Full BCSV support on A72 cluster |
 | **Raspberry Pi** | Cortex-A53/A72/A76 | Raspberry Pi OS (Debian) | GCC 13+ | Full BCSV support |
 
-On all embedded Linux targets, BCSV is header-only: copy `include/bcsv/` and `include/lz4-1.10.0/`
-to the sysroot, add to the include path, compile with `-std=c++20 -pthread`. No CMake required
-on the target.
+On all embedded Linux targets, BCSV uses the same header-based C++20 sources:
+install `include/bcsv/` (including generated `version_generated.h`), `include/lz4-1.10.0/`
+and `include/xxHash-0.8.3/`, add them to the include path, and compile with
+`-std=c++20 -pthread` plus LZ4/xxHash compiled/linked (CMake generates the version
+header and handles both). It is not a dependency-free copy of `include/` alone: a
+clean checkout lacks `version_generated.h`, and LZ4/xxHash must be compiled (or a
+system liblz4 >= 1.9.4 linked). CMake cross-compilation is the recommended path;
+CMake is not needed on the target at runtime.
 
 ### Baremetal / RTOS Targets (Not Currently Supported)
 
@@ -862,8 +904,10 @@ For quick reference when selecting IDE versions:
 
 ### Embedded Portability
 
-BCSV is designed as a header-only C++20 library. On any platform with a conforming C++20
-standard library and a filesystem, adding `include/` to the include path is sufficient.
+BCSV is a header-based C++20 library (with generated version header and bundled
+LZ4/xxHash compiled/linked via CMake). On any platform with a conforming C++20
+standard library and a filesystem, the CMake target or the installed headers plus
+those dependencies are sufficient.
 
 Baremetal and RTOS targets present specific challenges that are documented in the
 [Platform & Toolchain Requirements](#platform--toolchain-requirements) section. A future
@@ -909,6 +953,6 @@ embedded profile (abstracted I/O, no-exceptions mode) would address these.
 
 ---
 
-**Last Updated**: 2026-03-09  
-**Version**: 1.4.0  
+**Last Updated**: 2026-12-28  
+**Version**: 1.5.26  
 **Status**: Active Development

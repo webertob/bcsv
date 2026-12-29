@@ -6,6 +6,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
+## [1.5.26] - 2026-12-29
+
+### Fixed
+
+- **Hardened C API boundary**: failed opens/reads now populate `bcsv_last_error()`;
+  null row/string/buffer arguments are rejected instead of crashing;
+  `bcsv_layout_assign` handles self-assignment; scalar/array setters validate
+  types and bounds independently of `RANGE_CHECKING`; `bcsv_reader_layout`
+  returns null when closed (`BcsvReader.Layout` still works after `Close()`).
+- **`NO_FILE_INDEX` files**: `BcsvReader.Read(index)` works on them without
+  `rebuildFooter: true`. The index is built from the packets on the first such
+  read; before, every indexed read failed.
+- **A recording that could not be finished is no longer silent**:
+  `BcsvWriter.Close()` and `BcsvColumns.WriteColumns` throw `BcsvException` when
+  the last packet or the footer cannot be written (full disk), and
+  `BcsvRecorder.EndRecording()` logs an error. `BcsvCsvWriter.Close()` throws
+  when CSV output is lost. `Dispose()` still never throws.
+- **Failed opens say why**: the exception text and `ErrorMessage` after a failed
+  `TryOpen` were empty, or the reason of an earlier failure, when the call was
+  refused before it reached the file (a null path, a disposed object).
+- **Native plugin loads in Unity 2021.3 and 2022.3**: plugin import settings are
+  now stored in the format that these versions read. Before, the plugin was never
+  enabled there and every call failed with `DllNotFoundException`. Verified with
+  2022.3 only; 2021.3 has not been tested.
+- **MacOS/Windows packaging hygiene**: `osx-x64` NuGet native is built for
+  x86_64; Unity test action is pinned; Unity Windows x86 plugin metadata is
+  disabled for the x64-only DLL; license notices synced.
+- **Documentation and examples**: corrected `unity/README.md` compression
+  defaults, build paths, and API usage examples; corrected row-position and
+  versioning documentation.
+
 ## [1.5.25] - 2026-11-15
 
 ### Fixed

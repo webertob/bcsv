@@ -5,8 +5,8 @@
 BCSV ships one version number across five distribution channels - the C++
 headers, the C API natives, PyPI (`pybcsv`), NuGet (`Bcsv`) and the Unity
 package - and stamps that number into every `.bcsv` file header. The system is
-built so that all five agree, and so that a build which *cannot* determine the
-correct version fails instead of guessing.
+built so that all five agree, and so that a release/packaging build whose version
+cannot be verified against git fails instead of guessing (`BCSV_STRICT_VERSION=ON`).
 
 **`VERSION.txt` is the single source of truth.** Git tags do not supply the
 version; they are only checked against it.
@@ -35,16 +35,25 @@ error - it can change how data is encoded.
 | Git unusable, `BCSV_STRICT_VERSION=OFF` | `VERSION.txt` used, reason reported |
 | Git unusable, `BCSV_STRICT_VERSION=ON` | **Fatal error** |
 
-`-DBCSV_STRICT_VERSION=ON` is set by every release and packaging workflow, so a
-build that cannot verify itself never produces a shippable artifact. Leave it off
-for local development from a tarball or a git-less checkout.
+`-DBCSV_STRICT_VERSION=ON` is set by the native packaging workflows
+(`csharp-nuget.yml` and `unity-package.yml`), so those builds refuse to produce
+an artifact whose version cannot be verified. `upm-branch.yml` reuses the
+verified Unity Package native artifacts for the same commit and runs
+`check_versions.py`; the Python wheel workflow verifies `VERSION.txt` and the
+built wheel version directly (`build-and-publish.yml`); and the release hub
+(`release-publish.yml`) verifies `VERSION.txt` against the tag before shipping.
+Leave the CMake option off for local development from a tarball or a git-less
+checkout.
 
 ### Checking every stamp
 
 `scripts/check_versions.py` is the single implementation used by developers and
-CI alike. It verifies the committed manifests against `VERSION.txt`, optionally
-cross-checks a git tag, and - most importantly - loads a **built** shared library
-and asks it what version it reports:
+CI alike. It verifies the committed manifests (`README.md`'s Current Version
+line and version badge, `unity/package.json`, `csharp/src/Bcsv/Bcsv.csproj`, and an existing
+generated `python/VERSION.txt`) against `VERSION.txt`, checks that packaged
+`python/LICENSE` and `unity/LICENSE.md` copies match the root `LICENSE`,
+optionally cross-checks a git tag, and - most importantly - loads a **built**
+shared library and asks it what version it reports:
 
 ```bash
 scripts/check_versions.py                                 # committed manifests
@@ -54,8 +63,9 @@ scripts/check_versions.py --python .venv/bin/python       # and the installed py
 ```
 
 Checking the binary rather than the build inputs is the point: that is the check
-which catches a toolchain that resolved a different version than intended. Every
-packaging workflow runs it against each native before uploading it.
+which catches a toolchain that resolved a different version than intended. The
+native packaging workflows run it against each native before uploading it; the
+Python workflow checks the built wheel against the tag/`VERSION.txt`.
 
 `--native` and `--python` are both opt-in, because both need an artifact that a
 bare checkout does not have. `--python` is additionally exact-match-only, so it
@@ -100,44 +110,69 @@ to a build. Pass `--allow-version-drift` to benchmark a dev tree.
 ### Release Workflow
 
 1. **Bump and commit** - `scripts/update_version.sh 1.5.13` writes `VERSION.txt`,
-   `unity/package.json` and `Bcsv.csproj`, then verifies them. Commit this.
+   `unity/package.json`, `csharp/src/Bcsv/Bcsv.csproj` and `README.md`'s
+   `**Current Version:**` banner and version badge (refreshing generated
+   `python/VERSION.txt` if present), then runs `scripts/check_versions.py`. Update
+   `CHANGELOG.md` in the same commit. Stage new files explicitly before
+   committing: `git commit -a` skips them, and a missed one breaks the build for
+   everyone else. `check_versions.py` warns about untracked files that tracked
+   files refer to.
 2. **Tag** - `git tag v1.5.13`. The tag must come *after* the bump commit;
    tagging first is what causes the mismatch this system now rejects.
 3. **Push** - `git push origin master --tags`. The release workflows verify the
    tag against `VERSION.txt` and fail the release if they disagree.
 
 Note that no workflow commits back to the repository. `release-publish.yml`
-generates `version_generated.h` only inside its own workspace, for the
-header-only include artifact.
+generates `version_generated.h` only inside its own workspace, for the release
+include zip (`bcsv-include-vX.Y.Z.zip`).
 
 ### Distribution
 
-Users downloading the repository get:
-- ✅ Correct embedded version in headers
-- ✅ No need for CMake or Git to build
-- ✅ Works as header-only library
-- ✅ Version accessible via `bcsv::getVersion()`
+What users get:
+
+- **Release include zip** (`bcsv-include-vX.Y.Z.zip`): `include/` with
+  `bcsv/version_generated.h` already stamped for the release, plus bundled LZ4
+  and xxHash headers/sources and the root `LICENSE` (with bundled notices). It
+  is still a C++ header-based distribution: using it without CMake means
+  compiling/linking LZ4 (`lz4.c`, `lz4hc.c`), defining `XXH_INLINE_ALL` (or
+  compiling `xxhash.c`), and **defining `BCSV_HAS_BATCH_CODEC=1`** and linking
+  threads. Only CMake sets that define for you; without it, files with the
+  default settings can neither be written nor read.
+- **Repository checkout / tarball**: `version_generated.h` is gitignored and
+  generated by CMake into `<build>/include/bcsv/` from `VERSION.txt`. A clean
+  checkout cannot be included directly; run CMake or generate the header from
+  `VERSION.txt`.
+- **CMake install / package**: headers (including the generated version header),
+  `libbcsv_c_api`, CLI tools and the `bcsv::bcsv` CMake package config.
+- Version is accessible in code via `bcsv::getVersion()`, `bcsv::version::MAJOR`
+  / `MINOR` / `PATCH` (or `bcsv::VERSION_MAJOR` etc.), and `bcsv_version()` in C.
 
 ## File Structure
 
 ```
 bcsv/
 ├── VERSION.txt                  # SINGLE SOURCE OF TRUTH
+├── README.md                    # Current Version line verified against VERSION.txt
 ├── .github/workflows/
-│   ├── release-publish.yml      # Tag-driven GitHub release + include artifact
-│   ├── build-and-publish.yml    # PyPI wheels
-│   ├── csharp-nuget.yml         # NuGet package
-│   ├── unity-package.yml        # Unity .tgz package
-│   └── upm-branch.yml           # Unity install-by-git-URL branch
+│   ├── release-publish.yml      # Release hub: gate + GitHub release + include zip
+│   ├── build-and-publish.yml    # PyPI sdist/wheels (test-build-archive spoke)
+│   ├── csharp-nuget.yml         # NuGet natives + package (spoke)
+│   ├── unity-package.yml        # Unity natives + .tgz (spoke)
+│   ├── upm-branch.yml           # Unity install-by-git-URL branch (follows hub)
+│   ├── ci.yml                   # Manual/weekly cross-platform CI + version checks
+│   └── benchmark.yml            # Manual/tag benchmark runs
 ├── cmake/
-│   ├── GetGitVersion.cmake      # Reads VERSION.txt, verifies against git
-│   └── version.h.in             # Template for version header
+│   ├── GetGitVersion.cmake      # Reads VERSION.txt, verifies against git tags
+│   ├── version.h.in             # Template for version_generated.h
+│   └── bcsvConfig.cmake.in      # Installed CMake package config
 ├── include/bcsv/
-│   └── version_generated.h      # Generated into the BUILD tree (gitignored)
+│   └── version_generated.h      # NOT tracked; generated into <build>/include/bcsv/
 ├── scripts/
-│   ├── check_versions.py        # Verify every stamp (used by CI), incl. --python
-│   ├── update_version.sh        # Bump the release version
+│   ├── check_versions.py        # Verify stamps/license copies, incl. --tag/--native/--python
+│   ├── update_version.sh        # Bump VERSION.txt, README banner, unity/package.json, Bcsv.csproj
 │   └── validate_version.sh      # Wrapper around check_versions.py
+├── tests/
+│   └── version_gate_test.cpp    # Rule A/B/C file-format gate tests
 ├── unity/package.json           # Mirrors VERSION.txt
 ├── csharp/src/Bcsv/Bcsv.csproj  # Mirrors VERSION.txt
 └── CMakeLists.txt               # Uses VERSION_STRING from VERSION.txt
@@ -155,7 +190,9 @@ bash scripts/validate_version.sh
 
 #### Set the Release Version
 ```bash
-# Writes VERSION.txt, unity/package.json and Bcsv.csproj, then verifies them
+# Writes VERSION.txt, README.md's version banner and badge, unity/package.json
+# and Bcsv.csproj (and refreshes generated python/VERSION.txt if present),
+# then verifies all stamps. Update CHANGELOG.md in the same commit.
 bash scripts/update_version.sh 1.5.13
 ```
 
@@ -167,9 +204,9 @@ cmake --build build
 
 ### For End Users
 
-#### Header-Only Usage
+#### Using the C++ Headers
 ```cpp
-#include "bcsv/definitions.h"
+#include <bcsv/bcsv.h>
 #include <iostream>
 
 int main() {
@@ -181,12 +218,20 @@ int main() {
 }
 ```
 
+Compile via the CMake target `bcsv::bcsv` (recommended), or with the release
+include zip plus the bundled LZ4/xxHash sources; see the Distribution section.
+The headers include `<bcsv/version_generated.h>`, which CMake generates into
+`<build>/include/bcsv/` from `VERSION.txt` and the release zip stamps.
+
 ## Creating a New Release
 
 ### Option 1: Command Line (recommended)
 ```bash
 bash scripts/update_version.sh 1.5.13
-git commit -am "release: 1.5.13"
+# Update CHANGELOG.md in the same commit
+git status --short                  # new files are listed as '??'
+git add -u && git add <new files>   # `git commit -a` would leave new files out
+git commit -m "release: 1.5.13"
 git tag v1.5.13
 git push origin master --tags
 ```
@@ -194,16 +239,19 @@ git push origin master --tags
 Creating a tag from the GitHub web interface is **not** sufficient on its own:
 the bump commit must exist first, or the release workflows will reject the tag.
 
-### Option 2: With Release Notes
+### Option 2: Annotated Tag With Release Notes
+Bump and commit first, then create the annotated tag on that commit:
 ```bash
-# Create annotated tag with message
+bash scripts/update_version.sh 1.0.4
+# Update CHANGELOG.md and stage as in option 1, then:
+git commit -m "release: 1.0.4"
 git tag -a v1.0.4 -m "Release version 1.0.4
 
 - Added new feature X
 - Fixed bug Y
 - Improved performance Z"
 
-git push origin v1.0.4
+git push origin master v1.0.4
 ```
 
 ## Version Format
@@ -254,8 +302,14 @@ every file the new code writes?*
 
 ### Development Versions
 
-- `1.5.0-dev.5` (5 commits after v1.5.0)
-- `1.5.0-dev.5-dirty` (5 commits + uncommitted changes)
+The native library never invents a dev suffix: `version_generated.h` always
+contains the `X.Y.Z` from `VERSION.txt`, and CMake reports the distance from the
+last tag as build context (e.g. `Version 1.5.25 (VERSION.txt, development build
+at v1.5.25-2-g1d89d24)`). Python is different: an untagged pybcsv checkout uses
+setuptools_scm and resolves to the *next* version with a `.devN` suffix (e.g.
+`1.5.18.dev1` one commit past `v1.5.17`); that is expected on a dev tree, while a
+version *behind* `VERSION.txt` indicates a stale editable install (see above).
+There is no `-dirty` library version string.
 
 ## File Format Versioning
 
@@ -291,10 +345,13 @@ the tests also pin: `FileHeader::readFromBinary` does *not* validate `FileFlags`
 so an unknown feature bit alone is not a gate — a feature bit must ship with the
 `version::MINOR` bump that gates it.
 
-Two direct callers of `FileHeader::readFromBinary` sit outside `Reader` and so
-outside this gate: `bcsvRepair` (`src/tools/bcsvRepair.cpp`), and anything using
-`FileHeader::getBinarySize(layout)` to locate the first packet.  Both need
-updating in the same change that adds a header section.
+Callers that bypass this gate must be kept in sync with any header change:
+`bcsvRepair` (`src/tools/bcsvRepair.cpp`) calls `FileHeader::readFromBinary`
+directly, and `FileHeader::getBinarySize(layout)` is a layout-only first-packet
+offset used by `bcsvRepair` and `ReaderDirectAccess::buildFileFooter()`
+(`packet_scan`). Update those callers with any new header section or
+header-size API. `FileHeader::readFromBinary` itself remains structure-only and
+does not validate `FileFlags`.
 
 ## Codec Registry
 
@@ -310,9 +367,16 @@ resolveFileCodecId(fileMinor, compressionLevel, flags)  →  FileCodecId
 
 ### Version → Codec Mapping
 
-| Minor Version | Row Codecs Available | File Codecs Available |
+| Wire minor | Row codec selection | File codec selection |
 |---|---|---|
-| 0–4 | FLAT001, ZOH001, DELTA002 | STREAM_001, STREAM_LZ4_001, PACKET_001, PACKET_LZ4_001, PACKET_LZ4_BATCH_001 |
+| **5** (`1.5.x`) | Flag-only via `resolveRowCodecId(fileMinor, flags)`: `DELTA_ENCODING` → `DELTA002`, `ZERO_ORDER_HOLD` → `ZOH001`, otherwise `FLAT001` | Compression level + flags via `resolveFileCodecId(fileMinor, level, flags)`: `STREAM_MODE` selects `STREAM_001` / `STREAM_LZ4_001`; `BATCH_COMPRESS` + level > 0 selects `PACKET_LZ4_BATCH_001`; otherwise `PACKET_001` / `PACKET_LZ4_001` |
+
+In 1.5.x the `fileMinor` parameter is reserved for future thresholds and does
+not currently change selection: the flags and compression level alone select
+the codec. The `FileFlags` bits map to row codecs (`ZERO_ORDER_HOLD`,
+`DELTA_ENCODING`) and file structure (`STREAM_MODE`, `BATCH_COMPRESS`,
+`NO_FILE_INDEX`); `NO_FILE_INDEX` skips packet-index entries (packet codecs
+still write the minimal 28-byte footer; stream codecs write no footer).
 
 *This table grows as new codecs are added in future minor versions.*
 
@@ -343,7 +407,8 @@ missing or the tag landed on the wrong commit. Either bump and re-tag:
 
 ```bash
 bash scripts/update_version.sh X.Y.Z
-git commit -am "release: X.Y.Z"
+git add -u                          # plus any new files, see `git status`
+git commit -m "release: X.Y.Z"
 git tag -f vX.Y.Z
 ```
 
@@ -357,8 +422,12 @@ git config --global --add safe.directory "$PWD"
 
 A shallow clone hides tags; use `fetch-depth: 0` in CI or `git fetch --tags`.
 
-Never edit `include/bcsv/version_generated.h` to resolve a mismatch - it is
-gitignored and regenerated into the build tree on every configure.
+Never edit `version_generated.h` to resolve a mismatch - the generated header
+lives at `<build>/include/bcsv/version_generated.h` (gitignored and regenerated
+on every configure) and release zips stamp it from the tag. Change `VERSION.txt`
+with `scripts/update_version.sh`, commit before tagging, and reconfigure. If an
+ignored stale copy happens to exist under `include/bcsv/`, delete it; manual
+include paths can otherwise pick it up ahead of the build-tree header.
 
 ### GitHub Actions Not Triggering
 1. Check that tag follows format: `v*.*.*`
@@ -374,18 +443,16 @@ cmake -B build   # Should print: Version X.Y.Z (VERSION.txt, ...)
 ```
 
 ### C++ shows wrong version
-1. Ensure you have a Git tag: `git describe --tags`
+1. Check `VERSION.txt` and the tag relationship: `git describe --tags --exact-match`
 2. Reconfigure CMake: `cd build && cmake ..`
-3. Check generated file: `include/bcsv/version_generated.h`
+3. Check the generated build-tree file: `<build>/include/bcsv/version_generated.h`
+   (not a stale ignored copy in the source tree)
 
-### Manual Override
-If automatic system fails, manually update version:
-```bash
-# Edit include/bcsv/version_generated.h
-# Then commit changes
-git add include/bcsv/version_generated.h
-git commit -m "Manual version update to 1.0.4"
-```
+### Changing the Version (No Manual Override)
+There is no manual override of the generated header. `VERSION.txt` is the single source of truth:
+change it with `scripts/update_version.sh X.Y.Z` (which also updates the
+`README.md` banner and packaging manifests), update `CHANGELOG.md`, commit, then
+tag. Never edit `version_generated.h` or `python/VERSION.txt` by hand.
 
 ## Benefits of This System
 
@@ -396,10 +463,12 @@ git commit -m "Manual version update to 1.0.4"
 - Validation tools prevent version drift
 
 ### ✅ **For Users**
-- Header-only distribution with correct versions
-- No dependency on Git or CMake for basic usage
+- Release include zip ships the generated version header for the release
+- No Git dependency at configure time for a release zip or installed headers
+  (CMake strongly recommended to build/link bundled LZ4/xxHash)
 - Consistent version information across all builds
-- Easy version checking in code
+- Easy version checking in code (`bcsv::getVersion()`, `version::*`,
+  `bcsv_version()`)
 
 ### ✅ **For Maintainers**
 - Automated release process

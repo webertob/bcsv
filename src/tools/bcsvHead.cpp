@@ -57,7 +57,7 @@ int main(int argc, char* argv[]) {
         "  bcsvHead -d ';' data.bcsv\n"
         "  bcsvHead data.bcsv | grep \"pattern\"");
 
-    CLI11_PARSE(app, argc, argv);
+    if (auto rc = bcsv_cli::parseHandled(app, argc, argv, 2)) return *rc;
     config.include_header = !no_header;
 
     try {

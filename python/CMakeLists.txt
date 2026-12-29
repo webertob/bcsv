@@ -5,6 +5,11 @@
 cmake_minimum_required(VERSION 3.19...3.30)
 project(pybcsv LANGUAGES C CXX)
 
+# No C++20 modules in here; see the same setting in the project root.
+if(NOT DEFINED CMAKE_CXX_SCAN_FOR_MODULES)
+    set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+endif()
+
 # ── Version from VERSION.txt ────────────────────────────────────────────
 # VERSION.txt is the single source of truth, mirroring cmake/GetGitVersion.cmake.
 # Deriving this from `git describe` instead meant a wheel built where git was
@@ -130,6 +135,14 @@ set(LZ4_SOURCES
     ${LZ4_DIR}/xxhash.c
 )
 
+# XXH_INLINE_ALL makes checksum.hpp's xxHash calls inline in the bindings TU,
+# independent of LZ4's private namespaced copy. LZ4's internal xxhash.c must
+# not export unprefixed XXH_* symbols alongside the inline xxHash used by BCSV.
+set_source_files_properties(${BCSV_SOURCES} PROPERTIES
+    COMPILE_DEFINITIONS "XXH_INLINE_ALL")
+set_source_files_properties(${LZ4_SOURCES} PROPERTIES
+    COMPILE_DEFINITIONS "XXH_NAMESPACE=LZ4_")
+
 # ── Build the extension module ──────────────────────────────────────────
 nanobind_add_module(_bcsv STABLE_ABI ${BCSV_SOURCES} ${LZ4_SOURCES})
 
@@ -209,6 +222,7 @@ if(PYBCSV_BUILD_TOOLS AND BCSV_TOOLS_DIR AND EXISTS "${CLI11_INCLUDE_DIR}/CLI11.
     # module compiles its own copy because nanobind owns that target).
     add_library(pybcsv_tools_lz4 STATIC ${LZ4_SOURCES})
     target_include_directories(pybcsv_tools_lz4 PUBLIC ${LZ4_DIR})
+    target_compile_definitions(pybcsv_tools_lz4 PRIVATE XXH_NAMESPACE=LZ4_)
 
     foreach(tool IN LISTS PYBCSV_TOOLS)
         add_executable(${tool} "${BCSV_TOOLS_DIR}/${tool}.cpp")
@@ -220,7 +234,7 @@ if(PYBCSV_BUILD_TOOLS AND BCSV_TOOLS_DIR AND EXISTS "${CLI11_INCLUDE_DIR}/CLI11.
         )
         target_include_directories(${tool} SYSTEM PRIVATE ${CLI11_INCLUDE_DIR})
         target_link_libraries(${tool} PRIVATE pybcsv_tools_lz4)
-        target_compile_definitions(${tool} PRIVATE BCSV_HAS_BATCH_CODEC=1)
+        target_compile_definitions(${tool} PRIVATE BCSV_HAS_BATCH_CODEC=1 XXH_INLINE_ALL)
         set_target_properties(${tool} PROPERTIES
             CXX_STANDARD 20
             CXX_STANDARD_REQUIRED ON

@@ -18,6 +18,11 @@ on:
 
 permissions:
   contents: write
+  actions: read   # gh api / gh run download of the Unity Package artifacts
+
+concurrency:
+  group: upm-branch
+  cancel-in-progress: false
 
 jobs:
   update-upm:
@@ -49,8 +54,23 @@ jobs:
           # -upm tags 1.5.3 from v1.5.4 onwards.
           VERSION="$(cat VERSION.txt)"
 
-          # Check if this was triggered by a tag
-          HEAD_BRANCH="${{ github.event.workflow_run.head_branch || '' }}"
+          # Resolve the exact commit and (on a tag build) tag name for this run.
+          # A workflow_run checkout is the hub's commit; a manual dispatch uses
+          # the ref it was dispatched on (tag or branch).
+          if [[ "${{ github.event_name }}" == "workflow_run" ]]; then
+            HEAD_SHA="${{ github.event.workflow_run.head_sha }}"
+            HEAD_BRANCH="${{ github.event.workflow_run.head_branch || '' }}"
+          else
+            HEAD_SHA="${{ github.sha }}"
+            if [[ "${{ github.ref_type }}" == "tag" ]]; then
+              HEAD_BRANCH="${{ github.ref_name }}"
+            else
+              HEAD_BRANCH=""
+            fi
+          fi
+          echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          echo "head_branch=$HEAD_BRANCH" >> "$GITHUB_OUTPUT"
+
           if [[ "$HEAD_BRANCH" == v* ]]; then
             python3 scripts/check_versions.py --tag "$HEAD_BRANCH"
             echo "is_tag=true" >> "$GITHUB_OUTPUT"
@@ -61,105 +81,71 @@ jobs:
           fi
 
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Version: $VERSION"
+          echo "Version: $VERSION (commit $HEAD_SHA)"
 
-      - name: Install Ninja
-        run: sudo apt-get update -q && sudo apt-get install -y -q ninja-build
-
-      # ── Build native libraries for all platforms using cross-compilation where needed ──
-      # For the upm branch we build Linux x64 natively and note that Windows/macOS/Linux-arm64
-      # require the full Unity Package workflow artifacts. We download them if available.
+      # ── Reuse the verified native artifacts from the Unity Package run ──
+      # The upm branch never builds its own natives: they must come from the
+      # successful Unity Package run of the exact commit being published.
 
       - name: Download Unity Package artifacts
         id: download
         run: |
-          echo "Attempting to download native artifacts from Unity Package workflow..."
+          set -euo pipefail
+          HEAD_SHA="${{ steps.version.outputs.head_sha }}"
+          HEAD_BRANCH="${{ steps.version.outputs.head_branch }}"
+          IS_TAG="${{ steps.version.outputs.is_tag }}"
+          TAG="${{ steps.version.outputs.tag }}"
 
-          # NOTE: the triggering run is the Release Ship hub, which archives
-          # nothing itself — the natives live on the Unity Package run of the
-          # SAME commit. Resolve that run by sha; event==push selects the tag
-          # run (dispatch runs report event=workflow_dispatch, and branch
-          # pushes no longer trigger the packagers at all).
-          if [ "${{ github.event_name }}" = "workflow_run" ]; then
-            HEAD_SHA="${{ github.event.workflow_run.head_sha }}"
-            RUN_ID=$(gh api \
-              "/repos/$GITHUB_REPOSITORY/actions/workflows/unity-package.yml/runs?head_sha=$HEAD_SHA&per_page=100" \
-              --jq '.workflow_runs[]
-                    | select(.event == "push" and .conclusion == "success")
-                    | .id' 2>/dev/null | head -1 || echo "")
-            if [ -n "$RUN_ID" ]; then
-              echo "Using Unity Package run $RUN_ID for sha $HEAD_SHA"
-            else
-              # Hub fired without a matching Unity tag run (manual dispatch
-              # of the hub, e.g.): fall back to the latest successful run.
-              RUN_ID=$(gh run list \
-                --workflow="unity-package.yml" \
-                --status=success \
-                --limit=1 \
-                --json databaseId \
-                --jq '.[0].databaseId' 2>/dev/null || echo "")
-              echo "Found latest successful run: $RUN_ID"
-            fi
+          # The native artifacts live on the Unity Package run of the SAME
+          # commit as this release. Refuse to fall back to an arbitrary
+          # successful run from another commit: that could publish natives
+          # built from a different source tree. Filter by head_sha (and, on a
+          # tag release, require the tag run itself), and fail closed if none.
+          if [[ "$IS_TAG" == "true" ]]; then
+            JQ_FILTER='[.workflow_runs[]
+              | select(.head_sha == "'"$HEAD_SHA"'"
+                       and .head_branch == "'"$TAG"'"
+                       and .event == "push"
+                       and .conclusion == "success")
+              | .id] | sort | last // ""'
           else
-            # Find the latest successful Unity Package workflow run
-            RUN_ID=$(gh run list \
-              --workflow="unity-package.yml" \
-              --status=success \
-              --limit=1 \
-              --json databaseId \
-              --jq '.[0].databaseId' 2>/dev/null || echo "")
-            echo "Found latest successful run: $RUN_ID"
+            JQ_FILTER='[.workflow_runs[]
+              | select(.head_sha == "'"$HEAD_SHA"'"
+                       and (.event == "push" or .event == "workflow_dispatch")
+                       and .conclusion == "success")
+              | .id] | sort | last // ""'
           fi
 
-          if [ -n "$RUN_ID" ] && [ "$RUN_ID" != "null" ]; then
-            mkdir -p native-artifacts
-
-            # Download each platform artifact
-            for RID in win-x64 linux-x64 linux-arm64 osx-arm64; do
-              gh run download "$RUN_ID" \
-                --name "unity-native-$RID" \
-                --dir "native-artifacts/unity-native-$RID" 2>/dev/null || true
-            done
-
-            echo "=== Downloaded artifacts ==="
-            find native-artifacts -type f 2>/dev/null || echo "No artifacts found"
-
-            # Check if we got at least one native
-            NATIVE_COUNT=$(find native-artifacts -type f \( -name "*.dll" -o -name "*.so" -o -name "*.dylib" \) | wc -l)
-            if [ "$NATIVE_COUNT" -gt 0 ]; then
-              echo "has_artifacts=true" >> "$GITHUB_OUTPUT"
-              echo "Found $NATIVE_COUNT native libraries"
-            else
-              echo "has_artifacts=false" >> "$GITHUB_OUTPUT"
-              echo "No native libraries found in artifacts"
-            fi
-          else
-            echo "No Unity Package workflow run found"
-            echo "has_artifacts=false" >> "$GITHUB_OUTPUT"
+          RUN_ID=$(gh api \
+            "/repos/$GITHUB_REPOSITORY/actions/workflows/unity-package.yml/runs?head_sha=$HEAD_SHA&per_page=100" \
+            --jq "$JQ_FILTER")
+          if [[ -z "$RUN_ID" || "$RUN_ID" == "null" ]]; then
+            echo "::error::No successful unity-package.yml run for commit $HEAD_SHA${HEAD_BRANCH:+ (ref $HEAD_BRANCH)} - refusing to publish upm from another commit."
+            exit 1
           fi
+          echo "Using Unity Package run $RUN_ID for commit $HEAD_SHA"
+
+          mkdir -p native-artifacts
+          # Download every platform artifact; fail closed if any is absent.
+          for RID in win-x64 linux-x64 linux-arm64 osx-arm64; do
+            gh run download "$RUN_ID" \
+              -R "$GITHUB_REPOSITORY" \
+              --name "unity-native-$RID" \
+              --dir "native-artifacts/unity-native-$RID"
+          done
+
+          echo "=== Downloaded artifacts ==="
+          find native-artifacts -type f
+
+          NATIVE_COUNT=$(find native-artifacts -type f \( -name "*.dll" -o -name "*.so" -o -name "*.dylib" \) | wc -l)
+          if [[ "$NATIVE_COUNT" -ne 4 ]]; then
+            echo "::error::Expected 4 native libraries in run $RUN_ID, found $NATIVE_COUNT"
+            exit 1
+          fi
+          echo "has_artifacts=true" >> "$GITHUB_OUTPUT"
+          echo "Found $NATIVE_COUNT native libraries"
         env:
           GH_TOKEN: ${{ github.token }}
-
-      - name: Build Linux x64 native (fallback)
-        if: steps.download.outputs.has_artifacts != 'true'
-        run: |
-          # Emergency path only — normally the upm branch reuses the verified
-          # artifacts of the green unity-package run. Unlike that spoke this
-          # job has no manylinux container, so the artifact carries the
-          # runner's glibc floor: older than the spoke's, newer than nothing.
-          # The static C++ runtime keeps the packaging contract (no external
-          # libstdc++ — docs/adr/0007), which the check below now enforces:
-          # a fallback that cannot pass it is worse than no fallback.
-          cmake -G Ninja -B build \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBCSV_WERROR=ON \
-            -DBCSV_STRICT_VERSION=ON \
-            -DBUILD_TESTS=OFF \
-            -DCMAKE_SHARED_LINKER_FLAGS="-static-libstdc++ -static-libgcc"
-          cmake --build build --target bcsv_c_api --parallel
-          python3 scripts/check_versions.py --skip-manifests --self-contained --native build/libbcsv_c_api.so
-          mkdir -p native-artifacts/unity-native-linux-x64
-          cp build/libbcsv_c_api.so native-artifacts/unity-native-linux-x64/
 
       - name: Prepare upm branch content
         run: |
@@ -206,15 +192,15 @@ jobs:
           print(f'package.json version: {pkg[\"version\"]}')
           "
 
+          # Verify the staged Linux x64 native actually reports the release
+          # version (loadable on this x86_64 runner); the other platforms are
+          # verified in their own build jobs before upload.
+          python3 scripts/check_versions.py \
+            --skip-manifests --self-contained \
+            --native "$PLUGINS/Linux/x86_64/libbcsv_c_api.so"
+
           # Last thing before the branch is published: natives are staged and
           # the version is patched, so this sees exactly what a consumer gets.
-          #
-          # Note this stops the fallback path from publishing. When no artifacts
-          # can be downloaded only the Linux x64 native is built, which leaves
-          # the other three plugin .meta files without an asset - a branch that
-          # installs cleanly on Windows and then fails at the first P/Invoke,
-          # while README promises binaries for all four platforms. Better to
-          # leave the branch on its previous good state and fail here.
           ./scripts/check-unity-package.sh upm-staging
 
           echo "=== UPM branch contents ==="

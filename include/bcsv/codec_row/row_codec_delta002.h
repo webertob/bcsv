@@ -168,6 +168,8 @@ public:
 
     /// Deserialize a delta-encoded buffer into the row.
     /// Non-const: updates internal state (prev, gradient) for next row.
+    /// Pass the same row every time: unchanged strings are left in it.
+    /// An instance encodes or decodes; call reset() before changing direction.
     void deserialize(
         std::span<const std::byte> buffer, RowType& row);
 
@@ -180,7 +182,7 @@ private:
 
     // Previous row state
     std::vector<std::byte>   prev_data_;     ///< previous scalar data (same layout as row.data_)
-    std::vector<std::string> prev_strg_;     ///< previous string values
+    std::vector<std::string> prev_strg_;     ///< previous string values (serialize() only)
     std::vector<std::byte>   grad_data_;     ///< gradient (curr - prev for ints, arithmetic for floats)
 
     size_t bool_count_{0};

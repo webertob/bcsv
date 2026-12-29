@@ -37,13 +37,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
-
-#ifdef _WIN32
-#include <process.h>
-#define getpid _getpid
-#else
-#include <unistd.h>
-#endif
+#include "test_temp_utils.h"
 
 namespace {
 
@@ -57,10 +51,8 @@ class VersionGateTest : public ::testing::Test {
 protected:
     void SetUp() override {
         const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
-        dir_ = fs::temp_directory_path() /
-               (std::string("bcsv_version_gate_") + info->name() + "_" +
-                std::to_string(static_cast<unsigned long>(::getpid())));
-        fs::create_directories(dir_);
+        dir_ = bcsv_test::unique_temp_dir(
+            std::string("version_gate_") + info->name());
     }
 
     void TearDown() override {

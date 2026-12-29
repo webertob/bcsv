@@ -25,16 +25,8 @@ def core_count() -> int:
     return os.cpu_count() or 1
 
 
-def platform_info(
-    build_type: str = "Release",
-    git_label: str = "wip",
-    run_types: list[str] | None = None,
-    repetitions: int = 1,
-    pin: str = "NONE",
-    pin_effective: bool = False,
-    pin_cpu: int | None = None,
-) -> dict:
-    """Generate a platform.json-compatible dict."""
+def platform_info() -> dict:
+    """Host description; the runner adds build, git and pinning metadata."""
     return {
         "hostname": socket.gethostname(),
         "os": f"{platform.system()} {platform.release()}",
@@ -42,12 +34,5 @@ def platform_info(
         "cpu_model": cpu_model(),
         "cpu_count": core_count(),
         "python_version": platform.python_version(),
-        "build_type": build_type,
         "timestamp": datetime.now().isoformat(),
-        "git_label": git_label,
-        "run_types": run_types or [],
-        "repetitions": repetitions,
-        "pin": pin,
-        "pin_effective": pin_effective,
-        "pin_cpu": pin_cpu,
     }

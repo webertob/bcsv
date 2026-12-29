@@ -9,6 +9,7 @@
 
 #pragma once
 #include "bitset.h"
+#include "definitions.h"
 
 namespace bcsv {
 
@@ -1385,8 +1386,12 @@ void Bitset<N>::shrinkToFit() requires(!IS_FIXED) {
 // ===== Multi-bit Field Packing =====
 // Word-level implementation: 1-2 word operations instead of per-bit loops.
 
+// Always inline: the Delta codec calls these once per column and row. Left to the
+// compiler, whether they are inlined depends on the rest of the program (measured:
+// +21 % time to read a 290-column static layout with a call per column, GCC 16).
+
 template<size_t N>
-void Bitset<N>::encode(size_t pos, size_t bitCount, uint8_t value) {
+BCSV_ALWAYS_INLINE void Bitset<N>::encode(size_t pos, size_t bitCount, uint8_t value) {
     assert(bitCount >= 1 && bitCount <= 8);
     assert(pos + bitCount <= size());
 
@@ -1410,7 +1415,7 @@ void Bitset<N>::encode(size_t pos, size_t bitCount, uint8_t value) {
 }
 
 template<size_t N>
-uint8_t Bitset<N>::decode(size_t pos, size_t bitCount) const {
+BCSV_ALWAYS_INLINE uint8_t Bitset<N>::decode(size_t pos, size_t bitCount) const {
     assert(bitCount >= 1 && bitCount <= 8);
     assert(pos + bitCount <= size());
 

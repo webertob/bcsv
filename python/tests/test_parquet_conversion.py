@@ -1217,6 +1217,19 @@ class TestMetadataJson(_TempDirCase):
     def test_read_metadata_json_returns_none_when_absent(self):
         self.assertIsNone(read_metadata_json(self.path("nothing.bcsv")))
 
+    def test_package_level_metadata_exports(self):
+        self.assertIs(pybcsv.metadata_json_path, metadata_json_path)
+        self.assertIs(pybcsv.read_metadata_json, read_metadata_json)
+        self.assertIn("metadata_json_path", pybcsv.__all__)
+        self.assertIn("read_metadata_json", pybcsv.__all__)
+        src = self._write_source(self.TEN_PAIRS)
+        out = self.path("exported.bcsv")
+        parquet_to_bcsv(src, out, force=True, null_policy="nan")
+        self.assertEqual(pybcsv.metadata_json_path(out), metadata_json_path(out))
+        self.assertEqual(
+            pybcsv.read_metadata_json(out, expected_rows=100), self.TEN_PAIRS
+        )
+
     def test_suppressing_discards_a_stale_metadata_json(self):
         """A rewritten .bcsv must not inherit the previous file's provenance."""
         first = self.path("first.parquet")

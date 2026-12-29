@@ -5,11 +5,12 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://isocpp.org/)
-[![Version](https://img.shields.io/badge/version-1.5.25-orange.svg)](VERSIONING.md)
+[![Version](https://img.shields.io/badge/version-1.5.26-orange.svg)](VERSIONING.md)
 
 > **Versioning:** Since v1.5.0, library version and file format version are **unified**.
-> A single version (from git tags) is stamped into every `.bcsv` file header.
-> Package versions (PyPI, NuGet) track the same version.
+> A single version from [`VERSION.txt`](VERSION.txt) (verified against git tags at
+> configure/release time) is stamped into every `.bcsv` file header.
+> Package versions (PyPI, NuGet, Unity) track the same version.
 > See [VERSIONING.md](VERSIONING.md) for details.
 
 ---
@@ -20,8 +21,11 @@
 
 ### Key Features
 
-- 📦 **15-25% of CSV size** with LZ4 compression (3-4% with Zero-Order Hold)
-- 🚀 **3.6M-7.5M rows/second** processing speed (8-33 columns, Zen3 CPU)
+- 📦 **Compact**: 12% of the CSV size with the default settings (median of 15 dataset
+  profiles, at most 28%; see [benchmark/BENCHMARK_REPORT_1.5.26.md](benchmark/BENCHMARK_REPORT_1.5.26.md))
+- 🚀 **Fast**: the default settings write 0.9 million and read 14 million rows/second
+  (median of the same profiles with 22–290 columns); lighter compression writes about
+  3 million rows/second
 - 🎯 **Self-documenting format** - no separate schema files needed
 - 🌊 **Streaming I/O** - process datasets larger than available RAM
 - 🛡️ **Crash-resilient** - recover data from incomplete writes
@@ -38,19 +42,70 @@ Anyone running **metrology, data acquisition, or telemetry** tasks - from embedd
 
 ### Installation
 
-**Header-only library** - just include the directory:
+BCSV's C++ API is **header-based C++20**, not a dependency-free single header:
+the sources need a generated `<bcsv/version_generated.h>` and compiled/linked
+LZ4 and xxHash. CMake handles all three. The target is `bcsv::bcsv` (C API:
+`bcsv::bcsv_c_api`), whether you use `add_subdirectory()`/FetchContent or an
+installed package with `find_package(bcsv CONFIG REQUIRED)`.
+
+**Recommended: CMake (add_subdirectory or installed package)**
 
 ```cpp
 #include <bcsv/bcsv.h>  // C++ API
 ```
 
-Or build with CMake:
-
 ```bash
 cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-./build/bin/bcsv_gtest  # Run tests
+ctest --test-dir build --output-on-failure
 ```
+
+To install and consume it from another CMake project:
+
+```bash
+cmake --install build --prefix "$HOME/.local"
+```
+
+```cmake
+find_package(bcsv CONFIG REQUIRED)
+target_link_libraries(your_target PRIVATE bcsv::bcsv)
+```
+
+`scripts/install.sh` wraps a minimal Release configure/build (in `build/install`,
+tools enabled, tests/benchmarks/examples off), `cmake --install`, and `ldconfig`
+only for system prefixes. A writable prefix such as `~/.local` needs no sudo:
+`bash scripts/install.sh --prefix ~/.local`.
+
+**Manual headers / GitHub Release include zip**
+
+Each release attaches `bcsv-include-vX.Y.Z.zip`, built from `include/` with
+`version_generated.h` stamped for that release. Using it without CMake still
+requires compiling and linking the bundled dependencies:
+
+- add `include/` to the include path (and `<build>/include` if you configured
+  CMake yourself);
+- compile and link `lz4.c` and `lz4hc.c`, and define `XXH_INLINE_ALL` (or
+  compile `xxhash.c` as well);
+- **define `BCSV_HAS_BATCH_CODEC=1`** and link threads. Only CMake sets this
+  define for you. Without it, files with the default settings can neither be
+  written nor read (`open()` fails with
+  `PACKET_LZ4_BATCH_001 requires BCSV_HAS_BATCH_CODEC`);
+
+  ```bash
+  cc  -O2 -c include/lz4-1.10.0/lz4.c include/lz4-1.10.0/lz4hc.c
+  c++ -std=c++20 -O2 -pthread -DBCSV_HAS_BATCH_CODEC=1 -DXXH_INLINE_ALL \
+      -Iinclude app.cpp lz4.o lz4hc.o -o app
+  ```
+
+- a clean git checkout does **not** contain `version_generated.h`: CMake writes
+  it to `<build>/include/bcsv/version_generated.h` from `VERSION.txt`, and the
+  release zip includes its copy. An ignored stale copy in `include/bcsv/` is a
+  known local hazard — delete it or let the build-tree include shadow it.
+
+License: MIT in [LICENSE](LICENSE), including the bundled LZ4/xxHash/CLI11
+notices. The release include zip contains `include/` **and** `LICENSE`; CMake
+install also places `LICENSE` under `share/doc/bcsv`. Redistributions must
+reproduce those notices.
 
 ### 5-Minute Example
 
@@ -118,12 +173,26 @@ int main() {
 - **[python/README.md](python/README.md)** - Python package (pandas + Polars integration)
 - **[csharp/README.md](csharp/README.md)** - C# NuGet package (.NET 8/10) with Sampler, CSV, columnar I/O
 - **[unity/README.md](unity/README.md)** - Unity game engine integration
+- **[docs/THREAD_SAFETY.md](docs/THREAD_SAFETY.md)** - Threading model and the batch codec's background thread
+- **[docs/adr/](docs/adr/README.md)** - Architectural Decision Records
 
 ### 📊 Performance & Benchmarks
 
-- **[benchmark/README.md](benchmark/README.md)** - Benchmark quick-start and script-friendly run options
-- **Typical speeds:** 3.6M rows/sec (flexible), 7.5M rows/sec (static), 127K rows/sec (1000 columns)
-- **Compression:** 15-25% of CSV size (LZ4), 3-4% with Zero-Order Hold
+- **[benchmark/README.md](benchmark/README.md)** - Benchmark quick-start, methodology and run options
+- **[benchmark/BENCHMARK_REPORT_1.5.26.md](benchmark/BENCHMARK_REPORT_1.5.26.md)** -
+  results of 1.5.26, compared with 1.5.10 to 1.5.25 (15 profiles, 100,000 rows,
+  AMD Ryzen 9 5900X). Medians:
+
+  | | Size vs CSV | Write (rows/s) | Read (rows/s) |
+  |---|---:|---:|---:|
+  | CSV | 100% | 0.8 M | 0.8 M |
+  | **BCSV default** (Delta, LZ4 level 6) | 12% | 0.9 M | 13.8 M |
+  | Delta, LZ4 level 1 | 16% | 3.1 M | 6.3 M |
+  | ZoH, LZ4 level 1 | 35% | 2.8 M | 5.5 M |
+  | Flat, LZ4 level 1 | 32% | 3.6 M | 8.1 M |
+
+  Numbers published for 1.5.25 and earlier also timed the generation and checking of the
+  test data, so they are lower and cannot be compared with these.
 
 **Run benchmarks locally:**
 
@@ -134,8 +203,8 @@ python3 benchmark/run.py wip
 # Direct macro CLI overview (profiles/scenarios/examples)
 build/ninja-release/bin/bench_macro_datasets --help
 
-# Direct macro run with compact summary (narrow terminal friendly)
-build/ninja-release/bin/bench_macro_datasets --size=S --summary=compact
+# Direct macro run, 10,000 rows per profile
+build/ninja-release/bin/bench_macro_datasets --size=S
 
 # Micro benchmark pinned to CPU2
 python3 benchmark/run.py wip --type=MICRO --pin=CPU2
@@ -143,12 +212,14 @@ python3 benchmark/run.py wip --type=MICRO --pin=CPU2
 # Combined campaign
 python3 benchmark/run.py wip --type=MICRO,MACRO-SMALL,MACRO-LARGE
 
-# Manual compare report (candidate vs baseline)
-python3 benchmark/report.py <candidate_run_dir> --baseline <baseline_run_dir>
+# Did my changes make the library faster or slower?
+python3 benchmark/compare_versions.py v1.5.25 WIP
 ```
 
-14 dataset profiles × multiple mode combinations (storage × codec), with optional
-external CSV library comparison. See [benchmark/README.md](benchmark/README.md) for details.
+15 dataset profiles × multiple mode combinations (storage × codec: dense/ZoH/delta,
+plus CSV baseline), with optional external CSV and Parquet comparison targets. See
+[benchmark/README.md](benchmark/README.md) and
+[benchmark/BENCHMARK_REPORT_1.5.26.md](benchmark/BENCHMARK_REPORT_1.5.26.md) for details.
 
 ---
 
@@ -156,11 +227,11 @@ external CSV library comparison. See [benchmark/README.md](benchmark/README.md) 
 
 | Language | Integration | Best For | Guide |
 |----------|-------------|----------|-------|
-| **C++** | Header-only, C++20 | Maximum performance (static API) | [examples/](examples/) |
+| **C++** | C++20 headers + CMake package (bundled LZ4/xxHash) | Maximum performance (static API) | [examples/](examples/) |
 | **Python** | `pip install pybcsv` | Pandas workflows, prototyping | [python/README.md](python/README.md) |
 | **C#** | `dotnet add package Bcsv` | .NET services, Sampler, columnar I/O | [csharp/README.md](csharp/README.md) |
 | **Unity** | UPM Git URL or tarball | Game development, recording | [unity/README.md](unity/README.md) |
-| **C** | Shared library (`libbcsv`) | FFI bindings, embedded systems | [docs/API_OVERVIEW.md](docs/API_OVERVIEW.md) |
+| **C** | Shared library (`libbcsv_c_api`) | FFI bindings, embedded systems | [docs/API_OVERVIEW.md](docs/API_OVERVIEW.md) |
 
 **All APIs produce identical binary format** — files are 100% cross-compatible. See [docs/INTEROPERABILITY.md](docs/INTEROPERABILITY.md) and [docs/API_OVERVIEW.md](docs/API_OVERVIEW.md) for code examples and comparison matrix.
 
@@ -189,13 +260,13 @@ BCSV requires **C++20** with full library support for `<span>`, `<bit>`, `<conce
 
 ## Project Status
 
-**Current Version:** v1.5.25
+**Current Version:** v1.5.26
 
 ### Delivered
 
 - ✅ Streaming LZ4 compression with constant write latency
 - ✅ File indexing (`FileFooter`) for O(log N) random access (`ReaderDirectAccess`)
-- ✅ Delta + VLE row codec (`RowCodecDelta002`) — 2.3% of CSV size
+- ✅ Delta + VLE row codec (`RowCodecDelta002`, the default row codec)
 - ✅ Five file codec strategies (stream, stream-LZ4, packet, packet-LZ4, packet-LZ4-batch)
 - ✅ Sampler API — bytecode VM for row filtering and column projection
 - ✅ 11 CLI tools including `bcsvSampler`, `bcsvGenerator`, `bcsvValidate`, `bcsvRepair`, `bcsvCast`, `bcsvCompare`
@@ -206,9 +277,19 @@ BCSV requires **C++20** with full library support for `<span>`, `<bit>`, `<conce
 
 ### Roadmap
 
-- **v2.0.0** (Q2 2026): Stable release with compatibility guarantees
+- **v1.6.0** (planned): additive/breaking wire-format and API release as
+  scoped in [DevelopmentTask_1.6.0.md](DevelopmentTask_1.6.0.md) and
+  [ToDo.md](ToDo.md) — 1.6 readers read 1.5.x files; 1.5 readers reject 1.6
+  files cleanly under VERSIONING Rule B.
+- **v2.0.0**: reserved for a future structural format revision (e.g. Packet002
+  / new magic); **not scheduled** — see [ARCHITECTURE.md](ARCHITECTURE.md) and
+  [ToDo.md](ToDo.md).
 
-⚠️ **Development Notice:** Until v2.0.0, file formats may change between minor versions. Use for experimentation and non-critical storage.
+⚠️ **Development Notice:** A MINOR release may change the wire format (new
+codecs, flags or header sections). Readers enforce the version gate in
+[VERSIONING.md](VERSIONING.md) (Rule A/B/C), so mixing library versions across
+writers and readers requires planning. Use for experimentation and non-critical
+storage until compatibility guarantees are declared.
 
 ---
 
@@ -216,16 +297,23 @@ BCSV requires **C++20** with full library support for `<span>`, `<bit>`, `<conce
 
 ```text
 bcsv/
-├── include/bcsv/          # 📦 Header-only library (copy this to integrate)
+├── include/bcsv/          # 📦 C++20 headers (build generates version_generated.h; release zip ships it)
 │   ├── bcsv.h             #    Main include file
 │   ├── reader.hpp         #    Reader implementation
 │   ├── writer.hpp         #    Writer implementation
+│   ├── codec_row/         #    Flat001, ZoH001, Delta002 + dispatch
+│   ├── codec_file/        #    Stream / packet / LZ4 / batch codecs + packet scan
 │   └── ...                #    Supporting headers
+├── include/lz4-1.10.0/    #    Bundled LZ4 (compiled/linked by CMake)
+├── include/xxHash-0.8.3/  #    Bundled xxHash (compiled/linked by CMake)
+├── include/CLI11-2.6.2/   #    Bundled CLI11 (CLI tools only)
 │
 ├── docs/                  # 📚 User-facing documentation
 │   ├── API_OVERVIEW.md    #    Multi-language API comparison
 │   ├── ERROR_HANDLING.md  #    Error handling guide
-│   └── INTEROPERABILITY.md#    Cross-language compatibility
+│   ├── INTEROPERABILITY.md#    Cross-language compatibility
+│   ├── THREAD_SAFETY.md   #    Threading model
+│   └── adr/               #    Architectural Decision Records
 │
 ├── examples/              # 🎯 Usage examples (11 programs)
 │   ├── quickstart.cpp     #    Minimal 5-minute example
@@ -237,14 +325,14 @@ bcsv/
 │   ├── csv2bcsv.cpp       #    CSV → BCSV converter
 │   ├── bcsv2csv.cpp       #    BCSV → CSV converter
 │   ├── bcsvSampler.cpp    #    Filter & project rows
-│   └── ...                #    bcsvHead, bcsvTail, bcsvHeader, bcsvGenerator, bcsvValidate, bcsvRepair
+│   └── ...                #    bcsvHead, bcsvTail, bcsvHeader, bcsvGenerator, bcsvValidate, bcsvRepair, bcsvCompare, bcsvCast
 │
-├── tests/                 # ✅ Comprehensive test suite (784 tests)
+├── tests/                 # ✅ GTest suite, C API, CLI and package tests (over 1,050 CTest entries)
 ├── python/                # 🐍 Python package (pip install pybcsv)
 ├── csharp/                # 💼 C# NuGet package (dotnet add package Bcsv)
 ├── unity/                 # 🎮 Unity UPM integration
-├── docs/                  # 📖 Thread safety, error handling, interop, lean checklist
-├── cmake/                 # 🔧 Build system utilities
+├── benchmark/             # 📊 Benchmark harness + 1.5.26 report
+├── cmake/                 # 🔧 Build system utilities + CMake package config
 │
 ├── ARCHITECTURE.md        # 🏗️  Design and technical specification
 ├── VERSIONING.md          # 📋 Version management
@@ -269,10 +357,14 @@ preserves special *values* (`nan`, `inf`, `-inf`, `-0`) but not NaN payload bits
 
 ### Flexible vs Static API
 
-- **Flexible (Runtime):** Dynamic schemas, runtime validation, 3.6M rows/sec
-- **Static (Compile-Time):** Type-safe templates, compile-time validation, 7.5M rows/sec
+- **Flexible (Runtime):** Dynamic schemas, runtime validation
+- **Static (Compile-Time):** Type-safe templates, compile-time validation
 
-See [docs/API_OVERVIEW.md](docs/API_OVERVIEW.md#flexible-vs-static-apis) for detailed comparison.
+Throughput is workload- and codec-dependent; see
+[benchmark/BENCHMARK_REPORT_1.5.26.md](benchmark/BENCHMARK_REPORT_1.5.26.md) for
+measured 1.5.26 macro/micro results and their conditions.
+
+See [docs/API_OVERVIEW.md](docs/API_OVERVIEW.md) for detailed comparison.
 
 ### Error Handling
 
@@ -313,22 +405,36 @@ pip install -e .  # Development mode
 
 ```cmake
 add_subdirectory(external/bcsv)
-target_link_libraries(your_target PRIVATE bcsv)
+target_link_libraries(your_target PRIVATE bcsv::bcsv)
+```
+
+Or after installing (`cmake --install build --prefix <prefix>`):
+
+```cmake
+find_package(bcsv CONFIG REQUIRED)
+target_link_libraries(your_target PRIVATE bcsv::bcsv)
 ```
 
 ---
 
 ## Dependencies
 
-- **LZ4** (v1.10.0) — bundled in `include/lz4-1.10.0/`
-- **xxHash** (v0.8.3) — bundled in `include/xxHash-0.8.3/`
+- **LZ4** (v1.10.0) — bundled in `include/lz4-1.10.0/`; CMake builds/links it
+  (or uses a system `liblz4 >= 1.9.4` when found via pkg-config)
+- **xxHash** (v0.8.3) — bundled in `include/xxHash-0.8.3/`; built with
+  `XXH_INLINE_ALL` by CMake
 - **C++20 Standard Library** — `<span>`, `<bit>`, `<concepts>`, `<stop_token>`, `<thread>`, `<fstream>`
-- **No external runtime dependencies** — header-only, copy `include/` and compile
+- **Generated version header** — `<build>/include/bcsv/version_generated.h` is
+  written by CMake from `VERSION.txt`; release include zips ship a stamped copy
+- **No external runtime dependencies** beyond the C++ standard library; integrating
+  manually requires compiling/linking the bundled LZ4/xxHash sources (or a system
+  liblz4) and supplying `version_generated.h` — CMake is the supported path
 
 **Build/test only:**
 
-- Google Test (auto-fetched via CMake FetchContent)
-- nanobind (auto-fetched for Python bindings)
+- Google Test and Google Benchmark (fetched via CMake FetchContent when not found)
+- nanobind + scikit-build-core (Python bindings)
+- CLI11 (bundled in `include/CLI11-2.6.2/`, CLI tools only)
 
 ---
 

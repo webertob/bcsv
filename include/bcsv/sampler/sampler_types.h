@@ -68,6 +68,13 @@ namespace bcsv {
         TypeResolveResult resolve(AstNode& root) {
             result_ = {};
             resolveNode(root);
+            if (result_.error_msg.empty()) {
+                if (root.resolved_type == ExprType::UNRESOLVED) {
+                    error(root, "whole-row, wildcard, or unresolved value is not allowed in conditional expression");
+                } else if (root.resolved_type == ExprType::STRING) {
+                    error(root, "String expression cannot be used as a condition");
+                }
+            }
             result_.success = result_.error_msg.empty();
             return result_;
         }
@@ -76,15 +83,25 @@ namespace bcsv {
             result_ = {};
             for (auto& item : sel.items) {
                 if (!item) continue;
-                // RowRef special handling: expand to wildcard
+                // Top-level whole-row and wildcard references are expanded by
+                // the compiler. They are only valid as complete selection items.
                 if (item->is_row_ref()) {
-                    // Convert RowRef to a wildcard CellRef for consistency
                     auto& rr = item->as_row_ref();
                     trackOffset(rr.row_offset);
-                    // Mark as resolved — wildcard expansion happens in compiler
                     item->resolved_type = ExprType::UNRESOLVED; // special: wildcard
-                } else {
-                    resolveNode(*item);
+                    continue;
+                }
+                if (item->is_cell_ref() && item->as_cell_ref().is_wildcard) {
+                    auto& cr = item->as_cell_ref();
+                    trackOffset(cr.row_offset);
+                    item->resolved_type = ExprType::UNRESOLVED; // special: wildcard
+                    continue;
+                }
+
+                resolveNode(*item);
+                if (!result_.error_msg.empty()) continue;
+                if (item->resolved_type == ExprType::UNRESOLVED) {
+                    error(*item, "unresolved/void value is not allowed in selection expression");
                 }
             }
             result_.success = result_.error_msg.empty();
@@ -125,8 +142,9 @@ namespace bcsv {
             trackOffset(cr.row_offset);
 
             if (cr.is_wildcard) {
-                // Wildcard — type is "multi", handled specially by compiler
-                node.resolved_type = ExprType::UNRESOLVED;
+                // Wildcards are expanded only as complete top-level selection
+                // items (handled by resolveSelection before reaching here).
+                error(node, "wildcard column reference is not allowed in scalar expression");
                 return;
             }
 
@@ -149,14 +167,25 @@ namespace bcsv {
 
             // Set type from layout
             ColumnType ct = layout_.columnType(cr.col_index);
+            if (ct == ColumnType::VOID) {
+                error(node, "column index " + std::to_string(cr.col_index) +
+                      " has unresolved/void type");
+                return;
+            }
             node.resolved_type = columnTypeToExprType(ct);
+            if (node.resolved_type == ExprType::UNRESOLVED) {
+                error(node, "column index " + std::to_string(cr.col_index) +
+                      " has unresolved/void type");
+            }
         }
 
         // ── Row reference ───────────────────────────────────────────
 
         void resolveRowRef(AstNode& node, RowRef& rr) {
             trackOffset(rr.row_offset);
-            node.resolved_type = ExprType::UNRESOLVED; // wildcard expansion
+            // Whole-row references are valid only as complete top-level
+            // selection items (handled by resolveSelection).
+            error(node, "whole-row reference is not allowed in scalar expression");
         }
 
         // ── Literal resolution ──────────────────────────────────────
@@ -181,6 +210,11 @@ namespace bcsv {
 
             ExprType lt = bn.left->resolved_type;
             ExprType rt = bn.right->resolved_type;
+
+            if (lt == ExprType::UNRESOLVED || rt == ExprType::UNRESOLVED) {
+                error(node, "whole-row, wildcard, or unresolved value cannot be used in scalar expression");
+                return;
+            }
 
             switch (bn.op) {
                 // ── Comparison operators ─────────────────────────────
@@ -262,6 +296,11 @@ namespace bcsv {
             if (!result_.error_msg.empty()) return;
 
             ExprType ot = un.operand->resolved_type;
+
+            if (ot == ExprType::UNRESOLVED) {
+                error(node, "whole-row, wildcard, or unresolved value cannot be used in scalar expression");
+                return;
+            }
 
             switch (un.op) {
                 case UnaryOp::NEG:

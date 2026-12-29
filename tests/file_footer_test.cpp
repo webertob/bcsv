@@ -329,7 +329,9 @@ TEST_F(FileFooterTest, FooterSizeConstant) {
 TEST_F(FileFooterTest, MaximumValues) {
     FileFooter original;
     
-    original.addPacketEntry(UINT64_MAX, UINT64_MAX);
+    // first_row must start at 0 and stay < row_count to satisfy the index
+    // invariants; byte_offset and row_count still round-trip at UINT64_MAX.
+    original.addPacketEntry(UINT64_MAX, 0);
     original.rowCount() = UINT64_MAX;
     
     std::stringstream stream;
@@ -342,6 +344,91 @@ TEST_F(FileFooterTest, MaximumValues) {
     
     EXPECT_EQ(copy.packetIndex().size(), 1);
     EXPECT_EQ(copy.packetIndex()[0].byte_offset, UINT64_MAX);
-    EXPECT_EQ(copy.packetIndex()[0].first_row, UINT64_MAX);
+    EXPECT_EQ(copy.packetIndex()[0].first_row, 0u);
     EXPECT_EQ(copy.rowCount(), UINT64_MAX);
+}
+
+// Test: NO_FILE_INDEX minimal footer (rows but empty index) is structurally
+// valid and flagged as needing a rebuild.
+TEST_F(FileFooterTest, EmptyIndexWithRowsNeedsRebuild) {
+    FileFooter original;
+    original.rowCount() = 1234;
+
+    std::stringstream stream;
+    EXPECT_TRUE(original.write(stream));
+    stream.clear();
+    stream.seekg(-static_cast<int64_t>(sizeof(FileFooter::ConstSection)), std::ios::end);
+
+    FileFooter copy;
+    EXPECT_TRUE(copy.read(stream));
+    EXPECT_EQ(copy.rowCount(), 1234u);
+    EXPECT_TRUE(copy.packetIndex().empty());
+    EXPECT_TRUE(copy.needsIndexRebuild());
+    EXPECT_FALSE(copy.hasValidIndex());
+}
+
+// Test: structurally invalid packet indexes are rejected by read() even when
+// the footer checksum is valid.
+TEST_F(FileFooterTest, RejectsInvalidIndexInvariants) {
+    struct BadCase {
+        const char* name;
+        PacketIndex index;
+        uint64_t rows;
+    };
+    const std::vector<BadCase> cases = {
+        {"first_row not zero", {{100, 5}}, 10},
+        {"decreasing first_row", {{100, 0}, {200, 5}, {300, 4}}, 10},
+        {"first_row beyond row_count", {{100, 0}, {200, 11}}, 10},
+        {"decreasing byte_offset", {{200, 0}, {100, 5}}, 10},
+        {"repeated byte_offset", {{100, 0}, {100, 5}}, 10},
+        {"first_row beyond zero rows", {{100, 0}, {200, 1}}, 0},
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.name);
+        FileFooter original(c.index, c.rows);
+        std::stringstream stream;
+        ASSERT_TRUE(original.write(stream));
+        stream.clear();
+        stream.seekg(-static_cast<int64_t>(sizeof(FileFooter::ConstSection)), std::ios::end);
+        FileFooter copy;
+        EXPECT_FALSE(copy.read(stream)) << c.name;
+    }
+}
+
+// Empty packets (a flush() with no row since the previous one) give several
+// entries the same first_row. Files with them exist: they must stay readable.
+TEST_F(FileFooterTest, AcceptsEmptyPacketsInIndex) {
+    struct GoodCase {
+        const char* name;
+        PacketIndex index;
+        uint64_t rows;
+    };
+    const std::vector<GoodCase> cases = {
+        {"empty packet at the start", {{100, 0}, {200, 0}}, 10},
+        {"empty packets in the middle", {{100, 0}, {200, 5}, {300, 5}, {400, 5}}, 10},
+        {"empty packet at the end", {{100, 0}, {200, 10}}, 10},
+        {"only empty packets", {{100, 0}, {200, 0}}, 0},
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.name);
+        FileFooter original(c.index, c.rows);
+        std::stringstream stream;
+        ASSERT_TRUE(original.write(stream));
+        stream.clear();
+        stream.seekg(-static_cast<int64_t>(sizeof(FileFooter::ConstSection)), std::ios::end);
+        FileFooter copy;
+        ASSERT_TRUE(copy.read(stream));
+        ASSERT_EQ(copy.packetIndex().size(), c.index.size());
+        // A row belongs to the last packet that starts at or before it.
+        for (uint64_t row = 0; row < c.rows; ++row) {
+            size_t want = 0;
+            for (size_t p = 0; p < c.index.size(); ++p) {
+                if (c.index[p].first_row <= row) want = p;
+            }
+            const auto it = copy.findPacket(row);
+            ASSERT_NE(it, copy.packetIndex().end());
+            EXPECT_EQ(static_cast<size_t>(it - copy.packetIndex().begin()), want) << "row " << row;
+        }
+        EXPECT_EQ(copy.findPacket(c.rows), copy.packetIndex().end());
+    }
 }

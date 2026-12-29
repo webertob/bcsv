@@ -55,7 +55,7 @@ struct Config {
 
     // Benchmark mode
     bool benchmark = false;  // Print timing stats to stderr
-    bool json_output = false;  // Emit JSON timing blob to stdout
+    bool json_output = false;  // Emit JSON timing blob to stderr
 };
 
 // Parse Python-style slice notation: "start:stop:step"
@@ -105,15 +105,15 @@ void parseSlice(const std::string& slice_str, Config& config) {
         if (!parts[2].empty()) {
             config.slice_step = static_cast<int64_t>(std::stoll(parts[2]));
             if (config.slice_step == 0) {
-                throw std::runtime_error("Slice step cannot be zero");
+                throw ArgError("Slice step cannot be zero");
             }
         }
     } else {
-        throw std::runtime_error("Invalid slice format. Use 'start:stop:step' (e.g., '10:20:2', ':100', '50:').");
+        throw ArgError("Invalid slice format. Use 'start:stop:step' (e.g., '10:20:2', ':100', '50:').");
     }
     
     if (config.slice_step < 0) {
-        throw std::runtime_error("Negative step sizes are not supported yet.");
+        throw ArgError("Negative step sizes are not supported yet.");
     }
 }
 
@@ -156,7 +156,7 @@ int main(int argc, char* argv[]) {
     app.add_flag("--benchmark", config.benchmark,
                  "Print timing stats (wall clock, rows/s, MB/s) to stderr");
     app.add_flag("--json", config.json_output,
-                 "With --benchmark: emit JSON timing blob to stdout");
+                 "With --benchmark: emit JSON timing blob to stderr");
 
     app.footer(
         "Row/Column Selection Examples:\n"
@@ -179,8 +179,10 @@ int main(int argc, char* argv[]) {
         if (!slice_arg.empty()) {
             try {
                 parseSlice(slice_arg, config);
+            } catch (const ArgError&) {
+                throw;
             } catch (const std::exception& e) {
-                throw std::runtime_error("Invalid slice argument: " + std::string(e.what()));
+                throw ArgError("Invalid slice argument: " + std::string(e.what()));
             }
         }
 
@@ -196,8 +198,8 @@ int main(int argc, char* argv[]) {
         }
         if (!config.slice_parsed && config.first_row != -1 && config.last_row != -1) {
             if (config.first_row > config.last_row) {
-                throw std::runtime_error("firstRow (" + std::to_string(config.first_row) +
-                                       ") cannot be greater than lastRow (" + std::to_string(config.last_row) + ")");
+                throw ArgError("firstRow (" + std::to_string(config.first_row) +
+                               ") cannot be greater than lastRow (" + std::to_string(config.last_row) + ")");
             }
         }
 

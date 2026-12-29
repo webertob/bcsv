@@ -56,12 +56,15 @@ public:
 
     void setupWrite(std::ostream& os, const FileHeader& header) {
         packet_.setupWrite(os, header);
+        // The length prefix on the wire is the COMPRESSED row length.
+        packet_.setMaxRowLength(MAX_COMPRESSED_ROW_LENGTH);
         int acceleration = 10 - static_cast<int>(header.getCompressionLevel());
         lz4_compress_.emplace(64 * 1024, acceleration);
     }
 
     void setupRead(std::istream& is, const FileHeader& header) {
         packet_.setupRead(is, header);  // Opens first packet
+        packet_.setMaxRowLength(MAX_COMPRESSED_ROW_LENGTH);
         lz4_decompress_.emplace();
     }
 
@@ -124,9 +127,13 @@ public:
             lz4_decompress_->reset();
         }
 
-        // Decompress
+        // Decompress; the decompressed row is still capped at MAX_ROW_LENGTH.
         assert(lz4_decompress_.has_value());
-        return lz4_decompress_->decompress(result);
+        auto decompressed = lz4_decompress_->decompress(result);
+        if (decompressed.size() > MAX_ROW_LENGTH) [[unlikely]] {
+            throwDecompressedRowTooLong("FileCodecPacketLZ4001::readRow", decompressed.size());
+        }
+        return decompressed;
     }
 
     // ── Boundary / state signals ────────────────────────────────────────

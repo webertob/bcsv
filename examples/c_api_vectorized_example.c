@@ -9,8 +9,13 @@
 #include "../include/bcsv/bcsv_c_api.h"
 
 int main(void) {
-    // Create a layout with 10 consecutive int32 columns
+    const char* path = "vectorized_test.bcsv";
+    int exit_code = 0;
     bcsv_layout_t layout = bcsv_layout_create();
+    bcsv_writer_t writer = NULL;
+    bcsv_reader_t reader = NULL;
+
+    // Create a layout with 10 consecutive int32 columns
     for (int i = 0; i < 10; i++) {
         char name[20];
         snprintf(name, sizeof(name), "col%d", i);
@@ -18,10 +23,11 @@ int main(void) {
     }
     
     // Create writer and open file
-    bcsv_writer_t writer = bcsv_writer_create(layout);
-    if (!bcsv_writer_open(writer, "vectorized_test.bcsv", true, 1, 64, BCSV_FLAG_NONE)) {
+    writer = bcsv_writer_create(layout);
+    if (!bcsv_writer_open(writer, path, true, 1, 64, BCSV_FLAG_NONE)) {
         fprintf(stderr, "Failed to open writer\n");
-        return 1;
+        exit_code = 1;
+        goto cleanup;
     }
     
     // Write 5 rows using vectorized API
@@ -40,19 +46,22 @@ int main(void) {
         
         if (!bcsv_writer_next(writer)) {
             fprintf(stderr, "Failed to write row %d\n", row_idx);
-            return 1;
+            exit_code = 1;
+            goto cleanup;
         }
     }
     
     bcsv_writer_close(writer);
     bcsv_writer_destroy(writer);
+    writer = NULL;
     printf("Write complete: 5 rows written\n\n");
     
     // Read back using vectorized API
-    bcsv_reader_t reader = bcsv_reader_create();
-    if (!bcsv_reader_open(reader, "vectorized_test.bcsv")) {
+    reader = bcsv_reader_create();
+    if (!bcsv_reader_open(reader, path)) {
         fprintf(stderr, "Failed to open reader\n");
-        return 1;
+        exit_code = 1;
+        goto cleanup;
     }
     
     printf("Reading rows using vectorized API...\n");
@@ -76,13 +85,25 @@ int main(void) {
     
     bcsv_reader_close(reader);
     bcsv_reader_destroy(reader);
-    bcsv_layout_destroy(layout);
+    reader = NULL;
     
     printf("\nRead complete: %d rows read\n", row_count);
     printf("\nVectorized API Benefits:\n");
     printf("- Single function call instead of 10 individual calls\n");
     printf("- Better performance due to optimized memory access\n");
     printf("- Type-safe bulk operations with compile-time checks\n");
-    
-    return 0;
+    if (row_count != 5) exit_code = 1;
+
+cleanup:
+    if (writer) {
+        bcsv_writer_close(writer);
+        bcsv_writer_destroy(writer);
+    }
+    if (reader) {
+        bcsv_reader_close(reader);
+        bcsv_reader_destroy(reader);
+    }
+    bcsv_layout_destroy(layout);
+    remove(path);
+    return exit_code;
 }

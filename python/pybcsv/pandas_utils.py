@@ -217,6 +217,25 @@ def write_dataframe(df,
                    row_codec, compression_level)
 
 
+def _widen_to_inferred_types(table):
+    """Cast an Arrow table to the types pandas infers from plain Python values."""
+    import pyarrow.compute as pc
+
+    int64_max = np.iinfo(np.int64).max
+    fields = []
+    for field, column in zip(table.schema, table.columns):
+        wide = field.type
+        if pyarrow.types.is_uint64(wide):
+            if pc.max(column).as_py() <= int64_max:
+                wide = pyarrow.int64()
+        elif pyarrow.types.is_integer(wide):
+            wide = pyarrow.int64()
+        elif pyarrow.types.is_floating(wide):
+            wide = pyarrow.float64()
+        fields.append(field.with_type(wide))
+    return table.cast(pyarrow.schema(fields))
+
+
 def read_dataframe(filename: str, 
                   columns: Optional[list] = None,
                   optimize_dtypes: bool = True):
@@ -225,20 +244,38 @@ def read_dataframe(filename: str,
     
     Args:
         filename: BCSV file to read (str or pathlib.Path)
-        columns: Optional list of column names to read (default: all columns)
-        optimize_dtypes: Whether to optimize pandas dtypes based on BCSV types
+        columns: Optional list of column names to read (default: all columns).
+            The DataFrame has them in this order.
+        optimize_dtypes: True (default) keeps the width of the BCSV column types
+            (int32, float32, ...). False gives the dtypes pandas infers from plain
+            Python values: int64, float64, and uint64 only for a column with a
+            value above the int64 range.
         
     Returns:
         pandas DataFrame containing the data
+
+    Raises:
+        RuntimeError: the file cannot be read, or it lacks one of ``columns``.
+            Without pyarrow a missing column is left out with a UserWarning
+            instead.
+        TypeError: ``columns`` is a single string.
     """
     if not PANDAS_AVAILABLE:
         raise ImportError("pandas is not available. Please install pandas to use this function.")
 
     filename = os.fspath(filename)
 
+    # A string is a sequence of names too, one per letter.
+    if isinstance(columns, (str, bytes)):
+        raise TypeError("columns must be a list of column names, not a single string")
+
     # Fastest path: Arrow C Data Interface → zero-copy to_pandas
     if _ARROW_AVAILABLE:
         table = _read_to_arrow(filename, columns=columns)
+        if not optimize_dtypes:
+            if table.num_rows == 0:
+                return pd.DataFrame(columns=table.column_names)
+            table = _widen_to_inferred_types(table)
         return table.to_pandas()
 
     reader = Reader()
@@ -254,18 +291,14 @@ def read_dataframe(filename: str,
         
         # Filter columns if specified
         if columns is not None:
-            column_indices = []
-            filtered_names = []
-            filtered_types = []
+            # In the requested order, as on the Arrow path
+            columns = list(columns)
+            index_of = {name: idx for idx, name in enumerate(all_column_names)}
+            filtered_names = [name for name in columns if name in index_of]
+            column_indices = [index_of[name] for name in filtered_names]
+            filtered_types = [all_column_types[idx] for idx in column_indices]
             
-            column_set = set(columns)
-            for idx, col_name in enumerate(all_column_names):
-                if col_name in column_set:
-                    column_indices.append(idx)
-                    filtered_names.append(col_name)
-                    filtered_types.append(all_column_types[idx])
-            
-            missing_cols = column_set - set(filtered_names)
+            missing_cols = set(columns) - set(filtered_names)
             if missing_cols:
                 warnings.warn(f"Columns not found in BCSV file: {missing_cols}", UserWarning)
             

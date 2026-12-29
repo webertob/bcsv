@@ -45,6 +45,7 @@ namespace BCSV
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             var handle = _handle;
             _handle = 0;
+            _outputLayout = null;    // borrowed from the handle that dies here
             if (handle != 0)
                 NativeMethods.bcsv_sampler_destroy(handle);
         }
@@ -55,15 +56,13 @@ namespace BCSV
         public void SetConditional(string expr)
         {
             if (!NativeMethods.bcsv_sampler_set_conditional(_handle, expr))
-                NativeMethods.ThrowWithError("Conditional compile failed",
-                    NativeMethods.bcsv_sampler_error_msg(_handle));
+                NativeMethods.ThrowLastError("Conditional compile failed");
         }
 
         public void SetSelection(string expr)
         {
             if (!NativeMethods.bcsv_sampler_set_selection(_handle, expr))
-                NativeMethods.ThrowWithError("Selection compile failed",
-                    NativeMethods.bcsv_sampler_error_msg(_handle));
+                NativeMethods.ThrowLastError("Selection compile failed");
         }
 
         public SamplerMode Mode
@@ -84,13 +83,16 @@ namespace BCSV
         /// <summary>Current output row (valid after Next() returns true).</summary>
         public BcsvRow Row => _row;
 
+        /// <summary>The columns <see cref="Row"/> has. Empty once disposed.</summary>
         public BcsvLayout OutputLayout
         {
             get
             {
-                _outputLayout ??= new BcsvLayout(
-                    NativeMethods.bcsv_sampler_output_layout(_handle), ownsHandle: false);
-                return _outputLayout;
+                // A disposed sampler has no layout to borrow; never keep that answer.
+                if (_outputLayout == null && _handle != 0)
+                    _outputLayout = new BcsvLayout(
+                        NativeMethods.bcsv_sampler_output_layout(_handle), ownsHandle: false);
+                return _outputLayout ?? new BcsvLayout(0, ownsHandle: false);
             }
         }
 

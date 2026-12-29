@@ -19,6 +19,7 @@
 #endif
 
 #include "../include/bcsv/bcsv_c_api.h"
+#include "test_temp_utils.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,29 +47,39 @@ static int tests_passed = 0;
 #define TEST_ASSERT_NEAR(a, b, eps, msg) TEST_ASSERT(fabs((double)(a) - (double)(b)) < (eps), msg)
 #define TEST_START(name) printf("\n--- %s ---\n", name)
 
-static const char* TMP_DIR =
-#ifdef _WIN32
-    "tmp\\bcsv_c_api_test\\";
-#else
-    "/tmp/bcsv_c_api_test/";
-#endif
+#define BCSV_TEST_MAX_TMP_FILES 128
+static char g_tmp_dir[512];
+static char g_tmp_paths[BCSV_TEST_MAX_TMP_FILES][768];
+static int g_tmp_path_count = 0;
+
+static void register_tmp_path(const char* path) {
+    if (!path || !*path) return;
+    for (int i = 0; i < g_tmp_path_count; ++i) {
+        if (strcmp(g_tmp_paths[i], path) == 0) return;
+    }
+    if (g_tmp_path_count < BCSV_TEST_MAX_TMP_FILES) {
+        snprintf(g_tmp_paths[g_tmp_path_count],
+                 sizeof(g_tmp_paths[g_tmp_path_count]), "%s", path);
+        ++g_tmp_path_count;
+    }
+}
 
 static void ensure_tmp_dir(void) {
-    char cmd[256];
-#ifdef _WIN32
-    _mkdir("tmp");
-    _mkdir("tmp\\bcsv_c_api_test");
-    (void)cmd;  /* unused on Windows */
-#else
-    snprintf(cmd, sizeof(cmd), "mkdir -p %s", TMP_DIR);
-    if (system(cmd) != 0) {
-        fprintf(stderr, "Warning: failed to create tmp dir: %s\n", TMP_DIR);
-    }
-#endif
+    bcsv_test_unique_temp_dir(g_tmp_dir, sizeof(g_tmp_dir), "c_api_full");
 }
 
 static void make_path(char* buf, size_t cap, const char* filename) {
-    snprintf(buf, cap, "%s%s", TMP_DIR, filename);
+    bcsv_test_path_join(buf, cap, g_tmp_dir, filename);
+    register_tmp_path(buf);
+}
+
+static void cleanup_tmp_dir(void) {
+    for (int i = 0; i < g_tmp_path_count; ++i) {
+        bcsv_test_remove_file(g_tmp_paths[i]);
+    }
+    bcsv_test_remove_dir(g_tmp_dir);
+    g_tmp_path_count = 0;
+    g_tmp_dir[0] = '\0';
 }
 
 /* ── Version API Tests ─────────────────────────────────────────────── */
@@ -416,7 +427,9 @@ static void test_writer_reader_roundtrip(enum WriterType wt, const char* label, 
     TEST_ASSERT(writer != NULL, "writer created");
 
     char filepath[256];
-    snprintf(filepath, sizeof(filepath), "%stest_%s_%d.bcsv", TMP_DIR, label, num_rows);
+    char filename[64];
+    snprintf(filename, sizeof(filename), "test_%s_%d.bcsv", label, num_rows);
+    make_path(filepath, sizeof(filepath), filename);
 
     bcsv_file_flags_t flags = BCSV_FLAG_NONE;
     bool ok = bcsv_writer_open(writer, filepath, true, 1, 64, flags);
@@ -1405,7 +1418,9 @@ static void test_row_codec_selection_and_flags(void) {
 
     for (int i = 0; i < 3; i++) {
         char path[256];
-        snprintf(path, sizeof(path), "test_codec_flags_%d.bcsv", i);
+        char name[64];
+        snprintf(name, sizeof(name), "test_codec_flags_%d.bcsv", i);
+        make_path(path, sizeof(path), name);
 
         bcsv_layout_t layout = bcsv_layout_create();
         bcsv_layout_add_column(layout, 0, "v", BCSV_TYPE_INT32);
@@ -1508,6 +1523,458 @@ static void test_file_flags(void) {
     TEST_ASSERT_EQ_INT(combined, 9, "ZOH|BATCH_COMPRESS = 9");
 }
 
+/* ── Error-channel regression tests ────────────────────────────────── */
+static void test_error_channel_regressions(void) {
+    TEST_START("Error Channel Regressions (non-empty errors + success clears)");
+
+    char bcsv_path[256], csv_path[256], missing[256];
+    make_path(bcsv_path, sizeof(bcsv_path), "err_channel.bcsv");
+    make_path(csv_path, sizeof(csv_path), "err_channel.csv");
+    make_path(missing, sizeof(missing), "err_channel_missing_xyz.bcsv");
+    remove(missing);
+
+    bcsv_layout_t layout = bcsv_layout_create();
+    bcsv_layout_add_column(layout, 0, "id", BCSV_TYPE_INT32);
+
+    bcsv_writer_t w = bcsv_writer_create(layout);
+    TEST_ASSERT(bcsv_writer_open(w, bcsv_path, true, 1, 64, BCSV_FLAG_NONE),
+                "setup: writer opened");
+    bcsv_row_set_int32(bcsv_writer_row(w), 0, 7);
+    bcsv_writer_next(w);
+    bcsv_writer_close(w);
+    bcsv_writer_destroy(w);
+
+    /* reader_open / reader_open_ex / reader_read */
+    bcsv_reader_t r = bcsv_reader_create();
+    bcsv_clear_last_error();
+    TEST_ASSERT(!bcsv_reader_open(r, missing), "reader_open(missing) fails");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0,
+                "failed reader_open sets non-empty bcsv_last_error");
+    TEST_ASSERT(bcsv_reader_open(r, bcsv_path), "reader_open(valid) succeeds");
+    TEST_ASSERT(bcsv_last_error()[0] == '\0',
+                "successful reader_open clears stale error");
+    TEST_ASSERT(!bcsv_reader_read(r, 99), "reader_read(out-of-range) fails");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0,
+                "failed reader_read sets non-empty bcsv_last_error");
+    TEST_ASSERT(bcsv_reader_read(r, 0), "reader_read(valid) succeeds");
+    TEST_ASSERT(bcsv_last_error()[0] == '\0',
+                "successful reader_read clears stale error");
+    bcsv_reader_close(r);
+    TEST_ASSERT(!bcsv_reader_open_ex(r, missing, false), "reader_open_ex(missing) fails");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0,
+                "failed reader_open_ex sets non-empty bcsv_last_error");
+    TEST_ASSERT(bcsv_reader_open_ex(r, bcsv_path, false), "reader_open_ex(valid) succeeds");
+    TEST_ASSERT(bcsv_last_error()[0] == '\0',
+                "successful reader_open_ex clears stale error");
+    bcsv_reader_close(r);
+    bcsv_reader_destroy(r);
+
+    /* csv_writer_open: fail on existing file without overwrite, then success */
+    bcsv_csv_writer_t cw = bcsv_csv_writer_create(layout, ',', '.');
+    bcsv_clear_last_error();
+    TEST_ASSERT(!bcsv_csv_writer_open(cw, bcsv_path, false, true),
+                "csv_writer_open(existing, overwrite=false) fails");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0,
+                "failed csv_writer_open sets non-empty bcsv_last_error");
+    TEST_ASSERT(bcsv_csv_writer_open(cw, csv_path, true, true),
+                "csv_writer_open(valid) succeeds");
+    TEST_ASSERT(bcsv_last_error()[0] == '\0',
+                "successful csv_writer_open clears stale error");
+    bcsv_row_set_int32(bcsv_csv_writer_row(cw), 0, 42);
+    bcsv_csv_writer_next(cw);
+    bcsv_csv_writer_close(cw);
+    bcsv_csv_writer_destroy(cw);
+
+    /* csv_reader_open / csv_reader_next */
+    bcsv_csv_reader_t cr = bcsv_csv_reader_create(layout, ',', '.');
+    bcsv_clear_last_error();
+    TEST_ASSERT(!bcsv_csv_reader_open(cr, missing, true),
+                "csv_reader_open(missing) fails");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0,
+                "failed csv_reader_open sets non-empty bcsv_last_error");
+    TEST_ASSERT(bcsv_csv_reader_open(cr, csv_path, true),
+                "csv_reader_open(valid) succeeds");
+    TEST_ASSERT(bcsv_last_error()[0] == '\0',
+                "successful csv_reader_open clears stale error");
+    /* Force a stale error, then let a successful read clear it. */
+    TEST_ASSERT(!bcsv_csv_reader_open(cr, csv_path, true),
+                "csv_reader_open while open fails");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "re-open failure sets error");
+    TEST_ASSERT(bcsv_csv_reader_next(cr), "csv_reader_next reads row");
+    TEST_ASSERT(bcsv_last_error()[0] == '\0',
+                "successful csv_reader_next clears stale error");
+    bcsv_csv_reader_close(cr);
+    bcsv_csv_reader_destroy(cr);
+
+    remove(bcsv_path);
+    remove(csv_path);
+    bcsv_layout_destroy(layout);
+}
+
+/* ── Extended NULL-pointer safety ──────────────────────────────────── */
+static void test_null_safety_extended(void) {
+    TEST_START("Extended NULL Safety (row, layout, files, columnar bufs)");
+
+    bcsv_layout_t layout = bcsv_layout_create();
+    bcsv_layout_add_column(layout, 0, "i", BCSV_TYPE_INT32);
+    bcsv_layout_add_column(layout, 1, "s", BCSV_TYPE_STRING);
+    bcsv_row_t row = bcsv_row_create(layout);
+
+    /* Scalar row getters/setters/try_get on NULL row */
+    bcsv_clear_last_error();
+    TEST_ASSERT(bcsv_row_get_int32(NULL, 0) == 0, "row_get_int32(NULL) returns 0");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "row_get_int32(NULL) sets error");
+    bcsv_clear_last_error();
+    bcsv_row_set_int32(NULL, 0, 1);
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "row_set_int32(NULL) sets error");
+    bcsv_clear_last_error();
+    int32_t out = 123;
+    TEST_ASSERT(!bcsv_row_try_get_int32(NULL, 0, &out) && out == 123,
+                "try_get_int32(NULL row) returns false, *out untouched");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "try_get_int32(NULL row) sets error");
+    TEST_ASSERT(!bcsv_row_try_get_int32(row, 0, NULL),
+                "try_get_int32(NULL out) returns false");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "try_get_int32(NULL out) sets error");
+    bcsv_clear_last_error();
+    bcsv_row_set_string(row, 1, NULL);
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "row_set_string(NULL value) sets error");
+
+    /* Vector row getters/setters on NULL row */
+    int32_t buf[2] = { 1, 2 };
+    bcsv_clear_last_error();
+    bcsv_row_get_int32_array(NULL, 0, buf, 1);
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "row_get_int32_array(NULL row) sets error");
+    bcsv_clear_last_error();
+    bcsv_row_set_int32_array(NULL, 0, buf, 1);
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "row_set_int32_array(NULL row) sets error");
+
+    /* Layout name pointers and bad indices */
+    bcsv_clear_last_error();
+    TEST_ASSERT(!bcsv_layout_has_column(layout, NULL),
+                "layout_has_column(NULL name) returns false");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "layout_has_column(NULL name) sets error");
+    bcsv_clear_last_error();
+    TEST_ASSERT(bcsv_layout_column_index(layout, NULL) == SIZE_MAX,
+                "layout_column_index(NULL name) returns SIZE_MAX");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "layout_column_index(NULL name) sets error");
+    bcsv_clear_last_error();
+    TEST_ASSERT(!bcsv_layout_add_column(layout, 2, NULL, BCSV_TYPE_INT32),
+                "layout_add_column(NULL name) returns false");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "layout_add_column(NULL name) sets error");
+    bcsv_clear_last_error();
+    TEST_ASSERT(!bcsv_layout_set_column_name(layout, 0, NULL),
+                "layout_set_column_name(NULL name) returns false");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "layout_set_column_name(NULL name) sets error");
+    bcsv_clear_last_error();
+    TEST_ASSERT(bcsv_layout_column_name(layout, 99) == NULL,
+                "layout_column_name(bad index) returns NULL");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "layout_column_name(bad index) sets error");
+
+    /* File open NULL filename pointers */
+    bcsv_reader_t reader = bcsv_reader_create();
+    bcsv_clear_last_error();
+    TEST_ASSERT(!bcsv_reader_open(reader, NULL), "reader_open(NULL filename) returns false");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "reader_open(NULL filename) sets error");
+    bcsv_clear_last_error();
+    TEST_ASSERT(!bcsv_reader_open_ex(reader, NULL, false),
+                "reader_open_ex(NULL filename) returns false");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "reader_open_ex(NULL filename) sets error");
+
+    bcsv_writer_t writer = bcsv_writer_create(layout);
+    bcsv_clear_last_error();
+    TEST_ASSERT(!bcsv_writer_open(writer, NULL, true, 1, 64, BCSV_FLAG_NONE),
+                "writer_open(NULL filename) returns false");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "writer_open(NULL filename) sets error");
+
+    bcsv_csv_reader_t csv_reader = bcsv_csv_reader_create(layout, ',', '.');
+    bcsv_clear_last_error();
+    TEST_ASSERT(!bcsv_csv_reader_open(csv_reader, NULL, true),
+                "csv_reader_open(NULL filename) returns false");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "csv_reader_open(NULL filename) sets error");
+
+    bcsv_csv_writer_t csv_writer = bcsv_csv_writer_create(layout, ',', '.');
+    bcsv_clear_last_error();
+    TEST_ASSERT(!bcsv_csv_writer_open(csv_writer, NULL, true, true),
+                "csv_writer_open(NULL filename) returns false");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "csv_writer_open(NULL filename) sets error");
+
+    /* Columnar bufs NULL and per-column NULL */
+    char path[256];
+    make_path(path, sizeof(path), "null_safety_cols.bcsv");
+    TEST_ASSERT(bcsv_writer_open(writer, path, true, 1, 64, BCSV_FLAG_NONE),
+                "setup: writer open for columnar NULL tests");
+    bcsv_clear_last_error();
+    TEST_ASSERT(!bcsv_writer_write_columns(writer, NULL, 2, 1),
+                "write_columns(NULL bufs) returns false");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "write_columns(NULL bufs) sets error");
+    const void* wbufs[2] = { NULL, NULL };
+    bcsv_clear_last_error();
+    TEST_ASSERT(!bcsv_writer_write_columns(writer, wbufs, 2, 1),
+                "write_columns(NULL column buffer) returns false");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "write_columns(NULL column buffer) sets error");
+    bcsv_writer_close(writer);
+
+    TEST_ASSERT(bcsv_reader_open(reader, path), "setup: reader open for columnar NULL tests");
+    bcsv_clear_last_error();
+    TEST_ASSERT(bcsv_reader_read_columns(reader, NULL, 2, 1) == 0,
+                "read_columns(NULL bufs) returns 0");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "read_columns(NULL bufs) sets error");
+    void* rbufs[2] = { NULL, NULL };
+    bcsv_clear_last_error();
+    TEST_ASSERT(bcsv_reader_read_columns(reader, rbufs, 2, 1) == 0,
+                "read_columns(NULL column buffer) returns 0");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "read_columns(NULL column buffer) sets error");
+    bcsv_clear_last_error();
+    TEST_ASSERT(strcmp(bcsv_reader_column_string(NULL, 0, 0), "") == 0,
+                "reader_column_string(NULL) returns empty");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "reader_column_string(NULL) sets error");
+    bcsv_clear_last_error();
+    TEST_ASSERT(bcsv_reader_column_string_count(NULL, 0) == 0,
+                "reader_column_string_count(NULL) returns 0");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "reader_column_string_count(NULL) sets error");
+    bcsv_clear_last_error();
+    TEST_ASSERT(bcsv_reader_column_strings_packed(NULL, 0, NULL, 0) == 0,
+                "reader_column_strings_packed(NULL) returns 0");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "reader_column_strings_packed(NULL) sets error");
+
+    bcsv_reader_close(reader);
+    bcsv_reader_destroy(reader);
+    bcsv_writer_destroy(writer);
+    bcsv_csv_reader_destroy(csv_reader);
+    bcsv_csv_writer_destroy(csv_writer);
+    bcsv_row_destroy(row);
+    bcsv_layout_destroy(layout);
+    remove(path);
+}
+
+/* ── Setter/array safety independent of core RANGE_CHECKING ────────── */
+static void test_row_set_and_array_safety(void) {
+    TEST_START("Row Setter/Array Safety (type, negative index, overflow)");
+
+    bcsv_layout_t layout = bcsv_layout_create();
+    bcsv_layout_add_column(layout, 0, "i", BCSV_TYPE_INT32);
+    bcsv_layout_add_column(layout, 1, "d", BCSV_TYPE_DOUBLE);
+    bcsv_layout_add_column(layout, 2, "i2", BCSV_TYPE_INT32);
+    bcsv_row_t row = bcsv_row_create(layout);
+
+    /* Type-mismatched scalar setter must fail loudly and leave data intact */
+    bcsv_row_set_int32(row, 0, 5);
+    TEST_ASSERT(bcsv_last_error()[0] == '\0', "valid set_int32 clears error");
+    bcsv_row_set_double(row, 0, 2.5);
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0,
+                "type-mismatched set_double sets error");
+    TEST_ASSERT(bcsv_row_get_int32(row, 0) == 5,
+                "type-mismatched setter leaves original value intact");
+    TEST_ASSERT(bcsv_last_error()[0] == '\0', "valid get_int32 clears error");
+    bcsv_row_set_int32(row, 99, 1);
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "out-of-range set_int32 sets error");
+    bcsv_row_set_int32(row, -1, 1);
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "negative-column set_int32 sets error");
+    bcsv_row_set_int32(row, 0, 9);
+    TEST_ASSERT(bcsv_last_error()[0] == '\0', "valid set_int32 after failures clears error");
+
+    /* Array type mismatch, negative start, overflow count, NULL buffer */
+    int32_t ivals[2] = { 11, 22 };
+    double  dvals[2] = { -1.0, -1.0 };
+    bcsv_row_set_int32_array(row, 0, ivals, 1);
+    TEST_ASSERT(bcsv_last_error()[0] == '\0', "valid set_int32_array succeeds");
+    TEST_ASSERT(bcsv_row_get_int32(row, 0) == 11, "set_int32_array wrote value");
+
+    bcsv_row_get_double_array(row, 0, dvals, 1);
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0,
+                "type-mismatched get_double_array sets error");
+    TEST_ASSERT(dvals[0] == -1.0, "failed get array leaves destination untouched");
+    bcsv_row_set_double_array(row, 0, dvals, 1);
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0,
+                "type-mismatched set_double_array sets error");
+    TEST_ASSERT(bcsv_row_get_int32(row, 0) == 11,
+                "failed set array leaves row value untouched");
+
+    double one_d = -7.0;
+    bcsv_clear_last_error();
+    bcsv_row_get_int32_array(row, -1, ivals, 1);
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0,
+                "negative start_col get_array sets error");
+    bcsv_clear_last_error();
+    bcsv_row_set_int32_array(row, -1, ivals, 1);
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0,
+                "negative start_col set_array sets error");
+
+    int32_t one_i = 77;
+    bcsv_clear_last_error();
+    bcsv_row_get_int32_array(row, 0, &one_i, (size_t)-1);
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0,
+                "overflow count get_array sets error");
+    TEST_ASSERT(one_i == 77, "overflow count get_array writes nothing");
+    bcsv_clear_last_error();
+    bcsv_row_set_int32_array(row, 0, &one_i, (size_t)-1);
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0,
+                "overflow count set_array sets error");
+    TEST_ASSERT(bcsv_row_get_int32(row, 0) == 11,
+                "overflow count set_array writes nothing");
+    (void)one_d;
+
+    bcsv_clear_last_error();
+    bcsv_row_get_int32_array(row, 0, NULL, 1);
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "get_array(NULL buffer, count=1) sets error");
+    bcsv_clear_last_error();
+    bcsv_row_set_int32_array(row, 0, NULL, 1);
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "set_array(NULL buffer, count=1) sets error");
+
+    /* count == 0 at end is a valid no-op, even with a NULL buffer */
+    bcsv_clear_last_error();
+    bcsv_row_get_int32_array(row, 3, NULL, 0);
+    TEST_ASSERT(bcsv_last_error()[0] == '\0', "get_array(count=0) is a clean no-op");
+    bcsv_clear_last_error();
+    bcsv_row_set_int32_array(row, 3, NULL, 0);
+    TEST_ASSERT(bcsv_last_error()[0] == '\0', "set_array(count=0) is a clean no-op");
+
+    bcsv_row_destroy(row);
+    bcsv_layout_destroy(layout);
+}
+
+/* ── Writer open validation, reader_layout contract, layout assign ── */
+static void test_contracts_regressions(void) {
+    TEST_START("Contracts: writer_open ranges, reader_layout, self-assign, NULL layout");
+
+    char path[256];
+    make_path(path, sizeof(path), "contracts_regressions.bcsv");
+    remove(path);
+
+    bcsv_layout_t layout = bcsv_layout_create();
+    bcsv_layout_add_column(layout, 0, "id", BCSV_TYPE_INT32);
+    bcsv_writer_t writer = bcsv_writer_create(layout);
+
+    /* Existing callers pass (0, 0): out-of-range values are clamped, and the
+     * file is complete and readable. */
+    static const struct { int compress, block_kb; } opens[] = {
+        {0, 0}, {-1, 64}, {10, 64}, {12, 64}, {1, 0}, {1, -4}, {9, 64}, {1, 64},
+    };
+    bcsv_row_t ext = bcsv_row_create(layout);
+    for (size_t i = 0; i < sizeof(opens) / sizeof(opens[0]); ++i) {
+        bcsv_clear_last_error();
+        TEST_ASSERT(bcsv_writer_open(writer, path, true, opens[i].compress, opens[i].block_kb, BCSV_FLAG_NONE),
+                    "writer_open clamps out-of-range compression / block size");
+        TEST_ASSERT(bcsv_last_error()[0] == '\0', "clamped writer_open leaves no error");
+        bcsv_row_set_int32(ext, 0, 1234);
+        TEST_ASSERT(bcsv_writer_write(writer, ext), "write after clamped open");
+        bcsv_writer_close(writer);
+        bcsv_reader_t check = bcsv_reader_create();
+        TEST_ASSERT(bcsv_reader_open(check, path), "file from clamped open is readable");
+        TEST_ASSERT(bcsv_reader_next(check) &&
+                    bcsv_row_get_int32(bcsv_reader_row(check), 0) == 1234, "its row reads back");
+        bcsv_reader_destroy(check);
+    }
+    TEST_ASSERT(bcsv_writer_open(writer, path, true, 1, 64, BCSV_FLAG_NONE), "writer_open(valid)");
+
+    /* writer_write success clears stale error */
+    bcsv_row_set_int32(ext, 0, 5);
+    bcsv_clear_last_error();
+    TEST_ASSERT(!bcsv_writer_write(writer, NULL), "writer_write(NULL row) fails");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "writer_write(NULL row) sets error");
+    TEST_ASSERT(bcsv_writer_write(writer, ext), "writer_write(valid row) succeeds");
+    TEST_ASSERT(bcsv_last_error()[0] == '\0',
+                "writer_write success clears stale error");
+    bcsv_writer_close(writer);
+    bcsv_writer_destroy(writer);
+    bcsv_row_destroy(ext);
+
+    /* reader_layout: NULL before open and after close, non-NULL while open */
+    bcsv_reader_t reader = bcsv_reader_create();
+    TEST_ASSERT(bcsv_reader_layout(reader) == NULL,
+                "reader_layout is NULL before open");
+    TEST_ASSERT(bcsv_reader_open(reader, path), "reader_open(contracts file) succeeds");
+    const_bcsv_layout_t rl = bcsv_reader_layout(reader);
+    TEST_ASSERT(rl != NULL && bcsv_layout_column_count(rl) == 1,
+                "reader_layout is non-NULL while open");
+    bcsv_reader_close(reader);
+    TEST_ASSERT(bcsv_reader_layout(reader) == NULL,
+                "reader_layout is NULL after close");
+    bcsv_reader_destroy(reader);
+
+    /* sampler_next success clears stale error */
+    reader = bcsv_reader_create();
+    TEST_ASSERT(bcsv_reader_open(reader, path), "setup: reader for sampler");
+    bcsv_sampler_t sampler = bcsv_sampler_create(reader);
+    TEST_ASSERT(bcsv_sampler_set_conditional(sampler, "true"),
+                "sampler conditional compiles");
+    bcsv_clear_last_error();
+    TEST_ASSERT(!bcsv_sampler_next(NULL), "sampler_next(NULL) fails");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "sampler_next(NULL) sets error");
+    TEST_ASSERT(bcsv_sampler_next(sampler), "sampler_next returns first row");
+    TEST_ASSERT(bcsv_last_error()[0] == '\0',
+                "sampler_next success clears stale error");
+    /* ... and so does the end of the data: it is not an error */
+    TEST_ASSERT(!bcsv_sampler_next(NULL), "sampler_next(NULL) fails again");
+    TEST_ASSERT(!bcsv_sampler_next(sampler), "sampler_next reaches the end");
+    TEST_ASSERT(bcsv_last_error()[0] == '\0', "sampler_next at the end clears stale error");
+    TEST_ASSERT(bcsv_sampler_error_msg(sampler)[0] == '\0', "sampler has no message at the end");
+    bcsv_sampler_destroy(sampler);
+    bcsv_reader_close(reader);
+    bcsv_reader_destroy(reader);
+
+    /* reader_next at the end of the file clears an earlier error */
+    reader = bcsv_reader_create();
+    TEST_ASSERT(bcsv_reader_open(reader, path), "setup: reader for end-of-file check");
+    TEST_ASSERT(!bcsv_reader_read(reader, 99), "read beyond the last row fails");
+    TEST_ASSERT(strlen(bcsv_last_error()) > 0, "read beyond the last row sets error");
+    while (bcsv_reader_next(reader)) { }
+    TEST_ASSERT(bcsv_last_error()[0] == '\0', "reader_next at the end clears stale error");
+    TEST_ASSERT(bcsv_reader_error_msg(reader)[0] == '\0', "reader has no message at the end");
+    bcsv_reader_destroy(reader);
+
+    /* a file without packet index opens; the index is built when it is needed */
+    bcsv_writer_t no_index = bcsv_writer_create(layout);
+    TEST_ASSERT(bcsv_writer_open(no_index, path, true, 1, 64, BCSV_FLAG_NO_FILE_INDEX),
+                "setup: NO_FILE_INDEX writer");
+    bcsv_row_t src = bcsv_row_create(layout);
+    for (int i = 0; i < 1000; ++i) {
+        bcsv_row_set_int32(src, 0, i);
+        bcsv_writer_write(no_index, src);
+    }
+    bcsv_writer_close(no_index);
+    bcsv_writer_destroy(no_index);
+    bcsv_row_destroy(src);
+    reader = bcsv_reader_create();
+    TEST_ASSERT(bcsv_reader_open(reader, path), "reader_open(NO_FILE_INDEX) succeeds");
+    TEST_ASSERT(bcsv_reader_count_rows(reader) == 1000, "NO_FILE_INDEX row count");
+    TEST_ASSERT(bcsv_reader_next(reader), "NO_FILE_INDEX sequential read");
+    TEST_ASSERT(bcsv_reader_read(reader, 777) &&
+                bcsv_row_get_int32(bcsv_reader_row(reader), 0) == 777, "NO_FILE_INDEX indexed read");
+    bcsv_reader_destroy(reader);
+
+    /* layout_assign self is a no-op */
+    bcsv_layout_t self = bcsv_layout_create();
+    bcsv_layout_add_column(self, 0, "a", BCSV_TYPE_INT32);
+    bcsv_layout_add_column(self, 1, "b", BCSV_TYPE_STRING);
+    bcsv_clear_last_error();
+    bcsv_layout_assign(self, self);
+    TEST_ASSERT(bcsv_layout_column_count(self) == 2,
+                "layout_assign(layout, layout) preserves columns");
+    TEST_ASSERT(bcsv_last_error()[0] == '\0', "self-assign completes without error");
+    TEST_ASSERT(strcmp(bcsv_layout_column_name(self, 0), "a") == 0 &&
+                strcmp(bcsv_layout_column_name(self, 1), "b") == 0,
+                "self-assign preserves column names");
+    bcsv_layout_destroy(self);
+
+    /* NULL layout creates an empty-schema writer / CSV handles */
+    bcsv_writer_t empty_writer = bcsv_writer_create(NULL);
+    TEST_ASSERT(empty_writer != NULL, "writer_create(NULL) returns empty-schema writer");
+    const_bcsv_layout_t empty_layout = bcsv_writer_layout(empty_writer);
+    TEST_ASSERT(empty_layout != NULL && bcsv_layout_column_count(empty_layout) == 0,
+                "writer_create(NULL) layout has 0 columns");
+    bcsv_writer_destroy(empty_writer);
+    bcsv_csv_reader_t empty_cr = bcsv_csv_reader_create(NULL, ',', '.');
+    TEST_ASSERT(empty_cr != NULL, "csv_reader_create(NULL) returns handle");
+    bcsv_csv_reader_destroy(empty_cr);
+    bcsv_csv_writer_t empty_cw = bcsv_csv_writer_create(NULL, ',', '.');
+    TEST_ASSERT(empty_cw != NULL, "csv_writer_create(NULL) returns handle");
+    bcsv_csv_writer_destroy(empty_cw);
+
+    bcsv_layout_destroy(layout);
+    remove(path);
+}
+
 /* ══════════════════════════════════════════════════════════════════ */
 int main(void) {
     printf("BCSV C API Full Test Suite (Item 15)\n");
@@ -1581,6 +2048,14 @@ int main(void) {
     test_sampler_selection();
     test_sampler_combined();
     test_sampler_compile_error();
+
+    /* Review-fix regressions */
+    test_error_channel_regressions();
+    test_null_safety_extended();
+    test_row_set_and_array_safety();
+    test_contracts_regressions();
+
+    cleanup_tmp_dir();
 
     /* Summary */
     printf("\n=====================================\n");

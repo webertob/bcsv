@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
+import sys
+from datetime import datetime
 from pathlib import Path
 
 from .aggregation import read_json, write_json
-from .constants import MACRO_FILE_STEMS, TYPE_ROWS
+from .constants import MACRO_FILE_STEMS
 from .platform_info import platform_info
+from .status import strip_non_ok_rows
 
 
 # ------------------------------------------------------------------
@@ -30,14 +32,42 @@ def parse_types(value: str) -> list[str]:
     return [t for t in items if not (t in seen or seen.add(t))]    # type: ignore[func-returns-value]
 
 
-def parse_pin(value: str) -> tuple[bool, int]:
-    """Parse ``--pin NONE|CPU<id>``."""
+def _physical_cpus() -> list[int]:
+    """One logical CPU per physical core this process may use."""
+    try:
+        cpus = sorted(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return []
+    cores: dict[str, int] = {}
+    for cpu in cpus:
+        try:
+            siblings = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list").read_text().strip()
+        except OSError:
+            siblings = str(cpu)
+        cores.setdefault(siblings, cpu)
+    return list(cores.values())
+
+
+def parse_pin(value: str) -> list[int]:
+    """Parse ``--pin AUTO|NONE|CPU<id>[,<id>...]`` into a CPU list; empty = not pinned.
+
+    AUTO picks two physical cores, because the default writer compresses on a background
+    thread: on one CPU both threads would share it and the result would describe the pinning.
+    """
     token = value.strip().upper()
-    if token == "NONE":
-        return False, 0
-    if token.startswith("CPU") and token[3:].isdigit():
-        return True, int(token[3:])
-    raise ValueError("--pin must be NONE or CPU<id> (e.g. CPU2)")
+    if token != "NONE" and token != "AUTO":
+        ids = token.removeprefix("CPU").split(",")
+        if not token.startswith("CPU") or not all(i.strip().isdigit() for i in ids):
+            raise ValueError("--pin must be AUTO, NONE or CPU<id>[,<id>...] (e.g. CPU2,3)")
+        if shutil.which("taskset") is None:
+            raise ValueError(f"--pin={value} needs taskset, which is not installed")
+        return [int(i) for i in ids]
+    if token == "NONE" or shutil.which("taskset") is None:
+        return []
+    cores = _physical_cpus()
+    if len(cores) < 2:
+        return []
+    return cores[2:4] if len(cores) >= 4 else cores[-2:]   # core 0 serves most interrupts
 
 
 def parse_languages(value: str) -> list[str]:
@@ -57,47 +87,54 @@ def parse_languages(value: str) -> list[str]:
 # CPU pinning
 # ------------------------------------------------------------------
 
-def pin_cmd(cmd: list[str], pin_enabled: bool, pin_cpu: int) -> list[str]:
-    """Prepend ``taskset -c <cpu>`` when pinning is enabled."""
-    if not pin_enabled:
+def pin_cmd(cmd: list[str], cpus: list[int]) -> list[str]:
+    """Prepend ``taskset -c <cpus>``; an empty list means not pinned."""
+    if not cpus:
         return cmd
-    if shutil.which("taskset"):
-        return ["taskset", "-c", str(pin_cpu)] + cmd
-    return cmd
+    return ["taskset", "-c", ",".join(str(cpu) for cpu in cpus)] + cmd
 
 
 # ------------------------------------------------------------------
 # Build
 # ------------------------------------------------------------------
 
-def run_build(root: Path, build_dir: Path, build_type: str = "Release") -> None:
+def run_build(root: Path, build_dir: Path, build_type: str = "Release",
+              enable_external_parquet: bool = False) -> None:
     """Configure + build bench targets via CMake presets (fallback to raw)."""
     preset = "ninja-release" if build_type.lower() == "release" else "ninja-debug"
     build_preset = f"{preset}-build"
+    configure_cmd = ["cmake", "--preset", preset]
+    build_targets = ["bench_macro_datasets", "bench_micro_types"]
+    if enable_external_parquet:
+        configure_cmd.append("-DBCSV_ENABLE_EXTERNAL_PARQUET_BENCH=ON")
+        build_targets.append("bench_external_parquet")
 
     try:
         subprocess.run(
-            ["cmake", "--preset", preset],
+            configure_cmd,
             cwd=str(root), check=True, capture_output=True, text=True,
         )
         subprocess.run(
             ["cmake", "--build", "--preset", build_preset,
              "-j", str(os.cpu_count() or 1),
-             "--target", "bench_macro_datasets", "bench_micro_types"],
+             "--target", *build_targets],
             cwd=str(root), check=True, capture_output=True, text=True,
         )
     except subprocess.CalledProcessError:
-        cxx_flags = "-O3 -march=native" if build_type == "Release" else ""
+        raw_configure_cmd = [
+            "cmake", "-S", str(root), "-B", str(build_dir),
+            "-G", "Ninja", f"-DCMAKE_BUILD_TYPE={build_type}",
+        ]
+        if enable_external_parquet:
+            raw_configure_cmd.append("-DBCSV_ENABLE_EXTERNAL_PARQUET_BENCH=ON")
         subprocess.run(
-            ["cmake", "-S", str(root), "-B", str(build_dir),
-             "-G", "Ninja", f"-DCMAKE_BUILD_TYPE={build_type}",
-             f"-DCMAKE_CXX_FLAGS={cxx_flags}"],
+            raw_configure_cmd,
             check=True, capture_output=True, text=True,
         )
         subprocess.run(
             ["cmake", "--build", str(build_dir),
              "-j", str(os.cpu_count() or 1),
-             "--target", "bench_macro_datasets", "bench_micro_types"],
+             "--target", *build_targets],
             check=True, capture_output=True, text=True,
         )
 
@@ -112,20 +149,18 @@ def run_macro(
     run_type: str,
     rows: int,
     build_type: str,
-    pin_enabled: bool,
-    pin_cpu: int,
+    cpus: list[int],
+    *,
     profile: str = "",
     scenario: str = "",
-    storage: str = "both",
-    codec: str = "both",
+    storage: str = "all",
+    codec: str = "all",
     timeout: int = 3600,
     compression: int | None = None,
 ) -> dict:
-    """Run the macro benchmark binary and return the JSON payload."""
+    """Run the macro benchmark binary and return the JSON payload (ok rows + error counts)."""
     stem = MACRO_FILE_STEMS[run_type]
     output_file = out_dir / f"{stem}_results.json"
-    stdout_log = out_dir / f"{stem}_stdout.log"
-    stderr_log = out_dir / f"{stem}_stderr.log"
 
     cmd = [
         str(executable),
@@ -141,68 +176,38 @@ def run_macro(
         cmd.append(f"--scenario={scenario}")
     if compression is not None:
         cmd.append(f"--compression={compression}")
-    cmd = pin_cmd(cmd, pin_enabled, pin_cpu)
 
-    result = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True)
-    stdout_log.write_text(result.stdout or "")
-    stderr_log.write_text(result.stderr or "")
-
-    if result.returncode != 0:
-        if not output_file.exists():
-            raise RuntimeError(
-                f"Macro benchmark failed with exit code {result.returncode}"
-            )
-        # benchmark produced output but returned non-zero → continue with warning
-        import sys
-        print(
-            f"WARNING: {run_type} exited with code {result.returncode} "
-            f"but produced {output_file.name}; continuing.",
-            file=sys.stderr,
-        )
+    result = subprocess.run(pin_cmd(cmd, cpus), timeout=timeout, capture_output=True, text=True)
+    (out_dir / f"{stem}_stdout.log").write_text(result.stdout or "")
+    (out_dir / f"{stem}_stderr.log").write_text(result.stderr or "")
 
     if not output_file.exists():
-        raise RuntimeError(f"{run_type} completed without {output_file.name}")
-    payload = read_json(output_file)
-    # Strip skipped rows from stored JSON (leaner output, ~49% reduction)
-    if isinstance(payload, dict) and "results" in payload:
-        ok_rows = [r for r in payload["results"] if r.get("status") != "skipped"]
-        skipped_count = len(payload["results"]) - len(ok_rows)
-        if skipped_count > 0:
-            payload["results"] = ok_rows
-            payload["skipped_count"] = skipped_count
-            write_json(output_file, payload)
+        raise RuntimeError(f"{run_type} wrote no {output_file.name} (exit code {result.returncode}): "
+                           f"{(result.stderr or '').strip()[-500:]}")
+    payload = strip_non_ok_rows(read_json(output_file))
+    write_json(output_file, payload)
+    errors = payload["error_count"]
+    if errors:
+        print(f"ERROR: {run_type} recorded {errors} error row(s), excluded from all summaries "
+              f"(error_samples in {output_file.name}).", file=sys.stderr)
+    elif result.returncode != 0:
+        raise RuntimeError(f"{run_type} exited with code {result.returncode} without reporting an "
+                           f"error row: {(result.stderr or '').strip()[-500:]}")
     return payload
 
 
-def run_micro(
-    executable: Path,
-    out_dir: Path,
-    pin_enabled: bool,
-    pin_cpu: int,
-    timeout: int = 900,
-) -> dict:
-    """Run the micro benchmark binary and return the JSON payload."""
+def run_micro(executable: Path, out_dir: Path, cpus: list[int], timeout: int = 900) -> dict:
+    """Run the micro benchmark binary (single-threaded, so on one CPU) and return its JSON."""
     output_file = out_dir / "micro_results.json"
-    stdout_log = out_dir / "micro_stdout.log"
-    stderr_log = out_dir / "micro_stderr.log"
-
-    cmd = [
-        str(executable),
-        "--benchmark_format=json",
-        f"--benchmark_out={output_file}",
-    ]
-    cmd = pin_cmd(cmd, pin_enabled, pin_cpu)
+    cmd = pin_cmd([str(executable), "--benchmark_format=json", f"--benchmark_out={output_file}"],
+                  cpus[:1])
 
     result = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True)
-    stdout_log.write_text(result.stdout or "")
-    stderr_log.write_text(result.stderr or "")
+    (out_dir / "micro_stdout.log").write_text(result.stdout or "")
+    (out_dir / "micro_stderr.log").write_text(result.stderr or "")
 
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"Micro benchmark failed with exit code {result.returncode}"
-        )
-    if not output_file.exists():
-        raise RuntimeError("Micro benchmark completed without micro_results.json")
+    if result.returncode != 0 or not output_file.exists():
+        raise RuntimeError(f"Micro benchmark failed with exit code {result.returncode}")
     return read_json(output_file)
 
 
@@ -210,33 +215,11 @@ def run_micro(
 # Platform / manifest writers
 # ------------------------------------------------------------------
 
-def write_platform_json(
-    out_dir: Path,
-    build_type: str,
-    git_label: str,
-    run_types: list[str],
-    repetitions: int,
-    pin_value: str,
-    pin_effective: bool,
-    pin_cpu: int | None,
-) -> None:
-    """Write ``platform.json`` with host/build metadata."""
-    info = platform_info()
-    info.update({
-        "build_type": build_type,
-        "git_label": git_label,
-        "run_types": run_types,
-        "repetitions": repetitions,
-        "pin": pin_value,
-        "pin_effective": pin_effective,
-        "pin_cpu": pin_cpu,
-    })
-    write_json(out_dir / "platform.json", info)
+def write_platform_json(out_dir: Path, **fields) -> None:
+    """Write ``platform.json``: host description plus the given run metadata."""
+    write_json(out_dir / "platform.json", {**platform_info(), **fields})
 
 
-def write_manifest(out_dir: Path, *, args_dict: dict) -> None:
-    """Write ``manifest.json`` capturing CLI arguments."""
-    from datetime import datetime
-    payload = {"timestamp": datetime.now().isoformat()}
-    payload.update(args_dict)
-    write_json(out_dir / "manifest.json", payload)
+def write_manifest(out_dir: Path, **fields) -> None:
+    """Write ``manifest.json`` capturing the CLI arguments."""
+    write_json(out_dir / "manifest.json", {"timestamp": datetime.now().isoformat(), **fields})

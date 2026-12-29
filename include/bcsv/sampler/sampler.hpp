@@ -49,8 +49,15 @@ namespace bcsv {
         cond_max_offset_ = resolve_result.max_offset;
 
         // 4. Compile
-        BytecodeCompiler<LayoutType> compiler(reader_.layout());
-        cond_bytecode_ = compiler.compileConditional(*ast);
+        try {
+            BytecodeCompiler<LayoutType> compiler(reader_.layout());
+            cond_bytecode_ = compiler.compileConditional(*ast);
+        } catch (const std::exception& ex) {
+            result.success = false;
+            result.error_msg = ex.what();
+            has_conditional_ = false;
+            return result;
+        }
         has_conditional_ = true;
 
         // Detect fast-path: conditional is just "true"
@@ -99,8 +106,15 @@ namespace bcsv {
         sel_max_offset_ = resolve_result.max_offset;
 
         // 4. Compile
-        BytecodeCompiler<LayoutType> compiler(reader_.layout());
-        sel_bytecode_ = compiler.compileSelection(sel);
+        try {
+            BytecodeCompiler<LayoutType> compiler(reader_.layout());
+            sel_bytecode_ = compiler.compileSelection(sel);
+        } catch (const std::exception& ex) {
+            result.success = false;
+            result.error_msg = ex.what();
+            has_selection_ = false;
+            return result;
+        }
         has_selection_ = true;
 
         // Detect fast-path: selection copies all columns from X[0]

@@ -15,19 +15,18 @@
 #include <filesystem>
 #include <string>
 #include <vector>
+#include "test_temp_utils.h"
 
 namespace {
-
-const std::filesystem::path kTmpBase = std::filesystem::temp_directory_path() / "bcsv_review_tests";
 
 class ReviewFixesTest : public ::testing::Test {
 protected:
     std::filesystem::path kTmpDir;
     void SetUp() override {
         const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
-        kTmpDir = kTmpBase / (std::string(info->test_suite_name())
-                  + "_" + info->name());
-        std::filesystem::create_directories(kTmpDir);
+        kTmpDir = bcsv_test::unique_temp_dir(
+            std::string("review_fixes_") + info->test_suite_name() + "_" +
+            info->name());
     }
     void TearDown() override {
         std::filesystem::remove_all(kTmpDir);

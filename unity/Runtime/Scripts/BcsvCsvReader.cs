@@ -44,8 +44,7 @@ namespace BCSV
         public void Open(string filename, bool hasHeader = true)
         {
             if (!NativeMethods.bcsv_csv_reader_open(_handle, filename, hasHeader))
-                NativeMethods.ThrowWithError("Failed to open CSV",
-                    NativeMethods.bcsv_csv_reader_error_msg(_handle));
+                NativeMethods.ThrowLastError("Failed to open CSV");
             _row = new BcsvRow(NativeMethods.bcsv_csv_reader_row(_handle));
         }
 

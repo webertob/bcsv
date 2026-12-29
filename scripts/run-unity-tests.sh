@@ -24,10 +24,20 @@ BUILD="${2:-build}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PKG="$ROOT/unity"
 PROJ="$(mktemp -d)"
-trap 'rm -rf "$PROJ"' EXIT
+staged=()
+created=()
+cleanup() {
+	for f in "${staged[@]:-}"; do
+		if [ -n "$f" ]; then rm -f "$f"; fi
+	done
+	for f in "${created[@]:-}"; do
+		if [ -n "$f" ]; then rm -f "$f"; fi
+	done
+	rm -rf "$PROJ"
+}
+trap cleanup EXIT
 
 # ── Keep the AssetDatabase from tidying away the committed sidecars ──────
-staged=()
 stage() {
 	[ -e "$1" ] && return 0
 	mkdir -p "$(dirname "$1")"
@@ -41,7 +51,11 @@ stage "$PKG/Runtime/Plugins/macOS/libbcsv_c_api.dylib"
 # The one the tests actually load: use the real build if it is there.
 if [ -f "$ROOT/$BUILD/libbcsv_c_api.so" ]; then
 	mkdir -p "$PKG/Runtime/Plugins/Linux/x86_64"
-	cp "$ROOT/$BUILD/libbcsv_c_api.so" "$PKG/Runtime/Plugins/Linux/x86_64/"
+	target="$PKG/Runtime/Plugins/Linux/x86_64/libbcsv_c_api.so"
+	existed=0
+	if [ -e "$target" ]; then existed=1; fi
+	cp "$ROOT/$BUILD/libbcsv_c_api.so" "$target"
+	if [ "$existed" -eq 0 ]; then created+=("$target"); fi
 else
 	stage "$PKG/Runtime/Plugins/Linux/x86_64/libbcsv_c_api.so"
 	echo "warning: no $BUILD/libbcsv_c_api.so — tests that call the library will fail" >&2
@@ -86,7 +100,5 @@ sys.exit(1 if bad else 0)
 PY
 rc=$?
 
-# Leave the tree as it was found.
-for f in "${staged[@]:-}"; do [ -n "$f" ] && rm -f "$f"; done
-
+# The EXIT trap leaves the tree as it was found.
 exit $rc

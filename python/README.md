@@ -257,8 +257,11 @@ columns using dotted (`location.lat`) and bracketed (`vals[0]`) names;
   links of the chain — `source_path`, `bcsv_sha256`, `bcsv_bytes`, `bcsv_rows`
   and `metadata_json_version` behave the same way.
 
-  An in-format metadata channel is planned for 1.6.0; this one will keep working
-  when it lands.
+  1.6.0 replaces this transitional companion with in-format typed metadata in all
+  bindings. Per `DevelopmentTask_1.6.0.md` F1, `read_metadata_json` /
+  `BcsvMetadata.ReadCompanion` / `MiniJson` are retired in that same release
+  with a migration path from legacy `.meta.json` files (see item E12 in
+  `ToDo.md`). Do not build long-lived code against the companion.
 - **Random access:** the `packet*` file codecs write a footer index, so
   `ReaderDirectAccess` / `BcsvReader.Read(index)` work on the output. The
   `stream` and `stream_lz4` codecs write no packets and no footer — the result
@@ -329,6 +332,7 @@ writer.is_open() -> bool
 writer.row_count() -> int
 writer.row_codec() -> str
 writer.compression_level() -> int
+writer.file_flags() -> FileFlags
 writer.layout() -> Layout
 
 # Context manager
@@ -350,13 +354,13 @@ reader.read_all() -> list[list]         # read remaining rows
 reader.close()
 reader.is_open() -> bool
 reader.layout() -> Layout
-reader.row_pos() -> int                 # current row index
+reader.row_pos() -> int                 # 0 before reading; 1-based count of rows consumed after read_next()
 reader.row_value(column: int) -> Any    # typed value from current row
 reader.row_dict() -> dict               # current row as {name: value}
 reader.file_flags() -> FileFlags
 reader.compression_level() -> int
 reader.version_string() -> str
-reader.creation_time() -> str
+reader.creation_time() -> int           # Unix epoch seconds from file header (0 = unknown)
 reader.count_rows() -> int              # row count from the footer; without one, the rows of the complete packets
 
 # Iterator protocol
@@ -385,7 +389,7 @@ da.is_open() -> bool
 da.file_flags() -> FileFlags
 da.compression_level() -> int
 da.version_string() -> str
-da.creation_time() -> str
+da.creation_time() -> int               # Unix epoch seconds from file header (0 = unknown)
 
 len(da)               # row count
 da[i]                 # read row at index i
@@ -447,14 +451,29 @@ reader = pybcsv.Reader()
 reader.open("data.bcsv")
 
 sampler = pybcsv.Sampler(reader)
-sampler.set_conditional("col_a > 10")    # filter expression
-sampler.set_selection("col_a, col_b")    # column projection
+result = sampler.set_conditional('X[0]["col_a"] > 10')  # SamplerCompileResult (bool-testable)
+if not result:
+    raise RuntimeError(result.error_msg)
 
-result = sampler.output_layout()         # SamplerCompileResult (bool-testable)
-if result:
-    for row in sampler:                  # iterate matching rows
-        print(row)
+result = sampler.set_selection('X[0]["col_a"], X[0]["col_b"]')  # column projection
+if not result:
+    raise RuntimeError(result.error_msg)
+
+out_layout = sampler.output_layout()   # Layout of projected columns
+print(out_layout.column_count())
+for row in sampler:                    # iterate matching rows (projected)
+    print(row)
 ```
+
+`set_conditional()` / `set_selection()` return a `SamplerCompileResult` with
+`.success`, `.error_msg` and `.error_position`; `output_layout()` returns a
+`Layout` (the source layout when no selection is set). Use
+`sampler.set_mode(SamplerMode.TRUNCATE)` or `SamplerMode.EXPAND`, and
+`sampler.set_error_policy(SamplerErrorPolicy.THROW)` /
+`SKIP_ROW` / `SATURATE`, for boundary/runtime behavior;
+`sampler.next()` + `sampler.row()` or iteration/bulk retrieve rows, and
+`sampler.source_row_pos()` gives the 1-based source row position of the current
+match.
 
 ### FileFlags
 
@@ -502,8 +521,15 @@ reported the same thing for a file it has open. See
 pybcsv.write_dataframe(df, filename,
                        compression_level=6,
                        row_codec="delta",
-                       type_hints=None)  # dict[str, ColumnType]
-pybcsv.read_dataframe(filename, columns=None)  # -> pd.DataFrame
+                       type_hints=None,          # dict[str, ColumnType]
+                       strict=False,             # True == nan_policy="raise"
+                       nan_policy="preserve")    # "preserve" | "coerce" | "raise"
+pybcsv.read_dataframe(filename, columns=None,
+                      optimize_dtypes=True)      # -> pd.DataFrame
+#   columns: names to read, in the order you want them. A name the file does not
+#     have raises RuntimeError (without pyarrow: UserWarning, column left out).
+#   optimize_dtypes=False: int64/float64 as pandas infers from Python values,
+#     instead of the width of the BCSV column types.
 
 # CSV conversion (requires pandas)
 pybcsv.from_csv(csv_file, bcsv_file, compression_level=6, type_hints=None)
@@ -512,7 +538,8 @@ pybcsv.to_csv(bcsv_file, csv_file)
 # Columnar I/O (numpy arrays)
 pybcsv.read_columns(filename) -> dict[str, np.ndarray | list[str]]
 pybcsv.write_columns(filename, columns, col_order, col_types,
-                     row_codec="delta", compression_level=6)
+                     row_codec="delta", compression_level=6,
+                     flags=FileFlags.BATCH_COMPRESS)
 # Type utilities
 pybcsv.type_to_string(column_type) -> str
 ```
@@ -521,8 +548,12 @@ pybcsv.type_to_string(column_type) -> str
 
 ```bash
 pip install pybcsv[test]
-python -m pytest tests/ -v
+# from repository root (or python/: python -m pytest tests/ -v)
+python -m pytest python/tests/ -v
 ```
+
+See [python/tests/README.md](tests/README.md) for the test module list and
+optional-dependency notes.
 
 ## File Structure
 
@@ -530,16 +561,24 @@ python -m pytest tests/ -v
 python/
 ├── pybcsv/
 │   ├── __init__.py           # Public API and exports
-│   ├── __version__.py        # Version (setuptools-scm)
+│   ├── __init__.pyi          # Public typing stubs
+│   ├── _bcsv.pyi             # Native extension stubs
+│   ├── py.typed              # PEP 561 marker
+│   ├── __version__.py        # Version shim; _version.py is setuptools-scm generated
 │   ├── bindings.cpp          # C++ nanobind bindings
-│   └── pandas_utils.py       # Pandas/CSV integration
+│   ├── pandas_utils.py       # Pandas/CSV integration (write_dataframe/read_dataframe, from_csv/to_csv)
+│   ├── polars_utils.py       # Polars integration (read_polars/write_polars)
+│   ├── parquet_utils.py      # Parquet ↔ BCSV converters + companion metadata
+│   └── tools.py              # Bundled CLI tool discovery/run helpers
 ├── examples/
 │   ├── basic_usage.py        # Core BCSV operations
 │   ├── pandas_integration.py # DataFrame examples
 │   ├── advanced_usage.py     # DirectAccess, Sampler, CSV, columnar I/O
 │   └── performance_benchmark.py
-├── tests/                    # 17 test modules (pytest)
+├── tests/                    # 25 test modules + conftest.py (pytest)
 ├── benchmarks/               # Python benchmark runner
+├── CMakeLists.txt            # scikit-build-core CMake build + optional CLI tools
+├── sync_headers.py           # Syncs ../include and CLI sources for sdist builds
 ├── pyproject.toml
 └── README.md
 ```
@@ -552,10 +591,16 @@ python/
   at runtime if this limit is exceeded. For most workloads this is not an issue.
   If you hit this limit, consider splitting data into smaller batches.
 
-- **No native null/missing value support.** BCSV is a fixed-width binary format
-  without a null bitmap. When writing a pandas DataFrame with NaN/None values,
-  they are coerced to zero, False, or empty string by default (with a warning).
-  Use `strict=True` in `write_dataframe()` to reject NaN values instead.
+- **No native null/missing value support.** BCSV has no null bitmap or null
+  type. `write_dataframe()` defaults to `nan_policy="preserve"`: float/double
+  columns write pandas `NaN` through bit-exactly (pandas cannot distinguish
+  `None` from `NaN` in float columns). Non-float columns cannot represent
+  NaN/None, so they are coerced to zero/False/empty string with a warning under
+  `"preserve"`. `nan_policy="coerce"` replaces NaN/None in *every* column with
+  zero/False/empty string (with a warning); `nan_policy="raise"` (equivalent to
+  the backward-compatible `strict=True`) raises `ValueError` if any column
+  contains NaN/None. Parquet nulls are a separate concept handled by
+  `parquet_to_bcsv(null_policy=...)` (`reject` default, `nan`, `zero`).
 
 ## Compatibility
 

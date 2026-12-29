@@ -18,10 +18,12 @@
  *   - C API vs C++ API overhead comparison
  *   - CSV round-trip throughput
  *
- * Files are written to a temporary directory and cleaned up after each run.
+ * Files are written to a temporary directory of this process, removed at exit.
  */
 
 #include <benchmark/benchmark.h>
+
+#include "bench_temp_dir.hpp"
 
 // C API header (extern "C" is inside the header)
 #include <bcsv/bcsv_c_api.h>
@@ -35,25 +37,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <filesystem>
 #include <string>
 #include <random>
 #include <vector>
-
-namespace fs = std::filesystem;
 
 // ============================================================================
 // Helpers
 // ============================================================================
 
-static const std::string BENCH_DIR = "/tmp/bcsv_bench_c_api";
-
-static void ensureBenchDir() {
-    fs::create_directories(BENCH_DIR);
-}
-
 static std::string benchFile(const std::string& name) {
-    return (fs::path(BENCH_DIR) / name).string();
+    return bench::TempDir::process().file(name);
 }
 
 // Standard layout: id(i32), x(f64), y(f64), z(f64), label(str), flag(bool)
@@ -96,7 +89,6 @@ enum CWriterKind { CW_FLAT, CW_ZOH, CW_DELTA };
 
 static void BM_CApi_Writer(benchmark::State& state, CWriterKind kind) {
     const int64_t nRows = state.range(0);
-    ensureBenchDir();
 
     const char* tag = (kind == CW_FLAT) ? "flat" : (kind == CW_ZOH) ? "zoh" : "delta";
     std::string path = benchFile(std::string("bench_capi_") + tag + ".bcsv");
@@ -135,7 +127,6 @@ BENCHMARK_CAPTURE(BM_CApi_Writer, Delta, CW_DELTA)->Range(1000, 100000)->Unit(be
 
 static void BM_CApi_Reader_Sequential(benchmark::State& state) {
     const int64_t nRows = state.range(0);
-    ensureBenchDir();
     std::string path = benchFile("bench_capi_read_seq.bcsv");
 
     // Write fixture
@@ -175,7 +166,6 @@ BENCHMARK(BM_CApi_Reader_Sequential)->Range(1000, 100000)->Unit(benchmark::kMicr
 static void BM_CApi_Reader_RandomAccess(benchmark::State& state) {
     const int64_t nRows = state.range(0);
     const int64_t nReads = 1000; // number of random reads per iteration
-    ensureBenchDir();
     std::string path = benchFile("bench_capi_read_rand.bcsv");
 
     // Write fixture
@@ -219,7 +209,6 @@ BENCHMARK(BM_CApi_Reader_RandomAccess)->Arg(10000)->Arg(100000)->Unit(benchmark:
 
 static void BM_CApi_VectorizedXYZ(benchmark::State& state) {
     const int64_t nRows = state.range(0);
-    ensureBenchDir();
     std::string path = benchFile("bench_capi_xyz.bcsv");
 
     // Write fixture with 3D doubles
@@ -262,7 +251,6 @@ BENCHMARK(BM_CApi_VectorizedXYZ)->Range(1000, 100000)->Unit(benchmark::kMicrosec
 
 static void BM_CppApi_Writer(benchmark::State& state) {
     const int64_t nRows = state.range(0);
-    ensureBenchDir();
     std::string path = benchFile("bench_cpp_writer.bcsv");
 
     for (auto _ : state) {
@@ -289,7 +277,6 @@ BENCHMARK(BM_CppApi_Writer)->Range(1000, 100000)->Unit(benchmark::kMicrosecond);
 
 static void BM_CApi_Writer_Flat_Compare(benchmark::State& state) {
     const int64_t nRows = state.range(0);
-    ensureBenchDir();
     std::string path = benchFile("bench_capi_flat_cmp.bcsv");
 
     for (auto _ : state) {
@@ -317,7 +304,6 @@ BENCHMARK(BM_CApi_Writer_Flat_Compare)->Range(1000, 100000)->Unit(benchmark::kMi
 
 static void BM_CppApi_Reader(benchmark::State& state) {
     const int64_t nRows = state.range(0);
-    ensureBenchDir();
     std::string path = benchFile("bench_cpp_reader.bcsv");
 
     // Write fixture with C++ API
@@ -355,7 +341,6 @@ BENCHMARK(BM_CppApi_Reader)->Range(1000, 100000)->Unit(benchmark::kMicrosecond);
 
 static void BM_CApi_Reader_Compare(benchmark::State& state) {
     const int64_t nRows = state.range(0);
-    ensureBenchDir();
     std::string path = benchFile("bench_capi_read_cmp.bcsv");
 
     // Write fixture with C API
@@ -394,7 +379,6 @@ BENCHMARK(BM_CApi_Reader_Compare)->Range(1000, 100000)->Unit(benchmark::kMicrose
 
 static void BM_CApi_CSV_Roundtrip(benchmark::State& state) {
     const int64_t nRows = state.range(0);
-    ensureBenchDir();
     std::string path = benchFile("bench_capi_csv.csv");
 
     for (auto _ : state) {
@@ -433,7 +417,6 @@ BENCHMARK(BM_CApi_CSV_Roundtrip)->Range(1000, 100000)->Unit(benchmark::kMicrosec
 
 static void BM_CApi_Sampler_Conditional(benchmark::State& state) {
     const int64_t nRows = state.range(0);
-    ensureBenchDir();
     std::string path = benchFile("bench_capi_sampler_cond.bcsv");
 
     // Write fixture
@@ -477,7 +460,6 @@ BENCHMARK(BM_CApi_Sampler_Conditional)->Range(1000, 100000)->Unit(benchmark::kMi
 
 static void BM_CApi_Sampler_Selection(benchmark::State& state) {
     const int64_t nRows = state.range(0);
-    ensureBenchDir();
     std::string path = benchFile("bench_capi_sampler_sel.bcsv");
 
     // Write fixture
@@ -525,7 +507,6 @@ BENCHMARK(BM_CApi_Sampler_Selection)->Range(1000, 100000)->Unit(benchmark::kMicr
 
 static void BM_CApi_Sampler_Combined(benchmark::State& state) {
     const int64_t nRows = state.range(0);
-    ensureBenchDir();
     std::string path = benchFile("bench_capi_sampler_comb.bcsv");
 
     // Write fixture
@@ -574,7 +555,6 @@ BENCHMARK(BM_CApi_Sampler_Combined)->Range(1000, 100000)->Unit(benchmark::kMicro
 
 static void BM_CppApi_Sampler_Conditional(benchmark::State& state) {
     const int64_t nRows = state.range(0);
-    ensureBenchDir();
     std::string path = benchFile("bench_cpp_sampler.bcsv");
 
     // Write fixture with C++ API
@@ -623,7 +603,6 @@ static void benchVisitCallback(size_t /*col_index*/, bcsv_type_t /*col_type*/,
 
 static void BM_CApi_RowVisitConst(benchmark::State& state) {
     const int64_t nRows = state.range(0);
-    ensureBenchDir();
     std::string path = benchFile("bench_capi_visit.bcsv");
 
     // Write fixture — 3 doubles for fast visit

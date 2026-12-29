@@ -1,7 +1,7 @@
 # BCSV Error Handling - Complete Implementation Summary
 
 **Status:** ✅ Production Ready  
-**Last Updated:** February 4, 2026  
+**Last Updated:** December 28, 2026  
 **Test Coverage:** Covered by the active automated test suite (see `tests/` and CI).
 
 ---
@@ -15,12 +15,15 @@
 | **Reader** | `open(filepath)` | `bool` | `getErrorMsg()` |
 | **Reader** | `readNext()` | `bool` | Returns false at EOF (not error) |
 | **Writer** | `open(filepath, overwrite)` | `bool` | `getErrorMsg()` |
-| **Writer** | `writeRow()` | `bool` | Check return value |
+| **Writer** | `writeRow()`, `write(row)`, `flush()`, `close()` | `void` | Throw `std::runtime_error` |
 | **Row** | `get<T>(index)` | `T` or throws | Exceptions only |
 
 ### Error Philosophy
 
-- **I/O Operations**: Return `bool`, use `getErrorMsg()` for details
+- **Opening and reading**: Return `bool`, use `getErrorMsg()` for details
+- **Writing**: `writeRow()`, `write()`, `flush()` and `close()` throw. Call `close()`
+  yourself: it writes the last packet and the footer, so a full disk often shows
+  only there, and the destructor cannot report it
 - **Programming Errors**: Throw exceptions (`std::out_of_range`, `std::runtime_error`)
 - **Production**: Set `DEBUG_OUTPUTS = false` for zero-overhead builds
 
@@ -81,10 +84,13 @@ if (!writer.open("another.bcsv")) {
 }
 
 // Write operation errors
-writer.row().set(0, value);
-if (!writer.writeRow()) {
-    // Compression or I/O errors
-    std::cerr << writer.getErrorMsg() << "\n";
+try {
+    writer.row().set(0, value);
+    writer.writeRow();
+    writer.close();
+} catch (const std::exception& ex) {
+    // Row too long, compression or I/O errors
+    std::cerr << ex.what() << "\n";
 }
 ```
 
@@ -101,7 +107,7 @@ using WriteLayout = bcsv::LayoutStatic<int32_t, float>;
 // Try to read with different layout
 using ReadLayout = bcsv::LayoutStatic<int32_t, std::string>;  // ❌ Type mismatch
 
-bcsv::ReaderStatic<ReadLayout> reader;
+bcsv::Reader<ReadLayout> reader;
 if (!reader.open("data.bcsv")) {
     // Error: "Column type mismatch at index 1. 
     //         Static layout expects string, but binary has float"
@@ -168,9 +174,14 @@ and errors travel through a thread-local channel:
   swallows every failure and is idempotent (ADR-0006).
 - **Writer/Reader objects keep their own `getErrorMsg()`** as in C++; the C
   wrappers surface it into the channel where the call itself failed. The one
-  lean exception is `bcsv_reader_next`: success and empty-error EOF do not
-  clear the channel (EOF is not an error; the loop-drain path stays
-  branch-light).
+  lean exception is `bcsv_reader_next`: a row that was read does not touch the
+  channel. The end of the file clears it, and the reader's own message, so a
+  loop that ends with an empty `bcsv_last_error()` has read everything.
+  `bcsv_sampler_next` clears both on every row and at the end of the data.
+- **`bcsv_writer_close` returns nothing but can fail**: it writes the last packet
+  and the footer. Check `bcsv_last_error()` after it (empty: the file is
+  complete), before any other call. The C# and Unity `BcsvWriter.Close()` do that
+  and throw `BcsvException`; their `Dispose()` stays silent.
 
 ---
 
@@ -234,9 +245,10 @@ constexpr bool DEBUG_OUTPUTS = false;  // Disable stderr, zero overhead
 
 ## API Stability
 
-### Stable API (v1.3.0+)
+### Stable API (v1.3.0+; current v1.5.x)
 
-The following error handling interfaces are **stable** within the v1.x line:
+The following error handling interfaces are **stable** within the v1.x line
+(see [VERSIONING.md](../VERSIONING.md) for the file-format/version gate):
 
 ```cpp
 // Reader
@@ -251,7 +263,8 @@ class Writer {
     bool open(const FilePath& filepath, bool overwrite = false, 
               size_t compressionLevel = 6);
     const std::string& getErrorMsg() const;
-    bool writeRow();
+    void writeRow();   // throws std::runtime_error
+    void close();      // throws std::runtime_error
 };
 
 // Row (exceptions for logic errors)

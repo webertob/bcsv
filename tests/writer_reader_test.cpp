@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <fstream>
 #include <bcsv/bcsv.h>
+#include "test_temp_utils.h"
 
 using namespace bcsv;
 namespace fs = std::filesystem;
@@ -35,9 +36,9 @@ protected:
     void SetUp() override {
         // Per-test subdirectory prevents parallel TearDown races.
         const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
-        test_dir_ = (fs::temp_directory_path() / "bcsv_writer_reader_test"
-                     / (std::string(info->test_suite_name()) + "_" + info->name())).string();
-        fs::create_directories(test_dir_);
+        test_dir_ = bcsv_test::unique_temp_dir(
+            std::string("writer_reader_test_") + info->test_suite_name() + "_" +
+            info->name()).string();
     }
 
     void TearDown() override {

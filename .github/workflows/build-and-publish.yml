@@ -15,6 +15,7 @@ on:
     paths:
       - 'python/**'
       - 'include/**'
+      - '.github/workflows/build-and-publish.yml'
   workflow_dispatch:
 
 concurrency:
@@ -24,12 +25,10 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  # NOTE: CIBW_* environment variables OVERRIDE the [tool.cibuildwheel] table
-  # entirely, not per-option-merge: this replaces pyproject's skip list (which
-  # therefore only applies to cibuildwheel runs without this env — local devs,
-  # and musllinux wheels DO build+publish here despite the TOML entry).
-  CIBW_SKIP: "pp*"  # Skip PyPy builds
+# Which wheels are built is decided in one place: `build`/`skip` under
+# [tool.cibuildwheel] in python/pyproject.toml. Do not set CIBW_BUILD or
+# CIBW_SKIP here: the variables replace the TOML values instead of adding to
+# them, which is how the two lists came to disagree about musllinux.
 
 jobs:
 
@@ -49,6 +48,7 @@ jobs:
             ARGS+=(--tag "${GITHUB_REF#refs/tags/}")
           fi
           python3 scripts/check_versions.py "${ARGS[@]}"
+          python3 scripts/check_action_pins.py
 
   # ── Build sdist ─────────────────────────────────────────────────────
   build-sdist:
@@ -272,6 +272,9 @@ jobs:
           - name: macOS ARM64
             os: macos-15
             artifact: built-wheels-macos-arm64
+          - name: macOS x86_64
+            os: macos-15-intel
+            artifact: built-wheels-macos-x86_64
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
 

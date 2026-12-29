@@ -46,6 +46,7 @@
 
 #include <cstdint>
 #include <istream>
+#include <string>
 
 namespace bcsv {
 
@@ -57,7 +58,20 @@ struct PacketScanReport {
     bool        has_tail = false; ///< a valid packet header follows that does not start a complete packet
     uint64_t    tail_offset = 0;  ///< offset of that packet's header; its first row is `rows`
     PacketScan  tail;             ///< what the walk found in it (rows: complete rows before the cut, row-framed codecs)
+    std::string error;            ///< non-empty when the file codec cannot be scanned by this build/input
 };
+
+/// True if this build can decode/walk @p id at all.  The batch-LZ4 codec is
+/// optional (BCSV_ENABLE_BATCH_CODEC=OFF); callers such as bcsvRepair must
+/// refuse such files explicitly instead of treating them as empty.
+inline constexpr bool fileCodecSupportedInBuild(FileCodecId id) noexcept {
+#ifdef BCSV_HAS_BATCH_CODEC
+    (void)id;
+    return true;
+#else
+    return id != FileCodecId::PACKET_LZ4_BATCH_001;
+#endif
+}
 
 namespace detail {
     inline bool readPacketHeaderAt(std::istream& is, uint64_t offset, uint64_t fileSize,
@@ -87,10 +101,16 @@ inline PacketScanReport scanPackets(std::istream& is, const FileHeader& header,
     if (codec == FileCodecId::STREAM_001 || codec == FileCodecId::STREAM_LZ4_001) {
         return report;
     }
-    const bool batch = codec == FileCodecId::PACKET_LZ4_BATCH_001;
-#ifndef BCSV_HAS_BATCH_CODEC
-    if (batch) return report;   // this build cannot read batch packets at all
-#endif
+    [[maybe_unused]] const bool batch = codec == FileCodecId::PACKET_LZ4_BATCH_001;
+    if (!fileCodecSupportedInBuild(codec)) {
+        // Distinguish "cannot inspect this codec in this build" from a healthy
+        // file with zero packets (and from stream-mode files, which legitimately
+        // have no packets).  bcsvRepair refuses the file instead of writing an
+        // empty footer over an intact batch file.
+        report.error = "batch-LZ4 file codec is not available in this build "
+                       "(BCSV_ENABLE_BATCH_CODEC=OFF)";
+        return report;
+    }
 
     is.clear();
     is.seekg(0, std::ios::end);
@@ -106,7 +126,10 @@ inline PacketScanReport scanPackets(std::istream& is, const FileHeader& header,
                                                           header.getPacketSize(), verify);
         }
 #endif
-        return FileCodecPacket001::scanPacket(is, payload);
+        const size_t maxRowLength = (codec == FileCodecId::PACKET_LZ4_001)
+            ? MAX_COMPRESSED_ROW_LENGTH
+            : MAX_ROW_LENGTH;
+        return FileCodecPacket001::scanPacket(is, payload, maxRowLength);
     };
     auto commit = [&](uint64_t offset, uint64_t rows, uint64_t end) {
         report.index.emplace_back(offset, report.rows);

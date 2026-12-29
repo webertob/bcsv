@@ -1,0 +1,42 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+# Threads::Threads is part of the exported bcsv interface when the batch codec
+# is enabled; find_package(bcsv) runs in a fresh directory that has not found it.
+if(@BCSV_ENABLE_BATCH_CODEC@)
+    find_dependency(Threads)
+endif()
+
+# A system liblz4 is intentionally not exported as a target: IMPORTED targets
+# cannot be installed, and the old export emitted it as `-llz4_system`. Resolve
+# the real library in the consumer's environment instead.
+if(@USING_SYSTEM_LZ4@)
+    find_library(BCSV_SYSTEM_LZ4_LIBRARY NAMES lz4 liblz4)
+    if(NOT BCSV_SYSTEM_LZ4_LIBRARY)
+        set(bcsv_FOUND FALSE)
+        set(bcsv_NOT_FOUND_MESSAGE
+            "bcsv was built against system liblz4 (>= 1.9.4), but liblz4 was not found")
+        return()
+    endif()
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/bcsvTargets.cmake")
+
+if(@USING_SYSTEM_LZ4@)
+    set_property(TARGET bcsv::bcsv APPEND PROPERTY
+        INTERFACE_LINK_LIBRARIES "${BCSV_SYSTEM_LZ4_LIBRARY}")
+endif()
+
+# Older packages exported these targets without a namespace. Keep the old names
+# as ALIASes, not as INTERFACE wrappers: a wrapper links fine but is not a
+# library, so $<TARGET_FILE:bcsv_c_api> (used to copy the shared library next to
+# an executable) would stop working.
+foreach(_bcsv_target bcsv xxhash lz4_local bcsv_c_api)
+    if(TARGET bcsv::${_bcsv_target} AND NOT TARGET ${_bcsv_target})
+        add_library(${_bcsv_target} ALIAS bcsv::${_bcsv_target})
+    endif()
+endforeach()
+unset(_bcsv_target)
+
+check_required_components(bcsv)

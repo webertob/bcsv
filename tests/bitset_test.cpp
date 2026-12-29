@@ -378,6 +378,54 @@ TEST_F(FixedBitsetTest, Modifiers_Reset) {
     EXPECT_EQ(bs8.count(), 7);
 }
 
+// Clears one bit of a full bitset in every way the class offers and reads it
+// back in every way. Constant positions matter: the optimizer then works on
+// known values, which is where MSVC 19.52 (/O2) returned true for a bit it had
+// just cleared (Modifiers_Reset above). Each combination names itself on failure.
+template<size_t N, size_t POS, typename Clear>
+void expectClearedBitReadsFalse(const char* how, Clear clear) {
+    SCOPED_TRACE(std::string(how) + ", N=" + std::to_string(N) + ", bit " + std::to_string(POS));
+    Bitset<N> bits;
+    const Bitset<N>& view = bits;
+    bits.set();
+    clear(bits);
+    EXPECT_FALSE(bits[POS]) << "reference";
+    EXPECT_FALSE(view[POS]) << "const operator[]";
+    EXPECT_FALSE(bits.test(POS)) << "test()";
+    const bool copy = bits[POS];
+    EXPECT_FALSE(copy) << "copied to bool";
+    EXPECT_EQ(bits.count(), N - 1);
+    EXPECT_FALSE(bits.all());
+    bits.set(POS);
+    EXPECT_TRUE(bits[POS]) << "set again";
+    EXPECT_TRUE(bits.all());
+}
+
+template<size_t N, size_t POS>
+void expectClearedBitReadsFalse() {
+    expectClearedBitReadsFalse<N, POS>("reset(pos)", [](Bitset<N>& b) { b.reset(POS); });
+    expectClearedBitReadsFalse<N, POS>("set(pos, false)", [](Bitset<N>& b) { b.set(POS, false); });
+    expectClearedBitReadsFalse<N, POS>("b[pos] = false", [](Bitset<N>& b) { b[POS] = false; });
+    expectClearedBitReadsFalse<N, POS>("b[pos] &= false", [](Bitset<N>& b) { b[POS] &= false; });
+    expectClearedBitReadsFalse<N, POS>("flip(pos)", [](Bitset<N>& b) { b.flip(POS); });
+    volatile size_t runtime_pos = POS;
+    expectClearedBitReadsFalse<N, POS>("reset(runtime pos)",
+                                       [&](Bitset<N>& b) { b.reset(runtime_pos); });
+}
+
+TEST(FixedBitsetClearTest, ClearedBitReadsFalse) {
+    expectClearedBitReadsFalse<8, 0>();
+    expectClearedBitReadsFalse<8, 3>();
+    expectClearedBitReadsFalse<8, 7>();
+    expectClearedBitReadsFalse<32, 31>();
+    expectClearedBitReadsFalse<63, 40>();
+    expectClearedBitReadsFalse<64, 3>();
+    expectClearedBitReadsFalse<64, 63>();
+    expectClearedBitReadsFalse<65, 64>();
+    expectClearedBitReadsFalse<128, 3>();
+    expectClearedBitReadsFalse<128, 100>();
+}
+
 TEST_F(FixedBitsetTest, Modifiers_Flip) {
     bs8.flip();
     EXPECT_TRUE(bs8.all());

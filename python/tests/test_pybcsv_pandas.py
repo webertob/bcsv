@@ -13,11 +13,13 @@ CSV conversion, and error handling.
 # Licensed under the MIT License. See LICENSE file in the project root
 # for full license information.
 
+import contextlib
 import os
 import tempfile
 import time
 import unittest
 import warnings
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -378,6 +380,127 @@ class TestPandasIntegration(unittest.TestCase):
             f.write("This is not a BCSV file")
         with self.assertRaises((IOError, OSError, RuntimeError)):
             pybcsv.read_dataframe(text_file)
+
+    # read_dataframe(columns=..., optimize_dtypes=...): with and without pyarrow
+
+    def _paths(self):
+        import pybcsv.pandas_utils as pu
+
+        return [True, False] if pu._ARROW_AVAILABLE else [False]
+
+    @contextlib.contextmanager
+    def _using(self, arrow):
+        """Run a subtest on the Arrow path, or as if pyarrow were missing."""
+        with self.subTest(arrow=arrow), \
+                mock.patch("pybcsv.pandas_utils._ARROW_AVAILABLE", arrow):
+            yield
+
+    def _abc_file(self):
+        filepath = self._tmp()
+        pybcsv.write_dataframe(pd.DataFrame({
+            "a": np.array([1, 2, 3], dtype=np.int32),
+            "b": ["x", "y", "z"],
+            "c": np.array([1.5, 2.5, 3.5], dtype=np.float64),
+        }), filepath)
+        return filepath
+
+    def test_read_dataframe_columns_come_in_the_requested_order(self):
+        filepath = self._abc_file()
+        for arrow in self._paths():
+            with self._using(arrow):
+                for optimize in (True, False):
+                    df = pybcsv.read_dataframe(filepath, columns=["c", "a"],
+                                               optimize_dtypes=optimize)
+                    self.assertEqual(list(df.columns), ["c", "a"])
+                    self.assertEqual(df["a"].tolist(), [1, 2, 3])
+                    self.assertEqual(df["c"].tolist(), [1.5, 2.5, 3.5])
+                    df = pybcsv.read_dataframe(filepath, columns=["b", "a", "b"],
+                                               optimize_dtypes=optimize)
+                    self.assertEqual(list(df.columns), ["b", "a", "b"])
+
+    def test_read_dataframe_missing_column(self):
+        filepath = self._abc_file()
+        for arrow in self._paths():
+            with self._using(arrow):
+                for optimize in (True, False):
+                    if arrow:
+                        with self.assertRaisesRegex(RuntimeError, "missing"):
+                            pybcsv.read_dataframe(filepath, columns=["c", "missing", "a"],
+                                                  optimize_dtypes=optimize)
+                        continue
+                    with self.assertWarnsRegex(UserWarning, "missing"):
+                        df = pybcsv.read_dataframe(filepath, columns=["c", "missing", "a"],
+                                                   optimize_dtypes=optimize)
+                    self.assertEqual(list(df.columns), ["c", "a"])
+                    self.assertEqual(len(df), 3)
+
+    def test_read_dataframe_refuses_a_single_string(self):
+        filepath = self._abc_file()
+        for arrow in self._paths():
+            with self._using(arrow):
+                with self.assertRaises(TypeError):
+                    pybcsv.read_dataframe(filepath, columns="a")
+
+    def _all_types_file(self, rows):
+        types = [pybcsv.ColumnType.BOOL, pybcsv.ColumnType.UINT8,
+                 pybcsv.ColumnType.UINT16, pybcsv.ColumnType.UINT32,
+                 pybcsv.ColumnType.UINT64, pybcsv.ColumnType.UINT64,
+                 pybcsv.ColumnType.INT8, pybcsv.ColumnType.INT16,
+                 pybcsv.ColumnType.INT32, pybcsv.ColumnType.INT64,
+                 pybcsv.ColumnType.FLOAT, pybcsv.ColumnType.DOUBLE,
+                 pybcsv.ColumnType.STRING]
+        layout = pybcsv.Layout()
+        for i, column_type in enumerate(types):
+            layout.add_column(f"c{i}", column_type)
+        filepath = self._tmp()
+        writer = pybcsv.Writer(layout)
+        writer.open(filepath)
+        for row in rows:
+            writer.write_row(row)
+        writer.close()
+        return filepath
+
+    def test_read_dataframe_plain_dtypes_do_not_depend_on_pyarrow(self):
+        import pybcsv.pandas_utils as pu
+
+        row = [True, 1, 2, 3, 4, 5, -1, -2, -3, -4, 1.5, float("nan"), "x"]
+        big = list(row)
+        big[5] = 2**64 - 1            # does not fit int64: the column stays uint64
+        for name, rows in (("small", [row, row]), ("big", [row, big]), ("empty", [])):
+            with self.subTest(file=name):
+                filepath = self._all_types_file(rows)
+                with mock.patch.object(pu, "_ARROW_AVAILABLE", False):
+                    plain = pybcsv.read_dataframe(filepath, optimize_dtypes=False)
+                self.assertEqual(len(plain), len(rows))
+                if rows:
+                    self.assertEqual(plain["c8"].dtype, np.dtype("int64"))
+                    self.assertEqual(plain["c10"].dtype, np.dtype("float64"))
+                    self.assertEqual(plain["c5"].dtype,
+                                     np.dtype("uint64" if name == "big" else "int64"))
+                if pu._ARROW_AVAILABLE:
+                    pd.testing.assert_frame_equal(
+                        pybcsv.read_dataframe(filepath, optimize_dtypes=False), plain)
+
+    def test_read_dataframe_optimized_dtypes_keep_the_bcsv_width(self):
+        filepath = self._all_types_file(
+            [[True, 1, 2, 3, 4, 5, -1, -2, -3, -4, 1.5, 2.5, "x"]])
+        expected = ["bool", "uint8", "uint16", "uint32", "uint64", "uint64",
+                    "int8", "int16", "int32", "int64", "float32", "float64"]
+        for arrow in self._paths():
+            with self._using(arrow):
+                df = pybcsv.read_dataframe(filepath)
+                self.assertEqual([str(t) for t in df.dtypes][:-1], expected)
+
+    def test_read_dataframe_plain_dtypes_do_not_build_python_rows(self):
+        """With pyarrow, optimize_dtypes=False went through Reader.read_all()."""
+        import pybcsv.pandas_utils as pu
+
+        if not pu._ARROW_AVAILABLE:
+            self.skipTest("pyarrow not installed")
+        filepath = self._abc_file()
+        with mock.patch.object(pu, "Reader", side_effect=AssertionError("row reader used")):
+            df = pybcsv.read_dataframe(filepath, columns=["c", "a"], optimize_dtypes=False)
+        self.assertEqual(df["a"].dtype, np.dtype("int64"))
 
 
 # ---------------------------------------------------------------------------

@@ -28,6 +28,7 @@
 #include <string>
 #include <bcsv/bcsv.h>
 #include <bcsv/vle.hpp>
+#include "test_temp_utils.h"
 
 #ifdef _WIN32
 #  include <windows.h>
@@ -80,9 +81,9 @@ protected:
 
     void SetUp() override {
         const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
-        test_dir_ = (fs::temp_directory_path() / "bcsv_repair_test"
-                     / (std::string(info->test_suite_name()) + "_" + info->name())).string();
-        fs::create_directories(test_dir_);
+        test_dir_ = bcsv_test::unique_temp_dir(
+            std::string("repair_test_") + info->test_suite_name() + "_" +
+            info->name()).string();
 
         auto exe_path = getExecutableDir();
 #ifdef _WIN32
@@ -270,6 +271,34 @@ protected:
         while (reader.readNext()) ++count;
         EXPECT_EQ(count, expectedRows);
         reader.close();
+    }
+
+    static std::string readBytes(const std::string& path) {
+        std::ifstream is(path, std::ios::binary);
+        std::ostringstream ss;
+        ss << is.rdbuf();
+        return ss.str();
+    }
+
+    static FileFooter readFooter(const std::string& path) {
+        FileFooter footer;
+        std::ifstream is(path, std::ios::binary);
+        EXPECT_TRUE(is && footer.read(is)) << path;
+        return footer;
+    }
+
+    /// Leave a packet file as a crash at a row boundary does: no footer, last
+    /// packet still open (no terminator, no checksum).
+    void openLastPacket(const std::string& path) {
+        stripFooter(path);
+        uint64_t term = 0;
+        const size_t term_len = vleEncode<uint64_t, true>(PCKT_TERMINATOR, &term, sizeof(term));
+        truncateFile(path, fs::file_size(path) - term_len - sizeof(uint64_t));
+    }
+
+    static void appendZeros(const std::string& path, size_t count) {
+        std::ofstream os(path, std::ios::binary | std::ios::app);
+        os << std::string(count, '\0');
     }
 
     static bool jsonContains(const std::string& json,
@@ -618,7 +647,7 @@ TEST_F(RepairTest, HeaderOnlyTruncated) {
 }
 
 TEST_F(RepairTest, NonExistentFile) {
-    auto out = runRepair({"-i", "/tmp/bcsv_nonexistent_42.bcsv", "--dry-run", "--json"});
+    auto out = runRepair({"-i", testFile("nonexistent_42.bcsv"), "--dry-run", "--json"});
     EXPECT_EQ(out.exit_code, 1);
     EXPECT_TRUE(out.stdout_text.find("\"success\": false") != std::string::npos);
 }
@@ -688,4 +717,399 @@ TEST_F(RepairTest, Packet_Flat_DataIntegrity) {
     }
     EXPECT_FALSE(reader.readNext());
     reader.close();
+}
+
+// ============================================================================
+// Stream rows larger than the 64KiB/1MiB buffer boundaries
+// ============================================================================
+// Regression: walkStreamRows()' growAndRefill() returned early when the row
+// length fit the buffer capacity, even though the row straddled the current
+// buffer boundary — truncating valid stream files at the first boundary.
+TEST_F(RepairTest, StreamLargeRowsAcrossBufferBoundaries) {
+    Layout layout;
+    for (int i = 0; i < 5; ++i) {
+        layout.addColumn({"s" + std::to_string(i), ColumnType::STRING});
+    }
+    constexpr size_t kRows = 12;
+    constexpr size_t kStrLen = 60000;   // ~300 KB serialized per row
+
+    auto writeLarge = [&](const std::string& path) {
+        WriterFlat<Layout> writer(layout);
+        ASSERT_TRUE(writer.open(path, true, 0, 64, FileFlags::STREAM_MODE))
+            << writer.getErrorMsg();
+        for (size_t row = 0; row < kRows; ++row) {
+            for (int c = 0; c < 5; ++c) {
+                writer.row().set(c, std::string(kStrLen, static_cast<char>('a' + (row % 26))));
+            }
+            writer.writeRow();
+        }
+        writer.close();
+    };
+
+    auto verifyLarge = [&](const std::string& path, size_t expectedRows) {
+        Reader<Layout> reader;
+        ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+        size_t seen = 0;
+        while (reader.readNext()) {
+            const char expected = static_cast<char>('a' + (seen % 26));
+            for (int c = 0; c < 5; ++c) {
+                const auto& s = reader.row().get<std::string>(c);
+                ASSERT_EQ(s.size(), kStrLen) << "row " << seen << " col " << c;
+                EXPECT_EQ(s.front(), expected);
+                EXPECT_EQ(s.back(), expected);
+            }
+            ++seen;
+        }
+        EXPECT_EQ(seen, expectedRows);
+        reader.close();
+    };
+
+    auto path = testFile("stream_large_rows.bcsv");
+    writeLarge(path);
+    ASSERT_GT(fs::file_size(path), 3u * 1024u * 1024u);
+
+    // dry-run must see every valid row and no damage.
+    auto dry = dryRunJson(path);
+    EXPECT_EQ(dry.exit_code, 0);
+    EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_recovered", std::to_string(kRows)));
+    EXPECT_TRUE(jsonContains(dry.stdout_text, "had_damage", "false"));
+
+    // copy repair keeps every row.
+    auto repaired = testFile("stream_large_rows_repaired.bcsv");
+    auto rep = repairCopy(path, repaired);
+    EXPECT_EQ(rep.exit_code, 0);
+    verifyLarge(repaired, kRows);
+
+    // in-place repair on a copy truncated inside the last row: all earlier
+    // rows (including those crossing 1MiB boundaries) are recovered.
+    auto inplace = testFile("stream_large_rows_inplace.bcsv");
+    fs::copy_file(path, inplace, fs::copy_options::overwrite_existing);
+    const auto origSize = fs::file_size(inplace);
+    truncateFile(inplace, origSize - 100 * 1024);
+    auto dryCut = dryRunJson(inplace);
+    EXPECT_EQ(dryCut.exit_code, 0);
+    EXPECT_TRUE(jsonContains(dryCut.stdout_text, "rows_recovered", std::to_string(kRows - 1)));
+    EXPECT_TRUE(jsonContains(dryCut.stdout_text, "had_damage", "true"));
+
+    auto ip = runRepair({"-i", inplace, "--in-place", "--backup"});
+    EXPECT_EQ(ip.exit_code, 0);
+    EXPECT_TRUE(fs::exists(inplace + ".bak"));
+    verifyLarge(inplace, kRows - 1);
+}
+
+// ============================================================================
+// Repaired output path must not alias the input path
+// ============================================================================
+
+TEST_F(RepairTest, SamePathOutputRejected) {
+    auto path = testFile("same_path.bcsv");
+    writeFile(path, 10, RowCodec::Flat, 0, FileFlags::NONE, 64);
+    const auto before = fs::file_size(path);
+
+    auto out = runRepair({"-i", path, "-o", path});
+    EXPECT_EQ(out.exit_code, 2);
+    EXPECT_NE(out.stderr_text.find("must differ"), std::string::npos)
+        << out.stderr_text;
+    EXPECT_EQ(fs::file_size(path), before);
+    EXPECT_EQ(countRows(path), 10u);
+
+    // Same file through a lexical variant ("./name").
+    std::string variant = (fs::path(path).parent_path() / "." /
+                           fs::path(path).filename()).string();
+    auto out2 = runRepair({"-i", path, "-o", variant});
+    EXPECT_EQ(out2.exit_code, 2);
+    EXPECT_EQ(fs::file_size(path), before);
+}
+
+// ============================================================================
+// bcsvRepair version gate (same Rule A/B as Reader::open)
+// ============================================================================
+
+TEST_F(RepairTest, FutureVersionRejected) {
+    ASSERT_LT(static_cast<int>(version::MINOR), 255);
+    auto path = testFile("future_version.bcsv");
+    writeFile(path, 10, RowCodec::Flat, 0, FileFlags::NONE, 64);
+    {
+        std::fstream f(path, std::ios::binary | std::ios::in | std::ios::out);
+        ASSERT_TRUE(f.is_open());
+        const uint8_t newerMinor = static_cast<uint8_t>(version::MINOR + 1);
+        f.seekp(13);
+        f.write(reinterpret_cast<const char*>(&newerMinor), 1);
+        ASSERT_TRUE(f.good());
+    }
+
+    auto dry = dryRunJson(path);
+    EXPECT_EQ(dry.exit_code, 1);
+    EXPECT_TRUE(jsonContains(dry.stdout_text, "success", "false"));
+    EXPECT_NE(dry.stdout_text.find("Incompatible file version"), std::string::npos)
+        << dry.stdout_text;
+
+    auto repaired = testFile("future_version_repaired.bcsv");
+    auto cp = repairCopy(path, repaired);
+    EXPECT_EQ(cp.exit_code, 1);
+    EXPECT_FALSE(fs::exists(repaired));
+}
+
+// ============================================================================
+// Output that cannot be written completely
+// ============================================================================
+
+// Regression: the footer went into a stream nobody flushed or checked, so a full
+// disk gave exit code 0 and a file without a footer. In-place repair on a full
+// disk: tests/integration/test_cli_tools.py.
+TEST_F(RepairTest, CopyToAFullDiskFails) {
+    if (!fs::exists("/dev/full")) GTEST_SKIP() << "no /dev/full";
+    for (auto flags : {FileFlags::NONE, FileFlags::STREAM_MODE}) {
+        auto path = testFile("full.bcsv");
+        writeFile(path, 5, RowCodec::Flat, 0, flags, 64);
+        ASSERT_LT(fs::file_size(path), 8000u);   // stays in the stream buffer until the close
+        auto out = runRepair({"-i", path, "-o", "/dev/full", "--json"});
+        EXPECT_EQ(out.exit_code, 1);
+        EXPECT_TRUE(jsonContains(out.stdout_text, "success", "false")) << out.stdout_text;
+    }
+}
+
+// ============================================================================
+// What is lost, and rows an index still reaches
+// ============================================================================
+
+namespace {
+constexpr size_t kIndexedRows = 5000;   // several 64 KB packets, with every codec
+}
+
+TEST_F(RepairTest, DamageBeforeReadablePackets) {
+    struct Case { const char* name; size_t level; FileFlags flags; };
+    const std::vector<Case> cases = {
+        {"packet", 0, FileFlags::NONE},
+        {"packet_lz4", 1, FileFlags::NONE},
+#ifdef BCSV_HAS_BATCH_CODEC
+        {"packet_lz4_batch", 1, FileFlags::BATCH_COMPRESS},
+#endif
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.name);
+        auto path = testFile(std::string(c.name) + ".bcsv");
+        writeFile(path, kIndexedRows, RowCodec::Flat, c.level, c.flags, 64);
+        const auto index = readFooter(path).packetIndex();
+        ASSERT_GE(index.size(), 4u);
+        const size_t kept = static_cast<size_t>(index[1].first_row);
+        const size_t behind = kIndexedRows - static_cast<size_t>(index[2].first_row);
+        // One damaged byte in the second packet; the footer is intact.
+        corruptByte(path, (index[1].byte_offset + index[2].byte_offset) / 2);
+        const std::string damaged = readBytes(path);
+
+        // The footer says how much is lost.
+        auto dry = runRepair({"-i", path, "--dry-run", "--json", "--deep"});
+        EXPECT_EQ(dry.exit_code, 0);
+        EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_recovered", std::to_string(kept) + ","));
+        EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_discarded",
+                                 std::to_string(kIndexedRows - kept) + ",")) << dry.stdout_text;
+        EXPECT_FALSE(jsonContains(dry.stdout_text, "recovery_pct", "100")) << dry.stdout_text;
+        EXPECT_TRUE(jsonContains(dry.stdout_text, "packets_discarded",
+                                 std::to_string(index.size() - 1) + ",")) << dry.stdout_text;
+        EXPECT_NE(dry.stdout_text.find("can still be read by index"), std::string::npos)
+            << dry.stdout_text;
+
+        // They really can be: that is what an in-place repair would destroy.
+        {
+            ReaderDirectAccess<Layout> reader;
+            ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+            ASSERT_TRUE(reader.read(kIndexedRows - behind)) << reader.getErrorMsg();
+            ASSERT_TRUE(reader.read(kIndexedRows - 1)) << reader.getErrorMsg();
+        }
+        auto refused = runRepair({"-i", path, "--in-place", "--deep"});
+        EXPECT_EQ(refused.exit_code, 1);
+        EXPECT_NE(refused.stderr_text.find("--backup"), std::string::npos) << refused.stderr_text;
+        EXPECT_EQ(readBytes(path), damaged);
+
+        auto done = runRepair({"-i", path, "--in-place", "--backup", "--deep"});
+        EXPECT_EQ(done.exit_code, 0) << done.stderr_text;
+        EXPECT_EQ(readBytes(path + ".bak"), damaged);
+        verifyRepairedFile(path, kept);
+        EXPECT_EQ(readFooter(path).rowCount(), kept);
+
+        // Without the footer nobody can know what followed the damage.
+        fs::copy_file(path + ".bak", path, fs::copy_options::overwrite_existing);
+        stripFooter(path);
+        auto unknown = runRepair({"-i", path, "--dry-run", "--json", "--deep"});
+        EXPECT_TRUE(jsonContains(unknown.stdout_text, "rows_discarded", "null")) << unknown.stdout_text;
+        EXPECT_TRUE(jsonContains(unknown.stdout_text, "recovery_pct", "null")) << unknown.stdout_text;
+        EXPECT_EQ(runRepair({"-i", path, "--in-place", "--deep"}).exit_code, 0);
+        verifyRepairedFile(path, kept);
+    }
+}
+
+TEST_F(RepairTest, NothingLostIsReportedAsSuch) {
+    // Only the footer is missing, or cut.
+    for (bool cut : {false, true}) {
+        auto path = testFile("only_footer.bcsv");
+        writeFile(path, kIndexedRows, RowCodec::Flat, 0, FileFlags::NONE, 64);
+        if (cut) truncateFile(path, fs::file_size(path) - 10);
+        else     stripFooter(path);
+        auto out = dryRunJson(path);
+        EXPECT_TRUE(jsonContains(out.stdout_text, "had_footer", "false"));
+        EXPECT_TRUE(jsonContains(out.stdout_text, "rows_discarded", "0,")) << out.stdout_text;
+        EXPECT_TRUE(jsonContains(out.stdout_text, "recovery_pct", "100.0")) << out.stdout_text;
+    }
+    // A crash inside a row: that row never was complete.
+    for (auto flags : {FileFlags::NONE, FileFlags::STREAM_MODE}) {
+        auto path = testFile("cut_row.bcsv");
+        writeFile(path, 100, RowCodec::Flat, 0, flags, 64);
+        if (flags == FileFlags::NONE) openLastPacket(path);
+        truncateFile(path, fs::file_size(path) - 20);
+        auto out = dryRunJson(path);
+        EXPECT_TRUE(jsonContains(out.stdout_text, "rows_recovered", "99,")) << out.stdout_text;
+        EXPECT_TRUE(jsonContains(out.stdout_text, "rows_discarded", "0,")) << out.stdout_text;
+    }
+}
+
+TEST_F(RepairTest, StreamDamageInTheMiddleLosesAnUnknownNumberOfRows) {
+    auto path = testFile("stream_middle.bcsv");
+    writeFile(path, 500, RowCodec::Flat, 0, FileFlags::STREAM_MODE);
+    corruptByte(path, fs::file_size(path) / 2);
+    auto out = dryRunJson(path);
+    EXPECT_TRUE(jsonContains(out.stdout_text, "had_damage", "true"));
+    EXPECT_TRUE(jsonContains(out.stdout_text, "rows_discarded", "null")) << out.stdout_text;
+    EXPECT_TRUE(jsonContains(out.stdout_text, "recovery_pct", "null")) << out.stdout_text;
+}
+
+#ifdef BCSV_HAS_BATCH_CODEC
+TEST_F(RepairTest, CutBatchPacketLosesAnUnknownNumberOfRows) {
+    auto path = testFile("batch_cut.bcsv");
+    writeFile(path, kIndexedRows, RowCodec::Flat, 1, FileFlags::BATCH_COMPRESS, 64);
+    const auto index = readFooter(path).packetIndex();
+    stripFooter(path);
+    truncateFile(path, fs::file_size(path) - 30);
+    auto out = dryRunJson(path);
+    EXPECT_TRUE(jsonContains(out.stdout_text, "rows_recovered",
+                             std::to_string(index.back().first_row) + ",")) << out.stdout_text;
+    EXPECT_TRUE(jsonContains(out.stdout_text, "rows_discarded", "null")) << out.stdout_text;
+    EXPECT_TRUE(jsonContains(out.stdout_text, "recovery_pct", "null")) << out.stdout_text;
+}
+#endif
+
+// ============================================================================
+// In-place details
+// ============================================================================
+
+TEST_F(RepairTest, BackupDoesNotOverwriteAnOlderBackup) {
+    auto path = testFile("twice.bcsv");
+    writeFile(path, 500, RowCodec::Flat, 0, FileFlags::NONE, 64);
+    stripFooter(path);
+    const std::string original = readBytes(path);
+
+    ASSERT_EQ(runRepair({"-i", path, "--in-place", "--backup"}).exit_code, 0);
+    const std::string repaired = readBytes(path);
+    auto again = runRepair({"-i", path, "--in-place", "--backup", "--json"});
+    ASSERT_EQ(again.exit_code, 0);
+    EXPECT_EQ(readBytes(path + ".bak"), original);
+    EXPECT_EQ(readBytes(path + ".bak.1"), repaired);
+    EXPECT_NE(again.stdout_text.find("twice.bcsv.bak.1"), std::string::npos) << again.stdout_text;
+}
+
+TEST_F(RepairTest, InPlaceLeavesAValidFileAsItIs) {
+    for (auto flags : {FileFlags::NONE, FileFlags::STREAM_MODE}) {
+        auto path = testFile("valid.bcsv");
+        writeFile(path, kIndexedRows, RowCodec::Flat, 0, flags, 64);
+        const std::string before = readBytes(path);
+        const auto written = fs::last_write_time(path);
+        EXPECT_EQ(runRepair({"-i", path, "--in-place"}).exit_code, 0);
+        EXPECT_EQ(readBytes(path), before);
+        EXPECT_EQ(fs::last_write_time(path), written);
+    }
+}
+
+// ============================================================================
+// Zero bytes a crash left behind the data
+// ============================================================================
+
+// A record of length 0 is a "same as before" of a zero-order-hold file. Regression:
+// in the other files the repair counted every zero byte as a row, reported no
+// damage, and the reader then failed on the repaired file.
+TEST_F(RepairTest, ZeroFillIsNotRows) {
+    constexpr size_t kRows = 300;
+    for (auto codec : {RowCodec::Flat, RowCodec::Delta}) {
+        for (auto flags : {FileFlags::NONE, FileFlags::STREAM_MODE}) {
+            for (size_t level : {0u, 1u}) {
+                SCOPED_TRACE(std::to_string(static_cast<int>(codec)) + " level " + std::to_string(level)
+                             + (flags == FileFlags::STREAM_MODE ? " stream" : " packet"));
+                auto path = testFile("zeros.bcsv");
+                writeFile(path, kRows, codec, level, flags);
+                if (flags == FileFlags::NONE) openLastPacket(path);
+                appendZeros(path, 4096);
+
+                auto dry = dryRunJson(path);
+                EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_recovered", std::to_string(kRows) + ","))
+                    << dry.stdout_text;
+                EXPECT_TRUE(jsonContains(dry.stdout_text, "had_damage", "true"));
+
+                auto repaired = testFile("zeros_repaired.bcsv");
+                EXPECT_EQ(repairCopy(path, repaired).exit_code, 0);
+                verifyRepairedFile(repaired, kRows);
+            }
+        }
+    }
+}
+
+TEST_F(RepairTest, ZeroFillInAZeroOrderHoldFileIsReported) {
+    constexpr size_t kRows = 300;
+    for (auto flags : {FileFlags::NONE, FileFlags::STREAM_MODE}) {
+        auto path = testFile("zoh_zeros.bcsv");
+        writeFile(path, kRows, RowCodec::ZoH, 0, flags);
+        if (flags == FileFlags::NONE) openLastPacket(path);
+        const std::string before = readBytes(path);
+        EXPECT_EQ(dryRunJson(path).stdout_text.find("only repeat the row before"), std::string::npos);
+
+        // Repeats and zero fill look the same: keep them, and say so.
+        appendZeros(path, 4096);
+        auto dry = dryRunJson(path);
+        EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_recovered", std::to_string(kRows + 4096) + ","));
+        EXPECT_NE(dry.stdout_text.find("only repeat the row before"), std::string::npos)
+            << dry.stdout_text;
+        auto repaired = testFile("zoh_zeros_repaired.bcsv");
+        EXPECT_EQ(repairCopy(path, repaired).exit_code, 0);
+        verifyRepairedFile(repaired, kRows + 4096);
+    }
+}
+
+// A packet cannot start with a repeat: zeros right behind a packet header are
+// not rows, in a zero-order-hold file neither.
+TEST_F(RepairTest, ZeroFillBehindAPacketHeaderIsNotRows) {
+    auto path = testFile("zoh_header.bcsv");
+    writeFile(path, kIndexedRows, RowCodec::ZoH, 0, FileFlags::NONE, 64);
+    const auto last = readFooter(path).packetIndex().back();
+    ASSERT_GT(last.first_row, 0u);
+    truncateFile(path, last.byte_offset + sizeof(PacketHeader));
+    appendZeros(path, 4096);
+
+    auto dry = dryRunJson(path);
+    EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_recovered", std::to_string(last.first_row) + ","))
+        << dry.stdout_text;
+    auto repaired = testFile("zoh_header_repaired.bcsv");
+    EXPECT_EQ(repairCopy(path, repaired).exit_code, 0);
+    verifyRepairedFile(repaired, static_cast<size_t>(last.first_row));
+}
+
+// Regression: the walk refilled its 1 MB buffer only after a row with data, so a
+// run of repeats up to the end of the buffer ended it there and the rest of a
+// valid file was cut off.
+TEST_F(RepairTest, StreamZoHLongConstantRunAcrossBufferBoundaries) {
+    constexpr size_t kRepeats = 2'500'000;
+    auto path = testFile("constant.bcsv");
+    Layout layout;
+    layout.addColumn({"x", ColumnType::INT32});
+    WriterZoH<Layout> writer(layout);
+    ASSERT_TRUE(writer.open(path, true, 0, 64, FileFlags::STREAM_MODE | FileFlags::ZERO_ORDER_HOLD))
+        << writer.getErrorMsg();
+    writer.row().set(0, int32_t{1});
+    for (size_t i = 0; i < kRepeats; ++i) writer.writeRow();
+    writer.row().set(0, int32_t{2});
+    writer.writeRow();
+    writer.close();
+    ASSERT_GT(fs::file_size(path), 2u * 1024 * 1024);
+
+    auto dry = dryRunJson(path);
+    EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_recovered", std::to_string(kRepeats + 1) + ","))
+        << dry.stdout_text;
+    EXPECT_TRUE(jsonContains(dry.stdout_text, "had_damage", "false"));
 }

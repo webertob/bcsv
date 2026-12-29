@@ -4,8 +4,20 @@
 
 #include "../include/bcsv/bcsv_c_api.h"
 #include <stdio.h>
-#include <assert.h>
 #include <string.h>
+
+static int tests_run = 0;
+static int tests_passed = 0;
+
+#define TEST_ASSERT(condition, message) do { \
+    tests_run++; \
+    if (condition) { \
+        tests_passed++; \
+        printf("  PASS %s\n", message); \
+    } else { \
+        printf("  FAIL %s\n", message); \
+    } \
+} while (0)
 
 int main(void) {
     printf("Testing Row C API functions...\n");
@@ -23,14 +35,15 @@ int main(void) {
     // Test 1: Create a row
     printf("\n1. Testing bcsv_row_create...\n");
     bcsv_row_t row = bcsv_row_create(layout);
-    assert(row != NULL);
+    TEST_ASSERT(row != NULL, "bcsv_row_create returns a row");
     printf("   Row created successfully\n");
     
     // Test 2: Check layout
     printf("\n2. Testing bcsv_row_layout...\n");
     const_bcsv_layout_t row_layout = bcsv_row_layout(row);
-    assert(row_layout != NULL);
-    assert(bcsv_layout_column_count(row_layout) == 3);
+    TEST_ASSERT(row_layout != NULL, "bcsv_row_layout returns the layout");
+    TEST_ASSERT(row_layout != NULL && bcsv_layout_column_count(row_layout) == 3,
+                "row layout has 3 columns");
     printf("   Row layout has %zu columns\n", bcsv_layout_column_count(row_layout));
     
     // Test 3: Set/get values
@@ -40,6 +53,10 @@ int main(void) {
     bcsv_row_set_string(row, 0, "John");
     bcsv_row_set_int32(row, 1, 30);
     bcsv_row_set_double(row, 2, 95.5);
+    TEST_ASSERT(strcmp(bcsv_row_get_string(row, 0), "John") == 0,
+                "string set/get round-trips");
+    TEST_ASSERT(bcsv_row_get_int32(row, 1) == 30, "int32 set/get round-trips");
+    TEST_ASSERT(bcsv_row_get_double(row, 2) == 95.5, "double set/get round-trips");
     
     // Test 4: Clear row
     printf("\n4. Testing bcsv_row_clear...\n");
@@ -52,6 +69,9 @@ int main(void) {
     double score = bcsv_row_get_double(row, 2);
     
     printf("   After clear - name: '%s', age: %d, score: %.1f\n", name, age, score);
+    TEST_ASSERT(name != NULL && strlen(name) == 0, "clear empties string column");
+    TEST_ASSERT(age == 0, "clear zeroes int32 column");
+    TEST_ASSERT(score == 0.0, "clear zeroes double column");
     
     // Test 5: Clone row
     printf("\n5. Testing bcsv_row_clone...\n");
@@ -63,7 +83,7 @@ int main(void) {
     
     // Clone the row
     bcsv_row_t cloned_row = bcsv_row_clone(row);
-    assert(cloned_row != NULL);
+    TEST_ASSERT(cloned_row != NULL, "bcsv_row_clone returns a new row");
     printf("   Row cloned successfully\n");
     
     // Verify cloned values
@@ -72,15 +92,17 @@ int main(void) {
     double cloned_score = bcsv_row_get_double(cloned_row, 2);
     
     printf("   Cloned values - name: '%s', age: %d, score: %.1f\n", cloned_name, cloned_age, cloned_score);
-    assert(strcmp(cloned_name, "Alice") == 0);
-    assert(cloned_age == 25);
-    assert(cloned_score == 87.5);
+    TEST_ASSERT(cloned_name != NULL && strcmp(cloned_name, "Alice") == 0,
+                "cloned string value matches");
+    TEST_ASSERT(cloned_age == 25, "cloned int32 value matches");
+    TEST_ASSERT(cloned_score == 87.5, "cloned double value matches");
     
     // Test 6: Assign row
     printf("\n6. Testing bcsv_row_assign...\n");
     
     // Create another row and modify the original
     bcsv_row_t another_row = bcsv_row_create(layout);
+    TEST_ASSERT(another_row != NULL, "second row created");
     bcsv_row_set_string(row, 0, "Bob");
     bcsv_row_set_int32(row, 1, 35);
     bcsv_row_set_double(row, 2, 92.3);
@@ -95,9 +117,10 @@ int main(void) {
     double assigned_score = bcsv_row_get_double(another_row, 2);
     
     printf("   Assigned values - name: '%s', age: %d, score: %.1f\n", assigned_name, assigned_age, assigned_score);
-    assert(strcmp(assigned_name, "Bob") == 0);
-    assert(assigned_age == 35);
-    assert(assigned_score == 92.3);
+    TEST_ASSERT(assigned_name != NULL && strcmp(assigned_name, "Bob") == 0,
+                "assigned string value matches");
+    TEST_ASSERT(assigned_age == 35, "assigned int32 value matches");
+    TEST_ASSERT(assigned_score == 92.3, "assigned double value matches");
     
     // Test 7: Destroy rows
     printf("\n7. Testing bcsv_row_destroy for multiple rows...\n");
@@ -110,6 +133,6 @@ int main(void) {
     bcsv_layout_destroy(layout);
     printf("\nLayout destroyed successfully\n");
     
-    printf("\nAll Row C API tests passed!\n");
-    return 0;
+    printf("\n%d/%d Row C API tests passed!\n", tests_passed, tests_run);
+    return tests_passed == tests_run ? 0 : 1;
 }

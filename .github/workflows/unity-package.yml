@@ -73,6 +73,7 @@ jobs:
 
           - rid: osx-arm64
             os: macos-15
+            arch: arm64
             lib-name: libbcsv_c_api.dylib
             lib-dir: build
 
@@ -130,6 +131,8 @@ jobs:
           EXTRA=()
           if [[ "${{ runner.os }}" == "Linux" ]]; then
             EXTRA+=(-DCMAKE_SHARED_LINKER_FLAGS="-static-libstdc++ -static-libgcc")
+          elif [[ "${{ runner.os }}" == "macOS" ]]; then
+            EXTRA+=(-DCMAKE_OSX_ARCHITECTURES="${{ matrix.arch }}" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3)
           fi
 
           cmake -G Ninja -B build \
@@ -182,6 +185,17 @@ jobs:
             ARGS+=(--tag "${GITHUB_REF#refs/tags/}")
           fi
           "$PY" scripts/check_versions.py "${ARGS[@]}"
+
+      - name: Verify native library architecture (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -e
+          LIB="${{ matrix.lib-dir }}/${{ matrix.lib-name }}"
+          file "$LIB"
+          ARCHS="$(lipo -archs "$LIB")"
+          echo "Mach-O architectures: $ARCHS (expected ${{ matrix.arch }})"
+          [[ " $ARCHS " == *" ${{ matrix.arch }} "* ]]
 
       - name: Upload native library
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -256,11 +270,10 @@ jobs:
 
       - name: EditMode tests
         if: steps.licence.outputs.have == 'true'
-        # NOT SHA-pinned, unlike every other action here. Pin it to a
-        # verified commit of game-ci/unity-test-runner v4 when this job is
-        # first enabled — a hash written without checking it is worse than
-        # a tag, because it looks pinned.
-        uses: game-ci/unity-test-runner@v4
+        # Pinned to the verified commit of game-ci/unity-test-runner v4
+        # (resolved from the v4 tag via the GitHub API); this job receives
+        # Unity credentials, so a mutable tag is not acceptable.
+        uses: game-ci/unity-test-runner@bc6f9fd0366fedf9f18b938c5e7a8e9d9714269a # v4
         with:
           projectPath: testproj
           unityVersion: 6000.0.81f1

@@ -307,7 +307,7 @@ int main(int argc, char* argv[]) {
         "  string vs numeric       mismatch (unless --string-to-value)\n\n"
         "Exit codes: 0 = identical, 1 = different, 2 = error");
 
-    CLI11_PARSE(app, argc, argv);
+    if (auto rc = bcsv_cli::parseHandled(app, argc, argv, 2)) return *rc;
 
     try {
         if (cfg.file_a.empty())

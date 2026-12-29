@@ -22,6 +22,8 @@
  * - Timing utilities and optimization prevention helpers
  */
 
+#include "bench_temp_dir.hpp"
+
 #include <bcsv/bcsv.h>
 
 #include <algorithm>
@@ -32,6 +34,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -40,14 +43,14 @@
 #include <string_view>
 #include <vector>
 
-#if defined(_WIN32)
-#define NOMINMAX
-#include <windows.h>
-#else
-#include <unistd.h>
-#endif
-
 namespace bench {
+
+/// Identifies what the timed regions and data sets of this harness measure. Raise it whenever
+/// a change here shifts numbers without a change in the library; the Python tools refuse to
+/// compare results with different revisions.
+///   (absent) up to 1.5.25 and the first 1.5.26 runs: row generation and validation inside the timers
+///   3        write/encode and read/decode only, all modes on the same time-series rows
+inline constexpr int HARNESS_REVISION = 3;
 
 // ============================================================================
 // Optimization prevention — ensures the compiler cannot elide benchmark work
@@ -129,7 +132,6 @@ inline std::string jsonEscape(const std::string& s) {
 // ============================================================================
 
 struct PlatformInfo {
-    std::string hostname;
     std::string os;
     std::string cpu_model;
     std::string compiler;
@@ -145,20 +147,12 @@ struct PlatformInfo {
         info.build_type = buildType;
         info.bcsv_version = bcsv::getVersion();
 
-        // Hostname
 #if defined(_WIN32)
-        char buf[256]{};
-        DWORD size = sizeof(buf);
-        if (GetComputerNameA(buf, &size)) info.hostname = buf;
         info.os = "Windows";
-#else
-        char buf[256]{};
-        if (gethostname(buf, sizeof(buf)) == 0) info.hostname = buf;
-#if defined(__APPLE__)
+#elif defined(__APPLE__)
         info.os = "macOS";
 #else
         info.os = "Linux";
-#endif
 #endif
 
         // CPU model (Linux)
@@ -199,7 +193,6 @@ struct PlatformInfo {
     std::string toJson() const {
         std::ostringstream ss;
         ss << "  \"platform\": {\n"
-           << "    \"hostname\": \"" << hostname << "\",\n"
            << "    \"os\": \"" << os << "\",\n"
            << "    \"cpu_model\": \"" << cpu_model << "\",\n"
            << "    \"compiler\": \"" << compiler << "\",\n"
@@ -222,6 +215,13 @@ struct BenchmarkResult {
     std::string status = "ok";      // ok | skipped | error
     size_t      num_rows     = 0;
     size_t      num_columns  = 0;
+
+    // Identity of what was measured; two results are only comparable when all of it matches
+    std::string row_codec;                    // flat | zoh | delta | csv | parquet
+    std::string file_codec;                   // packet_batch_lz4 | packet_lz4 | ... | csv | parquet_snappy
+    size_t      packet_kb = 0;
+    int         compression_level = 0;
+    std::string data;                         // timeseries | volatile (row generator)
 
     // Sparse-access metadata (optional; baseline-compatible defaults)
     std::string scenario_id = "baseline";   // e.g. "baseline", "sparse_columns_k3"
@@ -261,7 +261,13 @@ struct BenchmarkResult {
         ss << "    {\n"
            << "      \"dataset\": \"" << dataset_name << "\",\n"
            << "      \"mode\": \"" << mode << "\",\n"
-              << "      \"status\": \"" << status << "\",\n"
+           << "      \"status\": \"" << status << "\",\n"
+           << "      \"harness_revision\": " << HARNESS_REVISION << ",\n"
+           << "      \"row_codec\": \"" << row_codec << "\",\n"
+           << "      \"file_codec\": \"" << file_codec << "\",\n"
+           << "      \"packet_kb\": " << packet_kb << ",\n"
+           << "      \"compression_level\": " << compression_level << ",\n"
+           << "      \"data\": \"" << data << "\",\n"
            << "      \"num_rows\": " << num_rows << ",\n"
            << "      \"num_columns\": " << num_columns << ",\n"
            << "      \"scenario_id\": \"" << scenario_id << "\",\n"
@@ -298,7 +304,7 @@ inline void writeResultsJson(const std::string& filepath,
     }
 
     out << "{\n";
-    out << "  \"format_version\": 2,\n";
+    out << "  \"format_version\": 3,\n";
     out << platform.toJson() << ",\n";
     out << "  \"total_time_sec\": " << std::fixed << std::setprecision(2) << total_time_sec << ",\n";
     out << "  \"results\": [\n";
@@ -314,6 +320,8 @@ inline void writeResultsJson(const std::string& filepath,
 // ============================================================================
 // CsvWriter — fair CSV serialization using Row::visitConst()
 // ============================================================================
+// Used by bench_micro_types only. The macro CSV baseline is the library's own
+// bcsv::CsvWriter / bcsv::CsvReader.
 
 /**
  * Writes a bcsv::Row to a std::ostream in CSV format using visitConst().
@@ -587,14 +595,9 @@ inline size_t validateFile(const std::string& filepath) {
     return size;
 }
 
-/// Generate a temporary file path for benchmark artifacts
+/// File path for a benchmark artifact in this process's temporary directory
 inline std::string tempFilePath(const std::string& prefix, const std::string& extension) {
-    std::error_code ec;
-    const auto absolute = std::filesystem::absolute(prefix + "_bench" + extension, ec);
-    if (ec) {
-        return prefix + "_bench" + extension;
-    }
-    return absolute.string();
+    return TempDir::process().file(prefix + extension);
 }
 
 /// Print a results table to stdout for human consumption
@@ -637,21 +640,36 @@ inline void printResultsTable(const std::vector<BenchmarkResult>& results) {
     std::cout << "\n";
 }
 
-/// Parse command-line arguments into a map
-inline std::map<std::string, std::string> parseArgs(int argc, char* argv[]) {
+/// Parse --key=value / --flag arguments into a map. Exits with code 2 on anything not in
+/// @p known: a mistyped flag that is silently ignored measures something else than intended.
+inline std::map<std::string, std::string> parseArgs(int argc, char* argv[],
+                                                    std::initializer_list<std::string_view> known) {
     std::map<std::string, std::string> args;
     for (int i = 1; i < argc; ++i) {
-        std::string arg = argv[i];
-        if (arg.starts_with("--")) {
-            auto eq = arg.find('=');
-            if (eq != std::string::npos) {
-                args[arg.substr(2, eq - 2)] = arg.substr(eq + 1);
-            } else {
-                args[arg.substr(2)] = "true";
-            }
+        const std::string arg = argv[i];
+        const auto eq = arg.find('=');
+        const std::string key = arg.starts_with("--") ? arg.substr(2, eq == std::string::npos ? eq : eq - 2) : "";
+        if (std::find(known.begin(), known.end(), key) == known.end()) {
+            std::cerr << "ERROR: unknown argument '" << arg << "'. Known:";
+            for (auto k : known) std::cerr << " --" << k;
+            std::cerr << "\n";
+            std::exit(2);
         }
+        args[key] = eq == std::string::npos ? "true" : arg.substr(eq + 1);
     }
     return args;
+}
+
+/// Row count from --rows=N, else --size=S|M|L|XL, else 0 (profile default).
+inline size_t rowsFromArgs(const std::map<std::string, std::string>& args) {
+    if (auto it = args.find("rows"); it != args.end() && std::stoull(it->second) > 0) return std::stoull(it->second);
+    auto it = args.find("size");
+    if (it == args.end() || it->second.empty()) return 0;
+    if (it->second == "S"  || it->second == "s")  return 10000;
+    if (it->second == "M"  || it->second == "m")  return 100000;
+    if (it->second == "L"  || it->second == "l")  return 500000;
+    if (it->second == "XL" || it->second == "xl") return 2000000;
+    throw std::runtime_error("unknown --size=" + it->second + " (expected S, M, L or XL)");
 }
 
 /// Get a size_t argument with default

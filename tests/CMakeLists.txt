@@ -67,12 +67,30 @@ endif()
 
 add_executable(bcsv_gtest ${TEST_SOURCES})
 
-# Link the bcsv library and Google Test
-target_link_libraries(bcsv_gtest PRIVATE 
-    bcsv 
-    gtest 
-    gtest_main
-)
+# Link the bcsv library and Google Test (imported targets; both find_package
+# and FetchContent's googletest provide GTest::gtest / GTest::gtest_main).
+if(TARGET GTest::gtest AND TARGET GTest::gtest_main)
+    target_link_libraries(bcsv_gtest PRIVATE
+        bcsv
+        GTest::gtest
+        GTest::gtest_main
+    )
+else()
+    target_link_libraries(bcsv_gtest PRIVATE
+        bcsv
+        gtest
+        gtest_main
+    )
+endif()
+
+# Integration tests execute the CLI tools; make sure building the test target
+# alone builds the tools those tests invoke too (when tools are enabled).
+if(TARGET bcsvRepair)
+    add_dependencies(bcsv_gtest bcsvRepair)
+endif()
+if(TARGET bcsvCast)
+    add_dependencies(bcsv_gtest bcsvCast)
+endif()
 
 include(GoogleTest)
 gtest_discover_tests(bcsv_gtest DISCOVERY_TIMEOUT 60)
@@ -81,7 +99,7 @@ gtest_discover_tests(bcsv_gtest DISCOVERY_TIMEOUT 60)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_FOUND)
     add_test(NAME pytest_cli_tools
-        COMMAND ${Python3_EXECUTABLE} -m pytest
+        COMMAND ${Python3_EXECUTABLE} -m pytest -x
             "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_cli_tools.py" -v
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
     )
@@ -91,7 +109,7 @@ if(Python3_FOUND)
     )
 
     add_test(NAME pytest_sampler
-        COMMAND ${Python3_EXECUTABLE} -m pytest
+        COMMAND ${Python3_EXECUTABLE} -m pytest -x
             "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_sampler.py" -v
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
     )
@@ -101,7 +119,7 @@ if(Python3_FOUND)
     )
 
     add_test(NAME pytest_validate
-        COMMAND ${Python3_EXECUTABLE} -m pytest
+        COMMAND ${Python3_EXECUTABLE} -m pytest -x
             "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_validate.py" -v
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
     )
@@ -111,7 +129,7 @@ if(Python3_FOUND)
     )
 
     add_test(NAME pytest_cast
-        COMMAND ${Python3_EXECUTABLE} -m pytest
+        COMMAND ${Python3_EXECUTABLE} -m pytest -x
             "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_cast.py" -v
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
     )
@@ -121,7 +139,7 @@ if(Python3_FOUND)
     )
 
     add_test(NAME pytest_compare
-        COMMAND ${Python3_EXECUTABLE} -m pytest
+        COMMAND ${Python3_EXECUTABLE} -m pytest -x
             "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_compare.py" -v
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
     )
@@ -130,9 +148,43 @@ if(Python3_FOUND)
         ENVIRONMENT "BCSV_BUILD_DIR=${CMAKE_BINARY_DIR}"
     )
 
+    # The benchmark scripts decide what counts as a regression. Tests of the
+    # Python code only: nothing is built or timed.
+    add_test(NAME pytest_benchmark_tools
+        COMMAND ${Python3_EXECUTABLE} -m pytest -x
+            "${PROJECT_SOURCE_DIR}/benchmark/tests" -q
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+    )
+    set_tests_properties(pytest_benchmark_tools PROPERTIES TIMEOUT 120)
+
+    # Installs this build to a temporary prefix and consumes it from a separate
+    # project. Needs a native Unix toolchain, so it is not registered for
+    # Windows or cross builds; the package needs the batch codec's define.
+    if(NOT WIN32 AND NOT CMAKE_CROSSCOMPILING AND BUILD_TOOLS AND BCSV_ENABLE_BATCH_CODEC)
+        add_test(NAME pytest_installed_package
+            COMMAND ${Python3_EXECUTABLE} -m pytest -x
+                "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_installed_package.py" -v
+            WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+        )
+        set(_BCSV_CONSUMER_ENV
+            "BCSV_BUILD_DIR=${CMAKE_BINARY_DIR}" "BCSV_CMAKE=${CMAKE_COMMAND}")
+        foreach(_var
+                CMAKE_GENERATOR CMAKE_MAKE_PROGRAM CMAKE_BUILD_TYPE
+                CMAKE_C_COMPILER CMAKE_CXX_COMPILER CMAKE_C_FLAGS CMAKE_CXX_FLAGS
+                CMAKE_EXE_LINKER_FLAGS CMAKE_OSX_ARCHITECTURES CMAKE_OSX_DEPLOYMENT_TARGET)
+            string(REPLACE ";" "\\;" _value "${${_var}}")
+            list(APPEND _BCSV_CONSUMER_ENV "BCSV_${_var}=${_value}")
+        endforeach()
+        set_tests_properties(pytest_installed_package PROPERTIES
+            TIMEOUT 300
+            ENVIRONMENT "${_BCSV_CONSUMER_ENV}"
+            SKIP_RETURN_CODE 5
+        )
+    endif()
+
     # Skips itself when pyarrow/pybcsv are not installed -- see SKIP_RETURN_CODE below.
     add_test(NAME pytest_parquet_tools
-        COMMAND ${Python3_EXECUTABLE} -m pytest
+        COMMAND ${Python3_EXECUTABLE} -m pytest -x
             "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_parquet_tools.py" -v
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
     )

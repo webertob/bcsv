@@ -65,9 +65,9 @@ namespace bcsv {
         
         bool                    isOpen() const              { return stream_.is_open(); }
         bool                    open(const FilePath& filepath);
-        bool                    readNext();
+        bool                    readNext();                 // false at the end of the file (no error message) or when not open; throws on damaged data
         const RowType&          row() const                 { return row_; }
-        size_t                  rowPos() const              { return row_pos_; } // 0-based row index in file
+        size_t                  rowPos() const              { return row_pos_; } // sequential: rows consumed (1 after first row); direct: 0-based index of last read()
         
     protected:
         bool                    readFileHeader();
@@ -127,6 +127,7 @@ namespace bcsv {
 
     protected:
         void    buildFileFooter();
+        bool    buildMissingIndex();
         bool    loadPacket(size_t packetIdx);
         bool    deserializeCachedRow(size_t rowInPacket, size_t index);
     };

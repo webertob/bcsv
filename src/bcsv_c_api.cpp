@@ -8,7 +8,13 @@
  */
 
 #include "bcsv/bcsv_c_api.h"
+#include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <span>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <sstream>
 #include <exception>
 #include <mutex>
@@ -53,11 +59,39 @@ void set_last_error_unknown(const char* where) noexcept {
     g_last_error = std::string(where) + ": unknown exception";
 }
 
+/// Set a pre-formatted error message and mark the channel non-empty.
+void set_last_error_raw(const std::string& msg) noexcept {
+    g_has_error = true;
+    g_last_error = msg;
+}
+
+/// Set an error message prefixed with the exported function name.
+void set_last_error_text(const char* where, const std::string& msg) noexcept {
+    g_has_error = true;
+    g_last_error = std::string(where) + ": " + msg;
+}
+
+/// Set an error from a handle's own message, guaranteeing non-empty text.
+void set_last_error_handle(const char* where, const std::string& msg) noexcept {
+    g_has_error = true;
+    g_last_error = msg.empty() ? (std::string(where) + ": operation failed") : msg;
+}
+
 /// Returns true (and sets error) when @p h is nullptr.
 static bool null_handle(const char* where, const void* h) noexcept {
     if (!h) [[unlikely]] {
         g_has_error = true;
         g_last_error = std::string(where) + ": NULL handle";
+        return true;
+    }
+    return false;
+}
+
+/// Returns true (and sets error) when a required pointer argument is nullptr.
+static bool null_arg(const char* where, const char* what, const void* p) noexcept {
+    if (!p) [[unlikely]] {
+        g_has_error = true;
+        g_last_error = std::string(where) + ": " + what + " is NULL";
         return true;
     }
     return false;
@@ -339,6 +373,59 @@ BCSV_ALWAYS_INLINE double row_cell_to_double(
     return row_cell_widen(r, idx, fn);
 }
 
+/// Scalar write check (ADR-0006): index and column type are checked in every
+/// build. Row::set() does both when RANGE_CHECKING is on (the default), so the
+/// type is checked here only for builds where the core does not.
+template<typename T>
+BCSV_ALWAYS_INLINE void row_set_checked(
+        bcsv::Row* r, int col, const T& value, const char* fn) {
+    if (!row_index_ok(r, col)) [[unlikely]] row_index_error(fn, col);
+    const auto idx = static_cast<size_t>(col);
+    if constexpr (!bcsv::RANGE_CHECKING) {
+        const auto wanted = bcsv::toColumnType<T>();
+        if (r->layout().columnType(idx) != wanted) [[unlikely]]
+            row_type_error(fn, r, idx, toString(wanted));
+    }
+    r->set(idx, value);
+}
+
+/// String variant avoids constructing the std::string before validation.
+inline void row_set_string_checked(
+        bcsv::Row* r, int col, const char* value, const char* fn) {
+    if (!row_index_ok(r, col)) [[unlikely]] row_index_error(fn, col);
+    const auto idx = static_cast<size_t>(col);
+    if (r->layout().columnType(idx) != bcsv::ColumnType::STRING) [[unlikely]]
+        row_type_error(fn, r, idx, "string");
+    r->set(idx, std::string(value));
+}
+
+/// Validate a contiguous array operation before handing it to Row: negative
+/// start column, missing buffer, and the range of an empty operation (which
+/// never reaches Row). Row's span get/set checks the range and the type of every
+/// column itself when RANGE_CHECKING is on (the default); for builds without it
+/// both checks are made here, so the C API checks them in every build (ADR-0006).
+template<typename T>
+inline void check_row_array(
+        const bcsv::Row* r, int start_col, const void* buf,
+        size_t count, const char* fn) {
+    if (start_col < 0) [[unlikely]] row_index_error(fn, start_col);
+    if (count != 0 && !buf) [[unlikely]] {
+        throw std::invalid_argument(std::string(fn) + ": buffer is NULL");
+    }
+    if (count == 0 || !bcsv::RANGE_CHECKING) {
+        const auto sc = static_cast<size_t>(start_col);
+        const size_t cols = r->layout().columnCount();
+        if (sc > cols || count > cols - sc) [[unlikely]] {
+            throw std::out_of_range(std::string(fn) + ": column range out of bounds");
+        }
+        const auto wanted = bcsv::toColumnType<T>();
+        for (size_t c = sc; c < sc + count; ++c) {
+            if (r->layout().columnType(c) != wanted) [[unlikely]]
+                row_type_error(fn, r, c, toString(wanted));
+        }
+    }
+}
+
 } // namespace
 
 #define BCSV_CAPI_TRY_RETURN(where, fallback, expr) \
@@ -363,13 +450,13 @@ BCSV_ALWAYS_INLINE double row_cell_to_double(
         set_last_error_unknown(where); \
     }
 
-// Lean hot-path macros for row get/set — skip the null-handle check (row
-// handles always come from a writer/reader that validated its own handle).
+// Row get/set macros: null handles are refused instead of dereferenced.
 // Fresh error channel per call: docs/ERROR_HANDLING.md §5. The clear goes
 // BEFORE the read so the cell access stays a tail call. The try/catch is
 // required to prevent exceptions propagating through extern "C".
 
 #define BCSV_ROW_GET(fallback, expr) \
+    if (null_handle(__func__, row)) return (fallback); \
     try { \
         clear_last_error(); \
         return (expr); \
@@ -382,6 +469,7 @@ BCSV_ALWAYS_INLINE double row_cell_to_double(
     }
 
 #define BCSV_ROW_SET(stmt) \
+    if (null_handle(__func__, row)) return; \
     try { \
         stmt; \
         clear_last_error(); \
@@ -484,7 +572,8 @@ void bcsv_layout_destroy(bcsv_layout_t layout) {
 }
 
 bool bcsv_layout_has_column(const_bcsv_layout_t layout, const char* name) {
-    if (null_handle("bcsv_layout_has_column", layout)) return false;
+    if (null_handle("bcsv_layout_has_column", layout) ||
+        null_arg("bcsv_layout_has_column", "name", name)) return false;
     BCSV_CAPI_TRY_RETURN("bcsv_layout_has_column", false, static_cast<const bcsv::Layout*>(layout)->hasColumn(name))
 }
 
@@ -494,32 +583,60 @@ size_t bcsv_layout_column_count(const_bcsv_layout_t layout) {
 }
 
 size_t bcsv_layout_column_index(const_bcsv_layout_t layout, const char* name) {
-    if (null_handle("bcsv_layout_column_index", layout)) return SIZE_MAX;
+    if (null_handle("bcsv_layout_column_index", layout) ||
+        null_arg("bcsv_layout_column_index", "name", name)) return SIZE_MAX;
     BCSV_CAPI_TRY_RETURN("bcsv_layout_column_index", SIZE_MAX, static_cast<const bcsv::Layout*>(layout)->columnIndex(name))
 }
 
 const char* bcsv_layout_column_name(const_bcsv_layout_t layout, size_t index) {
     if (null_handle("bcsv_layout_column_name", layout)) return nullptr;
-    BCSV_CAPI_TRY_RETURN("bcsv_layout_column_name", static_cast<const char*>(nullptr), static_cast<const bcsv::Layout*>(layout)->columnName(index).c_str())
+    BCSV_CAPI_TRY_RETURN("bcsv_layout_column_name", static_cast<const char*>(nullptr), ([&]() -> const char* {
+        const auto* l = static_cast<const bcsv::Layout*>(layout);
+        if (index >= l->columnCount()) {
+            throw std::out_of_range("column index " + std::to_string(index) + " out of range");
+        }
+        return l->columnName(index).c_str();
+    })())
 }
 
 bcsv_type_t bcsv_layout_column_type(const_bcsv_layout_t layout, size_t index) {
     if (null_handle("bcsv_layout_column_type", layout)) return (bcsv_type_t)255;
-    BCSV_CAPI_TRY_RETURN("bcsv_layout_column_type", (bcsv_type_t)255, (bcsv_type_t)static_cast<const bcsv::Layout*>(layout)->columnType(index))
+    BCSV_CAPI_TRY_RETURN("bcsv_layout_column_type", (bcsv_type_t)255, ([&]() -> bcsv_type_t {
+        const auto* l = static_cast<const bcsv::Layout*>(layout);
+        if (index >= l->columnCount()) {
+            throw std::out_of_range("column index " + std::to_string(index) + " out of range");
+        }
+        return static_cast<bcsv_type_t>(l->columnType(index));
+    })())
 }
 
 bool bcsv_layout_set_column_name(bcsv_layout_t layout, size_t index, const char* name) {
-    if (null_handle("bcsv_layout_set_column_name", layout)) return false;
-    BCSV_CAPI_TRY_RETURN("bcsv_layout_set_column_name", false, (static_cast<bcsv::Layout*>(layout)->setColumnName(index, name), true))
+    if (null_handle("bcsv_layout_set_column_name", layout) ||
+        null_arg("bcsv_layout_set_column_name", "name", name)) return false;
+    BCSV_CAPI_TRY_RETURN("bcsv_layout_set_column_name", false, ([&]() {
+        auto* l = static_cast<bcsv::Layout*>(layout);
+        if (index >= l->columnCount()) {
+            throw std::out_of_range("column index " + std::to_string(index) + " out of range");
+        }
+        l->setColumnName(index, name);
+        return true;
+    })())
 }
 
 void bcsv_layout_set_column_type(bcsv_layout_t layout, size_t index, bcsv_type_t type) {
     if (null_handle("bcsv_layout_set_column_type", layout)) return;
-    BCSV_CAPI_TRY_VOID("bcsv_layout_set_column_type", static_cast<bcsv::Layout*>(layout)->setColumnType(index, static_cast<bcsv::ColumnType>(type)))
+    BCSV_CAPI_TRY_VOID("bcsv_layout_set_column_type", ([&]() {
+        auto* l = static_cast<bcsv::Layout*>(layout);
+        if (index >= l->columnCount()) {
+            throw std::out_of_range("column index " + std::to_string(index) + " out of range");
+        }
+        l->setColumnType(index, static_cast<bcsv::ColumnType>(type));
+    })())
 }
 
 bool bcsv_layout_add_column(bcsv_layout_t layout, size_t index, const char* name, bcsv_type_t type) {
-    if (null_handle("bcsv_layout_add_column", layout)) return false;
+    if (null_handle("bcsv_layout_add_column", layout) ||
+        null_arg("bcsv_layout_add_column", "name", name)) return false;
     BCSV_CAPI_TRY_RETURN("bcsv_layout_add_column", false, ([&]() {
         bcsv::ColumnDefinition colDef = {name, static_cast<bcsv::ColumnType>(type)};
         static_cast<bcsv::Layout*>(layout)->addColumn(colDef, index);
@@ -548,6 +665,10 @@ bool bcsv_layout_is_compatible(const_bcsv_layout_t layout1, const_bcsv_layout_t 
 
 void bcsv_layout_assign(bcsv_layout_t dest, const_bcsv_layout_t src) {
     if (null_handle("bcsv_layout_assign", dest) || null_handle("bcsv_layout_assign", src)) return;
+    if (dest == src) {
+        clear_last_error();
+        return;   // self-assignment is a no-op, not clear + repopulate from self
+    }
     BCSV_CAPI_TRY_VOID("bcsv_layout_assign", ([&]() {
         auto& d = *static_cast<bcsv::Layout*>(dest);
         const auto& s = *static_cast<const bcsv::Layout*>(src);
@@ -610,14 +731,15 @@ size_t bcsv_reader_count_rows(const_bcsv_reader_t reader) {
 }
 
 bool bcsv_reader_open(bcsv_reader_t reader, const char* filename) {
-    if (null_handle("bcsv_reader_open", reader)) return false;
+    if (null_handle("bcsv_reader_open", reader) ||
+        null_arg("bcsv_reader_open", "filename", filename)) return false;
     try {
         auto* r = static_cast<bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader);
         bool ok = r->open(filename);
         if (ok) {
             clear_last_error();
         } else {
-            g_last_error = r->getErrorMsg();
+            set_last_error_handle("bcsv_reader_open", r->getErrorMsg());
         }
         return ok;
     } catch (const std::exception& ex) {
@@ -658,6 +780,7 @@ const_bcsv_layout_t bcsv_reader_layout(const_bcsv_reader_t reader) {
     if (null_handle("bcsv_reader_layout", reader)) return nullptr;
     BCSV_CAPI_TRY_RETURN("bcsv_reader_layout", static_cast<const_bcsv_layout_t>(nullptr), ([&]() {
         auto r = static_cast<const bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader);
+        if (!r->isOpen()) return static_cast<const_bcsv_layout_t>(nullptr);
         auto l = &(r->layout());
         return reinterpret_cast<const_bcsv_layout_t>(l);
     })())
@@ -669,9 +792,11 @@ bool bcsv_reader_next(bcsv_reader_t reader) {
         auto* r = static_cast<bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader);
         bool ok = r->readNext();
         if (!ok) [[unlikely]] {
+            // End of file (no message) clears the channel, so a loop that ends here
+            // can tell EOF from an error. lean: success does not touch it.
             const auto& msg = r->getErrorMsg();
-            if (!msg.empty()) { g_has_error = true; g_last_error = msg; }
-            // lean: no clear_last_error on success or empty-error EOF
+            if (msg.empty()) clear_last_error();
+            else             set_last_error_raw(msg);
         }
         return ok;
     } catch (const std::exception& ex) {
@@ -697,11 +822,16 @@ size_t bcsv_reader_index(const_bcsv_reader_t reader) {
 }
 
 bool bcsv_reader_open_ex(bcsv_reader_t reader, const char* filename, bool rebuild_footer) {
-    if (null_handle("bcsv_reader_open_ex", reader)) return false;
+    if (null_handle("bcsv_reader_open_ex", reader) ||
+        null_arg("bcsv_reader_open_ex", "filename", filename)) return false;
     try {
         auto* r = static_cast<bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader);
         bool ok = r->open(filename, rebuild_footer);
-        if (ok) { clear_last_error(); } else { g_last_error = r->getErrorMsg(); }
+        if (ok) {
+            clear_last_error();
+        } else {
+            set_last_error_handle("bcsv_reader_open_ex", r->getErrorMsg());
+        }
         return ok;
     } catch (const std::exception& ex) { set_last_error("bcsv_reader_open_ex", ex); return false;
     } catch (...) { set_last_error_unknown("bcsv_reader_open_ex"); return false; }
@@ -712,7 +842,11 @@ bool bcsv_reader_read(bcsv_reader_t reader, size_t index) {
     try {
         auto* r = static_cast<bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader);
         bool ok = r->read(index);
-        if (!ok && !r->getErrorMsg().empty()) { g_last_error = r->getErrorMsg(); } else { clear_last_error(); }
+        if (ok) {
+            clear_last_error();
+        } else {
+            set_last_error_handle("bcsv_reader_read", r->getErrorMsg());
+        }
         return ok;
     } catch (const std::exception& ex) { set_last_error("bcsv_reader_read", ex); return false;
     } catch (...) { set_last_error_unknown("bcsv_reader_read"); return false; }
@@ -800,7 +934,12 @@ void bcsv_writer_flush_async(bcsv_writer_t writer) {
 }
 
 bool bcsv_writer_open(bcsv_writer_t writer, const char* filename, bool overwrite, int compress, int block_size_kb, bcsv_file_flags_t flags) {
-    if (null_handle("bcsv_writer_open", writer)) return false;
+    if (null_handle("bcsv_writer_open", writer) ||
+        null_arg("bcsv_writer_open", "filename", filename)) return false;
+    // Out-of-range values are clamped by Writer::open(), as they always were:
+    // compress to 0..9 (negative: 9), block size to 64 KB..1 GB (negative: 64 KB).
+    // Callers pass (0, 0) and expect an uncompressed file with the smallest packets.
+    block_size_kb = std::max(block_size_kb, 0);
     try {
         auto* h = static_cast<WriterHandle*>(writer);
         // Auto-set codec flags so the file header is correct
@@ -816,8 +955,7 @@ bool bcsv_writer_open(bcsv_writer_t writer, const char* filename, bool overwrite
         if (ok) {
             clear_last_error();
         } else {
-            g_has_error = true;
-            g_last_error = *h->errorMsg_fn(h->ptr);
+            set_last_error_handle("bcsv_writer_open", *h->errorMsg_fn(h->ptr));
         }
         return ok;
     } catch (const std::exception& ex) {
@@ -894,6 +1032,7 @@ bool bcsv_writer_write(bcsv_writer_t writer, const_bcsv_row_t row) {
     try {
         auto* h = static_cast<WriterHandle*>(writer);
         h->write_fn(h->ptr, *static_cast<const bcsv::Row*>(row));
+        clear_last_error();
         return true;
     } catch (const std::exception& ex) { set_last_error("bcsv_writer_write", ex); return false;
     } catch (...) { set_last_error_unknown("bcsv_writer_write"); return false; }
@@ -941,11 +1080,16 @@ void bcsv_csv_reader_destroy(bcsv_csv_reader_t reader) {
 }
 
 bool bcsv_csv_reader_open(bcsv_csv_reader_t reader, const char* filename, bool has_header) {
-    if (null_handle("bcsv_csv_reader_open", reader)) return false;
+    if (null_handle("bcsv_csv_reader_open", reader) ||
+        null_arg("bcsv_csv_reader_open", "filename", filename)) return false;
     try {
         auto* r = static_cast<bcsv::CsvReader<bcsv::Layout>*>(reader);
         bool ok = r->open(filename, has_header);
-        if (ok) { clear_last_error(); } else { g_last_error = r->getErrorMsg(); }
+        if (ok) {
+            clear_last_error();
+        } else {
+            set_last_error_handle("bcsv_csv_reader_open", r->getErrorMsg());
+        }
         return ok;
     } catch (const std::exception& ex) { set_last_error("bcsv_csv_reader_open", ex); return false;
     } catch (...) { set_last_error_unknown("bcsv_csv_reader_open"); return false; }
@@ -987,7 +1131,11 @@ bool bcsv_csv_reader_next(bcsv_csv_reader_t reader) {
     try {
         auto* r = static_cast<bcsv::CsvReader<bcsv::Layout>*>(reader);
         bool ok = r->readNext();
-        if (!ok && !r->getErrorMsg().empty()) { g_last_error = r->getErrorMsg(); } else { clear_last_error(); }
+        if (!ok && !r->getErrorMsg().empty()) {
+            set_last_error_raw(r->getErrorMsg());
+        } else {
+            clear_last_error();
+        }
         return ok;
     } catch (const std::exception& ex) { set_last_error("bcsv_csv_reader_next", ex); return false;
     } catch (...) { set_last_error_unknown("bcsv_csv_reader_next"); return false; }
@@ -1038,11 +1186,16 @@ void bcsv_csv_writer_destroy(bcsv_csv_writer_t writer) {
 }
 
 bool bcsv_csv_writer_open(bcsv_csv_writer_t writer, const char* filename, bool overwrite, bool include_header) {
-    if (null_handle("bcsv_csv_writer_open", writer)) return false;
+    if (null_handle("bcsv_csv_writer_open", writer) ||
+        null_arg("bcsv_csv_writer_open", "filename", filename)) return false;
     try {
         auto* w = static_cast<bcsv::CsvWriter<bcsv::Layout>*>(writer);
         bool ok = w->open(filename, overwrite, include_header);
-        if (ok) { clear_last_error(); } else { g_last_error = w->getErrorMsg(); }
+        if (ok) {
+            clear_last_error();
+        } else {
+            set_last_error_handle("bcsv_csv_writer_open", w->getErrorMsg());
+        }
         return ok;
     } catch (const std::exception& ex) { set_last_error("bcsv_csv_writer_open", ex); return false;
     } catch (...) { set_last_error_unknown("bcsv_csv_writer_open"); return false; }
@@ -1222,9 +1375,9 @@ const char* bcsv_row_get_string(const_bcsv_row_t row, int col) {
 // type mismatch) is reported as false with a fresh error string; *out is then
 // untouched. A NULL out is refused rather than trusted across the FFI.
 #define BCSV_ROW_TRY_GET(call) \
+    if (null_handle(__func__, row)) return false; \
     if (!out) [[unlikely]] { \
-        g_has_error = true; \
-        g_last_error = std::string(__func__) + ": out is NULL"; \
+        set_last_error_text(__func__, "out is NULL"); \
         return false; \
     } \
     clear_last_error(); \
@@ -1280,122 +1433,266 @@ bool bcsv_row_try_get_string(const_bcsv_row_t row, int col, const char** out) {
 }
 
 void bcsv_row_set_bool(bcsv_row_t row, int col, bool value) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set(col, value))
+    BCSV_ROW_SET(row_set_checked<bool>(static_cast<bcsv::Row*>(row), col, value, __func__))
 }
 void bcsv_row_set_uint8(bcsv_row_t row, int col, uint8_t value) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set(col, value))
+    BCSV_ROW_SET(row_set_checked<uint8_t>(static_cast<bcsv::Row*>(row), col, value, __func__))
 }
 void bcsv_row_set_uint16(bcsv_row_t row, int col, uint16_t value) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set(col, value))
+    BCSV_ROW_SET(row_set_checked<uint16_t>(static_cast<bcsv::Row*>(row), col, value, __func__))
 }
 void bcsv_row_set_uint32(bcsv_row_t row, int col, uint32_t value) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set(col, value))
+    BCSV_ROW_SET(row_set_checked<uint32_t>(static_cast<bcsv::Row*>(row), col, value, __func__))
 }
 void bcsv_row_set_uint64(bcsv_row_t row, int col, uint64_t value) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set(col, value))
+    BCSV_ROW_SET(row_set_checked<uint64_t>(static_cast<bcsv::Row*>(row), col, value, __func__))
 }
 void bcsv_row_set_int8(bcsv_row_t row, int col, int8_t value) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set(col, value))
+    BCSV_ROW_SET(row_set_checked<int8_t>(static_cast<bcsv::Row*>(row), col, value, __func__))
 }
 void bcsv_row_set_int16(bcsv_row_t row, int col, int16_t value) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set(col, value))
+    BCSV_ROW_SET(row_set_checked<int16_t>(static_cast<bcsv::Row*>(row), col, value, __func__))
 }
 void bcsv_row_set_int32(bcsv_row_t row, int col, int32_t value) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set(col, value))
+    BCSV_ROW_SET(row_set_checked<int32_t>(static_cast<bcsv::Row*>(row), col, value, __func__))
 }
 void bcsv_row_set_int64(bcsv_row_t row, int col, int64_t value) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set(col, value))
+    BCSV_ROW_SET(row_set_checked<int64_t>(static_cast<bcsv::Row*>(row), col, value, __func__))
 }
 void bcsv_row_set_float(bcsv_row_t row, int col, float value) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set(col, value))
+    BCSV_ROW_SET(row_set_checked<float>(static_cast<bcsv::Row*>(row), col, value, __func__))
 }
 void bcsv_row_set_double(bcsv_row_t row, int col, double value) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set(col, value))
+    BCSV_ROW_SET(row_set_checked<double>(static_cast<bcsv::Row*>(row), col, value, __func__))
 }
 void bcsv_row_set_string(bcsv_row_t row, int col, const char* value) {
-    if (!value) [[unlikely]] { g_has_error = true; g_last_error = "bcsv_row_set_string: value is NULL"; return; }
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set(col, std::string(value)))
+    if (null_handle(__func__, row)) return;
+    if (!value) [[unlikely]] { set_last_error_text(__func__, "value is NULL"); return; }
+    BCSV_ROW_SET(row_set_string_checked(static_cast<bcsv::Row*>(row), col, value, __func__))
 }
 
 // Vectorized get functions
 void bcsv_row_get_bool_array(const_bcsv_row_t row, int start_col, bool* dst, size_t count) {
-    auto s = std::span<bool>(dst, count);
-    BCSV_ROW_SET(static_cast<const bcsv::Row*>(row)->get<bool>(start_col, s))
+    BCSV_ROW_SET({
+        const auto* r = static_cast<const bcsv::Row*>(row);
+        check_row_array<bool>(r, start_col, dst, count, __func__);
+        if (count != 0) {
+            auto s = std::span<bool>(dst, count);
+            r->get<bool>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_get_uint8_array(const_bcsv_row_t row, int start_col, uint8_t* dst, size_t count) {
-    auto s = std::span<uint8_t>(dst, count);
-    BCSV_ROW_SET(static_cast<const bcsv::Row*>(row)->get<uint8_t>(start_col, s))
+    BCSV_ROW_SET({
+        const auto* r = static_cast<const bcsv::Row*>(row);
+        check_row_array<uint8_t>(r, start_col, dst, count, __func__);
+        if (count != 0) {
+            auto s = std::span<uint8_t>(dst, count);
+            r->get<uint8_t>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_get_uint16_array(const_bcsv_row_t row, int start_col, uint16_t* dst, size_t count) {
-    auto s = std::span<uint16_t>(dst, count);
-    BCSV_ROW_SET(static_cast<const bcsv::Row*>(row)->get<uint16_t>(start_col, s))
+    BCSV_ROW_SET({
+        const auto* r = static_cast<const bcsv::Row*>(row);
+        check_row_array<uint16_t>(r, start_col, dst, count, __func__);
+        if (count != 0) {
+            auto s = std::span<uint16_t>(dst, count);
+            r->get<uint16_t>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_get_uint32_array(const_bcsv_row_t row, int start_col, uint32_t* dst, size_t count) {
-    auto s = std::span<uint32_t>(dst, count);
-    BCSV_ROW_SET(static_cast<const bcsv::Row*>(row)->get<uint32_t>(start_col, s))
+    BCSV_ROW_SET({
+        const auto* r = static_cast<const bcsv::Row*>(row);
+        check_row_array<uint32_t>(r, start_col, dst, count, __func__);
+        if (count != 0) {
+            auto s = std::span<uint32_t>(dst, count);
+            r->get<uint32_t>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_get_uint64_array(const_bcsv_row_t row, int start_col, uint64_t* dst, size_t count) {
-    auto s = std::span<uint64_t>(dst, count);
-    BCSV_ROW_SET(static_cast<const bcsv::Row*>(row)->get<uint64_t>(start_col, s))
+    BCSV_ROW_SET({
+        const auto* r = static_cast<const bcsv::Row*>(row);
+        check_row_array<uint64_t>(r, start_col, dst, count, __func__);
+        if (count != 0) {
+            auto s = std::span<uint64_t>(dst, count);
+            r->get<uint64_t>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_get_int8_array(const_bcsv_row_t row, int start_col, int8_t* dst, size_t count) {
-    auto s = std::span<int8_t>(dst, count);
-    BCSV_ROW_SET(static_cast<const bcsv::Row*>(row)->get<int8_t>(start_col, s))
+    BCSV_ROW_SET({
+        const auto* r = static_cast<const bcsv::Row*>(row);
+        check_row_array<int8_t>(r, start_col, dst, count, __func__);
+        if (count != 0) {
+            auto s = std::span<int8_t>(dst, count);
+            r->get<int8_t>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_get_int16_array(const_bcsv_row_t row, int start_col, int16_t* dst, size_t count) {
-    auto s = std::span<int16_t>(dst, count);
-    BCSV_ROW_SET(static_cast<const bcsv::Row*>(row)->get<int16_t>(start_col, s))
+    BCSV_ROW_SET({
+        const auto* r = static_cast<const bcsv::Row*>(row);
+        check_row_array<int16_t>(r, start_col, dst, count, __func__);
+        if (count != 0) {
+            auto s = std::span<int16_t>(dst, count);
+            r->get<int16_t>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_get_int32_array(const_bcsv_row_t row, int start_col, int32_t* dst, size_t count) {
-    auto s = std::span<int32_t>(dst, count);
-    BCSV_ROW_SET(static_cast<const bcsv::Row*>(row)->get<int32_t>(start_col, s))
+    BCSV_ROW_SET({
+        const auto* r = static_cast<const bcsv::Row*>(row);
+        check_row_array<int32_t>(r, start_col, dst, count, __func__);
+        if (count != 0) {
+            auto s = std::span<int32_t>(dst, count);
+            r->get<int32_t>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_get_int64_array(const_bcsv_row_t row, int start_col, int64_t* dst, size_t count) {
-    auto s = std::span<int64_t>(dst, count);
-    BCSV_ROW_SET(static_cast<const bcsv::Row*>(row)->get<int64_t>(start_col, s))
+    BCSV_ROW_SET({
+        const auto* r = static_cast<const bcsv::Row*>(row);
+        check_row_array<int64_t>(r, start_col, dst, count, __func__);
+        if (count != 0) {
+            auto s = std::span<int64_t>(dst, count);
+            r->get<int64_t>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_get_float_array(const_bcsv_row_t row, int start_col, float* dst, size_t count) {
-    auto s = std::span<float>(dst, count);
-    BCSV_ROW_SET(static_cast<const bcsv::Row*>(row)->get<float>(start_col, s))
+    BCSV_ROW_SET({
+        const auto* r = static_cast<const bcsv::Row*>(row);
+        check_row_array<float>(r, start_col, dst, count, __func__);
+        if (count != 0) {
+            auto s = std::span<float>(dst, count);
+            r->get<float>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_get_double_array(const_bcsv_row_t row, int start_col, double* dst, size_t count) {
-    auto s = std::span<double>(dst, count);
-    BCSV_ROW_SET(static_cast<const bcsv::Row*>(row)->get<double>(start_col, s))
+    BCSV_ROW_SET({
+        const auto* r = static_cast<const bcsv::Row*>(row);
+        check_row_array<double>(r, start_col, dst, count, __func__);
+        if (count != 0) {
+            auto s = std::span<double>(dst, count);
+            r->get<double>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 
 // Vectorized set functions
 void bcsv_row_set_bool_array(bcsv_row_t row, int start_col, const bool* src, size_t count) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set<bool>(start_col, std::span<const bool>(src, count)))
+    BCSV_ROW_SET({
+        auto* r = static_cast<bcsv::Row*>(row);
+        check_row_array<bool>(r, start_col, src, count, __func__);
+        if (count != 0) {
+            auto s = std::span<const bool>(src, count);
+            r->set<bool>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_set_uint8_array(bcsv_row_t row, int start_col, const uint8_t* src, size_t count) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set<uint8_t>(start_col, std::span<const uint8_t>(src, count)))
+    BCSV_ROW_SET({
+        auto* r = static_cast<bcsv::Row*>(row);
+        check_row_array<uint8_t>(r, start_col, src, count, __func__);
+        if (count != 0) {
+            auto s = std::span<const uint8_t>(src, count);
+            r->set<uint8_t>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_set_uint16_array(bcsv_row_t row, int start_col, const uint16_t* src, size_t count) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set<uint16_t>(start_col, std::span<const uint16_t>(src, count)))
+    BCSV_ROW_SET({
+        auto* r = static_cast<bcsv::Row*>(row);
+        check_row_array<uint16_t>(r, start_col, src, count, __func__);
+        if (count != 0) {
+            auto s = std::span<const uint16_t>(src, count);
+            r->set<uint16_t>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_set_uint32_array(bcsv_row_t row, int start_col, const uint32_t* src, size_t count) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set<uint32_t>(start_col, std::span<const uint32_t>(src, count)))
+    BCSV_ROW_SET({
+        auto* r = static_cast<bcsv::Row*>(row);
+        check_row_array<uint32_t>(r, start_col, src, count, __func__);
+        if (count != 0) {
+            auto s = std::span<const uint32_t>(src, count);
+            r->set<uint32_t>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_set_uint64_array(bcsv_row_t row, int start_col, const uint64_t* src, size_t count) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set<uint64_t>(start_col, std::span<const uint64_t>(src, count)))
+    BCSV_ROW_SET({
+        auto* r = static_cast<bcsv::Row*>(row);
+        check_row_array<uint64_t>(r, start_col, src, count, __func__);
+        if (count != 0) {
+            auto s = std::span<const uint64_t>(src, count);
+            r->set<uint64_t>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_set_int8_array(bcsv_row_t row, int start_col, const int8_t* src, size_t count) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set<int8_t>(start_col, std::span<const int8_t>(src, count)))
+    BCSV_ROW_SET({
+        auto* r = static_cast<bcsv::Row*>(row);
+        check_row_array<int8_t>(r, start_col, src, count, __func__);
+        if (count != 0) {
+            auto s = std::span<const int8_t>(src, count);
+            r->set<int8_t>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_set_int16_array(bcsv_row_t row, int start_col, const int16_t* src, size_t count) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set<int16_t>(start_col, std::span<const int16_t>(src, count)))
+    BCSV_ROW_SET({
+        auto* r = static_cast<bcsv::Row*>(row);
+        check_row_array<int16_t>(r, start_col, src, count, __func__);
+        if (count != 0) {
+            auto s = std::span<const int16_t>(src, count);
+            r->set<int16_t>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_set_int32_array(bcsv_row_t row, int start_col, const int32_t* src, size_t count) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set<int32_t>(start_col, std::span<const int32_t>(src, count)))
+    BCSV_ROW_SET({
+        auto* r = static_cast<bcsv::Row*>(row);
+        check_row_array<int32_t>(r, start_col, src, count, __func__);
+        if (count != 0) {
+            auto s = std::span<const int32_t>(src, count);
+            r->set<int32_t>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_set_int64_array(bcsv_row_t row, int start_col, const int64_t* src, size_t count) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set<int64_t>(start_col, std::span<const int64_t>(src, count)))
+    BCSV_ROW_SET({
+        auto* r = static_cast<bcsv::Row*>(row);
+        check_row_array<int64_t>(r, start_col, src, count, __func__);
+        if (count != 0) {
+            auto s = std::span<const int64_t>(src, count);
+            r->set<int64_t>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_set_float_array(bcsv_row_t row, int start_col, const float* src, size_t count) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set<float>(start_col, std::span<const float>(src, count)))
+    BCSV_ROW_SET({
+        auto* r = static_cast<bcsv::Row*>(row);
+        check_row_array<float>(r, start_col, src, count, __func__);
+        if (count != 0) {
+            auto s = std::span<const float>(src, count);
+            r->set<float>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 void bcsv_row_set_double_array(bcsv_row_t row, int start_col, const double* src, size_t count) {
-    BCSV_ROW_SET(static_cast<bcsv::Row*>(row)->set<double>(start_col, std::span<const double>(src, count)))
+    BCSV_ROW_SET({
+        auto* r = static_cast<bcsv::Row*>(row);
+        check_row_array<double>(r, start_col, src, count, __func__);
+        if (count != 0) {
+            auto s = std::span<const double>(src, count);
+            r->set<double>(static_cast<size_t>(start_col), s);
+        }
+    })
 }
 
 const char* bcsv_row_to_string(const_bcsv_row_t row) {
@@ -1419,8 +1716,13 @@ size_t bcsv_row_column_count(const_bcsv_row_t row) {
 // ============================================================================
 void bcsv_row_visit_const(const_bcsv_row_t row, size_t start_col, size_t count,
                            bcsv_visit_callback_t cb, void* user_data) {
-    if (null_handle("bcsv_row_visit_const", row) || !cb) return;
+    if (null_handle("bcsv_row_visit_const", row)) return;
+    if (!cb) {
+        set_last_error_text("bcsv_row_visit_const", "callback is NULL");
+        return;
+    }
     try {
+        clear_last_error();
         const auto* r = static_cast<const bcsv::Row*>(row);
         const auto& layout = r->layout();
         const size_t end = start_col + count;
@@ -1500,8 +1802,7 @@ bool bcsv_sampler_set_conditional(bcsv_sampler_t sampler, const char* expr) {
             return true;
         } else {
             h->error_msg = result.error_msg;
-            g_has_error = true;
-            g_last_error = "bcsv_sampler_set_conditional: " + result.error_msg;
+            set_last_error_text("bcsv_sampler_set_conditional", result.error_msg);
             return false;
         }
     } catch (const std::exception& ex) {
@@ -1526,8 +1827,7 @@ bool bcsv_sampler_set_selection(bcsv_sampler_t sampler, const char* expr) {
             return true;
         } else {
             h->error_msg = result.error_msg;
-            g_has_error = true;
-            g_last_error = "bcsv_sampler_set_selection: " + result.error_msg;
+            set_last_error_text("bcsv_sampler_set_selection", result.error_msg);
             return false;
         }
     } catch (const std::exception& ex) {
@@ -1567,7 +1867,11 @@ bool bcsv_sampler_next(bcsv_sampler_t sampler) {
     if (null_handle("bcsv_sampler_next", sampler)) return false;
     try {
         auto* h = static_cast<SamplerHandle*>(sampler);
-        return h->sampler->next();
+        const bool ok = h->sampler->next();
+        // false is the end of the data: errors arrive as exceptions
+        clear_last_error();
+        h->error_msg.clear();
+        return ok;
     } catch (const std::exception& ex) {
         set_last_error("bcsv_sampler_next", ex);
         static_cast<SamplerHandle*>(sampler)->error_msg = ex.what();
@@ -1675,10 +1979,13 @@ size_t bcsv_reader_read_columns(bcsv_reader_t reader, void** bufs,
         const auto& layout = r->layout();
         const size_t actual_cols = layout.columnCount();
         if (num_cols != actual_cols) {
-            g_has_error = true;
-            g_last_error = "bcsv_reader_read_columns: num_cols (" +
-                           std::to_string(num_cols) + ") != layout column count (" +
-                           std::to_string(actual_cols) + ")";
+            set_last_error_text("bcsv_reader_read_columns",
+                "num_cols (" + std::to_string(num_cols) +
+                ") != layout column count (" + std::to_string(actual_cols) + ")");
+            return 0;
+        }
+        if (num_cols != 0 && !bufs) {
+            set_last_error_text("bcsv_reader_read_columns", "bufs is NULL");
             return 0;
         }
 
@@ -1688,6 +1995,11 @@ size_t bcsv_reader_read_columns(bcsv_reader_t reader, void** bufs,
         for (size_t c = 0; c < num_cols; ++c) {
             col_types[c] = layout.columnType(c);
             is_string[c] = (col_types[c] == bcsv::ColumnType::STRING);
+            if (!is_string[c] && max_rows != 0 && !bufs[c]) {
+                set_last_error_text("bcsv_reader_read_columns",
+                    "column buffer " + std::to_string(c) + " is NULL");
+                return 0;
+            }
         }
 
         // Prepare columnar string storage
@@ -1726,6 +2038,7 @@ size_t bcsv_reader_read_columns(bcsv_reader_t reader, void** bufs,
 }
 
 const char* bcsv_reader_column_string(bcsv_reader_t reader, size_t col, size_t row) {
+    if (null_handle("bcsv_reader_column_string", reader)) return "";
     const auto* state = columnar_find(reader);
     if (!state) return "";
     if (col >= state->string_cols.size()) return "";
@@ -1734,6 +2047,7 @@ const char* bcsv_reader_column_string(bcsv_reader_t reader, size_t col, size_t r
 }
 
 size_t bcsv_reader_column_string_count(bcsv_reader_t reader, size_t col) {
+    if (null_handle("bcsv_reader_column_string_count", reader)) return 0;
     const auto* state = columnar_find(reader);
     if (!state) return 0;
     if (col >= state->string_cols.size()) return 0;
@@ -1742,6 +2056,7 @@ size_t bcsv_reader_column_string_count(bcsv_reader_t reader, size_t col) {
 
 size_t bcsv_reader_column_strings_packed(bcsv_reader_t reader, size_t col,
                                           char* out_buf, size_t buf_size) {
+    if (null_handle("bcsv_reader_column_strings_packed", reader)) return 0;
     const auto* state = columnar_find(reader);
     if (!state) return 0;
     if (col >= state->string_cols.size()) return 0;
@@ -1776,10 +2091,13 @@ bool bcsv_writer_write_columns(bcsv_writer_t writer, const void** bufs,
         const auto* layout = h->layout_fn(h->ptr);
         const size_t actual_cols = layout->columnCount();
         if (num_cols != actual_cols) {
-            g_has_error = true;
-            g_last_error = "bcsv_writer_write_columns: num_cols (" +
-                           std::to_string(num_cols) + ") != layout column count (" +
-                           std::to_string(actual_cols) + ")";
+            set_last_error_text("bcsv_writer_write_columns",
+                "num_cols (" + std::to_string(num_cols) +
+                ") != layout column count (" + std::to_string(actual_cols) + ")");
+            return false;
+        }
+        if (num_cols != 0 && !bufs) {
+            set_last_error_text("bcsv_writer_write_columns", "bufs is NULL");
             return false;
         }
 
@@ -1789,6 +2107,11 @@ bool bcsv_writer_write_columns(bcsv_writer_t writer, const void** bufs,
         for (size_t c = 0; c < num_cols; ++c) {
             col_types[c] = layout->columnType(c);
             is_string[c] = (col_types[c] == bcsv::ColumnType::STRING);
+            if (num_rows != 0 && !bufs[c]) {
+                set_last_error_text("bcsv_writer_write_columns",
+                    "column buffer " + std::to_string(c) + " is NULL");
+                return false;
+            }
         }
 
         // Write loop

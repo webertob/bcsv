@@ -1,3 +1,7 @@
+# Note: the active build backend is scikit-build-core, which does not read
+# MANIFEST.in; this file is kept accurate for setuptools-based fallbacks and
+# for tools that inspect it. The sdist contents are produced by scikit-build-core
+# after sync_headers.py has populated include/, src/ and LICENSE.
 include README.md
 include LICENSE
 include VERSION.txt
@@ -8,6 +12,7 @@ recursive-include pybcsv *.pyi
 recursive-include include *.h
 recursive-include include *.hpp
 recursive-include include *.c
+recursive-include include LICENSE
 
 # Only include C/C++ sources from the python package that are intentionally shipped
 include pybcsv/bindings.cpp

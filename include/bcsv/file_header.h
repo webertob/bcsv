@@ -115,8 +115,12 @@ namespace bcsv {
      * - 0x0B: string
      * 
      * @subsection flag_bits Feature Flags (16-bit bitfield)
-     * - 0x0001: Zero-Order-Hold compression enabled
-     * - Bits 1-15: Reserved for future optional features
+     * - 0x0001: ZERO_ORDER_HOLD row codec
+     * - 0x0002: NO_FILE_INDEX (minimal 28-byte footer; packet codecs)
+     * - 0x0004: STREAM_MODE (stream file codec, no footer)
+     * - 0x0008: BATCH_COMPRESS (batch-LZ4 packet codec)
+     * - 0x0010: DELTA_ENCODING (Delta002 row codec)
+     * - Bits 5-15: Reserved for future optional features
      * 
      * @note All multi-byte integers are stored in little-endian format
      * @note Column names are stored without null terminators to save space
@@ -194,6 +198,13 @@ namespace bcsv {
         // Magic number validation
         bool        isValidMagic() const                { return const_section_.magic == BCSV_MAGIC; }
         uint32_t    getMagic() const                    { return const_section_.magic; }
+
+        /// File-format version compatibility (VERSIONING.md Rules A/B):
+        /// major must match exactly, minor must be <= ours.  Patch is free.
+        bool        isVersionCompatible() const {
+            return const_section_.version_major == static_cast<uint8_t>(version::MAJOR) &&
+                   const_section_.version_minor <= static_cast<uint8_t>(version::MINOR);
+        }
 
         /**
          * @brief Binary I/O operations for complete file headers

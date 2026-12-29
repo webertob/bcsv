@@ -316,9 +316,9 @@ namespace BCSV
 
             _reader = new BcsvReader();
 
-            // rebuildFooter: a recording written with NO_FILE_INDEX has no packet
-            // index, and addressing rows by index needs one. Rebuilding costs a
-            // scan at open and nothing afterwards.
+            // rebuildFooter: a recording whose writer never reached Close() has no
+            // packet index, and addressing rows by index needs one. Rebuilding costs
+            // a scan at open and nothing afterwards.
             if (!_reader.TryOpen(resolved, rebuildFooter: true))
             {
                 Debug.LogError(name + " (BcsvPlayer): could not open " + resolved + " — " +

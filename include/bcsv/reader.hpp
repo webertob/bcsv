@@ -173,8 +173,7 @@ namespace bcsv {
             file_header_.readFromBinary(stream_, layout);
             
             // Check version compatibility: same major, minor <= ours
-            if (file_header_.versionMajor() != static_cast<uint8_t>(version::MAJOR) || 
-                file_header_.versionMinor() > static_cast<uint8_t>(version::MINOR)) {
+            if (!file_header_.isVersionCompatible()) {
                 std::ostringstream oss;
                 oss << "Error: Incompatible file version: "
                     << static_cast<int>(file_header_.versionMajor()) << "."
@@ -220,6 +219,7 @@ namespace bcsv {
         // directly: the batch codec's background thread may be touching the
         // stream concurrently, so its state is not ours to inspect here.
         if (!file_codec_.readGood(stream_)) {
+            err_msg_.clear();   // end of file: not an error, and none from before remains
             return false;
         }
 
@@ -228,12 +228,8 @@ namespace bcsv {
 
         // Check for EOF sentinel
         if (rowRawData.data() == EOF_SENTINEL.data()) {
+            err_msg_.clear();
             return false;
-        }
-
-        // Reset RowCodec state if a packet boundary was crossed
-        if (file_codec_.packetBoundaryCrossed()) {
-            row_codec_.reset();
         }
 
         // Check for ZoH repeat sentinel — reuse previous row
@@ -244,8 +240,21 @@ namespace bcsv {
             if (row_pos_ == 0 && row_.layout().columnCount() > 0) {
                 throw std::runtime_error("Error: Cannot repeat previous row, no previous row data available");
             }
+            // Packets are independent: the first row of one cannot repeat a row
+            // of the packet before it.
+            if (file_codec_.packetBoundaryCrossed()) {
+                if (row_.layout().columnCount() > 0) {
+                    throw std::runtime_error("Error: Cannot repeat previous row on the first row of a packet");
+                }
+                row_codec_.reset();
+            }
             row_pos_++;
             return true;
+        }
+
+        // Reset RowCodec state if a packet boundary was crossed
+        if (file_codec_.packetBoundaryCrossed()) {
+            row_codec_.reset();
         }
 
         // Deserialize row via row codec (Item 11)
@@ -281,16 +290,63 @@ namespace bcsv {
 
         // additionally read file footer
         try {
-            if(!file_footer_.read(Base::stream_)) {
-                if(!rebuildFooter) {
-                    Base::err_msg_ = "Error: FileFooter missing or invalid (use rebuildFooter=true to reconstruct)";
+            bool footerValid = file_footer_.read(Base::stream_);
+            // A NO_FILE_INDEX footer is valid (row_count > 0, empty index): the
+            // file opens, rowCount() and readNext() need no index, and the first
+            // read(index) builds it (see buildMissingIndex()).  With
+            // rebuildFooter=true it is built here instead.
+            const bool needsRebuild = footerValid && file_footer_.needsIndexRebuild();
+            std::string footerProblem;
+
+            // Validate byte offsets against the actual file layout: every
+            // packet must start after the FileHeader and leave room for a
+            // PacketHeader before the footer.  FileFooter::read validated the
+            // structural ordering; this adds the file-size-relative bounds.
+            if (footerValid && !needsRebuild && !file_footer_.packetIndex().empty()) {
+                const auto& index = file_footer_.packetIndex();
+                std::error_code ec;
+                const uint64_t fileSize = std::filesystem::file_size(Base::file_path_, ec);
+                if (ec) {
+                    footerValid = false;
+                    footerProblem = "cannot determine file size";
+                } else {
+                    const uint64_t headerSize = FileHeader::getBinarySize(Base::layout());
+                    const uint64_t footerSize = file_footer_.encodedSize();
+                    if (footerSize > fileSize || headerSize > fileSize - footerSize) {
+                        footerValid = false;
+                        footerProblem = "file footer larger than packet region";
+                    } else {
+                        const uint64_t footerStart = fileSize - footerSize;
+                        for (const auto& entry : index) {
+                            if (entry.byte_offset < headerSize ||
+                                entry.byte_offset > footerStart ||
+                                footerStart - entry.byte_offset < sizeof(PacketHeader)) {
+                                footerValid = false;
+                                footerProblem =
+                                    "FileFooter packet index offset is outside the packet region";
+                                break;
+                            }
+
+                        }
+                    }
+                }
+            }
+
+            if (!footerValid || (needsRebuild && rebuildFooter)) {
+                if (!rebuildFooter) {
+                    Base::err_msg_ = footerProblem.empty()
+                        ? "Error: FileFooter missing or invalid (use rebuildFooter=true to reconstruct)"
+                        : "Error: FileFooter invalid (" + footerProblem +
+                          "; use rebuildFooter=true to reconstruct)";
                     if constexpr (DEBUG_OUTPUTS) {
                         std::cerr << Base::err_msg_ << "\n";
                     }
                     close();   // a failed open leaves nothing open (a retry with rebuild must work)
                     return false;
                 } else {
-                    Base::err_msg_ = "Warning: FileFooter missing or invalid, attempting to rebuild index";
+                    Base::err_msg_ = needsRebuild
+                        ? "Warning: FileFooter has no packet index, attempting to rebuild index"
+                        : "Warning: FileFooter missing or invalid, attempting to rebuild index";
                     if constexpr (DEBUG_OUTPUTS) {
                         std::cerr << Base::err_msg_ << "\n";
                     }
@@ -345,6 +401,11 @@ namespace bcsv {
             index < cached_first_row_ + cached_row_count_) {
             size_t rowInPacket = index - cached_first_row_;
             return deserializeCachedRow(rowInPacket, index);
+        }
+
+        // NO_FILE_INDEX file: the index is built on the first indexed read
+        if (file_footer_.packetIndex().empty() && !buildMissingIndex()) {
+            return false;
         }
 
         // Binary search: find the packet containing this row
@@ -414,7 +475,12 @@ namespace bcsv {
             Base::err_msg_ = "Error: file index out of order at packet " + std::to_string(packetIdx);
             return false;
         }
-        const size_t pktRowCount = static_cast<size_t>(nextFirstRow - pktEntry.first_row);
+        const uint64_t pktRowCount64 = nextFirstRow - pktEntry.first_row;
+        if (pktRowCount64 > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
+            Base::err_msg_ = "Error: file index row count too large at packet " + std::to_string(packetIdx);
+            return false;
+        }
+        const size_t pktRowCount = static_cast<size_t>(pktRowCount64);
 
         // Read all rows via the file codec (handles VLE framing + checksum).
         // The packet must hold exactly the rows the index assigns to it,
@@ -422,9 +488,30 @@ namespace bcsv {
         // seekToPacket() the codec stops at the packet's end (EOF_SENTINEL),
         // so fewer rows show here and more rows in finishPacketRead() below.
         cached_rows_.clear();
-        // Every row takes at least one byte of the packet: an index claiming
-        // more must not size the allocation.
-        cached_rows_.reserve(std::min<size_t>(pktRowCount, Base::file_header_.getPacketSize()));
+        // Cap the reserve hint by a safe constant AND by the actual bytes the
+        // packet occupies on disk: a hostile footer can forge a huge row count
+        // (or nextFirstRow) from a tiny file, and each cached entry is a
+        // std::vector object, not one byte.
+        constexpr size_t kMaxCacheReserveRows = 64 * 1024;
+        size_t reserveHint = std::min<size_t>(pktRowCount, kMaxCacheReserveRows);
+        std::error_code sizeEc;
+        const uint64_t fileSize = std::filesystem::file_size(Base::file_path_, sizeEc);
+        if (!sizeEc) {
+            const uint64_t footerSize = file_footer_.encodedSize();
+            const uint64_t footerStart = footerSize <= fileSize ? fileSize - footerSize : 0;
+            const uint64_t nextOffset = (packetIdx + 1 < file_footer_.packetIndex().size())
+                ? file_footer_.packetIndex()[packetIdx + 1].byte_offset
+                : footerStart;
+            if (nextOffset > pktEntry.byte_offset) {
+                const uint64_t packetBytes = nextOffset - pktEntry.byte_offset;
+                if (packetBytes < reserveHint) {
+                    reserveHint = static_cast<size_t>(packetBytes);
+                }
+            } else {
+                reserveHint = 0;
+            }
+        }
+        cached_rows_.reserve(reserveHint);
 
         for (size_t i = 0; i < pktRowCount; ++i) {
             auto rowRawData = Base::file_codec_.readRow(Base::stream_);
@@ -575,7 +662,43 @@ namespace bcsv {
         PacketScanReport report = scanPackets(Base::stream_, Base::file_header_,
                                               Base::file_header_.getBinarySize(Base::layout()),
                                               /*verifyAll=*/false);
+        if (!report.error.empty()) {
+            throw std::runtime_error(report.error);
+        }
         file_footer_ = FileFooter(std::move(report.index), report.rows);
+    }
+
+    /// Build the packet index of a file written with NO_FILE_INDEX, by walking its
+    /// packets once.  Keeps the position of readNext().  Fails (with an error
+    /// message) when the packets do not hold the rows that the footer states.
+    template<LayoutConcept LayoutType>
+    bool ReaderDirectAccess<LayoutType>::buildMissingIndex() {
+        const uint64_t expectedRows = file_footer_.rowCount();
+        const FileFooter minimalFooter = file_footer_;
+        const auto position = Base::stream_.tellg();
+        std::string problem;
+        try {
+            buildFileFooter();
+            if (file_footer_.rowCount() != expectedRows) {
+                problem = "packets hold " + std::to_string(file_footer_.rowCount()) +
+                          " rows, footer states " + std::to_string(expectedRows);
+            } else if (file_footer_.packetIndex().empty()) {
+                problem = "no packets found";
+            }
+        } catch (const std::exception& ex) {
+            problem = ex.what();
+        }
+        Base::stream_.clear();
+        Base::stream_.seekg(position);
+        if (problem.empty()) {
+            return true;
+        }
+        file_footer_ = minimalFooter;
+        Base::err_msg_ = "Error: Cannot build the packet index: " + problem;
+        if constexpr (DEBUG_OUTPUTS) {
+            std::cerr << Base::err_msg_ << "\n";
+        }
+        return false;
     }
 
 } // namespace bcsv

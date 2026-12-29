@@ -29,6 +29,7 @@
 #include <filesystem>
 
 #include <bcsv/bcsv.h>
+#include "test_temp_utils.h"
 
 namespace {
 
@@ -359,7 +360,8 @@ TEST(LayoutGuard, WriterOpenLocksWriterCloseUnlocks) {
     layout.setColumnName(2, "d");
     layout.setColumnName(3, "s");
 
-    auto tmpPath = std::filesystem::temp_directory_path() / "layout_guard_test_writer.bcsv";
+    bcsv_test::ScopedTempDir tmpDir("layout_guard_writer");
+    auto tmpPath = tmpDir.path() / "layout_guard_test_writer.bcsv";
 
     {
         Writer<Layout> writer(layout);
@@ -384,7 +386,8 @@ TEST(LayoutGuard, WriterOpenLocksWriterCloseUnlocks) {
 
 TEST(LayoutGuard, WriterDestructorReleasesLock) {
     Layout layout = makeTestLayout();
-    auto tmpPath = std::filesystem::temp_directory_path() / "layout_guard_test_writer2.bcsv";
+    bcsv_test::ScopedTempDir tmpDir("layout_guard_writer2");
+    auto tmpPath = tmpDir.path() / "layout_guard_test_writer2.bcsv";
 
     {
         Writer<Layout> writer(layout);
@@ -402,7 +405,8 @@ TEST(LayoutGuard, WriterDestructorReleasesLock) {
 
 TEST(LayoutGuard, ReaderOpenLocksReaderCloseUnlocks) {
     Layout layout = makeTestLayout();
-    auto tmpPath = std::filesystem::temp_directory_path() / "layout_guard_test_reader.bcsv";
+    bcsv_test::ScopedTempDir tmpDir("layout_guard_reader");
+    auto tmpPath = tmpDir.path() / "layout_guard_test_reader.bcsv";
 
     // Write a file first
     {

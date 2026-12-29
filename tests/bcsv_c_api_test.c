@@ -8,10 +8,16 @@
  */
 
 #include "../include/bcsv/bcsv_c_api.h"
+#include "test_temp_utils.h"
 #include <stdio.h>
 #include <stdlib.h>
-#include <assert.h>
 #include <string.h>
+
+static char g_tmp_dir[512];
+
+static void make_temp_path(char* out, size_t cap, const char* filename) {
+    bcsv_test_path_join(out, cap, g_tmp_dir, filename);
+}
 
 #ifdef _WIN32
 #include <wchar.h>
@@ -185,7 +191,7 @@ void test_row_api(void) {
     int32_t test_values[3] = {10, 20, 30};
     bcsv_layout_t vector_layout = bcsv_layout_create();
     for (int i = 0; i < 3; i++) {
-        char col_name[10];
+        char col_name[16];
         snprintf(col_name, sizeof(col_name), "col%d", i);
         bcsv_layout_add_column(vector_layout, i, col_name, BCSV_TYPE_INT32);
     }
@@ -213,7 +219,9 @@ void test_row_api(void) {
 void test_writer_reader_api(void) {
     TEST_START("Writer/Reader API Tests");
     
-    const char* test_filename = "c_api_test.bcsv";
+    const char* expected_name = "c_api_test.bcsv";
+    char test_filename[640];
+    make_temp_path(test_filename, sizeof(test_filename), expected_name);
     
     // Create layout
     bcsv_layout_t layout = bcsv_layout_create();
@@ -236,7 +244,7 @@ void test_writer_reader_api(void) {
     const char* writer_filename = bcsv_writer_filename(writer);
 #endif
     // Writer returns absolute path, so check if it ends with our test filename
-    bool filename_ok = filename_contains_expected(writer_filename, test_filename);
+    bool filename_ok = filename_contains_expected(writer_filename, expected_name);
     TEST_ASSERT(filename_ok, "Writer filename contains expected name");
     
     const_bcsv_layout_t writer_layout = bcsv_writer_layout(writer);
@@ -283,7 +291,7 @@ void test_writer_reader_api(void) {
     const char* reader_filename = bcsv_reader_filename(reader);
 #endif
     // Reader returns absolute path, so check if it ends with our test filename
-    bool reader_filename_ok = filename_contains_expected(reader_filename, test_filename);
+    bool reader_filename_ok = filename_contains_expected(reader_filename, expected_name);
     TEST_ASSERT(reader_filename_ok, "Reader filename contains expected name");
     
     const_bcsv_layout_t reader_layout = bcsv_reader_layout(reader);
@@ -331,7 +339,8 @@ void test_writer_reader_api(void) {
 void test_zoh_writer_api(void) {
     TEST_START("ZoH Writer API");
     
-    const char* test_filename = "/tmp/bcsv_capi_zoh_test.bcsv";
+    char test_filename[640];
+    make_temp_path(test_filename, sizeof(test_filename), "bcsv_capi_zoh_test.bcsv");
     
     /* Create layout */
     bcsv_layout_t layout = bcsv_layout_create();
@@ -439,11 +448,15 @@ static size_t write_flushed_file(const char* path, bool async) {
 
 void test_writer_flush_async(void) {
     TEST_START("Writer flush_async Tests");
-    TEST_ASSERT(write_flushed_file("c_api_flush_sync.bcsv", false) == 5000, "flush: all rows read back in order");
-    TEST_ASSERT(write_flushed_file("c_api_flush_async.bcsv", true) == 5000, "flush_async: all rows read back in order");
+    char sync_path[640];
+    char async_path[640];
+    make_temp_path(sync_path, sizeof(sync_path), "c_api_flush_sync.bcsv");
+    make_temp_path(async_path, sizeof(async_path), "c_api_flush_async.bcsv");
+    TEST_ASSERT(write_flushed_file(sync_path, false) == 5000, "flush: all rows read back in order");
+    TEST_ASSERT(write_flushed_file(async_path, true) == 5000, "flush_async: all rows read back in order");
 
-    FILE* a = fopen("c_api_flush_sync.bcsv", "rb");
-    FILE* b = fopen("c_api_flush_async.bcsv", "rb");
+    FILE* a = fopen(sync_path, "rb");
+    FILE* b = fopen(async_path, "rb");
     bool same = (a != NULL && b != NULL);
     long pos = 0;
     while (same) {
@@ -459,20 +472,22 @@ void test_writer_flush_async(void) {
     bcsv_writer_flush_async(NULL);                       /* reported, not a crash */
     TEST_ASSERT(bcsv_last_error() != NULL && bcsv_last_error()[0] != '\0', "flush_async(NULL) sets an error");
 
-    remove("c_api_flush_sync.bcsv");
-    remove("c_api_flush_async.bcsv");
+    remove(sync_path);
+    remove(async_path);
     TEST_END();
 }
 
 int main(void) {
     printf("BCSV C API Comprehensive Test Suite\n");
     printf("====================================\n");
+    bcsv_test_unique_temp_dir(g_tmp_dir, sizeof(g_tmp_dir), "c_api");
     
     test_layout_api();
     test_row_api();
     test_writer_reader_api();
     test_zoh_writer_api();
     test_writer_flush_async();
+    bcsv_test_remove_dir(g_tmp_dir);
     
     printf("\n====================================\n");
     printf("Test Results: %d/%d tests passed\n", tests_passed, tests_run);

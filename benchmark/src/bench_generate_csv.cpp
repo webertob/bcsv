@@ -29,7 +29,7 @@
 #include <string>
 
 int main(int argc, char* argv[]) {
-    auto args = bench::parseArgs(argc, argv);
+    auto args = bench::parseArgs(argc, argv, {"list", "profile", "rows", "output"});
 
     if (bench::hasArg(args, "list")) {
         for (const auto& name : bench::getProfileNames()) {

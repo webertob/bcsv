@@ -8,10 +8,10 @@
 
     <!-- NuGet package metadata -->
     <PackageId>Bcsv</PackageId>
-    <Version>1.5.25</Version>
+    <Version>1.5.26</Version>
     <Authors>Tobias Weber</Authors>
     <Description>C# bindings for the BCSV (Binary CSV) library — fast, compact time-series storage with streaming row-by-row and columnar bulk I/O.</Description>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageTags>bcsv;binary-csv;time-series;columnar;streaming;interop</PackageTags>
     <RepositoryUrl>https://github.com/webertob/bcsv</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
@@ -20,9 +20,11 @@
     <Copyright>Copyright (c) 2025-2026 Tobias Weber</Copyright>
   </PropertyGroup>
 
-  <!-- Include NuGet README -->
+  <!-- Include NuGet README and the root LICENSE (which carries the LZ4,
+       xxHash and CLI11 third-party notices required for binary redistribution). -->
   <ItemGroup>
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+    <None Include="..\..\..\LICENSE" Pack="true" PackagePath="\" Link="LICENSE" />
   </ItemGroup>
 
   <!-- Native library runtime assets (populated by CI/CD or local build) -->

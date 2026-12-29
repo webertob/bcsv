@@ -155,8 +155,9 @@
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release",
                 "BUILD_TESTS": "OFF",
-                "BUILD_EXAMPLES": "ON",
-                "BCSV_ENABLE_LEGACY_BENCHMARKS": "OFF"
+                "BUILD_BENCHMARKS": "OFF",
+                "BUILD_TOOLS": "OFF",
+                "BUILD_EXAMPLES": "ON"
             }
         }
     ],

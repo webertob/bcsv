@@ -15,6 +15,7 @@
  * - Row::get<T>() latency per type
  * - Row::set<T>() latency per type
  * - Row::visitConst() full iteration throughput
+ * - Row::set(string) and mutable Row::visit() over STRING columns
  * - CsvWriter::writeRow() via visitConst() throughput
  * 
  * Usage:
@@ -379,6 +380,42 @@ static void BM_VisitConst_72col(benchmark::State& state) {
     }
 }
 BENCHMARK(BM_VisitConst_72col);
+
+// ============================================================================
+// STRING columns: set() and mutable visit(), argument = string length
+// (8 fits the small-string buffer, 40 lives on the heap)
+// ============================================================================
+
+static bcsv::Layout createStringLayout() {
+    bcsv::Layout layout;
+    for (int i = 0; i < 8; ++i) layout.addColumn({"s" + std::to_string(i), bcsv::ColumnType::STRING});
+    return layout;
+}
+
+static void BM_Set_String8col(benchmark::State& state) {
+    const auto layout = createStringLayout();
+    bcsv::Row row(layout);
+    const std::string value(static_cast<size_t>(state.range(0)), 'x');
+    for (auto _ : state) {
+        for (size_t c = 0; c < layout.columnCount(); ++c) row.set(c, value);
+        benchmark::ClobberMemory();
+    }
+}
+BENCHMARK(BM_Set_String8col)->Arg(8)->Arg(40);
+
+static void BM_Visit_String8col(benchmark::State& state) {
+    const auto layout = createStringLayout();
+    bcsv::Row row(layout);
+    const std::string value(static_cast<size_t>(state.range(0)), 'x');
+    for (size_t c = 0; c < layout.columnCount(); ++c) row.set(c, value);
+    for (auto _ : state) {
+        row.visit([](size_t, auto& cell) {
+            if constexpr (std::is_same_v<std::decay_t<decltype(cell)>, std::string>) cell[0] ^= 1;
+        });
+        benchmark::ClobberMemory();
+    }
+}
+BENCHMARK(BM_Visit_String8col)->Arg(8)->Arg(40);
 
 // ============================================================================
 // CsvWriter via visitConst() — measures the CSV serialization path
