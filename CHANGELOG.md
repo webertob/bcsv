@@ -10,6 +10,73 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.5.27] - 2026-12-30
+
+Fixes for silent data corruption and silent data loss. No change of the file
+format; the API stays compatible.
+
+### Read before upgrading
+
+Calls that stored or returned wrong data without an error now raise:
+
+- **pybcsv, writing:** a value that an integer or BOOL column cannot hold
+  unchanged (300 or 1.5 into INT8, -1 into an unsigned column, NaN, an Arrow or
+  Polars null, `"no"` or 2 into BOOL) raises instead of being wrapped, truncated
+  or turned into `True`. A finite value beyond the FLOAT range raises instead of
+  becoming inf, and text that is only partly a number (`"2.5abc"`, `"1,5"`) is
+  refused. Integral floats such as 3.0 and in-range numpy integers are stored as
+  before.
+- **Reading a damaged file:** after a row that cannot be read, further rows are
+  no longer delivered with wrong values; the reader reports an error until the
+  next packet starts. In pybcsv every read path raises where it looked like the
+  end of the data.
+- **`read(index)` followed by `readNext()`:** returns false with an error message
+  (before: a silent end, or rows from the middle of a packet). Reopen the file
+  or keep reading by index.
+- **A writer whose row failed** refuses further rows until `flush()`; in stream
+  mode, close it.
+- **`bcsvValidate`** exits with 1 for a packet file without a footer (also one
+  that is still being written) and for a stream file that ends inside a row.
+
+### Fixed
+
+- **pybcsv `from_csv()`:** STRING columns keep the text of the file: `"NA"`,
+  `"null"`, `"None"` stay text (they became empty strings), a STRING hint keeps
+  `"007"` and `"1.50"`, and a large file no longer stores `"7"` in some rows and
+  `"007"` in others. INT64/UINT64 columns with a blank cell keep integers above
+  2^53. This applies to a regular file read with at most `sep`, `delimiter`,
+  `quotechar`, `encoding`, `encoding_errors` or `compression`; a call with any
+  other `read_csv` option behaves as in 1.5.26.
+- **pybcsv:** `Reader.row_value()`, `row_dict()` and `Sampler.row()` raise while
+  there is no current row (they returned zeros). `CsvReader` warns once per file
+  when it reads an unparsable cell as 0 or False.
+- **Sampler:** with an expression that looks ahead (`X[1][0]`) and no selection,
+  `row()` returned the newest row instead of the current one, so the filtered
+  output held wrong rows; `sourceRowPos()` and EXPAND mode were wrong too.
+- **Newer files are refused before anything is parsed**, with a message naming
+  the file's version, by every reader, binding and tool; a 1.6 file is left
+  untouched by `bcsvRepair`. Files of releases 1.0 to 1.2 are reported as not
+  supported (some of them opened with a wrong layout and no rows).
+- **C#/Unity:** using a row, a borrowed layout or a sampler after the object it
+  came from was disposed throws `ObjectDisposedException` instead of reading
+  freed native memory.
+- **Writer:** any failure while a row is written poisons the writer; a failure
+  of the background thread of the batch codec is reported until the file is
+  closed (before, `close()` could succeed for a broken file); undefined flag bits
+  are no longer written to the header.
+- **Reader:** the index of a `NO_FILE_INDEX` file is built without disturbing the
+  background thread (it could cause wrong errors, crashes or unbounded memory
+  use); `rebuildFooter` on a stream-mode file reports the row count.
+- **C API:** `bcsv_reader_read_columns()` says why it stopped short.
+
+### Added
+
+- **Windows ARM64** wheel and NuGet native library (issue #10). PyArrow has no
+  Windows ARM64 wheel, so the Arrow and Parquet functions are not available
+  there.
+
+---
+
 ## [1.5.26] - 2026-12-29
 
 Final 1.5.x hardening release from the pre-1.6.0 review (security, memory safety,
