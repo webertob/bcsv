@@ -3,7 +3,7 @@
 Status: proposed, before implementation. Scope: F1–F9 of
 [`DevelopmentTask_1.6.0.md`](../../../DevelopmentTask_1.6.0.md) plus **F10** (owner decision: column
 names and types are compressed too, with the same mechanism as the metadata).
-Reasons and rejected alternatives are in ADR [0008](../../adr/0008-header-sections-inside-the-legacy-name-block.md)–[0015](../../adr/0015-file-rewrite-and-companion-retirement.md).
+Reasons and rejected alternatives are in ADR [0008](../../adr/0008-file-magic-and-header-sections.md)–[0016](../../adr/0016-reading-files-of-1-0-to-1-2.md).
 Where this document and the brief differ, this document wins; section 11 lists the differences.
 The exact file format is in [docs/FORMAT.md](../../FORMAT.md) and only there; this document says how the code is built around it.
 Work packages, reviews and gates are in [PLAN.md](PLAN.md). Revised after [REVIEW_ARCHITECTURE.md](REVIEW_ARCHITECTURE.md).
@@ -20,10 +20,21 @@ Four building blocks carry all of 1.6.0:
 | **Batch codec with exchangeable block compressor** | The existing batch codec, compressing with LZ4 or zstd | F5 |
 
 F7 adds column types that every codec stores exactly like the unsigned integer of the same size.
-F8 moves cell parsing into one file. F9 copies packets unchanged under a new header and footer.
+F8 moves cell parsing into one file. F9 converts files in both directions, mostly by copying packets unchanged under a new header.
+**section**, **slot**, **key row** and `vle` are defined in FORMAT.md.
 
-Terms used below: **section**, **slot**, **key row** and `vle` are defined in FORMAT.md. A **carrier** is a pseudo column in the header that holds
-section bytes as its "name" (3.2).
+### 1.1 Compatibility contract (owner decision)
+
+| # | Requirement | Where it is tested |
+|---|---|---|
+| K1 | A 1.5.x program never reads a 1.6.x file. 1.5.27 and later say `Incompatible file version: 1.6 (Expected: 1.5 or earlier)`, for static layouts too | `tests/compat/`: programs of 1.5.27 on 1.6 files of every kind |
+| K2 | 1.5.26 and older refuse with `Invalid magic number in BCSV header` (1.5.0 to 1.5.13: a generic text). **Accepted**: released programs cannot be changed. Their `bcsvRepair` refuses too and leaves the file unchanged | `tests/compat/`: 1.5.26 reader, 1.5.25 `bcsvRepair` |
+| K3 | Every later 1.x file starts with `BCS1` and has creation time and version at the same offsets (FORMAT.md 2.1), so that K1 also holds for 1.7 and later | `version_gate_test.cpp`: a file with a higher minor and otherwise random bytes after the header |
+| K4 | 1.6 programs read every file that a 1.0 to 1.6 release wrote, in all bindings and tools | `tests/golden_compat_test.cpp` with the corpus extended to 1.0–1.4 |
+| K5 | A 1.6 file can be converted into a file that 1.5 programs read, only on explicit request (section 8.2) | `tests/compat/`: 1.5.26 and 1.5.0 read the result, values compared |
+| K6 | Writers never write a 1.5 file. There is no option for it in any writer | `static_assert` next to the magic; no writer API takes a version |
+
+**K4 is new work.** Tested with files from the real old releases: 1.5.26 reads those of 1.3.0, 1.4.0 and 1.4.3, but refuses all of 1.0.0, 1.1.0, 1.1.2 and 1.2.0. Section 3.3 has the solution, section 12 the open question about it.
 
 ## 2. Module map
 
@@ -40,19 +51,20 @@ New files:
 | `include/zstd-1.6.0/`, `scripts/vendor_zstd.sh` | zstd as one generated source file, and the script that generates it (6.3) | – |
 | `include/bcsv/small_float.h` | `SmallFloat<Storage, ExpBits, ManBits, HasInf>` and its three aliases | – |
 | `include/bcsv/csv_cell.h` | `parseCell<T>()`: the only text-to-value conversion for CSV | `std_charconv_compat.h` |
-| `include/bcsv/file_rewrite.h` | `rewriteFile()`: copy packets unchanged under a new header and footer | `FileHeader`, `FileFooter`, `scanPackets()` |
-| `src/tools/bcsvConvert.cpp` | CLI for `rewriteFile()` and for codec changes | `cli_common.h` |
-| `python/pybcsv/companion.py` | Import a legacy `.meta.json` into a file. The only code left that knows that format | `rewrite_file()` |
+| `include/bcsv/file_convert.h` | `convertFile()`: upgrade, downgrade, codec change, metadata change. The only code that can write a 1.5 header | `FileHeader`, `FileFooter`, `scanPackets()`, `Reader`, `Writer` |
+| `include/bcsv/legacy_1x.h` | Read files of the releases 1.0–1.2: their headers, and the packets of 1.0/1.1. Read-only; nothing else knows these formats | `lz4_block.hpp` |
+| `src/tools/bcsvConvert.cpp` | CLI for `convertFile()` | `cli_app.h` |
+| `python/pybcsv/companion.py` | Import a legacy `.meta.json` into a file. The only code left that knows that format | `convert_file()` |
 
 Changed files:
 
 | File | Change |
 |---|---|
 | `definitions.h` | Flags, `ColumnType` values, codec ids; `isFooterMagic()`; `visitColumnType(type, fn)`; codec comment recipes |
-| `file_header.h/.hpp` | Version gate inside `readFromBinary()`; one schema parser on a memory span; carriers; `headerSize()`; owns the header `Metadata` |
+| `file_header.h/.hpp` | New magic; version gate inside `readFromBinary()`; one schema parser on a memory span; `headerSize()`; owns the header `Metadata` |
 | `file_footer.h` | `BID2`; keeps the encoded metadata section |
-| `reader.h/.hpp` | Gate moves out to `FileHeader`; `file_footer_` and its reading move from `ReaderDirectAccess` to `Reader`; three metadata getters; invariant 7 |
-| `writer.h/.hpp` | Metadata and creation-time setters; passes the footer section to `finalize()`; invariant 6 |
+| `reader.h/.hpp` | Gate moves out to `FileHeader`; `file_footer_` and its reading move from `ReaderDirectAccess` to `Reader`; three metadata getters |
+| `writer.h/.hpp` | Metadata and creation-time setters; passes the footer section to `finalize()`; `visitWriter(layout, rowCodec, fn)`, moved from `withWriter()` in `cli_common.h` |
 | `codec_file/file_codec_*.h`, `file_codec_dispatch.h` | `finalize(os, rows, footerSection = {})`; `isFooterMagic()` |
 | `codec_file/file_codec_packet_lz4_batch001.h` → `file_codec_packet_batch001.h` | Uses `BlockCodec`, also in the static `scanPacket()`; the old class name stays as an alias |
 | `codec_file/packet_scan.h` | Passes the block algorithm to `scanPacket()`; `fileCodecSupportedInBuild()` covers zstd |
@@ -87,47 +99,22 @@ void encodeSection(SectionId id, std::span<const std::byte> raw, ByteBuffer& out
 void decodeSection(std::span<const std::byte> section, const SectionHead& head, ByteBuffer& raw);     // checksum, decompress
 ```
 
-- `parse()` makes all checks that need no payload. A caller that reads from a stream (footer) reads 12 bytes, calls `parse()`, and only
-  then allocates and reads `bodySize()` bytes. A caller that has the bytes already (header) uses the same two calls.
-- `available` is the number of bytes that really follow in the file.
-- The header reader compares the declared size of the name block with the rest of the file before it allocates the buffer (up to 16 MiB).
+- `parse()` makes all checks that need no payload. A caller reads 12 bytes, calls `parse()`, and only
+  then allocates and reads `bodySize()` bytes. The header reader does the same.
+- `available` is the number of bytes that really follow in the file. The header reader compares the declared size of the names with it before it allocates (up to 16 MiB).
 - Compression is `LZ4_compress_default`: deterministic for one LZ4 version, and without the 256 KB state of LZ4 HC, which matters on small targets.
 - Errors: `std::runtime_error("Invalid SCHEMA section: <reason>")` or `… METADATA …`. A damaged section in the header fails `open()`.
 - An unknown id is an error, not something to skip. A changed payload gets a new id; there is no version field.
 
-### 3.2 Container of the header sections (open: owner)
+### 3.2 Header reading and writing
 
-Current design: the sections travel as "names" of carrier columns, so to a 1.5 program the header is valid and the first packet is where
-it expects it. Whitespace at the ends of a name is trimmed by 1.5, therefore the guard bytes.
-
-| Program (real old builds, prototype files) | Sectioned file |
-|---|---|
-| 1.5.17, 1.5.25, 1.5.26 `Reader<Layout>`, 1.5.26 `ReaderDirectAccess<Layout>`; all bindings and tools use these | `Incompatible file version: 1.6 (Expected: 1.5 or earlier)` |
-| 1.5.0, 1.5.13 | Refuse with their generic text; they print no version text for a merely re-stamped file either |
-| 1.5.x `Reader<LayoutStatic<…>>` | Refuses, but with `Column count mismatch` unless the shape is plain |
-| `bcsvRepair` 1.5.26 (has the gate) | Refuses, file unchanged |
-| `bcsvRepair` 1.5.13 and 1.5.25 (no gate) `--in-place`, LZ4 or uncompressed | All rows kept in 360 of 360 random headers; without guards 197 of 360 files damaged. Footer metadata is lost |
-| same, zstd | Last packet lost, so all rows if there is only one |
-
-The alternative is a new file magic, which every old program refuses ([ADR-0008](../../adr/0008-header-sections-inside-the-legacy-name-block.md)). **If the owner chooses it, only this changes:**
-
-| Part | Change |
-|---|---|
-| FORMAT.md 2.1, 3.1, 3.2 | Second magic for all 1.6 files; the column count is always N; sections follow the fixed header directly; the writer rule loses "a column has a type above 11" |
-| Flags | `HEADER_SECTIONS` means "the schema is a section"; bit 0x0100 = "header metadata follows". Until the decision, 0x0100 stays unassigned and must not be used |
-| `file_header.hpp` | Packing and unpacking of carriers disappears (about 35 lines); `isValidMagic()` accepts two values |
-| Invariant 2 and its tests | "No 1.5 program can open or change a 1.6 file" |
-
-`section.h`, all payloads, the footer, all codecs and all APIs are the same in both cases.
-
-Gain of F10 on 1226 recording headers: 2.55 MB → 0.89 MB; median file 2740 → 1027 bytes.
-
-### 3.3 Reading order and API
+A 1.6 file starts with `BCS1` (`BCSV_MAGIC_16` = 0x31534342). The header is the 24 fixed bytes, the schema as plain block or as section, and the metadata section if there is one. The column
+count always means the columns. Tested with the magic changed in a real file: the readers of 1.5.0, 1.5.13, 1.5.17, 1.5.25 and 1.5.26 and `bcsvRepair` of 1.5.13, 1.5.25 and 1.5.26 refuse it, and the file stays unchanged.
 
 ```cpp
 class FileHeader {
     template<LayoutConcept L> void readFromBinary(std::istream&, L& layout);        // gate and flag check included
-    template<LayoutConcept L> void writeToBinary(std::ostream&, const L& layout);
+    template<LayoutConcept L> void writeToBinary(std::ostream&, const L& layout);   // always BCS1 and the version of this library
     size_t          headerSize() const;      // offset of the first packet; valid after read or write
     const Metadata& metadata() const;
     void            setMetadata(Metadata);
@@ -135,14 +122,24 @@ class FileHeader {
 struct IncompatibleVersionError : std::runtime_error { … };
 ```
 
-`readFromBinary()`: (1) read 24 bytes, check the magic; (2) check the version, throw `IncompatibleVersionError`; (3) `validateFlags()`;
-(4) check packet size, read and parse the rest. The gate sits here so that no caller can bypass it. `Reader` prefixes the text with
-`Error: ` as today, so the message stays identical.
+- `readFromBinary()` makes the checks of FORMAT.md 2.1 in that order, then `validateFlags()`, then reads and parses the rest. The gate sits here so that no caller can bypass it. `Reader` prefixes
+  the text with `Error: ` as today, so the message stays identical.
+- Magic and version must fit together (`BCS1` from minor 6, `BCSV` up to minor 5); anything else is damage. The magic and the version bump therefore land in the same commit, with
+  `static_assert(version::MINOR >= 6)` next to the magic. That also stops a merge from the 1.5 line that would reset the version.
+- The schema block is parsed by one function on a memory span that returns types and names. `Layout` then calls `setColumns()`; `LayoutStatic` compares count and types and calls `setColumnNames()`.
+- `writeToBinary()` uses the SCHEMA section only if it is smaller. Gain of F10 on 1226 recording headers: 2.55 MB → 0.88 MB; median file 2740 → 1022 bytes.
 
-`HEADER_SECTIONS` is interpreted only when `version_minor >= 6`. In memory, the column count is always the real one.
+### 3.3 Files of the releases 1.0 to 1.4 (K4)
 
-The schema block is parsed by one function on a memory span that returns types and names. `Layout` then calls
-`setColumns()`; `LayoutStatic` compares count and types and calls `setColumnNames()`.
+Format: FORMAT.md appendix A. Files of 1.3 and 1.4 need nothing.
+
+- **1.2:** only the header differs. `readFromBinary()` recognises the short header, lets `legacy_1x.h` parse it, and fills the fields of the 24-byte header in memory. Packets, rows and footer use the codecs of today. Tested: with a
+  rewritten header, 1.5.26 reads real 1.2.0 files (packet LZ4, with and without ZoH) with equal values.
+- **1.0 and 1.1:** `FileCodecLegacy` reads the old packets, checks CRC-32, and hands out each row re-encoded as FLAT001. So the row codec, `Row` and everything above stay unaware of the old format. The write functions of this codec throw.
+  `scanPackets()` builds the index from the packet headers, and `ReaderDirectAccess` does so without `rebuildFooter`, because these files never have a footer. Tested: a 60-line Python decoder reads files of 1.0.0, 1.1.0 and 1.1.2, with and
+  without ZoH, without a wrong value.
+- The version bytes of these files are not reliable (FORMAT.md appendix A), so the layout is recognised by structure. Error texts therefore name "an old 1.0/1.1 file", not a version.
+- Everything is in `legacy_1x.h`, about 300 lines. Removing it means deleting the file, one branch in `readFromBinary()` and one codec id.
 
 ## 4. Metadata
 
@@ -207,18 +204,18 @@ Format: FORMAT.md section 8.
 
 ### 6.1 Flags and codec selection
 
-Bits and combinations: FORMAT.md 2.2. The caller of `Writer::open()` may set `ZSTD_COMPRESS`; `HEADER_SECTIONS` and the row-codec bits come from the writer.
+Bits and combinations: FORMAT.md 2.2. The caller of `Writer::open()` may set `ZSTD_COMPRESS`; `SCHEMA_SECTION`, `HEADER_METADATA` and the row-codec bits come from the writer.
 
 **Validation.** `validateFlags(minor, level, flags)` in `definitions.h` is the only place with these rules.
 `FileHeader::readFromBinary()` and `writeToBinary()` call it, so neither side can produce or accept a wrong combination.
 
-- Files older than 1.6: never an error. 1.5 writers stored whatever bits the caller passed (tested: `0xE8` is stored as `0xF8`). `readFromBinary()` clears bits 5–15 in memory,
-  so no codec sees them and `rewriteFile()` does not carry them into a 1.6 file, where they would select other codecs.
-- 1.6 files: an unknown bit or an impossible combination throws. Combinations that 1.5 writers do produce stay valid, for example `STREAM_MODE | BATCH_COMPRESS`.
-- `Writer::open()` replaces the row-codec bits and `HEADER_SECTIONS` as today; for any other violation it returns `false` with a text.
+- `BCSV` files: never an error. Writers up to 1.5.26 stored whatever bits the caller passed (tested: `0xE8` is stored as `0xF8`); 1.5.27 fixes the writer, but the files exist. `readFromBinary()` clears
+  bits 5–15 in memory, so no codec sees them and `convertFile()` does not carry them into a 1.6 file, where they would select other codecs.
+- `BCS1` files: an unknown bit or an impossible combination throws. Combinations that 1.5 writers do produce stay valid, for example `STREAM_MODE | BATCH_COMPRESS`.
+- `Writer::open()` replaces the bits it owns as today; for any other violation it returns `false` with a text.
 
 **Flags select the codec, never the minor version.** A flag combination that is valid in 1.5 selects the same codec in 1.6.
-`rewriteFile()` depends on that: it puts unchanged Delta002 packets into a file stamped 1.6. The recipe in `SKILLS.md`
+`convertFile()` depends on that: it copies Delta002 packets unchanged between 1.5 and 1.6 files, in both directions. The recipe in `SKILLS.md`
 and in the comments of `definitions.h` (`fileMinor >= 7 ? DELTA003 : DELTA002`) says the opposite and is replaced together
 with the first new flag. The `resolve…CodecId()` functions lose their unused `fileMinor` parameter.
 
@@ -295,9 +292,6 @@ compile time, 0.74 MB per native library.
 On one recorded 8 MiB packet: level 1 ratio 2.01 at 434 MB/s, level 3 ratio 2.19 at 189 MB/s, level 6 ratio 2.35 at
 68 MB/s; decompression 0.6–1.0 GB/s. So the general default 6 is slow for zstd; gate B6 of the plan chooses the recommended level.
 
-Known limit: an ungated old `bcsvRepair` (≤ 1.5.25) drops the last packet of a zstd file, because it verifies that packet as
-LZ4 (tested). A file with one packet loses all rows. LZ4 files are not affected.
-
 ### 6.4 Small float types (F7)
 
 | `ColumnType` | Value | C++ type | Format | Stored like |
@@ -342,7 +336,7 @@ OUT_OF_RANGE to its own clamp/tolerance policy; that policy stays in the tool.
 | Copy header metadata, also unknown keys; optional list of source columns | `writer.setMetadata(m.selectColumns(c))` | `bcsv_metadata_select_columns`, then set | `writer.open(…, metadata_from=reader, metadata_columns=)` | `writer.CopyMetadata(reader, columns)` |
 | Fixed creation time (0 = unknown) | `writer.setCreationTime(t)` | `bcsv_writer_set_creation_time` | `writer.open(…, creation_time=)` | `writer.SetCreationTime(t)` |
 | Sparse delta writer | `WriterDeltaSparse<L>` | `bcsv_writer_create_ex(layout, "delta_sparse")` | `row_codec="delta_sparse"` | `rowCodec: "delta_sparse"` |
-| Copy under a new header | `rewriteFile(in, out, options)` | `bcsv_file_rewrite` | `pybcsv.rewrite_file(…)` | `BcsvFile.Rewrite(…)` |
+| Convert a file (section 8) | `convertFile(in, out, options)` | `bcsv_convert_file` | `pybcsv.convert_file(…)` | `BcsvFile.Convert(…)` |
 | Parse errors in CSV | `parseErrorCount()` (exists) | `bcsv_csv_reader_parse_error_count` | `parse_error_count()` | `ParseErrorCount` |
 | Header size | `fileHeader().headerSize()` | – | – | – |
 
@@ -420,36 +414,67 @@ first counts the NaNs of each such column. It restores nulls only if `null_polic
 
 ## 8. Tools and conversion
 
-`rewriteFile()` (F9 fast path):
+### 8.1 `convertFile()`
 
 ```cpp
-struct RewriteOptions { std::optional<Metadata> header_metadata, footer_metadata;   // empty optional: keep
-                        bool salvage = false; };                                    // accept a file without a valid footer
-RewriteReport rewriteFile(const std::filesystem::path& in, const std::filesystem::path& out, const RewriteOptions&);
+enum class FormatTarget { V1_6, V1_5 };
+struct ConvertOptions {
+    FormatTarget            target = FormatTarget::V1_6;
+    std::string             row_codec, file_codec;                  // by name; empty: keep, if the target can hold it
+    std::optional<int>      compression_level, block_size_kb;       // empty: keep
+    std::optional<Metadata> header_metadata, footer_metadata;       // empty: keep
+    bool                    drop_metadata = false;                  // V1_5 only
+    bool                    widen_small_floats = false;             // V1_5 only: FLOAT16 and FLOAT8 become FLOAT
+    bool                    salvage = false;                        // accept a packet file without a valid footer
+};
+struct ConvertReport { uint64_t rows; bool rows_known; bool packets_copied; std::vector<std::string> changes; };
+ConvertReport convertFile(const std::filesystem::path& in, const std::filesystem::path& out, const ConvertOptions& = {});
 ```
 
-1. Read the header (1.5 or 1.6; bits 5–15 of a 1.5 file are already cleared). Packet files: read the footer; if it is missing or damaged, refuse unless `salvage`, then use `scanPackets()`.
-   Stream files never have a footer: no `salvage` needed.
-2. Write a header with the current version, the old creation time, flags, level and packet size, and the metadata.
-3. Copy the bytes from `headerSize()` to the end of the last packet in 1 MiB pieces, hashing them. Stream files: copy to the end of the file, a cut last row included.
-4. Write a footer whose offsets are shifted by the difference of the two header sizes. Packets contain no file offsets, so nothing else changes.
-5. Read the output back: header, footer, row count, and hash of the copied region must match. For stream files the report says that the row count is unknown.
+1. Read the header. Packet files: read the footer; if it is missing or damaged, refuse unless `salvage`, then use `scanPackets()`. Stream files and 1.0/1.1 files never have a footer: no `salvage` needed.
+2. Compare the input with the target and the options. Refuse here, before the output is created, if something cannot be held (8.2).
+3. **Copy**, if row codec, file codec, level, packet size and column types stay the same: write the new header with the old creation time; copy the bytes from `headerSize()` to the end of the last packet in 1 MiB
+   pieces, hashing them (stream files: to the end of the file, a cut last row included); write a footer whose offsets are shifted by the difference of the header sizes. Packets contain no file offsets.
+4. **Recode** otherwise: read and write rows with `visitWriter()`. For `V1_5` this makes a temporary 1.6 file with 1.5 codecs next to the output, and step 3 turns it into the final file. So there is one place that writes a
+   1.5 header, and `Writer` has no option for it.
+5. Read the output back. After a copy, header, footer, row count and the hash of the copied region must match; after recoding, all values are compared.
 
-Memory use is the copy buffer plus the index. The output is a different path. In-place use is the caller's temp file and rename.
+Memory use is a few packets plus the index. The output is a different path; in-place use is the caller's temp file and rename. `changes` lists in words what is different, for example `row codec: delta_sparse -> delta`.
+Converting a file of the same version without options gives identical bytes.
 
-`bcsvConvert IN OUT | --in-place`: uses `rewriteFile()` unless `--row-codec`, `--file-codec`, `--compression-level` or
-`--block-size` asks for a change; then it reads and writes rows (`withWriter`) and compares all values afterwards. Options:
-`--metadata key=value` (STRING), `--metadata-json key=text` (JSON), the same two with `--footer-`, `--remove-metadata key`,
-`--salvage`, `--overwrite`. Running it without changes on a file of the same version gives identical bytes.
+### 8.2 Downgrade to a 1.5-compatible file (K5)
+
+`target = V1_5` writes the file of FORMAT.md appendix B. What 1.5 cannot hold:
+
+| Input has | Without a further option | With |
+|---|---|---|
+| Row codec `delta_sparse`, zstd packets | Recoded to `delta` and to batch LZ4 level 6: all values stay equal, `changes` reports it | `row_codec`, `file_codec` choose another 1.5 codec; a 1.6 codec is an error |
+| SCHEMA section | Written as plain schema | – |
+| Header or footer metadata, including column attributes | **Refused**, the error lists the keys | `drop_metadata`: left out, `changes` lists the keys |
+| FLOAT16 or FLOAT8 columns | **Refused**, the error names the columns | `widen_small_floats`: stored as FLOAT, which is exact |
+
+Nothing is ever left out without an option and a line in the report. A file that already uses 1.5 codecs is copied, not recoded: Delta002, ZoH001 and Flat001 packets are the same bytes in both versions (invariant 4).
+
+The error messages of `convertFile()` are written for `bcsvConvert` users and name the option.
+
+### 8.3 `bcsvConvert` and the bindings
+
+`bcsvConvert IN OUT | --in-place`: `--to 1.6` (default) or `--to 1.5`, `--row-codec`, `--file-codec`, `--compression-level`, `--block-size`, `--metadata key=value` (STRING), `--metadata-json key=text` (JSON), the same
+two with `--footer-`, `--remove-metadata key`, `--drop-metadata`, `--widen-floats`, `--salvage`, `--overwrite`. It prints the report.
+
+pybcsv: `convert_file(src, dst, *, to="1.6", row_codec=None, file_codec=None, metadata=None, drop_metadata=False, widen_small_floats=False, salvage=False)` returns the report as a `dict`. The C function takes a struct
+`bcsv_convert_options_t` whose first field is its size, so that later patch releases can add fields.
 
 A legacy `.meta.json` is imported by `pybcsv.import_companion(bcsv_path)` and the console script `bcsv-import-companion`: only
 pybcsv ever wrote that file, and Python has a JSON parser. Mapping: `key_value_metadata.*` → user keys; `source_path`,
 `source_sha256` → `bcsv.provenance.*`; `bcsv_sha256`, `bcsv_bytes`, `bcsv_rows` are verified, then dropped.
 
+### 8.4 Other tools
+
 | Tool | Change |
 |---|---|
-| `bcsvHeader` | Version, header shape and sizes with `-v`; `-m` prints metadata and column attributes |
-| `bcsvRepair` | `headerSize()`; copies the header unchanged; keeps footer metadata when the old footer is readable, else warns |
+| `bcsvHeader` | File version, magic and section sizes with `-v`; `-m` prints metadata and column attributes |
+| `bcsvRepair` | `headerSize()`; copies the header unchanged; keeps footer metadata when the old footer is readable, else warns. Refuses 1.0/1.1 files and points to `bcsvConvert --salvage` |
 | `bcsvValidate`, `bcsvCompare` | Report sections; compare metadata with `--metadata` |
 | `bcsvCast` | Copies all metadata (columns keep their index) |
 | `bcsvSampler` | Copies metadata with `selectColumns()`; drops `nulls_filled` because rows are dropped |
@@ -461,15 +486,15 @@ pybcsv ever wrote that file, and Python has a JSON parser. Mapping: `key_value_m
 ## 9. Invariants
 
 1. **Gate first.** Nothing after byte 23 is interpreted before the version check. No caller reads a header except through `FileHeader::readFromBinary()`.
-2. **A 1.6 header is a valid 1.5 header** (as long as 3.2 stays). The 1.5 size formula applied to it gives the offset of the first packet. CI runs 1.5.25 and 1.5.26 tools against 1.6 files to prove it.
+2. **The compatibility contract of 1.1 holds.** Released programs of 1.5 run in CI against 1.6 files and against downgraded files. New reads of old files never change how they are written: no code writes 1.0–1.4 formats.
 3. **No metadata, no cost.** Without metadata and new column types the file is never larger than the 1.5 file, and packets, footer and per-row work are unchanged.
 4. **Old flags, old codecs.** A flag combination valid in 1.5 means the same codec and bytes in 1.6. Delta002, ZoH001 and Flat001 output stays identical.
 5. **Check before allocating.** Every size from a file is compared with its limit and with the bytes really present before memory is requested. Data that expands while it is decoded (keys, dictionary) is counted, and has a limit too.
-6. **Writer: a row that failed poisons the packet.** `writeRow()` sets `write_poisoned_` before `serialize()` and clears it after the file codec has taken the row. So every exception in between leaves
+6. **Writer: a row that failed poisons the packet** (fixed in 1.5.27, comes with the merge; keep it). `writeRow()` sets `write_poisoned_` before `serialize()` and clears it after the file codec has taken the row. So every exception in between leaves
    the writer poisoned, whatever the codec did to its state. Setters reject bad metadata at once; `close()` cannot fail because of it.
-7. **Reader: a row that failed invalidates the packet.** After an exception from a row, each further `readNext()` in that packet throws again, until a packet starts and the codec is reset.
+7. **Reader: a row that failed invalidates the packet** (fixed in 1.5.27, comes with the merge; keep it). After an exception from a row, each further `readNext()` in that packet throws again, until a packet starts and the codec is reset.
    Flat001 has no state and is exempt. `deserializeCachedRow()` sets `cached_decode_pos_ = SIZE_MAX` before it decodes and restores it on success.
-   1.5.26 continues instead and delivers wrong values (tested: one damaged row in a stream file, then 27007 instead of 36007).
+   1.5.26 continued and delivered wrong values. Delta003 has more state than Delta002, so its tests must cover both rules.
 8. **Rows are written as they come.** No codec may need a whole packet before it can write a row. Work per row is O(columns).
 9. **Packets are independent.** All row codec state, including active sets and dictionaries, resets at a packet boundary.
 10. **Decoders do not read metadata.** A hint may only influence which valid encoding an encoder picks, so no hint can make a file unreadable.
@@ -485,34 +510,40 @@ Net production lines, without tests (estimates; removed lines counted). If a pac
 
 | Feature | Core | Bindings | Tools, build | Net |
 |---|---|---|---|---|
-| F10 | `section.h` 130, header −30 | – | – | +100 |
+| F10 | `section.h` 130, header −60 | – | – | +70 |
+| K4: files of 1.0–1.2 | `legacy_1x.h` 300, scan and header branch 20 | – | – | +320 |
 | F1 + F2 | metadata 360, footer/reader/writer 150 | C 250, Python 180, C# −280 | 110 | +770 |
 | F3 | – | Python 90, companion −170 | – | −80 |
 | F4 + F6 | codec 600, primitives moved −100, dispatch −60 | 30 | 10 | +480 |
 | F5 | `block_codec` 110, batch codec and scan 20 | 20 | CMake/CI 80 | +230 |
 | F7 | `small_float` 110, `visitColumnType` −100, sites 150 | 200 | 80 | +440 |
 | F8 | `csv_cell` 150, reader −170 | C# 80, Python 40 | −90 | +10 |
-| F9 | `file_rewrite` 180 | 60 | `bcsvConvert` 260 | +500 |
-| **Total** | | | | **about +2450** |
+| F9 with downgrade | `file_convert` 300 | 110 | `bcsvConvert` 200, `cli_common` −30 | +580 |
+| **Total** | | | | **about +2820** |
 
 Constraints for the packages in [PLAN.md](PLAN.md):
 
 - F4 and F6 are one codec and are built one after the other. Both must land before rc.1.
-- The poison rule of invariant 6 touches `writer.hpp` before Delta003 exists. It has no format effect and belongs to the early packages.
-- Invariant 7 changes `reader.hpp` and is a defect of 1.5.26 as well.
-- The version text for a static-layout reader is **not** achievable for sectioned files; test for a clean refusal there.
+- Invariants 6 and 7, the cleared unknown flag bits in the writer and the early version check come from the merge of 1.5.27. 1.6 adds `validateFlags()` and the new magic on top. Merge before the header package starts.
+- The new magic and the version bump are one commit (3.2). Between them, files would claim to be 1.6 with the magic of 1.5.
+- `tests/compat/` needs programs of 1.5.27 (K1), 1.5.26 (K2, K5), 1.5.25 `bcsvRepair` (K2) and 1.5.0 (K5).
+- `legacy_1x.h` depends only on the header package and touches no other new feature.
+- Old release builds without git stamp other version bytes than tagged ones. The corpus generator for 1.1 should produce both.
 - Without metadata and without new column types, no file is larger than with 1.5.26 as long as the row codec is the same.
 - `Reader::open()` gets about 1–4 µs slower because it now verifies the footer. The open-time gate must allow for that.
 
-Tests beyond the brief and the plan: old readers and repair tools on random sections that start and end with whitespace bytes, and
-with K > 1; Delta003 with a flush after every row, backward direct access, a row rejected for its length, a dictionary exactly at both
-limits, and a long stream file; random row data decoded under ASan; `rewriteFile()` on every golden file, and twice in a row with equal bytes.
+Tests beyond the brief and the plan: Delta003 with a flush after every row, backward direct access, a row rejected for its length, a dictionary exactly at both
+limits, and a long stream file; random row data decoded under ASan; `convertFile()` on every golden file, twice in a row with equal bytes,
+and to 1.5 and back to 1.6 with equal values.
 
 ## 11. Differences from the brief
 
 | Brief | Here | Reason |
 |---|---|---|
-| Do not compress the schema; metadata after the name block | F10; sections inside the name block | Owner decision; container see 3.2 |
+| Do not compress the schema | F10: one section mechanism for schema and metadata | Owner decision |
+| Every 1.5 reader reports the version mismatch | 1.5.27 and later do; released ones say "Invalid magic number" | Owner decision: a new magic keeps old tools from damaging files |
+| No "write 1.5" mode | None in the writers; an explicit downgrade in `convertFile()` | Owner decision |
+| 1.6 reads 1.5 files | 1.6 reads the files of all 1.x releases | Owner decision |
 | `readFromBinary` stays structure-only | Contains the gate | Removes the bypass instead of documenting it |
 | Section has `section_version` | New `id` for a new payload | One number, not two |
 | I8…U64, F32, F64 value types | INT64, UINT64, DOUBLE, shortest bytes | Same size on disk, fewer types in five APIs |
@@ -529,12 +560,11 @@ limits, and a long stream file; random row data decoded under ASan; `rewriteFile
 
 ## 12. Open decisions for the owner
 
-1. **Container of the header sections: carriers or a new file magic** (3.2, ADR-0008). Carriers keep the version text in 1.5 readers; a new magic makes old repair tools harmless. The review recommends the new magic.
-2. **Gate in 1.5.x.** With carriers, a 1.5 program with `Reader<LayoutStatic<…>>` reports "Column count mismatch" for a sectioned file. With a new magic, every 1.5 reader reports "Invalid magic number".
-   A small change in a 1.5.x patch gives the version text in both cases from that patch on: check version (and the new magic, if chosen) before anything else in the header.
-   *Recommendation: put it into 1.5.27 if that is still possible.* It needs the answer to 1 only if the new magic is chosen.
+1. **Do files of the releases 1.0 and 1.1 exist anywhere?** K4 demands reading them. It has never worked in the 1.5 line, and it costs about 250 lines that serve nothing else. All 1241 files in the recording archive on this
+   computer are 1.5 files. Release 1.2 costs only about 60 lines, 1.3 and 1.4 nothing.
+   *Recommendation: if nobody has such files, read 1.2 to 1.6 and refuse 1.0/1.1 with a text that names them.* The design covers the full requirement until this is decided.
 
-Decided: FP8 ships with both types. zstd is in every shipped artifact. Defaults stay Delta002 with batch LZ4.
+Decided: new file magic instead of carriers. Explicit downgrade. FP8 ships with both types. zstd is in every shipped artifact. Defaults stay Delta002 with batch LZ4.
 
 ## 13. Scope risk
 
@@ -548,5 +578,6 @@ Decided: FP8 ships with both types. zstd is in every shipped artifact. Defaults 
 | F6 dictionary | small on top of F4 | low | strong for categorical strings | Generalisation to numbers is not justified |
 | F7 small floats | medium, touches about 40 places and all bindings | medium | **weak**: no consumer; not a size gain (ToDo.md, E9) | Kept by the owner. Adding a type later would need another minor |
 | F8 CSV, strictness, C# exceptions | medium | medium: behaviour changes for callers | good: removes a duplicate parser | Needs clear release notes |
-| F9 conversion | medium | low: packets are not touched | good | |
-| F10 compressed schema | small | low after the old-reader tests | weak in size: about 1.3 KB per file | Shares all code with F1 |
+| F9 conversion and downgrade | medium | low: packets are copied, or recoded with tested codecs | good | The downgrade is the way back for users who upgraded too early |
+| K4 files of 1.0–1.2 | medium, about 320 lines | low: read-only and isolated | **weak** for 1.0/1.1: no known file | Open decision 1 |
+| F10 compressed schema | small | low | weak in size: about 1.3 KB per file | Shares all code with F1 |

@@ -43,4 +43,3 @@ embedded builds can leave it out. The Python sdist must build without network ac
 - Each native library grows by about 0.7 MB, and a build takes about 17 s longer (one file, GCC -O3).
 - Security updates of zstd need a new vendored version and a release.
 - Users of the include zip without CMake compile `zstd.c` and define `BCSV_HAS_ZSTD=1`, or leave both out.
-- `bcsvRepair` ≤ 1.5.25 drops the last packet of a zstd file, so all rows if there is only one (tested). Release notes must say so.

@@ -15,8 +15,6 @@ FP16 and FP8 are requested as column types. "FP8" has two common layouts. The ch
 2. Every codec treats a small float as the unsigned integer of the same size. No floating-point arithmetic is involved.
 3. Conversion from `float` rounds to nearest even. Overflow gives infinity, or NaN for E4M3.
 4. The library brings its own type `SmallFloat<…>`. APIs exchange values as `float`, which is exact, and bulk buffers as raw bits.
-5. A schema with one of these types always uses the sectioned header (ADR-0008), because 1.5 rejects unknown type bytes
-   before it looks at the version.
 
 ## Options considered
 
@@ -30,3 +28,4 @@ FP16 and FP8 are requested as column types. "FP8" has two common layouts. The ch
 - All bit patterns survive, including NaN payloads and −0, without special cases.
 - No binding needs a half-precision type. FP8 appears as `float32` in NumPy and Arrow.
 - The owner confirmed on 2026-12-29 that both FP8 types ship.
+- A downgrade to 1.5 refuses such columns or, on request, stores them as FLOAT ([ADR-0015](0015-conversion-and-downgrade.md)).

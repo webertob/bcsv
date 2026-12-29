@@ -1,9 +1,9 @@
 # BCSV 1.6 file format
 
-This is the reference for writing a decoder. It covers everything 1.6 adds and the parts of 1.5 around it. The row encodings
-`FLAT001` and `ZOH001` are described in [ARCHITECTURE.md](../ARCHITECTURE.md). Reasons are in the [ADRs](adr/README.md), not here.
+This is the reference for writing a decoder. It covers everything 1.6 adds, the parts of 1.5 around it, and in the appendix the older files that a 1.6 program must read. The row
+encodings `FLAT001` and `ZOH001` are described in [ARCHITECTURE.md](../ARCHITECTURE.md). Reasons are in the [ADRs](adr/README.md), not here.
 
-**Status:** draft for 1.6.0; final when rc.1 is tagged. Section 3.2 is still open (see there). The hex examples are test vectors.
+**Status:** draft for 1.6.0; final when rc.1 is tagged. The hex examples are test vectors.
 
 ## 1. Conventions
 
@@ -28,7 +28,7 @@ file := header rows [ footer ]
 
 | Offset | Size | Field |
 |---|---|---|
-| 0 | 4 | magic `BCSV` |
+| 0 | 4 | file magic: `BCS1` = 42 43 53 31 for 1.6 and later 1.x; `BCSV` = 42 43 53 56 up to 1.5 |
 | 4 | 8 | creation time, seconds since 1970, 0 = unknown |
 | 12 | 3 | version: major, minor, patch |
 | 15 | 1 | compression level 0–9, 0 = not compressed |
@@ -36,7 +36,16 @@ file := header rows [ footer ]
 | 18 | 2 | column count N |
 | 20 | 4 | packet size limit |
 
-Check the magic, then the version (major equal, minor not newer than the reader), then the flags. Interpret nothing else before that.
+> **Promise for every later 1.x version:** a file starts with `BCS1`, and the creation time and the three version bytes stay at offsets 4 and 12. So every program from 1.5.27 on can name the
+> version of a file that it cannot read. `BCS2` is reserved for 2.0.
+
+Check in this order, and interpret nothing else before the last check:
+
+1. **Magic.** Neither of the two: not a BCSV file.
+2. **`BCSV` only:** the file may have one of the headers of the releases 1.0 to 1.2 (appendix A).
+3. **Version.** `BCS1`: refuse a file whose major is not 1 or whose minor is newer than the reader's, and name its version. Then reject a minor below 6. `BCSV`: reject a major other than 1 and a minor above 5.
+   A magic that does not fit the version is damage.
+4. **Flags** (2.2).
 
 ### 2.2 Flags
 
@@ -47,14 +56,15 @@ Check the magic, then the version (major equal, minor not newer than the reader)
 | 0x0004 | `STREAM_MODE` | no packets, no footer |
 | 0x0008 | `BATCH_COMPRESS` | each packet is one compressed block (if level > 0 and not stream mode) |
 | 0x0010 | `DELTA_ENCODING` | rows are DELTA002 |
-| 0x0020 | `HEADER_SECTIONS` | the header has sections (3.2) |
+| 0x0020 | `SCHEMA_SECTION` | the schema is a section (3) |
 | 0x0040 | `DELTA_SPARSE` | rows are DELTA003 |
 | 0x0080 | `ZSTD_COMPRESS` | the blocks are zstd instead of LZ4 |
+| 0x0100 | `HEADER_METADATA` | a METADATA section follows the schema (3) |
 
 Without a row-codec bit, rows are FLAT001. Flags alone select the codecs; the version does not.
 
-- Minor < 6: ignore bits 5–15. If `DELTA_ENCODING` and `ZERO_ORDER_HOLD` are both set, `DELTA_ENCODING` wins.
-- Minor 6: reject unknown bits; more than one of the three row-codec bits; `ZSTD_COMPRESS` unless `BATCH_COMPRESS` is set,
+- `BCSV` files: ignore bits 5–15; writers up to 1.5.26 stored whatever the caller passed. If `DELTA_ENCODING` and `ZERO_ORDER_HOLD` are both set, `DELTA_ENCODING` wins.
+- `BCS1` files: reject unknown bits; more than one of the three row-codec bits; `ZSTD_COMPRESS` unless `BATCH_COMPRESS` is set,
   `STREAM_MODE` is clear and the level is at least 1.
 
 ### 2.3 Column types
@@ -71,33 +81,17 @@ Without a row-codec bit, rows are FLAT001. Flags alone select the codecs; the ve
 
 ## 3. Header
 
-### 3.1 Shapes
-
 ```
-header          := plain | sectioned
-plain           := fixed(24) schema_block(N)               HEADER_SECTIONS clear
+header          := fixed(24) ( schema_block(N) | section(SCHEMA) ) [ section(METADATA) ]
 schema_block(N) := N × u8 type | N × u16 name_length | names (UTF-8)
-
-schema payload  := u16 N | schema_block(N)                 payload of the SCHEMA section
 ```
 
-A writer uses `sectioned` if there is header metadata, or a column has a type above 11 (except VOID), or if it is smaller than `plain`.
-An empty name means `Column_<index>`. The names of a file are at most 16 MiB together.
-
-### 3.2 Where the sections are
-
-> **Open.** The owner decides between this layout and a new file magic ([ADR-0008](adr/0008-header-sections-inside-the-legacy-name-block.md)). Only 3.2 and rule 2.1 (magic, meaning of N)
-> depend on it; sections, payloads, footer and rows do not.
-
-```
-sectioned        := fixed(24) carrier_block(K)              HEADER_SECTIONS set; the column-count field holds K
-carrier_block(K) := K × u8 0x0B | K × u16 length | K × ( open_guard chunk close_guard )
-blob             := section(SCHEMA) [ section(METADATA) ]
-```
-
-`blob` is cut into chunks of 65533 bytes; the last chunk has 1–65533 bytes. Carrier i has the open guard `0x80 | (i & 0x7F)` and the
-close guard `0xFF`; its length includes the guards. The lengths add up to at most 16 MiB. Reject: K = 0, a carrier type other than `0x0B`, a chunk before the last one
-that is not full, a wrong guard, bytes left over after the sections.
+- `SCHEMA_SECTION` says which form the schema has. The payload of the section is `schema_block(N)`; reject it if its size does not match N and the name lengths exactly. A writer uses the section only if it is
+  smaller than the plain block.
+- `HEADER_METADATA` says whether the metadata section is there.
+- An empty name means `Column_<index>`. The names of a file are at most 16 MiB together.
+- The first packet, or the first row of a stream, starts right after the header.
+- `BCSV` files have neither section.
 
 ## 4. Section
 
@@ -114,7 +108,7 @@ that is not full, a wrong guard, bytes left over after the sections.
 A writer uses LZ4 only if the result is smaller than R. Read the 12-byte head first and reject before reading further:
 
 1. id is not the expected one, encoding > 1, offset 2 is not 0;
-2. R is above the limit: SCHEMA 2 + 3 · 65535 + 16 MiB, METADATA 32 MiB;
+2. R is above the limit: SCHEMA 3 · N + 16 MiB, METADATA 32 MiB;
 3. RAW and S ≠ R; LZ4 and (S ≥ R or R > 255 · S + 16);
 4. fewer than S + 8 bytes follow.
 
@@ -261,35 +255,47 @@ entry whose row is not 0, rows that decrease or exceed `row_count`, offsets that
 
 Packets end where, instead of a packet header, `BIDX`, `BID2` or the end of the file follows.
 
-## 9. Examples
+## 9. Example
 
-**Metadata payload** with `bcsv.col.1.unit` = "m/s", `bcsv.col.2.unit` = "Pa", `ok` = true, `run` = INT64 −2 (53 bytes). The second key shares 9 bytes with the first (`24` = vle(9)).
+A complete file, 275 bytes: columns `t` INT64, `on` BOOL, `v` DOUBLE, `state` STRING; DELTA003, not compressed, creation time 0; five rows in one packet.
+
+**Fixed header** (offset 0). Flags 0x0140 = `DELTA_SPARSE`, `HEADER_METADATA`:
 
 ```
+42 43 53 31 00 00 00 00 00 00 00 00 01 06 00 00 40 01 04 00 00 00 01 00
+```
+
+**Schema block** (offset 24), plain:
+
+```
+08 00 0a 0b 01 00 02 00 01 00 05 00 74 6f 6e 76 73 74 61 74 65
+```
+
+**Header metadata** (offset 45): `bcsv.col.0.unit` = "ms", `bcsv.col.2.unit` = "m/s", `ok` = true, `run` = INT64 −2. RAW section of 73 bytes. The second key shares 9 bytes with the first
+(`24` = vle(9)).
+
+```
+02 00 00 00 35 00 00 00 35 00 00 00
 04 00 00 00
-00 3c 62 63 73 76 2e 63 6f 6c 2e 31 2e 75 6e 69 74 05 0c 6d 2f 73
-24 18 32 2e 75 6e 69 74 05 08 50 61
+00 3c 62 63 73 76 2e 63 6f 6c 2e 30 2e 75 6e 69 74 05 08 6d 73
+24 18 32 2e 75 6e 69 74 05 0c 6d 2f 73
 00 08 6f 6b 01 04 01
 00 0c 72 75 6e 02 04 03
+db 50 11 a5 89 a3 a4 e8
 ```
 
-**Section** METADATA, RAW, with this payload (73 bytes): `02 00 00 00  35 00 00 00  35 00 00 00`, the payload, `c4 2f 20 b2 cc 2d 2f bb`.
-
-**Section** SCHEMA for the columns t (INT64), v (DOUBLE), s (STRING) (34 bytes):
+**Packet** (offset 118): header, five rows with their lengths, end marker, checksum:
 
 ```
-01 00 00 00  0e 00 00 00  0e 00 00 00  03 00  08 0a 0b  01 00 01 00 01 00  74 76 73  e6 5c d4 1d d2 2b b2 4d
+50 4b 43 54 00 00 00 00 00 00 00 00 a4 28 bf b8
+80 25 03 0a 00 00 00 00 00 00 f8 3f 24 69 64 6c 65
+08 01
+58 02 08 00 02 04 01 02 1c 72 75 6e
+10 22 00
+68 63 04 04 09 08 00 00 00 00 00 00 f8 7f
+fc ff ff ff 01
+c3 75 91 5d 2c 49 4b 6d
 ```
-
-**Section** with LZ4, for decoding only, because the compressed bytes depend on the LZ4 version. Content: 20 entries `k00` … `k19`, each the STRING "value" (R = 207, S = 68):
-
-```
-02 01 00 00 cf 00 00 00 44 00 00 00 f5 04 14 00 00 00 00 0c 6b 30 30 05 14 76 61 6c 75 65 08 04
-31 0a 00 15 32 0a 00 15 33 0a 00 15 34 0a 00 15 35 0a 00 15 36 0a 00 15 37 0a 00 15 38 0a 00 13
-39 0a 00 3f 04 08 31 65 00 4a 50 76 61 6c 75 65 6c 52 4a f1 43 28 68 4b
-```
-
-**DELTA003**, columns INT64, BOOL, DOUBLE, STRING; five rows of one packet:
 
 | Row | Bytes | Reading |
 |---|---|---|
@@ -299,4 +305,59 @@ Packets end where, instead of a packet header, `BIDX`, `BID2` or the end of the 
 | 7, false, 1.5, "idle" | `22` `00` | INT64 code 1 (+1 again), string = entry 0, no activation |
 | 8, true, 2.0, "run" | `63` `04 04 09` `08` `00 00 00 00 00 00 f8 7f` | string = entry 1; slot 1 becomes active with code 9 |
 
-After the last row all slots are active, so rows from here on have no activation bit.
+After the last row all slots are active, so further rows would have no activation bit.
+
+**Footer** (offset 195) with the metadata `rows_ok` = UINT64 5 and one index entry (packet at 118, first row 0):
+
+```
+42 49 44 32
+02 00 00 00 10 00 00 00 10 00 00 00 01 00 00 00 00 1c 72 6f 77 73 5f 6f 6b 03 04 05 fd bf c3 4f 28 93 48 66
+76 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+45 49 44 58 50 00 00 00 05 00 00 00 00 00 00 00 27 f5 e4 57 f2 39 c1 ee
+```
+
+**A SCHEMA section with LZ4**, for decoding only, because the compressed bytes depend on the LZ4 version. Content: 12 DOUBLE columns `sensor_00_x` … `sensor_11_x` (R = 168, 90 bytes in all):
+
+```
+01 01 00 00 a8 00 00 00 46 00 00 00 17 0a 01 00 2f 0b 00 02 00 03 b4 73 65 6e 73 6f 72 5f 30 30
+5f 78 0b 00 16 31 0b 00 16 32 0b 00 16 33 0b 00 16 34 0b 00 16 35 0b 00 16 36 0b 00 16 37 0b 00
+16 38 0b 00 15 39 0b 00 15 31 6e 00 50 5f 31 31 5f 78 08 9e b3 21 f1 6c 71 80
+```
+
+## Appendix A. Files of the releases 1.0 to 1.4
+
+All have the magic `BCSV`. **Releases 1.3.0 to 1.4.3** write the 24-byte header with version 1.4.0 and the packets of 1.5; nothing special is needed.
+**Releases 1.0 to 1.2** have a shorter header with the version at offset 4:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | `BCSV` |
+| 4 | 3 | version |
+| 7 | 1 | compression level |
+| 8 | 2 | flags: bit 0 = `ZERO_ORDER_HOLD`; 1.2 also bits 1 and 2 as in 2.2 |
+| 10 | 2 | column count N, not 0 |
+| 12 | 4 | packet size; **missing in 1.0** |
+| 12 or 16 | | N types, u16 in 1.0 and 1.1, u8 in 1.2; then N × u16 name length; then the names |
+
+**Which header is it?** Byte 4 = 1 and bytes 10–11 not 0: a short header. (In the 24-byte header, bytes 10–11 are the top of the creation time and always 0.) If the version is 1.3, it is a file of release 1.2.
+Otherwise it is 1.0 or 1.1: take the one of the two layouts whose types are all ≤ 11 and that ends exactly at `PKCT` or at the end of the file. The version bytes do not tell: release 1.0.0 and release 1.1.0 can both say 1.1.0,
+and 1.1 built without git says 1.0.3.
+
+**Release 1.2:** packets, rows and footer are those of 1.5.
+
+**Releases 1.0 and 1.1:** no footer. Packets until the end of the file:
+
+```
+packet := "PKCT" | u32 stored_size | u64 first_row | u32 row_count | u32 crc32 | (row_count - 1) × u16 length | block
+```
+
+`crc32` (as in zlib) covers the whole packet with this field set to 0. `block` has `stored_size` bytes: one LZ4 block if the level is above 0, else the rows themselves. The last row takes what is left.
+A row, columns in their order:
+
+- Without `ZERO_ORDER_HOLD`: all columns with their natural size and without padding, BOOL as one byte, STRING as u32 with the offset from the start of the row in the upper and the length in the lower 16 bits; then the text.
+- With `ZERO_ORDER_HOLD`: length 0 = same as the row before, also across packets. Otherwise N bits, padded to bytes: the value of a BOOL column, "changed" for all others; then each changed column, STRING as
+  `u16 length | text`. An unchanged column keeps its value, at the start of the file 0 or the empty string.
+
+## Appendix B. What a 1.5-compatible file is
+
+A file that every 1.5.x program can read: magic `BCSV`, version 1.5.0, flags only from the bits 0–4, plain schema block with types up to 11 or VOID, rows FLAT001, ZOH001 or DELTA002, blocks LZ4 or not compressed, footer `BIDX`.
