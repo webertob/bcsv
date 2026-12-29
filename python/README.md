@@ -601,6 +601,14 @@ python/
   the backward-compatible `strict=True`) raises `ValueError` if any column
   contains NaN/None. Parquet nulls are a separate concept handled by
   `parquet_to_bcsv(null_policy=...)` (`reject` default, `nan`, `zero`).
+  `write_from_arrow()`, `write_polars()` and `Writer.write_batch()` refuse nulls
+  in integer and bool columns; in float columns they become NaN, in string
+  columns the empty string.
+
+- **Integer and bool columns store a value exactly or raise.** Every writer
+  refuses a value the column cannot hold (300 or 3.9 in INT8, -1 in UINT8, 2 in
+  BOOL); 3.0 in an integer column and 0/1 in BOOL are fine. Float columns round
+  to their precision, and a value beyond the FLOAT range becomes infinity.
 
 ## Compatibility
 

@@ -10,8 +10,9 @@
 write_row() converts the four exact builtin types (float, int, bool, str) on a
 fast path and everything else on the generic path. These cases fix what each
 input stores (or which error it raises), so the fast path can never drift from
-the generic semantics. Every expectation here was recorded with pybcsv 1.5.22,
-before the fast path existed.
+the generic semantics. The expectations were recorded with pybcsv 1.5.22,
+before the fast path existed, except for integer and BOOL columns: since 1.5.27
+a value they cannot hold is an error (it was wrapped or truncated before).
 """
 
 import math
@@ -25,19 +26,19 @@ CT = pybcsv.ColumnType
 ERR = object()          # marker: write_row must raise RuntimeError
 
 CASES = {
-    CT.BOOL: [(True, True), (False, False), (1, True), (0, False), (2, True), (-1, True),
+    CT.BOOL: [(True, True), (False, False), (1, True), (0, False), (2, ERR), (-1, ERR),
               ('true', True), ('False', False), ('1', True), (np.bool_(True), ERR),
-              (1.5, True), (0.0, False)],
-    CT.UINT8: [(0, 0), (255, 255), (256, 0), (-1, 255), (3.7, 3), (np.uint8(7), 7),
+              (1.5, ERR), (0.0, False), (1.0, True)],
+    CT.UINT8: [(0, 0), (255, 255), (256, ERR), (-1, ERR), (3.7, ERR), (3.0, 3), (np.uint8(7), 7),
                ('12', 12), (True, 1), (2**64, ERR), (2**70, ERR)],
-    CT.UINT16: [(65535, 65535), (65536, 0), (-1, 65535), (np.int64(9), 9)],
-    CT.UINT32: [(2**32 - 1, 2**32 - 1), (2**32, 0), (-1, 2**32 - 1)],
+    CT.UINT16: [(65535, 65535), (65536, ERR), (-1, ERR), (np.int64(9), 9)],
+    CT.UINT32: [(2**32 - 1, 2**32 - 1), (2**32, ERR), (-1, ERR)],
     CT.UINT64: [(2**64 - 1, 2**64 - 1), (2**63, 2**63), (2**63 - 1, 2**63 - 1),
-                (-1, 2**64 - 1), (2**64, ERR), (-2**63, 2**63), (-2**63 - 1, ERR)],
-    CT.INT8: [(127, 127), (-128, -128), (128, -128), (-129, 127), (np.int8(-3), -3)],
-    CT.INT16: [(32767, 32767), (-32768, -32768), (40000, -25536), (-40000, 25536),
-               (2.9, 2), (-2.9, -2)],
-    CT.INT32: [(2**31 - 1, 2**31 - 1), (-2**31, -2**31), (2**31, -2**31)],
+                (-1, ERR), (2**64, ERR), (-2**63, ERR), (-2**63 - 1, ERR)],
+    CT.INT8: [(127, 127), (-128, -128), (128, ERR), (-129, ERR), (np.int8(-3), -3)],
+    CT.INT16: [(32767, 32767), (-32768, -32768), (40000, ERR), (-40000, ERR),
+               (2.9, ERR), (-2.9, ERR), (-2.0, -2)],
+    CT.INT32: [(2**31 - 1, 2**31 - 1), (-2**31, -2**31), (2**31, ERR)],
     CT.INT64: [(2**63 - 1, 2**63 - 1), (-2**63, -2**63), (2**63, ERR), (-2**63 - 1, ERR)],
     CT.FLOAT: [(1.5, 1.5), (0.1, float(np.float32(0.1))), (1e40, math.inf), (-1e40, -math.inf),
                (3, 3.0), (2**70, float(np.float32(2.0**70))), (10**400, ERR),
@@ -68,7 +69,7 @@ def _roundtrip(path, ctype, value, codec):
 
 @pytest.mark.parametrize('codec', ['delta', 'flat'])
 @pytest.mark.parametrize('ctype', list(CASES), ids=lambda t: str(t).split('.')[-1])
-def test_write_row_converts_like_1_5_22(tmp_bcsv, ctype, codec):
+def test_write_row_conversion(tmp_bcsv, ctype, codec):
     for value, want in CASES[ctype]:
         if want is ERR:
             with pytest.raises(RuntimeError):

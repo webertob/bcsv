@@ -15,9 +15,11 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <utility>
 #include <variant>
 #include <vector>
 #include <string>
@@ -110,6 +112,7 @@ namespace {
     // target_type is a string literal (the C++ type name, for error messages).
     // It used to be a const std::string&, which constructed and destroyed a
     // std::string for every value converted — measurable on a wide row.
+    // FLOAT and DOUBLE only; integer and BOOL columns go through exact_scalar().
     template<typename T>
     T convert_numeric(const nb::object& value, const char* target_type) {
         try {
@@ -122,18 +125,7 @@ namespace {
             if (nb::isinstance<nb::str>(value)) {
                 std::string s = nb::cast<std::string>(value);
                 try {
-                    if constexpr (std::is_same_v<T, bool>) {
-                        std::transform(s.begin(), s.end(), s.begin(), ::tolower);
-                        if (s == "true" || s == "1")
-                            return true;
-                        if (s == "false" || s == "0")
-                            return false;
-                        throw std::runtime_error("Invalid boolean string: " + s);
-                    } else if constexpr (std::is_integral_v<T>) {
-                        return static_cast<T>(std::stoll(s));
-                    } else {
-                        return static_cast<T>(std::stod(s));
-                    }
+                    return static_cast<T>(std::stod(s));
                 } catch (const std::out_of_range&) {
                     throw std::runtime_error(std::string("Value out of range for ") + target_type + ": " + s);
                 } catch (const std::invalid_argument&) {
@@ -155,8 +147,8 @@ namespace {
     // every value accepted here is stored bit-identically to the generic
     // path.  Anything else — subclasses, numpy scalars, out-of-range ints,
     // strings for numeric columns, non-str for string columns, over-long
-    // strings — returns false and takes the unchanged generic path, with its
-    // conversions, truncations and error messages.
+    // strings — returns false and takes the generic path, with its
+    // conversions and error messages.
     //
     // None of these calls can run Python code (exact types only), so the
     // borrowed list items stay valid for the duration of the fast path.
@@ -206,6 +198,80 @@ namespace {
         }
     }
 
+    // ── Integer and BOOL columns: exact or an error ────────────────────
+
+    constexpr bool is_exact_type(bcsv::ColumnType ct) noexcept {
+        return ct != bcsv::ColumnType::FLOAT && ct != bcsv::ColumnType::DOUBLE &&
+               ct != bcsv::ColumnType::STRING;
+    }
+
+    /// "Column 'speed' (INT8)", the type spelled as in pybcsv.ColumnType.
+    std::string column_label(const std::string& name, bcsv::ColumnType ct) {
+        std::string type(bcsv::toString(ct));
+        std::transform(type.begin(), type.end(), type.begin(), ::toupper);
+        return "Column '" + name + "' (" + type + ")";
+    }
+
+    [[noreturn]] void raise_not_exact(const std::string& name, bcsv::ColumnType ct,
+                                      nb::handle value, std::optional<size_t> row = {}) {
+        std::string text = "?";
+        if (PyObject* a = PyObject_ASCII(value.ptr()))      // repr() may hold surrogates
+            text = nb::cast<std::string>(nb::steal(a));
+        else
+            PyErr_Clear();
+        if (text.size() > 100) text = text.substr(0, 100) + "...";
+        throw std::runtime_error(column_label(name, ct) + ": cannot store " + text + " exactly" +
+                                 (row ? " (row " + std::to_string(*row) + ")" : ""));
+    }
+
+    /// The value of a Python scalar as T (an integer type or bool), or nothing
+    /// if T cannot hold exactly that value.
+    template<typename T>
+    std::optional<T> exact_scalar(const nb::object& value) {
+        static_assert(std::is_integral_v<T>);
+        constexpr bool is_bool = std::is_same_v<T, bool>;
+        PyObject* o = value.ptr();
+        T out;
+        if (fast_scalar<T>(o, out)) return out;
+        if (PyFloat_Check(o)) {
+            const double d  = PyFloat_AsDouble(o);
+            const double lo = static_cast<double>(std::numeric_limits<T>::min());
+            const double hi = std::ldexp(1.0, std::numeric_limits<T>::digits);   // max + 1
+            if (d >= lo && d < hi && d == std::trunc(d)) return static_cast<T>(d);   // not NaN
+            return std::nullopt;
+        }
+        if (PyUnicode_Check(o)) {
+            std::string s = nb::cast<std::string>(value);
+            if constexpr (is_bool) {
+                std::transform(s.begin(), s.end(), s.begin(), ::tolower);
+                if (s == "true" || s == "1")  return true;
+                if (s == "false" || s == "0") return false;
+            } else {
+                try {
+                    size_t pos = 0;
+                    const long long v = std::stoll(s, &pos);
+                    // Only a zero fraction ("3.0") and blanks may follow.
+                    if (pos < s.size() && s[pos] == '.')
+                        pos = std::min(s.find_first_not_of('0', pos + 1), s.size());
+                    if (s.find_first_not_of(" \t\r\n\f\v", pos) == std::string::npos &&
+                        std::in_range<T>(v))
+                        return static_cast<T>(v);
+                } catch (const std::logic_error&) {}   // not a number, or beyond long long
+            }
+            return std::nullopt;
+        }
+        if constexpr (is_bool) {
+            int overflow = 0;
+            if (PyLong_Check(o)) {
+                const long long v = PyLong_AsLongLongAndOverflow(o, &overflow);
+                if (overflow == 0 && (v == 0 || v == 1)) return v == 1;
+            }
+        } else if (PyIndex_Check(o)) {   // int, numpy integers, anything with __index__
+            if (nb::try_cast<T>(value, out)) return out;
+        }
+        return std::nullopt;
+    }
+
     /// Exact str into a STRING column.  Same UTF-8 bytes nanobind's
     /// std::string caster produces (PyUnicode_AsUTF8AndSize), read in place:
     /// no temporary std::string, and an unchanged value (a constant column)
@@ -248,8 +314,16 @@ namespace {
                                  bcsv::ColumnType ct, const nb::object& value) {
         try {
             switch (ct) {
-#define X(T, E) \
-    case E: row.set(col, convert_numeric<T>(value, #T)); break;
+#define X(T, E)                                                                  \
+    case E:                                                                      \
+        if constexpr (std::is_integral_v<T>) {                                   \
+            const std::optional<T> v = exact_scalar<T>(value);                   \
+            if (!v) raise_not_exact(row.layout().columnName(col), ct, value);    \
+            row.set(col, *v);                                                    \
+        } else {                                                                 \
+            row.set(col, convert_numeric<T>(value, #T));                         \
+        }                                                                        \
+        break;
                 BCSV_FOR_EACH_NUMERIC_TYPE(X)
 #undef X
                 case bcsv::ColumnType::STRING: {
@@ -380,6 +454,129 @@ namespace {
             case bcsv::ColumnType::DOUBLE: return np.attr("dtype")("float64");
             default: return np.attr("dtype")("object");
         }
+    }
+
+    /// True if `stored`, which numpy made from `o`, is the value of `o`. Knows
+    /// the inputs numpy takes and write_row() does not (numpy.bool_, Decimal...).
+    template<typename T>
+    bool is_same_value(const nb::object& o, T stored) {
+        if (const std::optional<T> v = exact_scalar<T>(o)) return *v == stored;
+        nb::object s = nb::cast(stored);
+        int eq = PyObject_RichCompareBool(o.ptr(), s.ptr(), Py_EQ);
+        // An object that is only convertible to int (an IPv4Address, bytes) is
+        // compared by that int. One that has __float__ was truncated.
+        if (eq == 0 && !nb::hasattr(o, "__float__")) {
+            nb::object i = nb::steal(PyNumber_Long(o.ptr()));
+            eq = i.is_valid() ? PyObject_RichCompareBool(i.ptr(), s.ptr(), Py_EQ) : 0;
+        }
+        PyErr_Clear();
+        return eq == 1;
+    }
+
+    /// Raises for the first element of `src` (1-D array, list or tuple) that T
+    /// cannot hold, or, given `stored`, that numpy changed.
+    template<typename T>
+    void check_elements(const nb::object& src, const T* stored, size_t n,
+                        bcsv::ColumnType ct, const std::string& name) {
+        constexpr size_t CHUNK = 65536;   // bounds the temporary list
+        for (size_t start = 0; start < n; start += CHUNK) {
+            const size_t len = std::min(CHUNK, n - start);
+            nb::object part = nb::steal(PySequence_GetSlice(
+                src.ptr(), static_cast<Py_ssize_t>(start), static_cast<Py_ssize_t>(start + len)));
+            if (!part.is_valid()) throw nb::python_error();
+            if (nb::hasattr(part, "tolist")) part = part.attr("tolist")();
+            const nb::list items(part);
+            if (items.size() != len)
+                throw std::runtime_error("Column '" + name + "' was modified while it was being written");
+            for (size_t i = 0; i < len; ++i) {
+                PyObject* o = NB_LIST_GET_ITEM(items.ptr(), static_cast<Py_ssize_t>(i));
+                T v;
+                if (stored && fast_scalar<T>(o, v) && v == stored[start + i]) [[likely]]
+                    continue;
+                const nb::object item = nb::borrow(o);
+                if (!(stored ? is_same_value<T>(item, stored[start + i])
+                             : exact_scalar<T>(item).has_value()))
+                    raise_not_exact(name, ct, item, start + i);
+            }
+        }
+    }
+
+    template<typename T>
+    nb::object to_exact_array(const nb::object& np, const nb::object& data, const nb::object& dtype,
+                              bcsv::ColumnType ct, const std::string& name) {
+        nb::object src = data;
+        const bool is_array = nb::hasattr(data, "__array__");
+        if (is_array) {
+            src = np.attr("asarray")(data);
+            nb::object src_dtype = src.attr("dtype");
+            if (src_dtype.is(dtype))
+                return np.attr("ascontiguousarray")(src);
+            char kind = nb::cast<std::string>(src_dtype.attr("kind")).at(0);
+            if (kind == 'M' || kind == 'm') {          // datetime64: its int64 count
+                src = src.attr("astype")("int64");
+                kind = 'i';
+            } else if (kind == 'c' && !nb::cast<bool>(np.attr("any")(src.attr("imag")).attr("item")())) {
+                src = src.attr("real");
+                kind = 'f';
+            }
+            if (kind == 'b')
+                return np.attr("ascontiguousarray")(src, "dtype"_a = dtype);
+            if ((kind == 'i' || kind == 'u' || kind == 'f') &&
+                nb::cast<size_t>(src.attr("itemsize")) <= 8) {      // not longdouble
+                const size_t n = nb::cast<size_t>(src.attr("size"));
+                if (n != 0 &&
+                    (!exact_scalar<T>(src.attr("min")().attr("item")()) ||
+                     !exact_scalar<T>(src.attr("max")().attr("item")()) ||
+                     (kind == 'f' && !nb::cast<bool>(np.attr("array_equal")(src, np.attr("trunc")(src))))))
+                    check_elements<T>(src.attr("ravel")(), nullptr, n, ct, name);
+                return np.attr("ascontiguousarray")(src, "dtype"_a = dtype);
+            }
+        }
+        // Python objects and strings: numpy converts, then each element is compared.
+        nb::object arr;
+        try {
+            arr = np.attr("ascontiguousarray")(src, "dtype"_a = dtype);
+        } catch (nb::python_error& e) {
+            e.value().attr("add_note")("while converting " + column_label(name, ct));
+            throw;
+        }
+        if (is_array || nb::cast<size_t>(arr.attr("ndim")) != 1 ||
+            !(nb::isinstance<nb::list>(src) || nb::isinstance<nb::tuple>(src)))
+            src = np.attr("asarray")(src, "dtype"_a = "object").attr("ravel")();
+        check_elements<T>(src, reinterpret_cast<const T*>(nb::cast<intptr_t>(arr.attr("ctypes").attr("data"))),
+                          nb::cast<size_t>(arr.attr("size")), ct, name);
+        return arr;
+    }
+
+    /// Column data as a contiguous numpy array of the column's type. numpy
+    /// wraps, truncates and turns NaN into a number without an error; integer
+    /// and BOOL columns raise instead.
+    nb::object to_column_array(const nb::object& np, const nb::object& data,
+                               bcsv::ColumnType ct, const std::string& name) {
+        const nb::object dtype = bcsv_type_to_numpy_dtype(ct);
+        switch (ct) {
+#define X(T, E)                                                         \
+            case E:                                                     \
+                if constexpr (std::is_integral_v<T>)                    \
+                    return to_exact_array<T>(np, data, dtype, ct, name);\
+                break;
+            BCSV_FOR_EACH_NUMERIC_TYPE(X)
+#undef X
+            default: break;
+        }
+        return np.attr("ascontiguousarray")(data, "dtype"_a = dtype);
+    }
+
+    /// The same for a pyarrow Array or ChunkedArray. to_numpy() turns nulls into
+    /// NaN or None, so they are refused here, where they can still be named.
+    nb::object arrow_to_column_array(const nb::object& np, const nb::object& col,
+                                     bcsv::ColumnType ct, const std::string& name) {
+        const int64_t nulls = is_exact_type(ct) ? nb::cast<int64_t>(col.attr("null_count")) : 0;
+        if (nulls != 0)
+            throw std::runtime_error(column_label(name, ct) + " contains " + std::to_string(nulls) +
+                                     " null value(s), which BCSV cannot store. Fill or drop them "
+                                     "before writing.");
+        return to_column_array(np, col.attr("to_numpy")("zero_copy_only"_a = false), ct, name);
     }
 
     /// Allocates the per-column numpy result arrays of the read loops.
@@ -1090,9 +1287,7 @@ NB_MODULE(_bcsv, m) {
                             string_cols[c].emplace_back(item.is_none() ? "" : nb::cast<std::string>(item));
                         }
                     } else {
-                        nb::object arr = col.attr("to_numpy")("zero_copy_only"_a = false);
-                        owned_arrays[c] = np.attr("ascontiguousarray")(arr,
-                            "dtype"_a = bcsv_type_to_numpy_dtype(col_types[c]));
+                        owned_arrays[c] = arrow_to_column_array(np, col, col_types[c], layout.columnName(c));
                         bufs[c] = reinterpret_cast<const void*>(
                             nb::cast<intptr_t>(owned_arrays[c].attr("ctypes").attr("data")));
                     }
@@ -1631,8 +1826,7 @@ NB_MODULE(_bcsv, m) {
                     string_cols[c].emplace_back(nb::cast<std::string>(str_list[i]));
                 }
             } else {
-                owned_arrays[c] = np.attr("ascontiguousarray")(col_data,
-                    "dtype"_a = bcsv_type_to_numpy_dtype(col_types[c]));
+                owned_arrays[c] = to_column_array(np, col_data, col_types[c], col_names[c]);
                 bufs[c] = reinterpret_cast<const void*>(
                     nb::cast<intptr_t>(owned_arrays[c].attr("ctypes").attr("data")));
                 col_len = static_cast<size_t>(nb::cast<int64_t>(owned_arrays[c].attr("size")));
@@ -1914,10 +2108,7 @@ NB_MODULE(_bcsv, m) {
                         string_cols[c].emplace_back(nb::cast<std::string>(item));
                 }
             } else {
-                nb::object arr = col.attr("to_numpy")(
-                    "zero_copy_only"_a = false);
-                owned_arrays[c] = np.attr("ascontiguousarray")(arr,
-                    "dtype"_a = bcsv_type_to_numpy_dtype(col_types[c]));
+                owned_arrays[c] = arrow_to_column_array(np, col, col_types[c], col_names[c]);
                 bufs[c] = reinterpret_cast<const void*>(
                     nb::cast<intptr_t>(owned_arrays[c].attr("ctypes").attr("data")));
             }
