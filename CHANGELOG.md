@@ -152,6 +152,10 @@ Compared with 1.5.25; see `benchmark/BENCHMARK_REPORT_1.5.26.md`.
   `clang-scan-deps`). C API tests and examples honour
   `CMAKE_CROSSCOMPILING_EMULATOR`. Using the headers without CMake: the required
   `BCSV_HAS_BATCH_CODEC=1` is now documented.
+- **MSVC 19.52** (toolset 14.52): works around an optimizer defect in Release
+  builds. Reading a bit of a fixed-size `bcsv::Bitset` through `b[i]` right after
+  filling it and clearing that bit could give `true`. `Row`, the codecs and the C
+  API were not affected.
 - **Release checks**: `check_versions.py` warns about untracked files that tracked
   files refer to; `check-unity-package.sh` rejects plugin sidecars in importer
   format version 3; the new CTest `pytest_installed_package` builds a separate

@@ -383,7 +383,8 @@ TEST_F(FixedBitsetTest, Modifiers_Reset) {
 // Clears one bit of a full bitset in every way the class offers and reads it
 // back in every way. Constant positions matter: the optimizer then works on
 // known values, which is where MSVC 19.52 (/O2) returned true for a bit it had
-// just cleared (Modifiers_Reset above). Each combination names itself on failure.
+// just cleared (Modifiers_Reset above); Bitset::Reference works around that now. Each
+// combination names itself on failure.
 template<size_t N, size_t POS, typename Clear>
 void expectClearedBitReadsFalse(const char* how, Clear clear) {
     SCOPED_TRACE(std::string(how) + ", N=" + std::to_string(N) + ", bit " + std::to_string(POS));
@@ -495,7 +496,7 @@ TEST(FixedBitsetClearTest, ClearedBoolCellReadsFalse) {
     }
 }
 
-// Modifiers_Reset with one step left out each, to see which of them the wrong read needs.
+// Variants of Modifiers_Reset; all but the 64-bit one failed with MSVC 19.52.
 TEST_F(FixedBitsetTest, Modifiers_Reset_WithoutFirstReset) {
     bs8.set();
     bs8.reset(3);

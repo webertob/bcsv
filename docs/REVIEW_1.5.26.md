@@ -203,12 +203,22 @@ Windows:
 - **The weekly CI run was red on Windows since 2026-11-16.** Nine cases of
   `RepairFooterMatchesSequentialAndDryRun` failed because `cmd /c` stripped the
   quotes of their command line; fixed in the test.
-- **Open:** `FixedBitsetTest.Modifiers_Reset` fails in Release builds with MSVC
-  19.52 (toolset 14.52), which GitHub's image uses since mid-November. The same
-  code passes with MSVC 19.51, GCC and Clang, and no other test fails. It looks
-  like an optimizer defect, but that is not proven: no MSVC 19.52 was available.
-  The new `FixedBitsetClearTest` names the failing pattern in the next CI run.
-  Decide on it before release binaries are built with that toolset.
+- **MSVC 19.52 (toolset 14.52, on GitHub's image since mid-November) compiles a
+  bit read wrongly in Release builds.** After `b.set(); b.reset(3);` on a
+  `Bitset<8>`, `b[3]` gave `true`. The object code shows a compiler defect: it
+  stores the right word (`0xF7`) and returns a constant 1. `Bitset::Reference`
+  now loads the word from memory with this and later MSVC versions; other
+  compilers build the same code as before. `Row`, the codecs and the C API were
+  not affected: their tests passed without the workaround, and the C API library
+  contains no such code sequence. `FixedBitsetClearTest` covers the pattern.
+- **The C API array functions built a `std::span` before checking `count`**
+  (also in 1.5.25). The call was still refused, but the debug standard library
+  of MSVC stops the program on such a span: the Windows Debug job hung. Fixed;
+  the suite also passes with `-D_GLIBCXX_DEBUG`, which finds the same defect on
+  Linux.
+- MSVC rejected a length check behind `RowStatic::set()` as unreachable (C4702),
+  and the benchmark report could not be written with the Windows code page.
+  Both fixed. CI gives every test 300 seconds, so that a hang is reported.
 
 Build, packaging and release:
 
@@ -254,8 +264,8 @@ Validation after these fixes:
 | C# on .NET 11 | native | 166 of 166 |
 | Python 3.14 | native | 385 pass, 2 skipped |
 
-Only GitHub CI covers MSVC, running on macOS, and the wheel, NuGet and Unity
-packaging jobs.
+GitHub CI runs the CTest suite with MSVC on Windows and Apple Clang on macOS,
+Debug and Release, and covers the wheel, NuGet and Unity packaging jobs.
 
 Benchmarks: `benchmark/BENCHMARK_REPORT_1.5.26.md`, measured with this code. Harness
 changes of the second pass:

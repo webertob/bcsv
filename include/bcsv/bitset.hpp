@@ -196,9 +196,20 @@ typename Bitset<N>::Reference& Bitset<N>::Reference::operator=(const Reference& 
     return *this = bool(other);
 }
 
+// MSVC 19.52 (/O2, x64) can answer this test with the value from before the bit was
+// cleared: after b.set(); b.reset(3); it compiled b[3] to a constant true, although it
+// had stored the right word. Reading through volatile makes it load that word. Only
+// reads through Reference are affected, not const operator[] or test(); Row and the
+// codecs gave right results without this. FixedBitsetClearTest fails if it is needed
+// and missing.
 template<size_t N>
 Bitset<N>::Reference::operator bool() const {
-    return (*word_ptr_ & (word_t{1} << bit_index_)) != 0;
+#if defined(_MSC_VER) && _MSC_VER >= 1952 && !defined(__clang__)
+    const word_t word = *static_cast<const volatile word_t*>(word_ptr_);
+#else
+    const word_t word = *word_ptr_;
+#endif
+    return (word & (word_t{1} << bit_index_)) != 0;
 }
 
 template<size_t N>
