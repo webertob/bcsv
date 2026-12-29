@@ -72,6 +72,9 @@ namespace bcsv {
             ++total_pushed_;
         }
 
+        /// Change the boundary handling; the rows in the window stay.
+        void setMode(BoundaryMode mode) { mode_ = mode; }
+
         /// Is the window full enough to evaluate the current row?
         /// During the filling phase, we need at least (lookbehind + 1 + lookahead)
         /// rows before the first evaluation can happen.
