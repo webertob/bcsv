@@ -5,14 +5,55 @@ using System.Runtime.InteropServices;
 namespace Bcsv;
 
 /// <summary>
+/// Whether the native memory of a wrapper is still there, for the rows and layouts
+/// that borrow it. A borrower checks it before each native call and, by holding it,
+/// keeps the owning wrapper from being finalized first. A flag and not an
+/// interface on the owner: it is checked on every cell access.
+/// </summary>
+internal sealed class NativeLifetime
+{
+    private readonly object _owner;
+    internal bool Ended;   // set by the owner's Dispose()
+
+    internal NativeLifetime(object owner) => _owner = owner;
+
+    internal void ThrowIfEnded()
+    {
+        if (Ended) Throw();
+    }
+
+    private void Throw() => throw new ObjectDisposedException(_owner.GetType().Name);
+}
+
+/// <summary>
 /// Provides typed get/set access to a single BCSV row.
-/// Non-owning wrapper — always references a Reader's or Writer's internal row.
+/// Non-owning wrapper — always references the internal row of a reader, writer or
+/// sampler, and keeps that object alive. Using the row after its owner was
+/// disposed throws ObjectDisposedException.
 /// </summary>
 public readonly struct BcsvRow
 {
-    internal readonly nint Handle;
+    private readonly nint _handle;
+    private readonly NativeLifetime? _lifetime;   // null only in default(BcsvRow)
 
-    internal BcsvRow(nint handle) => Handle = handle;
+    internal BcsvRow(nint handle, NativeLifetime lifetime)
+    {
+        _handle = handle;
+        _lifetime = lifetime;
+    }
+
+    /// <summary>The native row, to pass to the library: throws if its owner is disposed.</summary>
+    internal nint Handle
+    {
+        get
+        {
+            _lifetime?.ThrowIfEnded();
+            return _handle;
+        }
+    }
+
+    /// <summary>For comparing only, never for a native call.</summary>
+    internal nint RawHandle => _handle;
 
     public int ColumnCount => (int)NativeMethods.bcsv_row_column_count(Handle);
 

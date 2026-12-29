@@ -11,7 +11,15 @@ namespace Bcsv;
 public sealed class BcsvLayout : IDisposable, IReadOnlyList<ColumnDefinition>
 {
     private nint _handle;
-    internal nint Handle => _handle;
+    private readonly NativeLifetime? _lifetime;   // of the lender of a borrowed handle
+    internal nint Handle
+    {
+        get
+        {
+            _lifetime?.ThrowIfEnded();
+            return _handle;
+        }
+    }
     private readonly bool _ownsHandle;
     private int _disposed;   // Interlocked claim flag: 0 = live
 
@@ -23,10 +31,11 @@ public sealed class BcsvLayout : IDisposable, IReadOnlyList<ColumnDefinition>
             throw new BcsvException("Failed to create layout");
     }
 
-    internal BcsvLayout(nint handle, bool ownsHandle)
+    internal BcsvLayout(nint handle, bool ownsHandle, NativeLifetime? lifetime = null)
     {
         _handle = handle;
         _ownsHandle = ownsHandle;
+        _lifetime = lifetime;
     }
 
     ~BcsvLayout() => Dispose(false);

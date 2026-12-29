@@ -24,6 +24,10 @@ namespace BCSV
 
         ~BcsvCsvReader() => Dispose(false);
 
+        // Created on first use; what rows and layouts of this object check.
+        private NativeLifetime _lifetime;
+        internal NativeLifetime Lifetime => _lifetime ??= new NativeLifetime(this);
+
         public void Dispose()
         {
             Dispose(true);
@@ -34,6 +38,7 @@ namespace BCSV
         {
             // One-shot claim; see BcsvWriter.Dispose() for why.
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            Lifetime.Ended = true;
             var handle = _handle;
             _handle = 0;
             if (handle != 0)
@@ -45,7 +50,7 @@ namespace BCSV
         {
             if (!NativeMethods.bcsv_csv_reader_open(_handle, filename, hasHeader))
                 NativeMethods.ThrowLastError("Failed to open CSV");
-            _row = new BcsvRow(NativeMethods.bcsv_csv_reader_row(_handle));
+            _row = new BcsvRow(NativeMethods.bcsv_csv_reader_row(_handle), Lifetime);
         }
 
         /// <summary>Tries to open a CSV file. Returns false on failure (no exception).</summary>
@@ -53,7 +58,7 @@ namespace BCSV
         {
             if (!NativeMethods.bcsv_csv_reader_open(_handle, filename, hasHeader))
                 return false;
-            _row = new BcsvRow(NativeMethods.bcsv_csv_reader_row(_handle));
+            _row = new BcsvRow(NativeMethods.bcsv_csv_reader_row(_handle), Lifetime);
             return true;
         }
 

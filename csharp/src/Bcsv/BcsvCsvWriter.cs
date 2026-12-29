@@ -18,6 +18,10 @@ public sealed class BcsvCsvWriter : IDisposable
 
     ~BcsvCsvWriter() => Dispose(false);
 
+    // Created on first use; what rows and layouts of this object check.
+    private NativeLifetime? _lifetime;
+    internal NativeLifetime Lifetime => _lifetime ??= new NativeLifetime(this);
+
     public void Dispose()
     {
         Dispose(true);
@@ -28,6 +32,7 @@ public sealed class BcsvCsvWriter : IDisposable
     {
         // One-shot claim; see BcsvWriter.Dispose() for why.
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        Lifetime.Ended = true;
         var handle = _handle;
         _handle = 0;
         if (handle != 0)
@@ -43,7 +48,7 @@ public sealed class BcsvCsvWriter : IDisposable
     {
         if (!NativeMethods.bcsv_csv_writer_open(_handle, filename, overwrite, includeHeader))
             NativeMethods.ThrowLastError("Failed to open CSV writer");
-        _row = new BcsvRow(NativeMethods.bcsv_csv_writer_row(_handle));
+        _row = new BcsvRow(NativeMethods.bcsv_csv_writer_row(_handle), Lifetime);
     }
 
     /// <summary>Tries to open a CSV file for writing. Returns false on failure.</summary>
@@ -51,7 +56,7 @@ public sealed class BcsvCsvWriter : IDisposable
     {
         if (!NativeMethods.bcsv_csv_writer_open(_handle, filename, overwrite, includeHeader))
             return false;
-        _row = new BcsvRow(NativeMethods.bcsv_csv_writer_row(_handle));
+        _row = new BcsvRow(NativeMethods.bcsv_csv_writer_row(_handle), Lifetime);
         return true;
     }
 

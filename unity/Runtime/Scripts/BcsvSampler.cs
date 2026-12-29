@@ -33,6 +33,10 @@ namespace BCSV
 
         ~BcsvSampler() => Dispose(false);
 
+        // Created on first use; what rows and layouts of this object check.
+        private NativeLifetime _lifetime;
+        internal NativeLifetime Lifetime => _lifetime ??= new NativeLifetime(this);
+
         public void Dispose()
         {
             Dispose(true);
@@ -43,6 +47,7 @@ namespace BCSV
         {
             // One-shot claim; see BcsvWriter.Dispose() for why.
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            Lifetime.Ended = true;
             var handle = _handle;
             _handle = 0;
             _outputLayout = null;    // borrowed from the handle that dies here
@@ -53,14 +58,20 @@ namespace BCSV
         /// <summary>The reader this sampler was created over.</summary>
         public BcsvReader Reader => _reader;
 
+        // The native sampler reads through a reference to the native reader, which
+        // Dispose() of the reader destroys.
+        private void ThrowIfReaderDisposed() => _reader.Lifetime.ThrowIfEnded();
+
         public void SetConditional(string expr)
         {
+            ThrowIfReaderDisposed();
             if (!NativeMethods.bcsv_sampler_set_conditional(_handle, expr))
                 NativeMethods.ThrowLastError("Conditional compile failed");
         }
 
         public void SetSelection(string expr)
         {
+            ThrowIfReaderDisposed();
             if (!NativeMethods.bcsv_sampler_set_selection(_handle, expr))
                 NativeMethods.ThrowLastError("Selection compile failed");
         }
@@ -74,9 +85,15 @@ namespace BCSV
         /// <summary>Advance to next matching row. Returns false when done.</summary>
         public bool Next()
         {
+            ThrowIfReaderDisposed();
             bool ok = NativeMethods.bcsv_sampler_next(_handle);
             if (ok)
-                _row = new BcsvRow(NativeMethods.bcsv_sampler_row(_handle));
+            {
+                // Without a selection the native row is the reader's own, and lives as
+                // long as the reader does; otherwise it is the sampler's.
+                nint row = NativeMethods.bcsv_sampler_row(_handle);
+                _row = row == _reader.Row.RawHandle ? _reader.Row : new BcsvRow(row, Lifetime);
+            }
             return ok;
         }
 
@@ -91,7 +108,7 @@ namespace BCSV
                 // A disposed sampler has no layout to borrow; never keep that answer.
                 if (_outputLayout == null && _handle != 0)
                     _outputLayout = new BcsvLayout(
-                        NativeMethods.bcsv_sampler_output_layout(_handle), ownsHandle: false);
+                        NativeMethods.bcsv_sampler_output_layout(_handle), ownsHandle: false, Lifetime);
                 return _outputLayout ?? new BcsvLayout(0, ownsHandle: false);
             }
         }

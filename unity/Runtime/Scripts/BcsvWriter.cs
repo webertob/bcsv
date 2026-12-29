@@ -40,10 +40,14 @@ namespace BCSV
             };
             if (_handle == 0)
                 throw new BcsvException("Failed to create writer");
-            _row = new BcsvRow(NativeMethods.bcsv_writer_row(_handle));
+            _row = new BcsvRow(NativeMethods.bcsv_writer_row(_handle), Lifetime);
         }
 
         ~BcsvWriter() => Dispose(false);
+
+        // Created on first use; what rows and layouts of this object check.
+        private NativeLifetime _lifetime;
+        internal NativeLifetime Lifetime => _lifetime ??= new NativeLifetime(this);
 
         public void Dispose()
         {
@@ -59,6 +63,7 @@ namespace BCSV
             // refuses a second destroy, but the managed side must not attempt it.
             // (int overload: available on every runtime, unlike nint.)
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            Lifetime.Ended = true;
             var handle = _handle;
             _handle = 0;
             _layout = null;          // borrowed from the handle that dies here
@@ -209,7 +214,7 @@ namespace BCSV
             {
                 // A disposed writer has no layout to borrow; never keep that answer.
                 if (_layout == null && _handle != 0)
-                    _layout = new BcsvLayout(NativeMethods.bcsv_writer_layout(_handle), ownsHandle: false);
+                    _layout = new BcsvLayout(NativeMethods.bcsv_writer_layout(_handle), ownsHandle: false, Lifetime);
                 return _layout ?? new BcsvLayout(0, ownsHandle: false);
             }
         }

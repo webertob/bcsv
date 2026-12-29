@@ -25,6 +25,10 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
 
     ~BcsvReader() => Dispose(false);
 
+    // Created on first use; what rows and layouts of this object check.
+    private NativeLifetime? _lifetime;
+    internal NativeLifetime Lifetime => _lifetime ??= new NativeLifetime(this);
+
     public void Dispose()
     {
         Dispose(true);
@@ -35,6 +39,7 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
     {
         // One-shot claim; see BcsvWriter.Dispose() for why.
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        Lifetime.Ended = true;
         var handle = _handle;
         _handle = 0;
         _layout = null;          // borrowed from the handle that dies here
@@ -79,10 +84,10 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
             return false;
         }
         _error = null;
-        _row = new BcsvRow(NativeMethods.bcsv_reader_row(_handle));
+        _row = new BcsvRow(NativeMethods.bcsv_reader_row(_handle), Lifetime);
         // Now, not on first use: the native library hands the layout out only
         // while the file is open, and Layout stays readable after Close().
-        _layout = new BcsvLayout(NativeMethods.bcsv_reader_layout(_handle), ownsHandle: false);
+        _layout = new BcsvLayout(NativeMethods.bcsv_reader_layout(_handle), ownsHandle: false, Lifetime);
         return true;
     }
 
