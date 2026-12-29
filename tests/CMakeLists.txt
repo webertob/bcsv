@@ -60,6 +60,7 @@ set(TEST_SOURCES
     test_cast.cpp
     type_probe_test.cpp
     golden_compat_test.cpp
+    golden_legacy_test.cpp
 )
 
 if(BCSV_ENABLE_STRESS_TESTS)
@@ -98,8 +99,8 @@ if(TARGET bcsvCast)
     add_dependencies(bcsv_gtest bcsvCast)
 endif()
 
-# golden_compat_test.cpp reads the committed files of released versions and runs
-# the tools on the crashed ones.
+# golden_compat_test.cpp and golden_legacy_test.cpp read the committed files of
+# released versions; the former runs the tools on the crashed ones.
 target_compile_definitions(bcsv_gtest PRIVATE
     BCSV_GOLDEN_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/data")
 foreach(_tool Repair Validate)
