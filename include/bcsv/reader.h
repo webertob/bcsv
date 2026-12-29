@@ -73,7 +73,9 @@ namespace bcsv {
         
     protected:
         bool                    readFileHeader();
-        void                    setEndMessage();
+        // Out of line: rare, and not in the way of the row-by-row path.
+        BCSV_NOINLINE void      setEndMessage();
+        BCSV_NOINLINE void      resumeAfterFailedRow();
     };
 
     /**

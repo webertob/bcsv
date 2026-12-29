@@ -241,11 +241,7 @@ namespace bcsv {
         }
 
         if (row_failed_) [[unlikely]] {
-            const bool standsAlone = row_codec_.isFlat() && file_codec_.codecId() == FileCodecId::STREAM_001;
-            if (!standsAlone && !file_codec_.packetBoundaryCrossed()) {
-                throw std::runtime_error("Error: Row skipped, it cannot be decoded after a damaged row");
-            }
-            row_failed_ = false;    // a known state again: the codecs start anew with a packet
+            resumeAfterFailedRow();
         }
 
         // Check for ZoH repeat sentinel — reuse previous row
@@ -280,6 +276,16 @@ namespace bcsv {
     } catch (...) {
         row_failed_ = true;
         throw;
+    }
+
+    /// After a failed row, with the next one just read: go on if it can be decoded, else throw.
+    template<LayoutConcept LayoutType>
+    void Reader<LayoutType>::resumeAfterFailedRow() {
+        const bool standsAlone = row_codec_.isFlat() && file_codec_.codecId() == FileCodecId::STREAM_001;
+        if (!standsAlone && !file_codec_.packetBoundaryCrossed()) {
+            throw std::runtime_error("Error: Row skipped, it cannot be decoded after a damaged row");
+        }
+        row_failed_ = false;    // a known state again: the codecs start anew with a packet
     }
 
     /// The end of the file is not an error, and none from before remains - unless
