@@ -11,9 +11,12 @@ name: C# NuGet
 on:
   push:
     tags:
-      # vX.Y.Z release tags only — never the CI-authored '*-upm' tags.
+      # vX.Y.Z release tags — never the CI-authored '*-upm' tags.
       - 'v*.[0-9]*.[0-9]*'
       - '!v*-*'
+      # Release candidates are built and tested like a release and published
+      # nowhere. After the exclusion: the last matching pattern decides.
+      - 'v*-rc.[0-9]+'
   pull_request:
     paths:
       - 'csharp/**'
