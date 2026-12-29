@@ -67,7 +67,7 @@ wheel. There is no `run_all_tests.py` runner any more; invoke pytest directly.
 | `test_streaming_bindings.py` | Arrow streaming: `read_arrow_batch`, `write_batch`, `iter_arrow_batches` |
 | `test_tools.py` | Bundled CLI tools (`pybcsv.tools.run`/`path`); skips when tools absent |
 | `test_unclosed_files.py` | Unclosed/cut files, footer rebuild, bulk readers vs footer/packet disagreement |
-| `test_exact_integer_columns.py` | Integer and BOOL columns: every writer stores a value exactly or raises |
+| `test_no_silent_value_change.py` | Every writer stores a value or raises (integer, BOOL, FLOAT range), "NA" texts in `from_csv`, reads without a row, bad CSV cells |
 | `test_write_row_conversion.py` | `Writer.write_row()` Python-to-column conversion rules and errors |
 
 `conftest.py` provides shared fixtures (`tmp_bcsv`, `tmp_dir`) and path setup.

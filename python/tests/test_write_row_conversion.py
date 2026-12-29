@@ -11,8 +11,9 @@ write_row() converts the four exact builtin types (float, int, bool, str) on a
 fast path and everything else on the generic path. These cases fix what each
 input stores (or which error it raises), so the fast path can never drift from
 the generic semantics. The expectations were recorded with pybcsv 1.5.22,
-before the fast path existed, except for integer and BOOL columns: since 1.5.27
-a value they cannot hold is an error (it was wrapped or truncated before).
+before the fast path existed, except for values the column cannot hold: since
+1.5.27 they are an error (integer and BOOL columns wrapped or truncated them,
+FLOAT stored infinity).
 """
 
 import math
@@ -40,7 +41,7 @@ CASES = {
                (2.9, ERR), (-2.9, ERR), (-2.0, -2)],
     CT.INT32: [(2**31 - 1, 2**31 - 1), (-2**31, -2**31), (2**31, ERR)],
     CT.INT64: [(2**63 - 1, 2**63 - 1), (-2**63, -2**63), (2**63, ERR), (-2**63 - 1, ERR)],
-    CT.FLOAT: [(1.5, 1.5), (0.1, float(np.float32(0.1))), (1e40, math.inf), (-1e40, -math.inf),
+    CT.FLOAT: [(1.5, 1.5), (0.1, float(np.float32(0.1))), (1e40, ERR), (-1e40, ERR),
                (3, 3.0), (2**70, float(np.float32(2.0**70))), (10**400, ERR),
                (math.inf, math.inf), (np.float32(1.25), 1.25),
                (np.float64(0.1), float(np.float32(0.1))), ('2.5', 2.5), (True, 1.0), (None, ERR)],

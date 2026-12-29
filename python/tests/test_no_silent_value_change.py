@@ -5,10 +5,11 @@
 # Licensed under the MIT License. See LICENSE file in the project root
 # for full license information.
 
-"""Integer and BOOL columns store a value exactly or raise, on every write path.
+"""No write path and no read stores or returns another value without an error.
 
-Up to 1.5.26 a value the column cannot hold was wrapped (300 -> 44 in INT8),
-truncated (3.9 -> 3) or replaced by garbage (NaN, Arrow null) without an error.
+Up to 1.5.26 a value an integer or BOOL column cannot hold was wrapped (300 -> 44
+in INT8), truncated (3.9 -> 3) or replaced by garbage (NaN, Arrow null), and a
+finite value beyond the FLOAT range became infinity.
 """
 
 import math
@@ -299,3 +300,138 @@ def test_dataframe_missing_values_still_warn(tmp_bcsv):
         assert read(tmp_bcsv) == [1, 0]
     with pytest.warns(UserWarning), pytest.raises(RuntimeError, match='300'):
         pybcsv.write_dataframe(pd.DataFrame({'col': [300, math.nan]}), tmp_bcsv, type_hints={'col': CT.INT8})
+
+
+FLOAT_MAX = float(np.finfo(np.float32).max)
+
+
+@pytest.mark.parametrize('write', PATHS)
+def test_float_overflow_raises(tmp_bcsv, write):
+    for value in (1e39, -1e39, 1e300, 3.5e38):
+        with pytest.raises(RuntimeError, match=r"Column 'col' \(FLOAT\): cannot store .*out of range"), \
+                warnings.catch_warnings():
+            warnings.simplefilter('ignore', RuntimeWarning)      # numpy's own, on the cast
+            write(tmp_bcsv, CT.FLOAT, value)
+    for value in (FLOAT_MAX, -FLOAT_MAX, 0.1, 1e-50, 3, math.inf, -math.inf, math.nan):
+        write(tmp_bcsv, CT.FLOAT, value)
+        if write is not by_csv_writer:
+            want = float(np.float32(value))
+            got = read(tmp_bcsv)[0]
+            assert got == want or (got != got and want != want)
+    write(tmp_bcsv, CT.DOUBLE, 1e300)
+
+
+def test_float_overflow_of_other_inputs(tmp_bcsv):
+    big = [1e300, np.float64(1e300), 10**60, '1e300', Decimal('1e300')]
+    fine = ['inf', '-Infinity', Decimal('Infinity'), np.float32(np.inf), '1.5', None]
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
+        for value in big:
+            for data in ([value], [math.inf, value], np.array([math.inf, value], dtype=object)):
+                with pytest.raises(REFUSED):
+                    pybcsv.write_columns(tmp_bcsv, {'col': data}, ['col'], [CT.FLOAT])
+        for value in big[:4]:
+            with pytest.raises(REFUSED):
+                by_row(tmp_bcsv, CT.FLOAT, value)
+        with pytest.raises(RuntimeError, match='row 2'):
+            pybcsv.write_columns(tmp_bcsv, {'col': np.array([math.inf, 1, 1e39])}, ['col'], [CT.FLOAT])
+    for value in fine:
+        for data in ([value], np.array([value], dtype=object)):
+            pybcsv.write_columns(tmp_bcsv, {'col': data}, ['col'], [CT.FLOAT])
+            got = read(tmp_bcsv)[0]
+            assert got == 1.5 if value == '1.5' else not math.isfinite(got)
+
+
+def test_float_overflow_in_nullable_column(tmp_bcsv):
+    pd = pytest.importorskip('pandas')
+    for dtype in ('Float64', object):
+        for values in ([1e300, None], [1.5, None]):
+            df = pd.DataFrame({'col': pd.array(values, dtype=dtype)})
+            if values[0] > 2:
+                with pytest.raises(RuntimeError, match='out of range'), warnings.catch_warnings():
+                    warnings.simplefilter('ignore', RuntimeWarning)
+                    pybcsv.write_dataframe(df, tmp_bcsv, type_hints={'col': CT.FLOAT})
+            else:
+                pybcsv.write_dataframe(df, tmp_bcsv, type_hints={'col': CT.FLOAT})
+                got = read(tmp_bcsv)
+                assert got[0] == 1.5 and math.isnan(got[1])
+
+
+# ── from_csv: texts pandas takes for missing values ─────────────────────────
+
+def csv_columns(path, text, **kwargs):
+    pytest.importorskip('pandas')
+    with open(path + '.csv', 'w') as f:
+        f.write(text)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', UserWarning)
+        pybcsv.from_csv(path + '.csv', path, **kwargs)
+    return {k: v if isinstance(v, list) else v.tolist() for k, v in pybcsv.read_columns(path).items()}
+
+
+def test_from_csv_keeps_na_texts_of_string_columns(tmp_bcsv):
+    got = csv_columns(tmp_bcsv, 's,x,i,b\nNA,1.5,1,True\nnull,NA,2,NA\nNone,null,3,False\n,,4,\nabc,2.5,5,True\n')
+    assert got['s'] == ['NA', 'null', 'None', '', 'abc']
+    assert [v if v == v else None for v in got['x']] == [1.5, None, None, None, 2.5]
+    assert got['i'] == [1, 2, 3, 4, 5]
+    assert got['b'] == ['True', 'NA', 'False', '', 'True']       # not a bool column
+
+
+def test_from_csv_na_texts_with_hints(tmp_bcsv):
+    text = 'a,b\n1,NA\nNA,2\n3,4\n'
+    got = csv_columns(tmp_bcsv, text, type_hints={'a': CT.STRING, 'b': CT.INT32})
+    assert got == {'a': ['1', 'NA', '3'], 'b': [0, 2, 4]}        # numeric: missing, as before
+
+
+def test_from_csv_na_options_of_the_caller(tmp_bcsv):
+    text = 's;t\nNA;-\n-;NA\nx;y\n'
+    assert csv_columns(tmp_bcsv, text, sep=';', na_values='-') == {'s': ['NA', '', 'x'], 't': ['', 'NA', 'y']}
+    assert csv_columns(tmp_bcsv, text, sep=';', na_values={'s': ['-']}) == {'s': ['NA', '', 'x'], 't': ['-', 'NA', 'y']}
+    assert csv_columns(tmp_bcsv, text, sep=';', keep_default_na=True)['s'] == ['', '-', 'x']
+    assert csv_columns(tmp_bcsv, text, sep=';', na_filter=False)['s'] == ['NA', '-', 'x']
+    # An index with duplicates.
+    assert csv_columns(tmp_bcsv, 'i,s\nk,NA\nk,x\n', index_col=0) == {'s': ['NA', 'x']}
+
+
+# ── Reads that returned a value no row holds ────────────────────────────────
+
+def test_row_access_without_a_row_raises(tmp_bcsv):
+    by_list(tmp_bcsv, CT.INT32, 7)
+    r = pybcsv.Reader()
+    r.open(tmp_bcsv)
+    s = pybcsv.Sampler(r)
+    s.set_selection('X[0][0]')
+    for access in (lambda: r.row_value(0), r.row_dict, s.row):
+        with pytest.raises(RuntimeError, match='No current row'):
+            access()
+    assert r.read_next() and r.row_value(0) == 7 and r.row_dict() == {'col': 7}
+    assert not r.read_next() and r.row_value(0) == 7             # the last row stays
+    r.close()
+    for access in (lambda: r.row_value(0), r.row_dict):
+        with pytest.raises(RuntimeError, match='No current row'):
+            access()
+    r.open(tmp_bcsv)
+    s = pybcsv.Sampler(r)
+    s.set_selection('X[0][0]')
+    assert s.next() and s.row() == [7]
+    r.close()
+
+
+def test_csv_reader_warns_about_cells_it_cannot_read(tmp_dir):
+    path = tmp_dir + '/x.csv'
+    with open(path, 'w') as f:
+        f.write('col\n1\n300\nxx\n\n5\n')
+    readers = [lambda r: r.read_all(), lambda r: list(r),
+               lambda r: [r.read_row() for _ in range(3)], lambda r: [r.read_next() for _ in range(3)]]
+    for read_rows in readers:
+        with pybcsv.CsvReader(layout(CT.INT8)) as r:
+            r.open(path)
+            with pytest.warns(UserWarning, match='Invalid INT8 value at file line 3, column 0') as w:
+                read_rows(r)
+            assert len(w) == 1
+    with open(path, 'w') as f:
+        f.write('col\n1\n-2\n')
+    with pybcsv.CsvReader(layout(CT.INT8)) as r, warnings.catch_warnings():
+        warnings.simplefilter('error')
+        r.open(path)
+        assert r.read_all() == [[1], [-2]]

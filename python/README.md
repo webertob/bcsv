@@ -608,7 +608,12 @@ python/
 - **Integer and bool columns store a value exactly or raise.** Every writer
   refuses a value the column cannot hold (300 or 3.9 in INT8, -1 in UINT8, 2 in
   BOOL); 3.0 in an integer column and 0/1 in BOOL are fine. Float columns round
-  to their precision, and a value beyond the FLOAT range becomes infinity.
+  to their precision; a finite value beyond the FLOAT range is refused.
+
+- **`from_csv()` and "NA".** Texts pandas takes for missing values ("NA", "null",
+  "None", ...) are missing in numeric columns; a column stored as STRING keeps
+  them as text. An empty cell is an empty string. Files with missing values in a
+  string column are read twice for this.
 
 ## Compatibility
 

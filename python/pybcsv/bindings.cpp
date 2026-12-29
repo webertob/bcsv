@@ -109,23 +109,20 @@ namespace {
 
     // ── Python → Row helpers ───────────────────────────────────────────
 
-    // target_type is a string literal (the C++ type name, for error messages).
-    // It used to be a const std::string&, which constructed and destroyed a
-    // std::string for every value converted — measurable on a wide row.
-    // FLOAT and DOUBLE only; integer and BOOL columns go through exact_scalar().
-    template<typename T>
-    T convert_numeric(const nb::object& value, const char* target_type) {
+    // FLOAT and DOUBLE columns; integer and BOOL columns go through
+    // exact_scalar(). target_type is a string literal (the C++ type name, for
+    // error messages). It used to be a const std::string&, which constructed and
+    // destroyed a std::string for every value converted — measurable on a wide row.
+    double convert_float(const nb::object& value, const char* target_type) {
         try {
-            return nb::cast<T>(value);
+            return nb::cast<double>(value);
         } catch (const nb::cast_error&) {
             if (nb::isinstance<nb::int_>(value))
-                return static_cast<T>(nb::cast<int64_t>(value));
-            if (nb::isinstance<nb::float_>(value))
-                return static_cast<T>(nb::cast<double>(value));
+                return static_cast<double>(nb::cast<int64_t>(value));
             if (nb::isinstance<nb::str>(value)) {
                 std::string s = nb::cast<std::string>(value);
                 try {
-                    return static_cast<T>(std::stod(s));
+                    return std::stod(s);
                 } catch (const std::out_of_range&) {
                     throw std::runtime_error(std::string("Value out of range for ") + target_type + ": " + s);
                 } catch (const std::invalid_argument&) {
@@ -177,7 +174,7 @@ namespace {
                 return false;
             }
             out = static_cast<T>(d);
-            return true;
+            return std::is_same_v<T, double> || !std::isinf(out) || std::isinf(d);   // else: too large
         } else {
             // nanobind's load_int_exact: accept iff the value fits T.
             // Values outside long long (incl. uint64 >= 2**63) fall back.
@@ -198,7 +195,7 @@ namespace {
         }
     }
 
-    // ── Integer and BOOL columns: exact or an error ────────────────────
+    // ── Values a column cannot hold: an error, never another value ─────
 
     constexpr bool is_exact_type(bcsv::ColumnType ct) noexcept {
         return ct != bcsv::ColumnType::FLOAT && ct != bcsv::ColumnType::DOUBLE &&
@@ -212,15 +209,16 @@ namespace {
         return "Column '" + name + "' (" + type + ")";
     }
 
-    [[noreturn]] void raise_not_exact(const std::string& name, bcsv::ColumnType ct,
-                                      nb::handle value, std::optional<size_t> row = {}) {
+    [[noreturn]] void raise_not_storable(const std::string& name, bcsv::ColumnType ct,
+                                         nb::handle value, std::optional<size_t> row = {}) {
         std::string text = "?";
         if (PyObject* a = PyObject_ASCII(value.ptr()))      // repr() may hold surrogates
             text = nb::cast<std::string>(nb::steal(a));
         else
             PyErr_Clear();
         if (text.size() > 100) text = text.substr(0, 100) + "...";
-        throw std::runtime_error(column_label(name, ct) + ": cannot store " + text + " exactly" +
+        throw std::runtime_error(column_label(name, ct) + ": cannot store " + text +
+                                 (is_exact_type(ct) ? " exactly" : ", it is out of range") +
                                  (row ? " (row " + std::to_string(*row) + ")" : ""));
     }
 
@@ -318,10 +316,14 @@ namespace {
     case E:                                                                      \
         if constexpr (std::is_integral_v<T>) {                                   \
             const std::optional<T> v = exact_scalar<T>(value);                   \
-            if (!v) raise_not_exact(row.layout().columnName(col), ct, value);    \
+            if (!v) raise_not_storable(row.layout().columnName(col), ct, value); \
             row.set(col, *v);                                                    \
         } else {                                                                 \
-            row.set(col, convert_numeric<T>(value, #T));                         \
+            const double d = convert_float(value, #T);                           \
+            const T      v = static_cast<T>(d);                                  \
+            if (std::isinf(v) && !std::isinf(d))                                 \
+                raise_not_storable(row.layout().columnName(col), ct, value);     \
+            row.set(col, v);                                                     \
         }                                                                        \
         break;
                 BCSV_FOR_EACH_NUMERIC_TYPE(X)
@@ -496,7 +498,7 @@ namespace {
                 const nb::object item = nb::borrow(o);
                 if (!(stored ? is_same_value<T>(item, stored[start + i])
                              : exact_scalar<T>(item).has_value()))
-                    raise_not_exact(name, ct, item, start + i);
+                    raise_not_storable(name, ct, item, start + i);
             }
         }
     }
@@ -548,9 +550,47 @@ namespace {
         return arr;
     }
 
+    /// FLOAT and DOUBLE: as numpy converts, but a finite value must stay finite.
+    template<typename T>
+    nb::object to_float_array(const nb::object& np, const nb::object& data, const nb::object& dtype,
+                              bcsv::ColumnType ct, const std::string& name) {
+        nb::object arr = np.attr("ascontiguousarray")(data, "dtype"_a = dtype);
+        if (nb::hasattr(data, "dtype") && data.attr("dtype").is(dtype)) return arr;
+        const T*     p = reinterpret_cast<const T*>(nb::cast<intptr_t>(arr.attr("ctypes").attr("data")));
+        const size_t n = nb::cast<size_t>(arr.attr("size"));
+        const auto is_inf = [](T v) { return std::isinf(v); };
+        size_t i = static_cast<size_t>(std::find_if(p, p + n, is_inf) - p);
+        if (i == n) return arr;
+
+        // Some are infinite: raise unless they were before.
+        nb::object src = nb::hasattr(data, "__array__") ? np.attr("asarray")(data)
+                                                        : np.attr("asarray")(data, "dtype"_a = "object");
+        src = src.attr("ravel")();
+        const std::string kind = nb::cast<std::string>(src.attr("dtype").attr("kind"));
+        if (kind == "f") {
+            nb::object lost = np.attr("greater")(np.attr("isinf")(arr.attr("ravel")()), np.attr("isinf")(src));
+            if (!nb::cast<bool>(lost.attr("any")().attr("item")())) return arr;
+            i = nb::cast<size_t>(lost.attr("argmax")().attr("item")());
+            raise_not_storable(name, ct, src[nb::int_(i)].attr("item")(), i);
+        }
+        for (; i < n; ++i) {
+            if (!std::isinf(p[i])) continue;
+            const nb::object v = src[nb::int_(i)];
+            bool was_inf;
+            if (nb::isinstance<nb::str>(v)) {      // "inf", "-Infinity"; not "1e999"
+                was_inf = nb::cast<bool>(v.attr("lower")().attr("__contains__")("inf"));
+            } else {
+                was_inf = PyObject_RichCompareBool(v.ptr(), nb::float_(p[i]).ptr(), Py_EQ) == 1;
+                PyErr_Clear();
+            }
+            if (!was_inf) raise_not_storable(name, ct, v, i);
+        }
+        return arr;
+    }
+
     /// Column data as a contiguous numpy array of the column's type. numpy
-    /// wraps, truncates and turns NaN into a number without an error; integer
-    /// and BOOL columns raise instead.
+    /// wraps, truncates and turns NaN into a number without an error; this
+    /// raises instead of storing another value.
     nb::object to_column_array(const nb::object& np, const nb::object& data,
                                bcsv::ColumnType ct, const std::string& name) {
         const nb::object dtype = bcsv_type_to_numpy_dtype(ct);
@@ -559,12 +599,12 @@ namespace {
             case E:                                                     \
                 if constexpr (std::is_integral_v<T>)                    \
                     return to_exact_array<T>(np, data, dtype, ct, name);\
-                break;
+                else                                                    \
+                    return to_float_array<T>(np, data, dtype, ct, name);
             BCSV_FOR_EACH_NUMERIC_TYPE(X)
 #undef X
-            default: break;
+            default: throw std::runtime_error("Unsupported column type");
         }
-        return np.attr("ascontiguousarray")(data, "dtype"_a = dtype);
     }
 
     /// The same for a pyarrow Array or ChunkedArray. to_numpy() turns nulls into
@@ -702,6 +742,34 @@ namespace {
         });
     }
 
+    // ── Reads that would return a value no row holds ──────────────────
+
+    /// The row buffer of a reader (or sampler) that has read nothing yet, or is
+    /// closed, holds zeros and empty strings. They are not data.
+    void require_current_row(size_t row_pos) {
+        if (row_pos == 0)
+            throw std::runtime_error("No current row: read one first (the reader has not "
+                                     "read any row, or is closed)");
+    }
+
+    /// readNext(). A CsvReader reads a cell that is not a value of its column's
+    /// type as 0 or False and only notes it in error_msg(): warn, once per file.
+    template<typename ReaderT>
+    bool next_row(ReaderT& r) {
+        if constexpr (requires { r.parseErrorCount(); }) {
+            const size_t errors = r.parseErrorCount();
+            const bool   ok     = r.readNext();
+            if (errors == 0 && r.parseErrorCount() != 0) {
+                const std::string msg = r.getErrorMsg() + ". Such cells are read as 0 or False; "
+                                        "this warning is given once per file.";
+                if (PyErr_WarnEx(PyExc_UserWarning, msg.c_str(), 1) != 0) throw nb::python_error();
+            }
+            return ok;
+        } else {
+            return r.readNext();
+        }
+    }
+
     // ── Shared binding helpers for reader-like / writer-like classes ───
     // Attaches read_row, read_all, __enter__, __exit__, __iter__, __next__
     // to any class that has .readNext(), .row(), .layout(), .close().
@@ -710,7 +778,7 @@ namespace {
     void bind_reader_iteration(PyClassT& cls) {
         cls
             .def("read_row", [](ReaderT& r) -> nb::object {
-                if (!r.readNext())
+                if (!next_row(r))
                     return nb::none();
                 return row_to_list(r.row(), r.layout());
             })
@@ -722,7 +790,7 @@ namespace {
                 std::vector<bcsv::ColumnType> col_types(n);
                 for (size_t i = 0; i < n; ++i)
                     col_types[i] = layout.columnType(i);
-                while (r.readNext()) {
+                while (next_row(r)) {
                     const auto& row = r.row();
                     nb::list    row_list;
                     for (size_t i = 0; i < n; ++i)
@@ -735,7 +803,7 @@ namespace {
             .def("__exit__", [](ReaderT& r, nb::args) { r.close(); })
             .def("__iter__", [](ReaderT& r) -> ReaderT& { return r; }, nb::rv_policy::reference)
             .def("__next__", [](ReaderT& r) -> nb::object {
-            if (!r.readNext()) throw nb::stop_iteration();
+            if (!next_row(r)) throw nb::stop_iteration();
             return row_to_list(r.row(), r.layout()); });
     }
 
@@ -1355,8 +1423,10 @@ NB_MODULE(_bcsv, m) {
             const auto& layout = reader.layout();
             if (col >= layout.columnCount())
                 throw nb::index_error(("Column index " + std::to_string(col) + " out of range").c_str());
+            require_current_row(reader.rowPos());
             return extract_column_value(reader.row(), col, layout.columnType(col)); }, nb::arg("column"), "Get a typed value from the current row by column index")
                           .def("row_dict", [](ReaderT& reader) -> nb::dict {
+            require_current_row(reader.rowPos());
             const auto& layout = reader.layout();
             nb::dict result;
             const auto& row = reader.row();
@@ -1476,7 +1546,7 @@ NB_MODULE(_bcsv, m) {
                 throw std::runtime_error(err);
             }
             return success; }, nb::arg("filename"), nb::arg("has_header") = true)
-                              .def("read_next", &CsvReaderT::readNext)
+                              .def("read_next", &next_row<CsvReaderT>)
                               .def("close", [](CsvReaderT& r) { r.close(); })
                               .def("is_open", &CsvReaderT::isOpen)
                               .def("row_pos", &CsvReaderT::rowPos)
@@ -1651,6 +1721,7 @@ NB_MODULE(_bcsv, m) {
             }
             return has_next; })
         .def("row", [](bcsv::Sampler<bcsv::Layout>& s) {
+            require_current_row(s.sourceRowPos());
             const auto& row = s.row();
             return row_to_list(row, row.layout()); })
         .def("source_row_pos", &bcsv::Sampler<bcsv::Layout>::sourceRowPos)

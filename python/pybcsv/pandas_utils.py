@@ -189,8 +189,9 @@ def write_dataframe(df,
                 # array (np.ascontiguousarray cannot convert NAType).
                 if (isinstance(col.dtype, pd.api.extensions.ExtensionDtype)
                         or col.dtype == object):
-                    np_dtype = np.float32 if ct == ColumnType.FLOAT else np.float64
-                    col = pd.Series(col.to_numpy(dtype=np_dtype, na_value=np.nan),
+                    # float64 for FLOAT too: write_columns narrows it and
+                    # refuses a value beyond the float32 range.
+                    col = pd.Series(col.to_numpy(dtype=np.float64, na_value=np.nan),
                                     index=col.index)
             else:
                 nan_cols = col.isna().sum()
@@ -384,6 +385,37 @@ def to_csv(bcsv_filename: str, csv_filename: str, **csv_kwargs) -> None:
     df.to_csv(csv_filename, **csv_params)
 
 
+def _restore_na_texts(df, csv_filename, csv_params, type_hints) -> None:
+    """Put back the texts read_csv() took for missing values in STRING columns.
+
+    Whether a column is numeric is known only once it is read, so this reads the
+    file again, with only empty cells and the caller's na_values as missing.
+    """
+    if os.path.exists(csv_filename) and not os.path.isfile(csv_filename):
+        return      # a pipe cannot be read twice
+
+    def is_string(c):
+        if str(c) in type_hints:
+            return type_hints[str(c)] == ColumnType.STRING
+        return _get_bcsv_type_from_pandas_dtype(df[c].dtype) == ColumnType.STRING
+
+    columns = [c for c in df.columns if df[c].isna().any() and is_string(c)]
+    if not columns:
+        return
+
+    def with_empty(values):
+        return [''] + (list(values) if pd.api.types.is_list_like(values) else [values])
+
+    na_values = csv_params.get('na_values')
+    if isinstance(na_values, dict):
+        na_values = {c: with_empty(na_values.get(c, [])) for c in columns}
+    else:
+        na_values = with_empty([] if na_values is None else na_values)
+    texts = pd.read_csv(csv_filename, **{**csv_params, 'keep_default_na': False, 'na_values': na_values})
+    for c in columns:
+        df[c] = texts[c].array
+
+
 def from_csv(csv_filename: str, 
             bcsv_filename: str,
             compression_level: int = DEFAULT_COMPRESSION_LEVEL,
@@ -399,6 +431,11 @@ def from_csv(csv_filename: str,
             LZ4HC on the default batch codec, default: 6)
         type_hints: Optional dictionary mapping column names to specific BCSV types
         **csv_kwargs: Additional arguments passed to pandas.read_csv()
+
+    pandas reads texts such as "NA", "null" and "None" as missing values. That
+    holds for numeric columns only: a column stored as STRING keeps them as text.
+    Your own ``na_values`` are missing in every column, and with ``keep_default_na``
+    or ``na_filter`` in csv_kwargs pandas alone decides.
     """
     if not PANDAS_AVAILABLE:
         raise ImportError("pandas is not available. Please install pandas to use this function.")
@@ -413,4 +450,6 @@ def from_csv(csv_filename: str,
     csv_params.update(csv_kwargs)
     
     df = pd.read_csv(csv_filename, **csv_params)
+    if 'keep_default_na' not in csv_params and 'na_filter' not in csv_params:
+        _restore_na_texts(df, csv_filename, csv_params, type_hints or {})
     write_dataframe(df, bcsv_filename, compression_level=compression_level, type_hints=type_hints)
