@@ -37,6 +37,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
 #include "test_temp_utils.h"
 
 namespace {
@@ -247,6 +248,45 @@ TEST_F(VersionGateTest, ForeignMagicIsStillInvalidMagic) {
     bcsv::Reader<bcsv::Layout> reader;
     EXPECT_FALSE(reader.open(path));
     EXPECT_NE(reader.getErrorMsg().find("Invalid magic number"), std::string::npos) << reader.getErrorMsg();
+}
+
+// Bits this version does not define are not written: a later version may give
+// them a meaning. 1.5.26 stored 0xE8 as 0xF8.
+TEST_F(VersionGateTest, WriterDropsUndefinedFlagBits) {
+    for (uint16_t passed : {uint16_t{0x00E8}, uint16_t{0xFFE8}, uint16_t{0xFFE2}, uint16_t{0xFFE4}}) {
+        fs::path path = writeFile("flags.bcsv", static_cast<bcsv::FileFlags>(passed));
+        uint16_t stored = 0;
+        std::ifstream f(path, std::ios::binary);
+        f.seekg(16);
+        f.read(reinterpret_cast<char*>(&stored), sizeof(stored));
+        const auto kept = static_cast<bcsv::FileFlags>(passed) & bcsv::DEFINED_FILE_FLAGS;
+        EXPECT_EQ(static_cast<bcsv::FileFlags>(stored),   // Delta: from the row codec
+                  (kept & ~bcsv::ROW_CODEC_FLAGS_MASK) | bcsv::FileFlags::DELTA_ENCODING) << std::hex << passed;
+        expectReadsBack(path);
+    }
+}
+
+/// True if the enum has a name for V: compilers print "(bcsv::FileFlags)32" for a value without one.
+template<bcsv::FileFlags V>
+bool hasName() {
+#ifdef _MSC_VER
+    const std::string signature = __FUNCSIG__;
+#else
+    const std::string signature = __PRETTY_FUNCTION__;
+#endif
+    return signature.find("FileFlags)") == std::string::npos;
+}
+
+// A flag missing in the mask would be dropped by Writer::open() without a word.
+TEST_F(VersionGateTest, MaskHoldsExactlyTheFlagsOfTheEnum) {
+    [&]<size_t... Bit>(std::index_sequence<Bit...>) {
+        ([&] {
+            constexpr auto flag = static_cast<bcsv::FileFlags>(uint16_t{1} << Bit);
+            EXPECT_EQ(hasName<flag>(), (bcsv::DEFINED_FILE_FLAGS & flag) != bcsv::FileFlags::NONE)
+                << "bit " << Bit << ": keep DEFINED_FILE_FLAGS in line with enum FileFlags";
+        }(), ...);
+    }(std::make_index_sequence<16>{});
+    EXPECT_TRUE(hasName<bcsv::FileFlags::STREAM_MODE>());   // the detection itself works
 }
 
 // ── Rule A: major must match exactly, in both directions ────────────────────

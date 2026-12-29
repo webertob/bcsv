@@ -194,6 +194,11 @@ namespace bcsv {
     inline constexpr FileFlags ROW_CODEC_FLAGS_MASK =
         FileFlags::ZERO_ORDER_HOLD | FileFlags::DELTA_ENCODING;
 
+    /// All flags of the enum above.  Writer drops any other bit, so a new flag
+    /// must be added here too (tests/version_gate_test.cpp checks that).
+    inline constexpr FileFlags DEFINED_FILE_FLAGS =
+        ROW_CODEC_FLAGS_MASK | FileFlags::NO_FILE_INDEX | FileFlags::STREAM_MODE | FileFlags::BATCH_COMPRESS;
+
     /**
      * @brief Identifies the row-level codec used for serialization/deserialization.
      *
