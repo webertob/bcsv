@@ -590,16 +590,19 @@ private:
         cv_.wait(lk, [this] { return bg_task_ == BgTask::IDLE; });
     }
 
-    /// Take and rethrow a captured BG exception, if any.  Safe to call at
+    /// Rethrow a captured BG exception, if any.  Safe to call at
     /// any time (slot is accessed under mutex_), but only used at packet
     /// boundaries / flush / finalize — never on the per-row fast path.
     void rethrowBgException() {
         std::exception_ptr ex;
         {
             std::lock_guard<std::mutex> lk(mutex_);
-            ex = std::exchange(bg_exception_, nullptr);
+            ex = os_ptr_ ? bg_exception_ : std::exchange(bg_exception_, nullptr);
         }
         if (ex) {
+    /// A reader takes the exception.  For a writer it stays until the next
+    /// setupWrite(): the packet is missing or half written in the file, so
+    /// nothing after it may look like a success, close() least of all.
             std::rethrow_exception(ex);
         }
     }
