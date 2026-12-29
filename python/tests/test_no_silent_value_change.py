@@ -223,9 +223,23 @@ def test_datetime64_is_stored_as_its_count(tmp_bcsv):
     stamps = np.array(['1969-12-31', '2026-01-01'], dtype='datetime64[ns]')
     pybcsv.write_columns(tmp_bcsv, {'col': stamps}, ['col'], [CT.INT64])
     assert read(tmp_bcsv) == stamps.astype(np.int64).tolist()
-    for ctype in (CT.INT32, CT.UINT64):
-        with pytest.raises(RuntimeError, match="'col'"):
-            pybcsv.write_columns(tmp_bcsv, {'col': stamps}, ['col'], [ctype])
+    for data in (list(stamps), np.array([*stamps, None], dtype=object)[:2]):
+        pybcsv.write_columns(tmp_bcsv, {'col': data}, ['col'], [CT.INT64])
+        assert read(tmp_bcsv) == stamps.astype(np.int64).tolist()
+    for data in (stamps, list(stamps)):
+        for ctype in (CT.INT32, CT.UINT64):
+            with pytest.raises(REFUSED):
+                pybcsv.write_columns(tmp_bcsv, {'col': data}, ['col'], [ctype])
+
+
+def test_pandas_dates_are_stored_as_their_count(tmp_bcsv):
+    pd = pytest.importorskip('pandas')
+    days = pd.to_datetime(['2024-01-02', '1960-05-06'])
+    for index in (days, days.tz_localize('Europe/Berlin'), pd.period_range('2024-01', periods=2, freq='M'),
+                  pd.to_timedelta([1, 2], 's')):
+        for data in (index, index.array, pd.Series(index)):
+            pybcsv.write_columns(tmp_bcsv, {'col': data}, ['col'], [CT.INT64])
+            assert read(tmp_bcsv) == index.asi8.tolist()
 
 
 def test_empty_and_long_columns(tmp_bcsv):
@@ -329,7 +343,7 @@ def test_float_overflow_raises(tmp_bcsv, write):
 
 def test_float_overflow_of_other_inputs(tmp_bcsv):
     big = [1e300, np.float64(1e300), 10**60, '1e300', Decimal('1e300')]
-    fine = ['inf', '-Infinity', Decimal('Infinity'), np.float32(np.inf), '1.5', None]
+    fine = ['inf', '-Infinity', b'inf', b'-INF', np.bytes_(b'inf'), Decimal('Infinity'), np.float32(np.inf), '1.5', None]
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', RuntimeWarning)
         for value in big:
@@ -408,15 +422,10 @@ def test_from_csv_keeps_the_text_of_columns_hinted_as_string(tmp_bcsv):
     hints = {'id': CT.STRING, 'not there': CT.STRING}
     ids_ = ['007', '1.50', 'TRUE', '', 'NA']
     assert csv_columns(tmp_bcsv, text, type_hints=hints) == {'id': ids_, 'n': [7, 2, 3, 4, 5], 'x': [1, 2, 3, 4, 5]}
-    zeros = 'id,x\n007,1\n010,2\n'
-    hints = {'id': CT.STRING}
-    assert csv_columns(tmp_bcsv, zeros, type_hints=hints) == {'id': ['007', '010'], 'x': [1, 2]}
-    # What the caller tells pandas about the column goes first.
-    dtype = {'x': 'float64'}
-    assert csv_columns(tmp_bcsv, zeros, type_hints=hints, dtype=dtype) == {'id': ['007', '010'], 'x': [1.0, 2.0]}
-    assert dtype == {'x': 'float64'}
-    assert csv_columns(tmp_bcsv, zeros, type_hints=hints, dtype={'id': 'int64'})['id'] == ['7', '10']
-    assert csv_columns(tmp_bcsv, zeros, type_hints=hints, converters={'id': lambda s: s + '!'})['id'] == ['007!', '010!']
+    text = 'id,x\n007,1\n010,2\n'
+    assert csv_columns(tmp_bcsv, text, type_hints=hints) == {'id': ['007', '010'], 'x': [1, 2]}
+    # A repeated name: the hint is for the first of them.
+    assert csv_columns(tmp_bcsv, 'id,id\n01,02\n', type_hints=hints) == {'id': ['01'], 'id.1': [2]}
 
 
 @pytest.mark.parametrize('blocks', [('007', 'abc'), ('TRUE', '01'), ('TRUE', 'NA'), ('1.50', 'x', 'NA')])
@@ -429,27 +438,64 @@ def test_from_csv_keeps_text_in_a_large_file(tmp_bcsv, blocks):
     assert got['s'] == cells and set(got['i']) == {7}
 
 
-def test_from_csv_large_file_with_options_of_the_caller(tmp_bcsv):
+def test_from_csv_options_that_only_cut_cells_keep_the_text(tmp_bcsv):
+    hints = {'k': CT.STRING}
+    want = {'s': ['NA', 'x'], 'k': ['01', '02']}
+    for sep, options in [(';', {'sep': ';'}), (';', {'delimiter': ';', 'encoding': 'latin-1'}),
+                         (',', {'compression': None, 'quotechar': '"'}), (',', {'sep': None}), (';', {'sep': '[;,]'})]:
+        text = 's,k\nNA,01\nx,02\n'.replace(',', sep)
+        assert csv_columns(tmp_bcsv, text, type_hints=hints, **options) == want
+
+
+def test_from_csv_rows_longer_than_the_header(tmp_bcsv):
+    """read_csv() makes the first column the index; the others must not shift."""
+    text = 'a,b\n0,NA,07\n1,x,08\n'
+    assert csv_columns(tmp_bcsv, text) == {'a': ['NA', 'x'], 'b': [7, 8]}
+    assert csv_columns(tmp_bcsv, text, type_hints={'b': CT.STRING}) == {'a': ['NA', 'x'], 'b': ['07', '08']}
+
+
+def test_from_csv_keeps_large_integers_beside_a_blank_cell(tmp_bcsv):
+    text = 'i,u,x\n9007199254740993,9007199254740995,1\n,,2\n-5,7,3\n'
+    hints = {'i': CT.INT64, 'u': CT.UINT64}
+    assert csv_columns(tmp_bcsv, text, type_hints=hints) == {
+        'i': [9007199254740993, 0, -5], 'u': [9007199254740995, 0, 7], 'x': [1, 2, 3]}
+    with pytest.raises(RuntimeError, match="'i'"):
+        csv_columns(tmp_bcsv, 'i,x\n9007199254740993,1\n,2\n1.5,3\n', type_hints=hints)
+
+
+CUSTOMISED = [
+    {'dtype': {'v': 'float64'}}, {'dtype': {'v': 'Float64'}}, {'dtype': str}, {'dtype': object},
+    {'na_values': ['-']}, {'na_values': {'v': ['-']}, 'dtype': {'v': 'float64'}}, {'keep_default_na': True},
+    {'keep_default_na': False}, {'na_filter': False}, {'converters': {'s': str.upper}}, {'parse_dates': ['d']},
+    {'parse_dates': ['d'], 'date_format': '%Y-%m-%d'}, {'engine': 'c'}, {'engine': 'python'}, {'engine': 'pyarrow'},
+    {'low_memory': False}, {'usecols': ['s', 'v']}, {'nrows': 2}, {'true_values': ['x']}, {'index_col': 'd'}]
+
+
+@pytest.mark.parametrize('options', CUSTOMISED, ids=str)
+@pytest.mark.parametrize('hint', [None, 'v', 's', 'd'])
+def test_from_csv_customised_call_is_left_to_pandas(tmp_bcsv, options, hint):
+    """With any option about types or missing values: what read_csv() returns."""
     pd = pytest.importorskip('pandas')
-    cells = ['007'] * 300_000 + ['abc']
-    text = 's,i\n' + ''.join(f'{c},7\n' for c in cells)
-    for engine in ('c', 'python'):
-        assert csv_columns(tmp_bcsv, text, engine=engine)['s'] == cells
-    assert csv_columns(tmp_bcsv, text, low_memory=False)['s'] == cells
-    with pytest.warns(pd.errors.DtypeWarning):                   # asked for: pandas decides, and warns
-        pybcsv.from_csv(tmp_bcsv + '.csv', tmp_bcsv, low_memory=True)
-    # Options that make pandas choose its python engine, which rejects low_memory.
-    assert csv_columns(tmp_bcsv, 'a,b\n01,x\n', sep=None) == {'a': [1], 'b': ['x']}
+    if options.get('engine') == 'pyarrow':
+        pytest.importorskip('pyarrow')
+    hints = {hint: CT.STRING} if hint else None
 
+    def outcome(write):
+        try:
+            write()
+            return pybcsv.read_columns(tmp_bcsv).items()
+        except (RuntimeError, ValueError, KeyError, TypeError) as e:
+            return type(e)
 
-def test_from_csv_na_options_of_the_caller(tmp_bcsv):
-    text = 's;t\nNA;-\n-;NA\nx;y\n'
-    assert csv_columns(tmp_bcsv, text, sep=';', na_values='-') == {'s': ['NA', '', 'x'], 't': ['', 'NA', 'y']}
-    assert csv_columns(tmp_bcsv, text, sep=';', na_values={'s': ['-']}) == {'s': ['NA', '', 'x'], 't': ['-', 'NA', 'y']}
-    assert csv_columns(tmp_bcsv, text, sep=';', keep_default_na=True)['s'] == ['', '-', 'x']
-    assert csv_columns(tmp_bcsv, text, sep=';', na_filter=False)['s'] == ['NA', '-', 'x']
-    # An index with duplicates.
-    assert csv_columns(tmp_bcsv, 'i,s\nk,NA\nk,x\n', index_col=0) == {'s': ['NA', 'x']}
+    for text in ('d,s,v\n2024-01-02,x,1.50\nNA,NA,NA\n2024-02-03,null,2\n', 'd,s,v\n2024-01-02,x,1.50\n2024-02-03,,2\n'):
+        with open(tmp_bcsv + '.csv', 'w') as f:
+            f.write(text)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            got = outcome(lambda: pybcsv.from_csv(tmp_bcsv + '.csv', tmp_bcsv, type_hints=hints, **options))
+            want = outcome(lambda: pybcsv.write_dataframe(pd.read_csv(tmp_bcsv + '.csv', **options), tmp_bcsv,
+                                                          type_hints=hints))
+        assert repr(got) == repr(want)
 
 
 # ── Reads that returned a value no row holds ────────────────────────────────

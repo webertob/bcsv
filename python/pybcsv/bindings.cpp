@@ -467,6 +467,11 @@ namespace {
     template<typename T>
     bool is_same_value(const nb::object& o, T stored) {
         if (const std::optional<T> v = exact_scalar<T>(o)) return *v == stored;
+        if (nb::hasattr(o, "dtype")) {                 // datetime64: its int64 count
+            const std::string kind = nb::cast<std::string>(o.attr("dtype").attr("kind"));
+            if (kind == "M" || kind == "m")
+                return exact_scalar<T>(o.attr("astype")("int64").attr("item")()) == stored;
+        }
         nb::object s = nb::cast(stored);
         int eq = PyObject_RichCompareBool(o.ptr(), s.ptr(), Py_EQ);
         // An object that is only convertible to int (an IPv4Address, bytes) is
@@ -523,9 +528,12 @@ namespace {
     nb::object to_exact_array(const nb::object& np, const nb::object& data, const nb::object& dtype,
                               bcsv::ColumnType ct, const std::string& name) {
         nb::object src = data;
-        const bool is_array = nb::hasattr(data, "__array__");
+        // pandas dates with a time zone and periods: numpy would get objects.
+        nb::object values = nb::getattr(data, "array", data);
+        if (nb::hasattr(values, "asi8")) src = values.attr("asi8");
+        const bool is_array = nb::hasattr(src, "__array__");
         if (is_array) {
-            src = np.attr("asarray")(data);
+            src = np.attr("asarray")(src);
             nb::object src_dtype = src.attr("dtype");
             if (src_dtype.is(dtype))
                 return np.attr("ascontiguousarray")(src);
@@ -599,8 +607,9 @@ namespace {
             if (!std::isinf(p[i])) continue;
             const nb::object v = src[nb::int_(i)];
             bool was_inf;
-            if (nb::isinstance<nb::str>(v)) {      // "inf", "-Infinity"; not "1e999"
-                was_inf = nb::cast<bool>(v.attr("lower")().attr("__contains__")("inf"));
+            if (nb::isinstance<nb::str>(v) || nb::isinstance<nb::bytes>(v)) {
+                // "inf", "-Infinity"; not "1e999"
+                was_inf = nb::cast<bool>(nb::str(v).attr("lower")().attr("__contains__")("inf"));
             } else {
                 was_inf = PyObject_RichCompareBool(v.ptr(), nb::float_(p[i]).ptr(), Py_EQ) == 1;
                 PyErr_Clear();

@@ -610,10 +610,13 @@ python/
   BOOL); 3.0 in an integer column and 0/1 in BOOL are fine. Float columns round
   to their precision; a finite value beyond the FLOAT range is refused.
 
-- **`from_csv()` and "NA".** Texts pandas takes for missing values ("NA", "null",
-  "None", ...) are missing in numeric columns; a column stored as STRING keeps
-  them as text. An empty cell is an empty string. Files with missing values in a
-  string column are read twice for this.
+- **`from_csv()` and text.** A STRING column, hinted or found to be text, holds
+  the text of the file: "NA", "null" and "007" stay as they are. In numeric
+  columns pandas decides what is missing. This applies to a regular file and
+  calls that pass `read_csv()` at most `sep`, `delimiter`, `quotechar`,
+  `encoding`, `encoding_errors` or `compression`. With any other option (`dtype`,
+  `na_values`, `engine`, `parse_dates`, ...) the columns are written as pandas
+  returns them: "NA" in a text column becomes an empty string.
 
 ## Compatibility
 

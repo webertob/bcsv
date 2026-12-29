@@ -385,59 +385,51 @@ def to_csv(bcsv_filename: str, csv_filename: str, **csv_kwargs) -> None:
     df.to_csv(csv_filename, **csv_params)
 
 
-def _can_read_twice(csv_filename) -> bool:
-    """False for a pipe or a device; True for a file, and for a URL."""
-    return os.path.isfile(csv_filename) or not os.path.exists(csv_filename)
+# read_csv() options that only say how the file is cut into cells. With any other
+# option the caller has customised the parsing, and from_csv() leaves it to pandas.
+_CELL_OPTIONS = frozenset(('sep', 'delimiter', 'quotechar', 'encoding', 'encoding_errors', 'compression'))
 
 
-def _read_csv(csv_filename, csv_params):
-    """pandas.read_csv(), but with the type of a column decided for the whole file.
+def _restore_texts(df, csv_filename, csv_params, type_hints) -> None:
+    """Give the STRING columns of df the text of the file.
 
-    pandas decides it block by block. In a large file one column could get "7" for
-    "007" from a block of numbers and "007" from a block that also has text. pandas
-    detects this (DtypeWarning); only then the file is read again in one piece,
-    which is up to four times slower. A low_memory given by the caller is kept.
+    read_csv() has made "NA" a missing value and "007" a number (in a column hinted
+    as STRING, or in a block of rows of a large file). Which columns are STRING is
+    known only after that read, so their text is read separately; every other
+    column stays as read_csv() returned it.
     """
-    if 'low_memory' in csv_params or not _can_read_twice(csv_filename):
-        return pd.read_csv(csv_filename, **csv_params)
-    with warnings.catch_warnings():
-        warnings.simplefilter('error', pd.errors.DtypeWarning)
-        try:
-            return pd.read_csv(csv_filename, **csv_params)
-        except pd.errors.DtypeWarning:
-            pass
-    return pd.read_csv(csv_filename, **csv_params, low_memory=False)
-
-
-def _restore_na_texts(df, csv_filename, csv_params, type_hints) -> None:
-    """Put back the texts read_csv() took for missing values in STRING columns.
-
-    Whether a column is numeric is known only once it is read, so this reads the
-    file again, with only empty cells and the caller's na_values as missing.
-    """
-    if not _can_read_twice(csv_filename):
-        return
-
     def is_string(c):
-        if str(c) in type_hints:
-            return type_hints[str(c)] == ColumnType.STRING
+        if c in type_hints:
+            return type_hints[c] == ColumnType.STRING
         return _get_bcsv_type_from_pandas_dtype(df[c].dtype) == ColumnType.STRING
 
-    columns = [c for c in df.columns if df[c].isna().any() and is_string(c)]
-    if not columns:
+    def is_changed(c):
+        return (c in type_hints or df[c].isna().any() or
+                (df[c].dtype == object and pd.api.types.infer_dtype(df[c]) != 'string'))
+
+    def is_rounded(c):      # a missing value made it float64
+        return (type_hints.get(c) in (ColumnType.INT64, ColumnType.UINT64) and
+                df[c].dtype == np.float64 and df[c].abs().max() >= 2**53)
+
+    strings = [c for c in df.columns if is_string(c) and is_changed(c)]
+    wanted = strings + [c for c in df.columns if is_rounded(c)]
+    if not wanted:
         return
-
-    def with_empty(values):
-        return [''] + (list(values) if pd.api.types.is_list_like(values) else [values])
-
-    na_values = csv_params.get('na_values')
-    if isinstance(na_values, dict):
-        na_values = {c: with_empty(na_values.get(c, [])) for c in columns}
-    else:
-        na_values = with_empty([] if na_values is None else na_values)
-    texts = _read_csv(csv_filename, {**csv_params, 'keep_default_na': False, 'na_values': na_values})
-    for c in columns:
-        df[c] = texts[c].array
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')     # the first read has given them
+        texts = pd.read_csv(csv_filename, **csv_params, dtype=dict.fromkeys(wanted, str),
+                            keep_default_na=False, na_values=[''])
+    if len(texts) != len(df) or not texts.columns.equals(df.columns):
+        return
+    for c in wanted:
+        if c in strings:
+            df[c] = texts[c].array
+            continue
+        try:
+            df[c] = pd.array([pd.NA if missing else int(t) for t, missing in zip(texts[c], df[c].isna())],
+                             dtype='Int64' if type_hints[c] == ColumnType.INT64 else 'UInt64')
+        except (ValueError, TypeError, OverflowError):
+            pass        # not all plain integers: write_dataframe() decides
 
 
 def from_csv(csv_filename: str, 
@@ -456,11 +448,15 @@ def from_csv(csv_filename: str,
         type_hints: Optional dictionary mapping column names to specific BCSV types
         **csv_kwargs: Additional arguments passed to pandas.read_csv()
 
-    pandas reads texts such as "NA", "null" and "None" as missing values. That
-    holds for numeric columns only: a column stored as STRING keeps them as text.
-    A column hinted as STRING keeps the text of every cell ("007", "1.50").
-    Your own ``na_values`` are missing in every column, and with ``keep_default_na``
-    or ``na_filter`` in csv_kwargs pandas alone decides.
+    A STRING column (hinted, or found to be text) holds the text of the file:
+    "NA", "null" or "007" stay as they are, and an empty cell is an empty string.
+    In numeric columns pandas decides what is a missing value ("NA", "null", ...).
+
+    This applies to a regular file and as long as csv_kwargs has only ``sep``,
+    ``delimiter``, ``quotechar``, ``encoding``, ``encoding_errors`` and
+    ``compression``. With any other option (``dtype``, ``na_values``, ``engine``,
+    ``parse_dates``, ...) the columns are written as pandas returns them, where
+    "NA" in a text column is missing and becomes an empty string.
     """
     if not PANDAS_AVAILABLE:
         raise ImportError("pandas is not available. Please install pandas to use this function.")
@@ -474,17 +470,7 @@ def from_csv(csv_filename: str,
     }
     csv_params.update(csv_kwargs)
     
-    # A column hinted as STRING keeps its text: read as numbers, "007" became "7".
-    dtype = csv_params.get('dtype')
-    if dtype is None or isinstance(dtype, dict):
-        dtype = {} if dtype is None else dtype.copy()
-        decided = {*dtype, *(csv_params.get('converters') or {})}     # by the caller
-        dtype.update({name: str for name, column_type in (type_hints or {}).items()
-                      if column_type == ColumnType.STRING and name not in decided})
-        if dtype:
-            csv_params['dtype'] = dtype
-
-    df = _read_csv(csv_filename, csv_params)
-    if 'keep_default_na' not in csv_params and 'na_filter' not in csv_params:
-        _restore_na_texts(df, csv_filename, csv_params, type_hints or {})
+    df = pd.read_csv(csv_filename, **csv_params)
+    if _CELL_OPTIONS.issuperset(csv_params) and os.path.isfile(os.path.expanduser(csv_filename)):
+        _restore_texts(df, csv_filename, csv_params, type_hints or {})
     write_dataframe(df, bcsv_filename, compression_level=compression_level, type_hints=type_hints)
