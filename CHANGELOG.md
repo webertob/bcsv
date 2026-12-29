@@ -66,7 +66,8 @@ Calls that stored or returned wrong data without an error now raise:
   are no longer written to the header.
 - **Reader:** the index of a `NO_FILE_INDEX` file is built without disturbing the
   background thread (it could cause wrong errors, crashes or unbounded memory
-  use); `rebuildFooter` on a stream-mode file reports the row count.
+  use); `rebuildFooter` on a stream-mode file reports the row count (it now
+  reads the whole file to count them).
 - **C API:** `bcsv_reader_read_columns()` says why it stopped short.
 
 ### Added
