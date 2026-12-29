@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -94,6 +95,36 @@ static std::string formatTimestamp(uint64_t epoch) {
     return ss.str();
 }
 
+/// Why a file without a valid footer is not complete, or empty if it is. The
+/// sequential reader delivers what is there and ends without an error where the
+/// file ends, even if that is inside a record.
+static std::string whyIncomplete(const std::string& path, const bcsv::FileHeader& header,
+                                 uint64_t header_size, uint64_t file_size) {
+    if (!header.hasFlag(bcsv::FileFlags::STREAM_MODE)) {
+        return "no valid file footer: the file was cut off or its writer was never closed; "
+               "rows may be missing (bcsvRepair writes a new footer)";
+    }
+    // Stream files never have a footer: they are complete if they end with a row.
+    std::ifstream is(path, std::ios::binary);
+    is.seekg(static_cast<std::streamoff>(header_size));
+    uint64_t pos = header_size;
+    while (pos < file_size) {
+        uint64_t row_length = 0;
+        try {
+            pos += bcsv::vleDecode<uint64_t, true>(is, row_length);
+        } catch (const std::exception&) {
+            pos = file_size + 1;
+            break;
+        }
+        if (row_length > 0) {   // 0: repeated row, no data and no checksum
+            row_length += sizeof(uint32_t);
+            pos += row_length;
+            is.ignore(static_cast<std::streamsize>(row_length));
+        }
+    }
+    return pos == file_size ? "" : "the file ends inside a row: it was cut off";
+}
+
 // ── Mode 1: Structure Validation ────────────────────────────────────
 
 static int validateStructure(const Config& cfg) {
@@ -151,6 +182,7 @@ static int validateStructure(const Config& cfg) {
     // Count rows (walk all data if no footer)
     size_t row_count = 0;
     bool row_walk_ok = true;
+    std::string incomplete;   // why, if the file is not complete
 
     if (has_footer) {
         row_count = da_reader.rowCount();
@@ -168,7 +200,9 @@ static int validateStructure(const Config& cfg) {
         while (reader.readNext()) {
             ++row_count;
         }
+        incomplete = whyIncomplete(cfg.input_file, hdr, bcsv::FileHeader::getBinarySize(layout), file_size);
     }
+    const bool valid = row_walk_ok && incomplete.empty();
 
     // Close
     if (has_footer) da_reader.close();
@@ -186,8 +220,9 @@ static int validateStructure(const Config& cfg) {
         std::ostringstream ss;
         ss << "{\n"
            << "  \"file\": " << jsonStr(cfg.input_file) << ",\n"
-           << "  \"valid\": " << (row_walk_ok ? "true" : "false") << ",\n"
-           << "  \"format_version\": " << jsonStr(format_version) << ",\n"
+           << "  \"valid\": " << (valid ? "true" : "false") << ",\n";
+        if (!incomplete.empty()) ss << "  \"error\": " << jsonStr(incomplete) << ",\n";
+        ss << "  \"format_version\": " << jsonStr(format_version) << ",\n"
            << "  \"file_size\": " << file_size << ",\n"
            << "  \"creation_time\": " << creation_time << ",\n"
            << "  \"creation_time_str\": " << jsonStr(formatTimestamp(creation_time)) << ",\n"
@@ -231,10 +266,11 @@ static int validateStructure(const Config& cfg) {
             std::cerr << "\nDeep check:      " << (row_walk_ok ? "PASSED" : "FAILED") << "\n";
         }
 
-        std::cerr << "\nResult: " << (row_walk_ok ? "PASSED" : "FAILED") << "\n";
+        if (!incomplete.empty()) std::cerr << "\nIncomplete:      " << incomplete << "\n";
+        std::cerr << "\nResult: " << (valid ? "PASSED" : "FAILED") << "\n";
     }
 
-    return row_walk_ok ? 0 : 1;
+    return valid ? 0 : 1;
 }
 
 // ── Mode 2: Pattern Validation ──────────────────────────────────────
@@ -582,7 +618,7 @@ int main(int argc, char* argv[]) {
         "  Structure   bcsvValidate -i FILE\n"
         "  Pattern     bcsvValidate -i FILE -p PROFILE [-d MODE] [-n ROWS]\n"
         "  Comparison  bcsvValidate -i FILE --compare FILE_B\n\n"
-        "Exit codes: 0 = passed, 1 = failed (mismatches), 2 = error\n\n"
+        "Exit codes: 0 = passed, 1 = failed (mismatches, incomplete file), 2 = error\n\n"
         "Examples:\n"
         "  bcsvValidate -i data.bcsv\n"
         "  bcsvValidate -i data.bcsv -p sensor_noisy -n 10000\n"

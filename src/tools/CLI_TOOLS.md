@@ -577,8 +577,13 @@ bcsvValidate --list                                          # List profiles
 | Code | Meaning |
 |------|---------|
 | 0 | Validation passed |
-| 1 | Validation failed (mismatches found) |
-| 2 | Error (file not found, bad arguments) |
+| 1 | Validation failed (mismatches found, or the file is incomplete) |
+| 2 | Error (file not found, bad arguments, unreadable data) |
+
+The structure check fails for a file that is not complete: a packet-mode file
+without a valid footer (cut off, or its writer was never closed), or a stream-mode
+file that ends inside a row. The rows it holds are still counted and readable;
+`"error"` in the JSON output says what is missing. See `bcsvRepair`.
 
 ---
 
