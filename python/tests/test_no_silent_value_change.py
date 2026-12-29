@@ -540,3 +540,96 @@ def test_csv_reader_warns_about_cells_it_cannot_read(tmp_dir):
         warnings.simplefilter('error')
         r.open(path)
         assert r.read_all() == [[1], [-2]]
+
+
+# ── A read that cannot go on is not the end of the data ─────────────────────
+
+@pytest.fixture
+def damaged(tmp_bcsv):
+    """A file of many packets with one damaged byte in the third of them."""
+    rng = np.random.default_rng(1)
+    with pybcsv.Writer(layout(CT.INT32)) as w:
+        w.open(tmp_bcsv, overwrite=True, compression_level=1, block_size_kb=64)
+        w.write_rows([[v] for v in rng.integers(-2**31, 2**31, 100_000).tolist()])
+    data = bytearray(open(tmp_bcsv, 'rb').read())
+    at = -1
+    for _ in range(3):
+        at = data.index(b'PKCT', at + 1)
+    data[at + 200] ^= 0x5a
+    with open(tmp_bcsv, 'wb') as f:
+        f.write(data)
+    return tmp_bcsv
+
+
+READS = {'read_next': lambda r: r.read_next(), 'read_row': lambda r: r.read_row(), 'read_all': lambda r: r.read_all(),
+         'read_batch': lambda r: r.read_batch(10), 'iteration': lambda r: next(iter(r))}
+
+
+@pytest.mark.parametrize('name', READS)
+def test_reading_on_after_a_damaged_packet_raises(damaged, name):
+    r = pybcsv.Reader()
+    r.open(damaged)
+    with pytest.raises(RuntimeError):
+        for _ in r:
+            pass
+    assert r.row_pos() > 0
+    for _ in range(3):
+        with pytest.raises(RuntimeError):
+            READS[name](r)
+    r.close()
+
+
+def test_sampler_after_a_damaged_packet_raises(damaged):
+    for read_on in (lambda s: s.next(), lambda s: s.bulk(), lambda s: next(iter(s))):
+        r = pybcsv.Reader()
+        r.open(damaged)
+        s = pybcsv.Sampler(r)
+        s.set_selection('X[0][0]')
+        with pytest.raises(RuntimeError):
+            s.bulk()
+        for _ in range(3):
+            with pytest.raises(RuntimeError):
+                read_on(s)
+        r.close()
+
+
+def test_whole_file_readers_raise_on_a_damaged_packet(damaged):
+    with pytest.raises(RuntimeError):
+        pybcsv.read_columns(damaged)
+    pytest.importorskip('pyarrow')
+    for options in ({}, {'chunk_size': 1000}):
+        with pytest.raises(RuntimeError):
+            pybcsv.read_to_arrow(damaged, **options)
+    pytest.importorskip('pandas')
+    with pytest.raises(RuntimeError):
+        pybcsv.read_dataframe(damaged)
+
+
+def test_a_clean_end_is_silent_every_time(tmp_bcsv):
+    by_list(tmp_bcsv, CT.INT32, 7)
+    ends = {'read_next': False, 'read_row': None, 'read_all': [], 'read_batch': None}
+    r = pybcsv.Reader()
+    assert not r.read_next() and r.read_row() is None            # never opened
+    r.open(tmp_bcsv)
+    assert r.read_all() == [[7]]
+    for _ in range(2):
+        for name, end in ends.items():
+            assert READS[name](r) == end
+        assert list(r) == []
+    s = pybcsv.Sampler(r)
+    s.set_selection('X[0][0]')
+    assert not s.next() and s.bulk() == []
+    r.close()
+    assert r.read_row() is None
+
+
+def test_csv_record_that_is_too_long_is_not_the_end(tmp_dir):
+    path = tmp_dir + '/x.csv'
+    with open(path, 'w') as f:
+        f.write('col\n1\n' + 'x' * (1 << 24) + '\n2\n')
+    for name in ('read_next', 'read_row', 'read_all', 'iteration'):
+        with pybcsv.CsvReader(layout(CT.INT32)) as r:
+            r.open(path)
+            assert r.read_row() == [1]
+            with pytest.raises(RuntimeError, match='MAX_ROW_LENGTH'):
+                READS[name](r)

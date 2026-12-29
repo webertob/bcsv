@@ -783,23 +783,50 @@ namespace {
                                      "read any row, or is closed)");
     }
 
-    /// readNext(). A CsvReader reads a cell that is not a value of its column's
-    /// type as 0 or False and only notes it in error_msg(): warn, once per file.
+    /// To call when a read returned false: at the end of the data a reader has no
+    /// error message. If it has one, rows are missing. "Warning:" is no error.
+    template<typename ReaderT>
+    void require_clean_end(const ReaderT& r) {
+        const std::string& msg = r.getErrorMsg();
+        if (!msg.empty() && !msg.starts_with("Warning:")) throw std::runtime_error(msg);
+    }
+
+    /// readNext(), where false means the end of the data and nothing else. For a
+    /// Reader it may run without the GIL. A CsvReader reads a cell that is not a
+    /// value of its column's type as 0 or False and only notes it in error_msg():
+    /// warn, once per file.
     template<typename ReaderT>
     bool next_row(ReaderT& r) {
+        bool ok;
         if constexpr (requires { r.parseErrorCount(); }) {
             const size_t errors = r.parseErrorCount();
-            const bool   ok     = r.readNext();
+            ok = r.readNext();
             if (errors == 0 && r.parseErrorCount() != 0) {
                 const std::string msg = r.getErrorMsg() + ". Such cells are read as 0 or False; "
                                         "this warning is given once per file.";
                 if (PyErr_WarnEx(PyExc_UserWarning, msg.c_str(), 1) != 0) throw nb::python_error();
             }
-            return ok;
         } else {
-            return r.readNext();
+            ok = r.readNext();
         }
+        if (!ok) require_clean_end(r);
+        return ok;
     }
+
+    /// The Sampler of the Python API: knows its reader, so that next() can tell
+    /// the end of the data from a reader that cannot go on.
+    struct PySampler : bcsv::Sampler<bcsv::Layout> {
+        const bcsv::Reader<bcsv::Layout>* source;
+
+        explicit PySampler(bcsv::Reader<bcsv::Layout>& reader)
+            : bcsv::Sampler<bcsv::Layout>(reader), source(&reader) {}
+
+        bool next_row() {
+            const bool ok = next();
+            if (!ok) require_clean_end(*source);
+            return ok;
+        }
+    };
 
     // ── Shared binding helpers for reader-like / writer-like classes ───
     // Attaches read_row, read_all, __enter__, __exit__, __iter__, __next__
@@ -1429,7 +1456,7 @@ NB_MODULE(_bcsv, m) {
                           .def("layout", &ReaderT::layout, nb::rv_policy::reference_internal)
                           .def("read_next", [](ReaderT& r) {
             nb::gil_scoped_release release;
-            return r.readNext(); })
+            return next_row(r); })
                           .def("close", [](ReaderT& reader) { nb::gil_scoped_release release; reader.close(); })
                           .def("is_open", &ReaderT::isOpen)
                           .def("file_flags", [](ReaderT& r) { return r.fileFlags(); })
@@ -1500,7 +1527,7 @@ NB_MODULE(_bcsv, m) {
             size_t rows_read = 0;
             {
                 nb::gil_scoped_release release;
-                while (rows_read < batch_size && r.readNext()) {
+                while (rows_read < batch_size && next_row(r)) {
                     const auto& row = r.row();
                     fill_row_grouped(plan, row, rows_read);
                     for (size_t c : str_cols)
@@ -1732,53 +1759,53 @@ NB_MODULE(_bcsv, m) {
 
     // ── Sampler binding ────────────────────────────────────────────────
 
-    nb::class_<bcsv::Sampler<bcsv::Layout>>(m, "Sampler")
+    nb::class_<PySampler>(m, "Sampler")
         .def(nb::init<bcsv::Reader<bcsv::Layout>&>(),
              nb::arg("reader"), nb::keep_alive<1, 2>())
-        .def("set_conditional", [](bcsv::Sampler<bcsv::Layout>& s, const std::string& expr) { return s.setConditional(expr); }, nb::arg("expr"))
-        .def("get_conditional", &bcsv::Sampler<bcsv::Layout>::getConditional)
-        .def("set_selection", [](bcsv::Sampler<bcsv::Layout>& s, const std::string& expr) { return s.setSelection(expr); }, nb::arg("expr"))
-        .def("get_selection", &bcsv::Sampler<bcsv::Layout>::getSelection)
-        .def("set_mode", &bcsv::Sampler<bcsv::Layout>::setMode, nb::arg("mode"))
-        .def("get_mode", &bcsv::Sampler<bcsv::Layout>::getMode)
-        .def("set_error_policy", &bcsv::Sampler<bcsv::Layout>::setErrorPolicy, nb::arg("policy"))
-        .def("get_error_policy", &bcsv::Sampler<bcsv::Layout>::getErrorPolicy)
-        .def("output_layout", &bcsv::Sampler<bcsv::Layout>::outputLayout, nb::rv_policy::reference_internal)
-        .def("next", [](bcsv::Sampler<bcsv::Layout>& s) {
+        .def("set_conditional", [](PySampler& s, const std::string& expr) { return s.setConditional(expr); }, nb::arg("expr"))
+        .def("get_conditional", &PySampler::getConditional)
+        .def("set_selection", [](PySampler& s, const std::string& expr) { return s.setSelection(expr); }, nb::arg("expr"))
+        .def("get_selection", &PySampler::getSelection)
+        .def("set_mode", &PySampler::setMode, nb::arg("mode"))
+        .def("get_mode", &PySampler::getMode)
+        .def("set_error_policy", &PySampler::setErrorPolicy, nb::arg("policy"))
+        .def("get_error_policy", &PySampler::getErrorPolicy)
+        .def("output_layout", &PySampler::outputLayout, nb::rv_policy::reference_internal)
+        .def("next", [](PySampler& s) {
             bool has_next;
             {
                 nb::gil_scoped_release release;
-                has_next = s.next();
+                has_next = s.next_row();
             }
             return has_next; })
-        .def("row", [](bcsv::Sampler<bcsv::Layout>& s) {
+        .def("row", [](PySampler& s) {
             require_current_row(s.sourceRowPos());
             const auto& row = s.row();
             return row_to_list(row, row.layout()); })
-        .def("source_row_pos", &bcsv::Sampler<bcsv::Layout>::sourceRowPos)
-        .def("bulk", [](bcsv::Sampler<bcsv::Layout>& s) {
+        .def("source_row_pos", &PySampler::sourceRowPos)
+        .def("bulk", [](PySampler& s) {
             nb::list result;
             while (true) {
                 bool has_next;
                 {
                     nb::gil_scoped_release release;
-                    has_next = s.next();
+                    has_next = s.next_row();
                 }
                 if (!has_next) break;
                 const auto& row = s.row();
                 result.append(row_to_list(row, row.layout()));
             }
             return result; })
-        .def("is_conditional_passthrough", &bcsv::Sampler<bcsv::Layout>::isConditionalPassthrough)
-        .def("is_selection_passthrough", &bcsv::Sampler<bcsv::Layout>::isSelectionPassthrough)
-        .def("window_capacity", &bcsv::Sampler<bcsv::Layout>::windowCapacity)
-        .def("disassemble", &bcsv::Sampler<bcsv::Layout>::disassemble)
-        .def("__iter__", [](bcsv::Sampler<bcsv::Layout>& s) -> bcsv::Sampler<bcsv::Layout>& { return s; }, nb::rv_policy::reference)
-        .def("__next__", [](bcsv::Sampler<bcsv::Layout>& s) -> nb::object {
+        .def("is_conditional_passthrough", &PySampler::isConditionalPassthrough)
+        .def("is_selection_passthrough", &PySampler::isSelectionPassthrough)
+        .def("window_capacity", &PySampler::windowCapacity)
+        .def("disassemble", &PySampler::disassemble)
+        .def("__iter__", [](PySampler& s) -> PySampler& { return s; }, nb::rv_policy::reference)
+        .def("__next__", [](PySampler& s) -> nb::object {
             bool has_next;
             {
                 nb::gil_scoped_release release;
-                has_next = s.next();
+                has_next = s.next_row();
             }
             if (!has_next) throw nb::stop_iteration();
             const auto& row = s.row();
@@ -1858,7 +1885,7 @@ NB_MODULE(_bcsv, m) {
         size_t row_idx = 0;
         {
             nb::gil_scoped_release release;
-            while (reader.readNext()) {
+            while (next_row(reader)) {
                 if (row_idx == capacity) [[unlikely]] grow(row_idx);
                 const auto& row = reader.row();
                 fill_row_grouped(plan, row, row_idx);
@@ -2012,7 +2039,7 @@ NB_MODULE(_bcsv, m) {
                 bool have_row;
                 {
                     nb::gil_scoped_release release;
-                    have_row = reader.readNext();
+                    have_row = next_row(reader);
                 }
                 if (!have_row) break;
                 const size_t batch_rows = rows_read < total_rows
@@ -2049,7 +2076,7 @@ NB_MODULE(_bcsv, m) {
                         for (size_t c : str_cols)
                             string_bufs[c].push(row.template get<std::string_view>(col_indices[c]));
                         ++actual_rows;
-                    } while (actual_rows < batch_rows && reader.readNext());
+                    } while (actual_rows < batch_rows && next_row(reader));
                 }
 
                 // Trim buffers to actual rows if needed
@@ -2109,7 +2136,7 @@ NB_MODULE(_bcsv, m) {
             size_t row_idx = 0;
             {
                 nb::gil_scoped_release release;
-                while (reader.readNext()) {
+                while (next_row(reader)) {
                     if (row_idx == capacity) [[unlikely]] grow();
                     const auto& row = reader.row();
                     fill_row_grouped(plan, row, row_idx);

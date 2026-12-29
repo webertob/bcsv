@@ -348,9 +348,10 @@ Row codec options: `"flat"`, `"zoh"` (zero-order hold), `"delta"` (default).
 ```python
 reader = pybcsv.Reader()
 reader.open(filename: str)              # raises RuntimeError on failure
-reader.read_next() -> bool              # advance to next row
+reader.read_next() -> bool              # advance to next row; False only at the end of the data
 reader.read_row() -> list | None        # read+advance, None at EOF
 reader.read_all() -> list[list]         # read remaining rows
+                                        # every read raises RuntimeError on damaged data
 reader.close()
 reader.is_open() -> bool
 reader.layout() -> Layout
