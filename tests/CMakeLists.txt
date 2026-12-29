@@ -66,6 +66,11 @@ if(BCSV_ENABLE_STRESS_TESTS)
     list(APPEND TEST_SOURCES lz4_stress_test.cpp)
 endif()
 
+# Tests of the 1.6 development go to v16/; new files there are picked up without
+# editing this list. Shared helpers are headers in v16/support/.
+file(GLOB V16_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/v16/*.cpp")
+list(APPEND TEST_SOURCES ${V16_TEST_SOURCES})
+
 add_executable(bcsv_gtest ${TEST_SOURCES})
 
 # Link the bcsv library and Google Test (imported targets; both find_package
@@ -105,6 +110,9 @@ foreach(_tool Repair Validate)
             BCSV_GOLDEN_${_TOOL}="$<TARGET_FILE:bcsv${_tool}>")
     endif()
 endforeach()
+
+# Reader of a released version for the tests in v16/ (skipped without the tag)
+add_subdirectory(compat)
 
 include(GoogleTest)
 gtest_discover_tests(bcsv_gtest DISCOVERY_TIMEOUT 60)
@@ -225,6 +233,7 @@ target_compile_features(bcsv_gtest PRIVATE cxx_std_20)
 # bench_dataset_profiles_test.cpp includes src/shared/test_datasets.hpp;
 # type_probe_test.cpp includes src/tools/type_probe.h + spec_parse.h
 target_include_directories(bcsv_gtest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/shared
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/tools
 )

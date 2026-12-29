@@ -95,6 +95,28 @@ Python binding tests live separately in [`python/tests/`](../python/tests/README
 
 ---
 
+## 1.6 tests (`v16/`, `compat/`)
+
+`tests/CMakeLists.txt` compiles every `v16/*.cpp` into `bcsv_gtest`: add a test
+by adding a file there, without editing the list. (The counts above do not
+include them.) Shared helpers are headers in `v16/support/`:
+
+- `corruption.hpp`: reads a file into bytes and flips a bit, truncates, or
+  overwrites a little-endian length field with `hostileValues()`.
+- `old_reader.hpp`: `readWithOldReader(file)` gives what the **released 1.5.26
+  reader** (`Reader` and `ReaderDirectAccess`) says about a file: opened, its
+  exact message, rows read. Use it to prove that 1.5 refuses a 1.6 file with the
+  version message.
+
+`compat/CMakeLists.txt` builds that reader from `git archive v1.5.26` into
+`build/<preset>/bin/bcsv_old_reader`, in its own process and with the old headers
+only. Without the tag (the default shallow checkout of `actions/checkout`, a
+source archive) it is not built and the tests that start with
+`SKIP_WITHOUT_OLD_READER()` are reported as skipped. CI needs `fetch-depth: 0`
+for them to run.
+
+---
+
 ## Building and Running Tests
 
 ```bash
@@ -125,10 +147,16 @@ on Windows.
 
 ### Sanitizers
 
-Dedicated presets exist for TSan (batch codec background thread) and UBSan
-(hostile decode paths). Run both before a release:
+Dedicated presets exist for ASan (memory errors and leaks), TSan (batch codec
+background thread) and UBSan (hostile decode paths). Run all three before a
+release:
 
 ```bash
+# AddressSanitizer + LeakSanitizer (clang, RelWithDebInfo)
+cmake --preset clang-asan
+cmake --build --preset clang-asan-build -j$(nproc)
+ctest --test-dir build/clang-asan --output-on-failure
+
 # ThreadSanitizer (clang, RelWithDebInfo)
 cmake --preset clang-tsan
 cmake --build --preset clang-tsan-build --target bcsv_gtest bcsvRepair -j$(nproc)
@@ -140,16 +168,10 @@ cmake --build --preset clang-ubsan-build --target bcsv_gtest -j$(nproc)
 ./build/clang-ubsan/bin/bcsv_gtest
 ```
 
-There is **no ASan preset yet** (tracked in `ToDo.md`); use manual flags:
-
-```bash
-cmake -B build-asan -S . -DCMAKE_BUILD_TYPE=Debug \
-      -DCMAKE_CXX_FLAGS="-fsanitize=address -g" \
-      -DCMAKE_C_FLAGS="-fsanitize=address -g" \
-      -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address"
-cmake --build build-asan -j$(nproc)
-./build-asan/bin/bcsv_gtest
-```
+If clang cannot find the C++ standard headers or `-lstdc++`, it has picked a
+GCC installation without libstdc++. Name another one in `CMAKE_C_FLAGS` and
+`CMAKE_CXX_FLAGS` together with the sanitizer flags of the preset:
+`--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/<version>`.
 
 ### Valgrind
 
@@ -211,8 +233,9 @@ For benchmark operation, profiles and the current 1.5.26 report, see
 
 ## Adding Tests
 
-Pick the nearest existing file (or add a focused one), add it to `TEST_SOURCES`
-in `tests/CMakeLists.txt`, use per-test unique temp directories, and cover both
+Tests of 1.6 work go to `v16/` (picked up automatically). Otherwise pick the
+nearest existing file (or add a focused one and add it to `TEST_SOURCES` in
+`tests/CMakeLists.txt`), use per-test unique temp directories, and cover both
 success and failure paths. Update this README if the source list/counts change.
 For new behaviour, add a regression test; for bug fixes include the triggering
 edge case and deterministic inputs.
