@@ -96,9 +96,8 @@ namespace bcsv {
         const std::string& getSelection() const { return sel_expr_; }
 
         void setMode(SamplerMode mode) {
-            if (mode == mode_) return;
             mode_ = mode;
-            rebuildWindow();   // of an expression that is already set
+            if (window_) window_->setMode(toBoundaryMode());   // of an expression that is already set
         }
         SamplerMode getMode() const { return mode_; }
 

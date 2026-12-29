@@ -239,7 +239,8 @@ namespace bcsv {
         while (true) {
             // Handle draining phase (B3: rows after EOF with lookahead)
             if (draining_) {
-                if (!window_ || !window_->hasDrains()) {
+                // Only EXPAND has rows here: their lookahead is past the end.
+                if (!window_ || mode_ != SamplerMode::EXPAND || !window_->hasDrains()) {
                     eof_ = true;
                     return false;
                 }

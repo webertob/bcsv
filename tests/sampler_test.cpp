@@ -452,6 +452,49 @@ TEST_F(SamplerTest, WindowDeliversTheCurrentRow) {
     }
 }
 
+// A mode set between two next() calls applies from there on; no row is lost or
+// repeated. Checked for a switch after every row, in both directions.
+TEST_F(SamplerTest, ModeChangedInTheMiddle) {
+    const std::string path = testFile("switch.bcsv");
+    constexpr int kRows = 10;
+    Layout layout;
+    layout.addColumn({"v", ColumnType::INT32});
+    {
+        WriterFlat<Layout> writer(layout);
+        ASSERT_TRUE(writer.open(path, true));
+        for (int i = 1; i <= kRows; ++i) { writer.row().set(0, int32_t{i}); writer.writeRow(); }
+        writer.close();
+    }
+    struct Window { const char* selection; int behind; int ahead; };
+    for (const Window& w : {Window{"X[0][0], X[1][0]", 0, 1}, Window{"X[0][0], X[2][0]", 0, 2},
+                            Window{"X[0][0], X[-1][0]", 1, 0}, Window{"X[0][0], X[-2][0], X[1][0]", 2, 1}})
+    for (bool toExpand : {false, true})
+    for (int after = 1; after <= kRows; ++after) {
+        SCOPED_TRACE(std::string(w.selection) + (toExpand ? " to expand" : " to truncate") + " after " + std::to_string(after));
+        Reader<Layout> reader;
+        ASSERT_TRUE(reader.open(path));
+        Sampler<Layout> sampler(reader);
+        sampler.setMode(toExpand ? SamplerMode::TRUNCATE : SamplerMode::EXPAND);
+        ASSERT_TRUE(sampler.setSelection(w.selection).success);
+
+        bool expand = !toExpand;
+        int delivered = 0;
+        for (int i = 1; i <= kRows; ++i) {
+            if (!expand && (i - w.behind < 1 || i + w.ahead > kRows)) continue;
+            ASSERT_TRUE(sampler.next()) << "row " << i;
+            EXPECT_EQ(sampler.row().get<int32_t>(0), i);
+            EXPECT_EQ(sampler.sourceRowPos(), static_cast<size_t>(i));
+            const int other = w.behind > 0 ? std::max(1, i - w.behind) : std::min(kRows, i + w.ahead);
+            EXPECT_EQ(sampler.row().get<int32_t>(1), other);
+            if (++delivered == after) {
+                expand = toExpand;
+                sampler.setMode(expand ? SamplerMode::EXPAND : SamplerMode::TRUNCATE);
+            }
+        }
+        EXPECT_FALSE(sampler.next());
+    }
+}
+
 // ============================================================================
 // TV-20: Type promotion — int + float
 // ============================================================================
