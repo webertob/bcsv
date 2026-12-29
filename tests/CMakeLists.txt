@@ -179,6 +179,16 @@ if(Python3_FOUND)
     )
     set_tests_properties(pytest_benchmark_tools PROPERTIES TIMEOUT 120)
 
+    # The version spelling (X.Y.Z and X.Y.Z-rc.N) is repeated in CMake, Python
+    # and the packaging scripts; this holds the copies to the same cases.
+    add_test(NAME pytest_versions
+        COMMAND ${Python3_EXECUTABLE} -m pytest -x
+            "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_versions.py" -q
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+    )
+    set_tests_properties(pytest_versions PROPERTIES TIMEOUT 120
+        ENVIRONMENT "BCSV_CMAKE=${CMAKE_COMMAND}")
+
     # Installs this build to a temporary prefix and consumes it from a separate
     # project. Needs a native Unix toolchain, so it is not registered for
     # Windows or cross builds; the package needs the batch codec's define.
