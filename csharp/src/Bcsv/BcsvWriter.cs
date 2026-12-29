@@ -17,6 +17,9 @@ public sealed class BcsvWriter : IDisposable
     /// <param name="rowCodec">"flat", "zoh", or "delta" (default).</param>
     public BcsvWriter(BcsvLayout layout, string rowCodec = "delta")
     {
+        if (layout == null)
+            throw new ArgumentNullException(nameof(layout));
+
         _handle = rowCodec switch
         {
             "flat" => NativeMethods.bcsv_writer_create(layout.Handle),

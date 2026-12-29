@@ -95,6 +95,11 @@ public sealed class BcsvLayout : IDisposable, IReadOnlyList<ColumnDefinition>
     public ColumnType ColumnType(int index)
         => NativeMethods.bcsv_layout_column_type(Handle, (nuint)index);
 
+    // Keep old names as aliases for backward compat in samples
+    public string GetColumnName(int index) => ColumnName(index);
+    public ColumnType GetColumnType(int index) => ColumnType(index);
+    public int GetColumnIndex(string name) => ColumnIndex(name);
+
     public void SetColumnName(int index, string name)
         => NativeMethods.bcsv_layout_set_column_name(Handle, (nuint)index, name);
 
@@ -103,6 +108,12 @@ public sealed class BcsvLayout : IDisposable, IReadOnlyList<ColumnDefinition>
 
     public bool IsCompatible(BcsvLayout other)
         => NativeMethods.bcsv_layout_is_compatible(Handle, other.Handle);
+
+    public int ColumnCountByType(ColumnType type)
+        => (int)NativeMethods.bcsv_layout_column_count_by_type(Handle, type);
+
+    public int RowDataSize
+        => (int)NativeMethods.bcsv_layout_row_data_size(Handle);
 
     public BcsvLayout Clone()
     {

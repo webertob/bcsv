@@ -68,12 +68,24 @@ public sealed class BcsvSampler : IDisposable, IEnumerable<BcsvRow>
     }
 
     /// <summary>Advance to next matching row. Returns false when done.</summary>
+    /// <exception cref="BcsvException">
+    /// A row cannot be read or an expression cannot be evaluated on it; the message
+    /// is the native error text. It counts as a failed read of <see cref="Reader"/>,
+    /// see <see cref="BcsvReader.ReadNext"/>.
+    /// </exception>
     public bool Next()
     {
-        bool ok = NativeMethods.bcsv_sampler_next(_handle);
-        if (ok)
+        _reader.ThrowIfReadFailed();
+        if (NativeMethods.bcsv_sampler_next(_handle))
+        {
             _row = new BcsvRow(NativeMethods.bcsv_sampler_row(_handle));
-        return ok;
+            return true;
+        }
+        var error = NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_last_error());
+        if (error.Length == 0) return false;
+        // A disposed sampler has read nothing: its reader is as good as before.
+        if (_handle == 0) throw new BcsvException(error);
+        throw _reader.ReadFailed(error);
     }
 
     /// <summary>Current output row (valid after Next() returns true).</summary>

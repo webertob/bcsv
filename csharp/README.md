@@ -149,6 +149,20 @@ throws. Call `Close()` yourself when you need to know that the file is complete.
 `BcsvReader.Layout` stays readable after `Close()`, until the reader is disposed or
 opens another file.
 
+**Reading.** `false`, `null` and the end of a `foreach` mean the end of the data
+only. `ReadNext()`, `ReadBatch()` and `foreach` on `BcsvReader`, `BcsvSampler`
+and `BcsvCsvReader` throw `BcsvException` with the native error text when a row or
+packet cannot be read. What you copied out of earlier rows stays valid. Sequential
+reading of that file is then over: further calls throw the same error until
+`Close()` or the next successful open. `Read(index)` still returns `false` on failure, and still reaches
+the rows of intact packets.
+
+A file whose writer was killed may end inside a packet or row; opened with
+`rebuildFooter: true`, it then throws after the last complete row.
+
+`BcsvCsvReader` does not throw for a line with the wrong number of cells (it is
+skipped) or a cell that does not parse (it gets the default value).
+
 ## CSV Interop
 
 Read and write plain CSV files through the same row API:

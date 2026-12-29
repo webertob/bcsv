@@ -217,8 +217,8 @@ public class BcsvLifecycleTests : IDisposable
         using (var reader = new BcsvReader())
         {
             reader.Open(path);
-            while (reader.ReadNext()) { }
-            Assert.NotEqual(string.Empty, reader.ErrorMessage);
+            var ex = Assert.Throws<BcsvException>(() => { while (reader.ReadNext()) { } });
+            Assert.Equal(ex.Message, reader.ErrorMessage);
         }
     }
 

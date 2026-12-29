@@ -181,7 +181,14 @@ namespace BCSV
         /// </summary>
         public bool IsPoisoned => NativeMethods.bcsv_writer_is_poisoned(_handle);
 
-        public string Filename => FilenameHelper.GetWriterFilename(_handle);
+        public string Filename
+        {
+            get
+            {
+                var ptr = NativeMethods.bcsv_writer_filename(_handle);
+                return ptr == IntPtr.Zero ? null : NativeMethods.PtrToStringAuto(ptr);
+            }
+        }
 
         /// <summary>Mutable reference to the internal row. Fill with Set*, then call WriteRow().</summary>
         public BcsvRow Row => _row;

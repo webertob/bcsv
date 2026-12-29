@@ -409,18 +409,42 @@ catch (BcsvException e)
     Debug.LogError("BCSV Error: " + e.Message);
 }
 
-// Pattern 2 — TryOpen (no exceptions)
+// Pattern 2 — TryOpen (no exception if the file cannot be opened; reading
+// a damaged file still throws)
 using var reader2 = new BcsvReader();
 if (reader2.TryOpen(filePath))
 {
-    while (reader2.ReadNext())
-        Debug.Log(reader2.Row.GetInt32(0));
+    try
+    {
+        while (reader2.ReadNext())
+            Debug.Log(reader2.Row.GetInt32(0));
+    }
+    catch (BcsvException e)
+    {
+        Debug.LogError("Could not read to the end: " + e.Message);
+    }
 }
 else
 {
     Debug.LogError("Failed to open: " + reader2.ErrorMessage);
 }
 ```
+
+**Reading.** `false`, `null` and the end of a `foreach` mean the end of the data
+only. `ReadNext()`, `ReadBatch()` and `foreach` on `BcsvReader`, `BcsvSampler`
+and `BcsvCsvReader` throw `BcsvException` with the native error text when a row or
+packet cannot be read. What you copied out of earlier rows stays valid. Sequential
+reading of that file is then over: further calls throw the same error until
+`Close()` or the next successful open. `Read(index)` still returns `false` on failure, and still reaches
+the rows of intact packets.
+
+A file whose writer was killed may end inside a packet or row; opened with
+`rebuildFooter: true`, it then throws after the last complete row.
+
+`BcsvCsvReader` does not throw for a line with the wrong number of cells (it is
+skipped) or a cell that does not parse (it gets the default value).
+`BcsvPlayer` reads by index: a row that cannot be read stops playback with
+`Debug.LogError` and counts in `FailedRows`.
 
 `BcsvWriter.Close()` writes the last packet and the footer, so a full disk often
 shows only there: it throws `BcsvException` when the file could not be finished.
