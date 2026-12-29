@@ -385,14 +385,38 @@ def to_csv(bcsv_filename: str, csv_filename: str, **csv_kwargs) -> None:
     df.to_csv(csv_filename, **csv_params)
 
 
+def _can_read_twice(csv_filename) -> bool:
+    """False for a pipe or a device; True for a file, and for a URL."""
+    return os.path.isfile(csv_filename) or not os.path.exists(csv_filename)
+
+
+def _read_csv(csv_filename, csv_params):
+    """pandas.read_csv(), but with the type of a column decided for the whole file.
+
+    pandas decides it block by block. In a large file one column could get "7" for
+    "007" from a block of numbers and "007" from a block that also has text. pandas
+    detects this (DtypeWarning); only then the file is read again in one piece,
+    which is up to four times slower. A low_memory given by the caller is kept.
+    """
+    if 'low_memory' in csv_params or not _can_read_twice(csv_filename):
+        return pd.read_csv(csv_filename, **csv_params)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', pd.errors.DtypeWarning)
+        try:
+            return pd.read_csv(csv_filename, **csv_params)
+        except pd.errors.DtypeWarning:
+            pass
+    return pd.read_csv(csv_filename, **csv_params, low_memory=False)
+
+
 def _restore_na_texts(df, csv_filename, csv_params, type_hints) -> None:
     """Put back the texts read_csv() took for missing values in STRING columns.
 
     Whether a column is numeric is known only once it is read, so this reads the
     file again, with only empty cells and the caller's na_values as missing.
     """
-    if os.path.exists(csv_filename) and not os.path.isfile(csv_filename):
-        return      # a pipe cannot be read twice
+    if not _can_read_twice(csv_filename):
+        return
 
     def is_string(c):
         if str(c) in type_hints:
@@ -411,7 +435,7 @@ def _restore_na_texts(df, csv_filename, csv_params, type_hints) -> None:
         na_values = {c: with_empty(na_values.get(c, [])) for c in columns}
     else:
         na_values = with_empty([] if na_values is None else na_values)
-    texts = pd.read_csv(csv_filename, **{**csv_params, 'keep_default_na': False, 'na_values': na_values})
+    texts = _read_csv(csv_filename, {**csv_params, 'keep_default_na': False, 'na_values': na_values})
     for c in columns:
         df[c] = texts[c].array
 
@@ -460,7 +484,7 @@ def from_csv(csv_filename: str,
         if dtype:
             csv_params['dtype'] = dtype
 
-    df = pd.read_csv(csv_filename, **csv_params)
+    df = _read_csv(csv_filename, csv_params)
     if 'keep_default_na' not in csv_params and 'na_filter' not in csv_params:
         _restore_na_texts(df, csv_filename, csv_params, type_hints or {})
     write_dataframe(df, bcsv_filename, compression_level=compression_level, type_hints=type_hints)

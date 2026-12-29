@@ -419,6 +419,29 @@ def test_from_csv_keeps_the_text_of_columns_hinted_as_string(tmp_bcsv):
     assert csv_columns(tmp_bcsv, zeros, type_hints=hints, converters={'id': lambda s: s + '!'})['id'] == ['007!', '010!']
 
 
+@pytest.mark.parametrize('blocks', [('007', 'abc'), ('TRUE', '01'), ('TRUE', 'NA'), ('1.50', 'x', 'NA')])
+def test_from_csv_keeps_text_in_a_large_file(tmp_bcsv, blocks):
+    """pandas decides the type block by block; the text must not depend on it."""
+    n = 300_000
+    cells = [c for c in blocks for _ in range(n)]
+    text = 's,i\n' + ''.join(f'{c},7\n' for c in cells)
+    got = csv_columns(tmp_bcsv, text)
+    assert got['s'] == cells and set(got['i']) == {7}
+
+
+def test_from_csv_large_file_with_options_of_the_caller(tmp_bcsv):
+    pd = pytest.importorskip('pandas')
+    cells = ['007'] * 300_000 + ['abc']
+    text = 's,i\n' + ''.join(f'{c},7\n' for c in cells)
+    for engine in ('c', 'python'):
+        assert csv_columns(tmp_bcsv, text, engine=engine)['s'] == cells
+    assert csv_columns(tmp_bcsv, text, low_memory=False)['s'] == cells
+    with pytest.warns(pd.errors.DtypeWarning):                   # asked for: pandas decides, and warns
+        pybcsv.from_csv(tmp_bcsv + '.csv', tmp_bcsv, low_memory=True)
+    # Options that make pandas choose its python engine, which rejects low_memory.
+    assert csv_columns(tmp_bcsv, 'a,b\n01,x\n', sep=None) == {'a': [1], 'b': ['x']}
+
+
 def test_from_csv_na_options_of_the_caller(tmp_bcsv):
     text = 's;t\nNA;-\n-;NA\nx;y\n'
     assert csv_columns(tmp_bcsv, text, sep=';', na_values='-') == {'s': ['NA', '', 'x'], 't': ['', 'NA', 'y']}
