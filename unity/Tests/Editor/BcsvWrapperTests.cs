@@ -2,6 +2,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
 using BCSV;
 using NUnit.Framework;
 using UnityEngine;
@@ -281,6 +283,193 @@ namespace BCSV.Tests
             }
             Assert.AreEqual(1, errors.Count, string.Join("\n", errors));
             StringAssert.Contains("could not finish", errors[0]);
+        }
+
+        // ── Borrowed native memory ──────────────────────────────────────────
+        // Rows and layouts point into the reader, writer or sampler that handed them
+        // out, and a sampler reads through its reader. Once the owner is disposed, that
+        // has to be an exception and not a read of freed memory.
+
+        private BcsvReader OpenRecording()
+        {
+            var reader = new BcsvReader();
+            reader.Open(Recording());
+            return reader;
+        }
+
+        [Test]
+        public void Sampler_AfterItsReaderIsDisposed_Throws()
+        {
+            var reader = OpenRecording();
+            using var sampler = new BcsvSampler(reader);
+            Assert.IsTrue(sampler.Next());
+            var row = sampler.Row;
+            reader.Dispose();
+
+            Assert.Throws<ObjectDisposedException>(() => sampler.Next());
+            Assert.Throws<ObjectDisposedException>(() => sampler.SetConditional("X[0][0] > 1"));
+            Assert.Throws<ObjectDisposedException>(() => sampler.SetSelection("X[0][0]"));
+            Assert.Throws<ObjectDisposedException>(() => row.GetInt32(0));
+            Assert.Throws<ObjectDisposedException>(() => sampler.Row.GetInt32(0));
+        }
+
+        [Test]
+        public void SamplerRowsAndLayout_AfterTheSamplerIsDisposed()
+        {
+            using var reader = OpenRecording();
+
+            var projecting = new BcsvSampler(reader);
+            projecting.SetSelection("X[0][1]");
+            Assert.IsTrue(projecting.Next());
+            var projected = projecting.Row;
+            var layout = projecting.OutputLayout;
+            projecting.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => projected.GetDouble(0));
+            Assert.Throws<ObjectDisposedException>(() => layout.ColumnName(0));
+
+            // Without a selection the row is the reader's, which is still there.
+            var filtering = new BcsvSampler(reader);
+            Assert.IsTrue(filtering.Next());
+            var passed = filtering.Row;
+            filtering.Dispose();
+            Assert.AreEqual(1, passed.GetInt32(0));   // the second row of the file
+        }
+
+        [Test]
+        public void ReaderRowAndLayout_AfterDispose_Throw()
+        {
+            var reader = OpenRecording();
+            Assert.IsTrue(reader.ReadNext());
+            var row = reader.Row;
+            var layout = reader.Layout;
+            reader.Dispose();
+
+            Assert.Throws<ObjectDisposedException>(() => row.GetInt32(0));
+            Assert.Throws<ObjectDisposedException>(() => reader.Row.GetInt32(0));
+            Assert.Throws<ObjectDisposedException>(() => { var n = layout.ColumnCount; });
+            Assert.Throws<ObjectDisposedException>(() => layout.Clone());
+            Assert.AreEqual(0, reader.Layout.ColumnCount);
+
+            using var target = new BcsvWriter(TwoColumns());
+            target.Open(TmpFile("copy.bcsv"));
+            Assert.Throws<ObjectDisposedException>(() => target.Write(row));
+        }
+
+        [Test]
+        public void WriterAndCsvRows_AfterDispose_Throw()
+        {
+            using var columns = TwoColumns();
+
+            var writer = new BcsvWriter(columns);
+            var row = writer.Row;
+            var layout = writer.Layout;
+            writer.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => row.SetInt32(0, 1));
+            Assert.Throws<ObjectDisposedException>(() => layout.ColumnName(0));
+
+            var csvWriter = new BcsvCsvWriter(columns);
+            csvWriter.Open(TmpFile("rows.csv"));
+            var csvOut = csvWriter.Row;
+            csvOut.SetInt32(0, 7);
+            csvOut.SetDouble(1, 1.5);
+            csvWriter.WriteRow();
+            csvWriter.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => csvOut.SetInt32(0, 1));
+
+            var csvReader = new BcsvCsvReader(columns);
+            csvReader.Open(TmpFile("rows.csv"));
+            Assert.IsTrue(csvReader.ReadNext());
+            var csvIn = csvReader.Row;
+            Assert.AreEqual(7, csvIn.GetInt32(0));
+            csvReader.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => csvIn.GetInt32(0));
+        }
+
+        // Not inlined, so that no local of the test keeps the reader reachable.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void BorrowFromDroppedReader(
+            string path, bool takeLayout, out BcsvRow row, out BcsvLayout layout, out WeakReference reader)
+        {
+            var dropped = new BcsvReader();
+            dropped.Open(path);
+            dropped.ReadNext();
+            row = dropped.Row;
+            layout = takeLayout ? dropped.Layout : null;
+            reader = new WeakReference(dropped);
+        }
+
+        private static void Collect()
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+        }
+
+        [Test]
+        public void BorrowedLayout_KeepsAnUnreferencedReaderAlive()
+        {
+            BorrowFromDroppedReader(Recording(), true, out var row, out var layout, out var reader);
+            Collect();
+
+            Assert.IsTrue(reader.IsAlive);
+            Assert.AreEqual(0, row.GetInt32(0));
+            Assert.AreEqual("value", layout.ColumnName(1));
+        }
+
+        [Test]
+        public void Row_OfAFinalizedReader_Throws()
+        {
+            BorrowFromDroppedReader(Recording(), false, out var row, out _, out var reader);
+            Collect();
+
+            if (reader.IsAlive) Assert.AreEqual(0, row.GetInt32(0));   // conservative collector
+            else Assert.Throws<ObjectDisposedException>(() => row.GetInt32(0));
+        }
+
+        [Test]
+        public void DefaultRow_IsRefusedByTheLibrary() =>
+            Assert.Throws<BcsvException>(() => default(BcsvRow).GetInt32(0));
+
+        private static void RequireUnmanaged<T>() where T : unmanaged { }
+
+        // Callers may hold rows in BcsvRow*, stackalloc or NativeArray<BcsvRow>.
+        [Test]
+        public void BcsvRow_IsUnmanaged() => RequireUnmanaged<BcsvRow>();   // checked by the compiler
+
+        [Test]
+        public void StaleRow_StaysStaleWhenItsSlotIsTakenAgain()
+        {
+            var path = Recording();
+            var first = new BcsvReader();
+            first.Open(path);
+            first.ReadNext();
+            var stale = first.Row;
+            first.Dispose();
+
+            for (int i = 0; i < 50; i++)
+            {
+                using var next = new BcsvReader();
+                next.Open(path);
+                next.ReadNext();
+                Assert.AreEqual(0, next.Row.GetInt32(0));
+                Assert.Throws<ObjectDisposedException>(() => stale.GetInt32(0));
+            }
+        }
+
+        [Test]
+        public void Rows_AreLentAndRevokedFromManyThreads()
+        {
+            var path = Recording();
+            Parallel.For(0, 400, i =>
+            {
+                var reader = new BcsvReader();
+                reader.Open(path);
+                reader.ReadNext();
+                var row = reader.Row;
+                Assert.AreEqual(0, row.GetInt32(0));
+                reader.Dispose();
+                Assert.Throws<ObjectDisposedException>(() => row.GetInt32(0));
+            });
         }
     }
 }
