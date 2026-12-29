@@ -52,7 +52,8 @@ Calls that stored or returned wrong data without an error now raise:
   when it reads an unparsable cell as 0 or False.
 - **Sampler:** with an expression that looks ahead (`X[1][0]`) and no selection,
   `row()` returned the newest row instead of the current one, so the filtered
-  output held wrong rows; `sourceRowPos()` and EXPAND mode were wrong too.
+  output held wrong rows; `sourceRowPos()` and EXPAND mode were wrong too, and
+  a mode set after the expression had no effect.
 - **Newer files are refused before anything is parsed**, with a message naming
   the file's version, by every reader, binding and tool; a 1.6 file is left
   untouched by `bcsvRepair`. Files of releases 1.0 to 1.2 are reported as not
@@ -69,6 +70,12 @@ Calls that stored or returned wrong data without an error now raise:
   use); `rebuildFooter` on a stream-mode file reports the row count (it now
   reads the whole file to count them).
 - **C API:** `bcsv_reader_read_columns()` says why it stopped short.
+
+### Known limitation
+
+- The `packet` and `packet_lz4` file codecs check a packet at its end, so
+  sequential reading can deliver wrong rows of a damaged packet before the
+  error. The default batch codec and direct access check first.
 
 ### Added
 
