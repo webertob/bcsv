@@ -31,6 +31,7 @@ public sealed class BcsvWriter : IDisposable
                     $"Unknown row codec: '{rowCodec}'. Use \"delta\", \"zoh\", or \"flat\".",
                     nameof(rowCodec)),
         };
+        GC.KeepAlive(layout);   // a finalizer would destroy it under the call
         if (_handle == 0)
             throw new BcsvException("Failed to create writer");
         _row = new BcsvRow(NativeMethods.bcsv_writer_row(_handle), Lease);
@@ -39,7 +40,7 @@ public sealed class BcsvWriter : IDisposable
     ~BcsvWriter() => Dispose(false);
 
     private NativeLease _lease;   // taken on the first loan of a row or layout
-    internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open(this) : _lease;
+    internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open() : _lease;
 
     public void Dispose()
     {
@@ -206,10 +207,7 @@ public sealed class BcsvWriter : IDisposable
     /// <summary>Writes an external row to file.</summary>
     public void Write(BcsvRow row)
     {
-        var lender = row.Borrow(out var source);
-        bool ok = NativeMethods.bcsv_writer_write(_handle, source);
-        GC.KeepAlive(lender);
-        if (ok) return;
+        if (NativeMethods.bcsv_writer_write(_handle, row.Handle)) return;
         _error = NativeMethods.LastError();
         throw new BcsvException($"Write failed: {_error}");
     }

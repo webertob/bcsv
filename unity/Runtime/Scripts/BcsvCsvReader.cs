@@ -18,6 +18,7 @@ namespace BCSV
         {
             _handle = NativeMethods.bcsv_csv_reader_create(layout.Handle,
                 (byte)delimiter, (byte)decimalSep);
+            GC.KeepAlive(layout);   // a finalizer would destroy it under the call
             if (_handle == 0)
                 throw new BcsvException("Failed to create CSV reader");
         }
@@ -25,7 +26,7 @@ namespace BCSV
         ~BcsvCsvReader() => Dispose(false);
 
         private NativeLease _lease;   // taken on the first loan of a row or layout
-        internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open(this) : _lease;
+        internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open() : _lease;
 
         public void Dispose()
         {

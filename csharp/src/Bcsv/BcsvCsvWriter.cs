@@ -12,6 +12,7 @@ public sealed class BcsvCsvWriter : IDisposable
     {
         _handle = NativeMethods.bcsv_csv_writer_create(layout.Handle,
             (byte)delimiter, (byte)decimalSep);
+        GC.KeepAlive(layout);   // a finalizer would destroy it under the call
         if (_handle == 0)
             throw new BcsvException("Failed to create CSV writer");
     }
@@ -19,7 +20,7 @@ public sealed class BcsvCsvWriter : IDisposable
     ~BcsvCsvWriter() => Dispose(false);
 
     private NativeLease _lease;   // taken on the first loan of a row or layout
-    internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open(this) : _lease;
+    internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open() : _lease;
 
     public void Dispose()
     {
@@ -85,10 +86,7 @@ public sealed class BcsvCsvWriter : IDisposable
 
     public void Write(BcsvRow row)
     {
-        var lender = row.Borrow(out var source);
-        bool ok = NativeMethods.bcsv_csv_writer_write(_handle, source);
-        GC.KeepAlive(lender);
-        if (!ok)
+        if (!NativeMethods.bcsv_csv_writer_write(_handle, row.Handle))
             NativeMethods.ThrowLastError("CSV Write failed");
     }
 

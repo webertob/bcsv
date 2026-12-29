@@ -515,6 +515,10 @@ public class BcsvLifecycleTests : IDisposable
         Assert.Throws<ObjectDisposedException>(() => row.GetInt32(0));
     }
 
+    [Fact]
+    public void DefaultRow_IsRefusedByTheLibrary() =>
+        Assert.Throws<BcsvException>(() => default(BcsvRow).GetInt32(0));
+
     private static void RequireUnmanaged<T>() where T : unmanaged { }
 
     // Callers may hold rows in BcsvRow*, stackalloc or NativeArray<BcsvRow>.
