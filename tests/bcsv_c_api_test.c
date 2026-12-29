@@ -307,9 +307,9 @@ void test_writer_reader_api(void) {
         TEST_ASSERT(id == row_count + 1, "Read ID value");
         
         const char* name = bcsv_row_get_string(row, 1);
-        char expected_name[20];
-        snprintf(expected_name, sizeof(expected_name), "Item%d", row_count + 1);
-        TEST_ASSERT(strcmp(name, expected_name) == 0, "Read name value");
+        char expected_item[20];
+        snprintf(expected_item, sizeof(expected_item), "Item%d", row_count + 1);
+        TEST_ASSERT(strcmp(name, expected_item) == 0, "Read name value");
         
         double value = bcsv_row_get_double(row, 2);
         double expected_value = (row_count + 1) * 10.5;

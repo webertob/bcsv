@@ -185,7 +185,7 @@ jobs:
           else
             case "$EXPECTED" in
               x86_64) file "$LIB" | grep -Eq 'x86-64|x86_64' ;;
-              arm64|aarch64) file "$LIB" | grep -Eq 'AArch64|arm64' ;;
+              arm64|aarch64) file "$LIB" | grep -Eiq 'aarch64|arm64' ;;
               *) echo "unknown expected arch $EXPECTED"; exit 1 ;;
             esac
           fi
@@ -340,7 +340,7 @@ jobs:
           else
             case "$EXPECTED" in
               x86_64) file "$LIB" | grep -Eq 'x86-64|x86_64' ;;
-              arm64|aarch64) file "$LIB" | grep -Eq 'AArch64|arm64' ;;
+              arm64|aarch64) file "$LIB" | grep -Eiq 'aarch64|arm64' ;;
               *) echo "unknown expected arch $EXPECTED"; exit 1 ;;
             esac
           fi

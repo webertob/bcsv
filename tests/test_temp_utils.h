@@ -43,8 +43,15 @@ static inline void bcsv_test_unique_temp_dir(char* out, size_t cap,
                                              const char* label) {
     const char* base = NULL;
 #if defined(_WIN32)
+#  if defined(_MSC_VER)
+#    pragma warning(push)
+#    pragma warning(disable : 4996)   /* getenv() "may be unsafe" */
+#  endif
     base = getenv("TEMP");
     if (!base || !*base) base = getenv("TMP");
+#  if defined(_MSC_VER)
+#    pragma warning(pop)
+#  endif
     if (!base || !*base) base = ".";
 #else
     base = getenv("TMPDIR");
