@@ -23,6 +23,28 @@ error - it can change how data is encoded.
 
 ## How It Works
 
+### Release candidates
+
+A version is spelled `X.Y.Z`, or `X.Y.Z-rc.N` for a release candidate
+(`1.6.0-rc.1`, tag `v1.6.0-rc.1`). Nothing else is accepted: not `1.6.0rc1`,
+`1.6.0-rc` or `1.6-rc.1`. The suffix shows up like this:
+
+| Where | Version of `1.6.0-rc.1` |
+|---|---|
+| `VERSION.txt`, tag, `bcsv::version::STRING`, `bcsv_version()`, NuGet, Unity | `1.6.0-rc.1` |
+| Python (`pybcsv.__version__`, wheel and sdist names), per PEP 440 | `1.6.0rc1` |
+| `version::MAJOR` / `MINOR` / `PATCH`, the file header, the installed CMake package | `1.6.0` |
+| `README.md` version badge (shields.io needs the dash doubled) | `1.6.0--rc.1` |
+
+A file written by a release candidate therefore carries the same version stamp
+as one written by the final release. Python builds after an rc tag call
+themselves after the next candidate (`1.6.0rc2.dev1`). The release hub
+(`release-publish.yml`) accepts only `X.Y.Z`, so an rc tag publishes no release.
+
+The rule is `VERSION_RE` in `scripts/check_versions.py`. The CMake files and
+`tag_regex` in `python/pyproject.toml` repeat it;
+`tests/integration/test_versions.py` holds all of them to the same cases.
+
 ### Resolving the version
 
 `cmake/GetGitVersion.cmake` reads `VERSION.txt` and then verifies it:
@@ -120,7 +142,9 @@ to a build. Pass `--allow-version-drift` to benchmark a dev tree.
 2. **Tag** - `git tag v1.5.13`. The tag must come *after* the bump commit;
    tagging first is what causes the mismatch this system now rejects.
 3. **Push** - `git push origin master --tags`. The release workflows verify the
-   tag against `VERSION.txt` and fail the release if they disagree.
+   tag against `VERSION.txt` and fail the release if they disagree. Push a
+   release candidate's tag by name instead (`git push origin v1.6.0-rc.1`):
+   `--tags` sends every local tag.
 
 Note that no workflow commits back to the repository. `release-publish.yml`
 generates `version_generated.h` only inside its own workspace, for the release
@@ -303,7 +327,7 @@ every file the new code writes?*
 ### Development Versions
 
 The native library never invents a dev suffix: `version_generated.h` always
-contains the `X.Y.Z` from `VERSION.txt`, and CMake reports the distance from the
+contains the version from `VERSION.txt`, and CMake reports the distance from the
 last tag as build context (e.g. `Version 1.5.25 (VERSION.txt, development build
 at v1.5.25-2-g1d89d24)`). Python is different: an untagged pybcsv checkout uses
 setuptools_scm and resolves to the *next* version with a `.devN` suffix (e.g.

@@ -7,6 +7,8 @@
 
 # GetGitVersion.cmake - Resolve the project version
 # Sets VERSION_STRING, VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH variables.
+# VERSION.txt holds X.Y.Z, or X.Y.Z-rc.N for a release candidate: VERSION_STRING
+# keeps the suffix, the three numbers do not.
 #
 # VERSION.txt is the single source of truth. Git is used only to *verify* it,
 # never to supply it. This ordering matters: the version is stamped into every
@@ -36,10 +38,11 @@ endif()
 
 file(READ "${_VERSION_FILE}" _FILE_VERSION)
 string(STRIP "${_FILE_VERSION}" _FILE_VERSION)
-string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _FV_MATCH "${_FILE_VERSION}")
+# Same pattern as python/CMakeLists.txt and VERSION_RE in scripts/check_versions.py.
+string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)(-rc\\.[0-9]+)?$" _FV_MATCH "${_FILE_VERSION}")
 if(NOT _FV_MATCH)
     message(FATAL_ERROR
-        "VERSION.txt contains '${_FILE_VERSION}', which is not a valid X.Y.Z version.")
+        "VERSION.txt contains '${_FILE_VERSION}', which is not a valid X.Y.Z or X.Y.Z-rc.N version.")
 endif()
 
 set(VERSION_MAJOR "${CMAKE_MATCH_1}")
