@@ -46,7 +46,21 @@ namespace bcsv {
         }
     }
 
+    /// Releases 1.0 to 1.2 had no creation time: the version bytes were at offset 4
+    /// and the column count at offset 10. Today those bytes belong to the creation
+    /// time in seconds, whose top two bytes (offset 10 and 11) are always 0. The
+    /// version itself is not reliable: builds without git stamped 0.0.0 or 1.0.3.
+    inline void FileHeader::refuseShortHeader() const {
+        const uint64_t time = const_section_.creation_time;
+        if (const_section_.magic == BCSV_MAGIC && (time & 0xFF) <= 1 && (time >> 48) != 0) {
+            throw detail::IncompatibleVersionError(
+                "Incompatible file version: the file was written by a bcsv release from 1.0 to 1.2. "
+                "Their file format is not supported; read the file with the release that wrote it.");
+        }
+    }
+
     inline void FileHeader::requireReadable() const {
+        refuseShortHeader();
         const bool newerFormat = const_section_.magic == BCSV_MAGIC_1_6;
         if (!newerFormat && !isValidMagic()) {
             throw std::runtime_error("Invalid magic number in BCSV header. Expected: 0x" + 
@@ -176,6 +190,7 @@ namespace bcsv {
             // Read fixed header
             stream.read(reinterpret_cast<char*>(&const_section_), sizeof(const_section_));
             if (!stream.good()) {
+                if (stream.gcount() >= static_cast<std::streamsize>(SHORT_HEADER_SIZE)) refuseShortHeader();
                 throw std::runtime_error("Failed to read BCSV header from stream");
             }
             
@@ -250,6 +265,7 @@ namespace bcsv {
         // Read fixed header
         stream.read(reinterpret_cast<char*>(&const_section_), sizeof(const_section_));
         if (!stream.good()) {
+            if (stream.gcount() >= static_cast<std::streamsize>(SHORT_HEADER_SIZE)) refuseShortHeader();
             throw std::runtime_error("Failed to read BCSV header from stream");
         }
         

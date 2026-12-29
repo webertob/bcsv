@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <string>
 #include <utility>
 #include "test_temp_utils.h"
@@ -238,6 +239,54 @@ TEST_F(VersionGateTest, NewMagicWithAnOldVersionIsRefused) {
     fs::path path = writeFile("magic.bcsv");
     patchByte(path, 3, '1');
     expectRefusedAsIncompatible(path);
+}
+
+// The fixed header of releases 1.0 to 1.2 had no creation time. 1.5.26 took the
+// column count for a part of it: such a file opened with a wrong layout and no
+// rows, or gave errors like "Invalid column type (99)".
+TEST_F(VersionGateTest, ShortHeaderOfTheFirstReleasesIsRefused) {
+    const auto bytes = [](std::initializer_list<int> list) {
+        std::string s;
+        for (int b : list) s.push_back(static_cast<char>(b));
+        return s + std::string(200, 'n');
+    };
+    const std::string files[] = {
+        // 1.0.0: version, level, flags, 7 columns, their types (the first UINT8), name lengths
+        bytes({'B','C','S','V', 1,0,1,0, 1,0, 7,0, 1,0,9,0, 7,0,2,0, 0x0b,0,9,0}),
+        bytes({'B','C','S','V', 0,0,0,0, 1,0, 24,0, 1,0,2,0, 3,0,4,0, 5,0,6,0}),       // built without git
+        // 1.2.0: the packet size follows the column count
+        bytes({'B','C','S','V', 1,3,0,1, 5,0, 24,0, 0,0,1,0, 0,1,2,3, 4,5,6,7}),
+        // One column, no rows: shorter than today's fixed header
+        bytes({'B','C','S','V', 1,3,0,0, 4,0, 1,0, 0,0,1,0, 8,1,0,'a'}).substr(0, 20),
+    };
+    for (const std::string& content : files) {
+        const fs::path path = dir_ / "old.bcsv";
+        std::ofstream(path, std::ios::binary | std::ios::trunc) << content;
+        const auto check = [&]<typename ReaderT>() {
+            ReaderT reader;
+            EXPECT_FALSE(reader.open(path));
+            const std::string& msg = reader.getErrorMsg();
+            EXPECT_EQ(msg.rfind("Error: Incompatible file version: the file was written by a bcsv release from 1.0 to 1.2.", 0), 0u) << msg;
+            EXPECT_NE(msg.find("not supported"), std::string::npos) << msg;
+        };
+        check.operator()<bcsv::Reader<bcsv::Layout>>();
+        check.operator()<bcsv::ReaderDirectAccess<bcsv::Layout>>();
+        check.operator()<bcsv::Reader<bcsv::LayoutStatic<int64_t, double>>>();
+    }
+}
+
+// Builds without git stamped 1.0.3 into files with today's header: still read,
+// whatever the creation time.
+TEST_F(VersionGateTest, TodaysHeaderStampedAsAnOldVersionIsRead) {
+    fs::path path = writeFile("stamped.bcsv");
+    patchByte(path, kMinorOffset, 0);
+    patchByte(path, kPatchOffset, 3);
+    for (uint8_t low : {uint8_t{0}, uint8_t{1}, uint8_t{2}}) {
+        patchByte(path, 4, low);
+        expectReadsBack(path);
+    }
+    for (std::streamoff at = 4; at < 12; ++at) patchByte(path, at, 0);   // 0: unknown
+    expectReadsBack(path);
 }
 
 // A file that is not BCSV at all is not called a newer version.

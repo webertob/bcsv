@@ -337,7 +337,9 @@ if (magic == BCSV_MAGIC_1_6 ||                // "BCS1": files of bcsv 1.6 and l
     versionMinor() > version::MINOR)          // Rule B
     → reject                                  // Rule C: patch not checked
 ```
-A newer format must keep the version bytes at their offsets (12, 13, 14) and start
+Files of releases 1.0 to 1.2 have a shorter fixed header without the creation time
+and are not supported; they are recognised by it, not by their version bytes, and
+refused with a message that says so. A newer format must keep the version bytes at their offsets (12, 13, 14) and start
 with one of the two magics; then every 1.5.27+ reader names its version.
 
 All three rules are covered by `tests/version_gate_test.cpp`, which stamps
