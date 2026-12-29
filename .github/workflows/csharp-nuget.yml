@@ -1,6 +1,6 @@
 # Build and test the Bcsv NuGet package
 # Produces a multi-platform .nupkg with native bcsv_c_api binaries for:
-#   win-x64, linux-x64, linux-arm64, osx-x64, osx-arm64
+#   win-x64, win-arm64, linux-x64, linux-arm64, osx-x64, osx-arm64
 #
 # Spoke of the release pipeline: build-test-archive ONLY. NuGet is published
 # by the "Release Ship" hub (release-publish.yml), once every spoke's tag run
@@ -65,6 +65,12 @@ jobs:
             lib-name: bcsv_c_api.dll
             lib-dir: build/bin
 
+          - rid: win-arm64
+            os: windows-11-arm
+            arch: arm64
+            lib-name: bcsv_c_api.dll
+            lib-dir: build/bin
+
           # Each macOS native is built on a runner of its own architecture.
           # `macos-15` is arm64, so both jobs used to produce arm64 dylibs and
           # osx-x64 was mislabelled. Cross-compiling it there is not enough:
@@ -108,7 +114,16 @@ jobs:
         if: runner.os == 'Windows'
         uses: TheMrMilchmann/setup-msvc-dev@368ef7d1ee4d1171b31d4a7f67f4d954f903f5a9 # v4
         with:
-          arch: x64
+          arch: ${{ matrix.arch }}
+
+      # "Verify the stamped version" loads the DLL, which only a Python of the
+      # same architecture can do: there it also proves that the DLL is ARM64.
+      - name: Set up an ARM64 Python
+        if: matrix.rid == 'win-arm64'
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        with:
+          python-version: '3.13'
+          architecture: arm64
 
       - name: Cache CMake dependencies
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
@@ -220,7 +235,7 @@ jobs:
 
       - name: Stage native libraries into runtimes structure
         run: |
-          for rid in linux-x64 linux-arm64 win-x64 osx-x64 osx-arm64; do
+          for rid in linux-x64 linux-arm64 win-x64 win-arm64 osx-x64 osx-arm64; do
             mkdir -p csharp/src/Bcsv/runtimes/${rid}/native
             cp native-artifacts/native-${rid}/* csharp/src/Bcsv/runtimes/${rid}/native/
           done
@@ -283,6 +298,9 @@ jobs:
           - os: windows-latest
             rid: win-x64
             arch: x64
+          - os: windows-11-arm
+            rid: win-arm64
+            arch: arm64
           - os: macos-15
             rid: osx-arm64
             arch: arm64
@@ -361,7 +379,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $nativeDir = "${{ github.workspace }}\native-lib\runtimes\win-x64\native"
+          $nativeDir = "${{ github.workspace }}\native-lib\runtimes\${{ matrix.rid }}\native"
           $env:PATH = "$nativeDir;$env:PATH"
           dotnet test csharp/tests/Bcsv.Tests/Bcsv.Tests.csproj `
             -c Release `
