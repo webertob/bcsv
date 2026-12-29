@@ -173,6 +173,82 @@ TEST_F(VersionGateTest, OlderMinorIsAccepted) {
     expectReadsBack(path);
 }
 
+// ── The gate comes before everything whose meaning may have changed ─────────
+
+/// Every kind of C++ reader names the file's version and says what to do.
+template<typename ReaderT>
+void expectNamesVersion(const fs::path& path, const std::string& version, const std::string& advice) {
+    ReaderT reader;
+    EXPECT_FALSE(reader.open(path));
+    EXPECT_FALSE(reader.isOpen());
+    const std::string& msg = reader.getErrorMsg();
+    EXPECT_EQ(msg.rfind("Error: Incompatible file version: " + version + " (Expected: ", 0), 0u) << msg;
+    EXPECT_NE(msg.find(advice), std::string::npos) << msg;
+}
+
+void expectAllReadersNameVersion(const fs::path& path, const std::string& version,
+                                 const std::string& advice) {
+    using OtherLayout = bcsv::LayoutStatic<bool>;   // also not the columns of the file
+    using SameLayout  = bcsv::LayoutStatic<int64_t, double>;
+    expectNamesVersion<bcsv::Reader<bcsv::Layout>>(path, version, advice);
+    expectNamesVersion<bcsv::ReaderDirectAccess<bcsv::Layout>>(path, version, advice);
+    expectNamesVersion<bcsv::Reader<OtherLayout>>(path, version, advice);
+    expectNamesVersion<bcsv::ReaderDirectAccess<OtherLayout>>(path, version, advice);
+    expectNamesVersion<bcsv::Reader<SameLayout>>(path, version, advice);
+    bcsv::ReaderDirectAccess<bcsv::Layout> rebuild;
+    EXPECT_FALSE(rebuild.open(path, true));
+    EXPECT_NE(rebuild.getErrorMsg().find("Incompatible file version"), std::string::npos);
+}
+
+// Up to 1.5.26 the schema was parsed first: a file of another version ended in
+// "Column count mismatch", "Invalid column type" or "Invalid packet size".
+TEST_F(VersionGateTest, NewerFileIsRefusedWhateverFollowsTheVersion) {
+    const std::string next = std::to_string(bcsv::version::MAJOR) + "." +
+                             std::to_string(bcsv::version::MINOR + 1);
+    for (bool newMagic : {false, true}) {
+        SCOPED_TRACE(newMagic ? "magic BCS1" : "magic BCSV");
+        fs::path path = writeFile("newer.bcsv");
+        patchByte(path, kMinorOffset, static_cast<uint8_t>(bcsv::version::MINOR + 1));
+        patchByte(path, kPatchOffset, 0);
+        if (newMagic) patchByte(path, 3, '1');
+        expectAllReadersNameVersion(path, next, "upgrade bcsv to " + next + " or later");
+
+        // Nothing behind the version may be interpreted, nor even be there.
+        for (std::streamoff at = 15; at < 40; ++at) patchByte(path, at, 0xFF);
+        expectAllReadersNameVersion(path, next, "upgrade bcsv");
+        fs::resize_file(path, 24);
+        expectAllReadersNameVersion(path, next, "upgrade bcsv");
+    }
+}
+
+TEST_F(VersionGateTest, OtherMajorSaysWhichVersionToUse) {
+    fs::path path = writeFile("major.bcsv");
+    patchByte(path, kMajorOffset, 2);
+    patchByte(path, kMinorOffset, 0);
+    expectAllReadersNameVersion(path, "2.0", "upgrade bcsv to 2.0 or later");
+    patchByte(path, kMajorOffset, 0);
+    patchByte(path, kMinorOffset, 9);
+    expectAllReadersNameVersion(path, "0.9", "use bcsv 0.x");
+}
+
+// The new magic decides alone: damaged version bytes do not open the file.
+TEST_F(VersionGateTest, NewMagicWithAnOldVersionIsRefused) {
+    ASSERT_EQ(bcsv::BCSV_MAGIC_1_6, 0x31534342u);
+    fs::path path = writeFile("magic.bcsv");
+    patchByte(path, 3, '1');
+    expectRefusedAsIncompatible(path);
+}
+
+// A file that is not BCSV at all is not called a newer version.
+TEST_F(VersionGateTest, ForeignMagicIsStillInvalidMagic) {
+    fs::path path = writeFile("foreign.bcsv");
+    patchByte(path, 3, '2');
+    patchByte(path, kMinorOffset, 99);
+    bcsv::Reader<bcsv::Layout> reader;
+    EXPECT_FALSE(reader.open(path));
+    EXPECT_NE(reader.getErrorMsg().find("Invalid magic number"), std::string::npos) << reader.getErrorMsg();
+}
+
 // ── Rule A: major must match exactly, in both directions ────────────────────
 
 TEST_F(VersionGateTest, NewerMajorIsRefused) {

@@ -574,7 +574,12 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
     bcsv::FileHeader file_header;
     bcsv::Layout layout;
     try {
+        // Applies the version gate of the reader (VERSIONING.md Rules A/B): repair
+        // must refuse future/other-major formats instead of misparsing them.
         file_header.readFromBinary(is, layout);
+    } catch (const bcsv::detail::IncompatibleVersionError& ex) {
+        result.error = ex.what();
+        return result;
     } catch (const std::exception& ex) {
         result.error = std::string("Invalid BCSV header: ") + ex.what();
         return result;
@@ -582,19 +587,6 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
 
     if (!file_header.isValidMagic()) {
         result.error = "Not a BCSV file (bad magic number).";
-        return result;
-    }
-
-    // Apply the same version gate as the reader (VERSIONING.md Rules A/B):
-    // repair must refuse future/other-major formats instead of misparsing them.
-    if (!file_header.isVersionCompatible()) {
-        std::ostringstream oss;
-        oss << "Incompatible file version: "
-            << static_cast<int>(file_header.versionMajor()) << "."
-            << static_cast<int>(file_header.versionMinor())
-            << " (Expected: " << bcsv::version::MAJOR << "."
-            << bcsv::version::MINOR << " or earlier)";
-        result.error = oss.str();
         return result;
     }
 

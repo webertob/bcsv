@@ -50,7 +50,8 @@ if (!reader.open("data.bcsv")) {
 if (!reader.open("data.bcsv")) {
     // Possible errors:
     // - "Invalid magic number in BCSV header. Expected: 0x..., Got: 0x..."
-    // - "Error: Incompatible file version: X.Y (Expected: A.B)"
+    // - "Error: Incompatible file version: X.Y (Expected: A.B or earlier). The file was written by ..."
+    //   (checked first: nothing else of such a file is looked at)
     // - "Column type mismatch at index N..."
     // - "Error: Failed to read file header"
     std::cerr << reader.getErrorMsg() << "\n";

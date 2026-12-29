@@ -170,22 +170,7 @@ namespace bcsv {
         
         try {
             LayoutType layout;
-            file_header_.readFromBinary(stream_, layout);
-            
-            // Check version compatibility: same major, minor <= ours
-            if (!file_header_.isVersionCompatible()) {
-                std::ostringstream oss;
-                oss << "Error: Incompatible file version: "
-                    << static_cast<int>(file_header_.versionMajor()) << "."
-                    << static_cast<int>(file_header_.versionMinor())
-                    << " (Expected: " << version::MAJOR << "." 
-                    << version::MINOR << " or earlier)";
-                err_msg_ = oss.str();
-                if constexpr (DEBUG_OUTPUTS) {
-                    std::cerr << err_msg_ << "\n";
-                }
-                return false;
-            }
+            file_header_.readFromBinary(stream_, layout);   // refuses incompatible versions
             
             row_ = RowType(layout);
 
@@ -199,6 +184,12 @@ namespace bcsv {
             
         } catch (const std::exception& ex) {
             err_msg_ = std::string("Error: Failed to read file header: ") + ex.what();
+        } catch (const detail::IncompatibleVersionError& ex) {
+            err_msg_ = std::string("Error: ") + ex.what();
+            if constexpr (DEBUG_OUTPUTS) {
+                std::cerr << err_msg_ << "\n";
+            }
+            return false;
             if constexpr (DEBUG_OUTPUTS) {
                 std::cerr << err_msg_ << "\n";
             }

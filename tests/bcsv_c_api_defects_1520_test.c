@@ -502,6 +502,37 @@ static void test_poison_api(void) {
     bcsv_layout_destroy(layout);
 }
 
+/* ── Files of a newer version (1.5.27): the bindings show this message ────── */
+
+static void test_newer_file_refused(void) {
+    TEST_START("Newer file refused with its version (C#, Unity and Python show this text)");
+    bcsv_layout_t layout = bcsv_layout_create();
+    bcsv_layout_add_column(layout, 0, "a", BCSV_TYPE_INT32);
+    bcsv_writer_t w = bcsv_writer_create(layout);
+    TEST_ASSERT(bcsv_writer_open(w, tmpname("newer"), true, 1, 64, BCSV_FLAG_BATCH_COMPRESS), "file written");
+    bcsv_writer_close(w);
+    bcsv_writer_destroy(w);
+    bcsv_layout_destroy(layout);
+
+    FILE* f = fopen(tmpname("newer"), "r+b");
+    TEST_ASSERT(f != NULL, "file opened for patching");
+    if (!f) return;
+    fseek(f, 3, SEEK_SET);  fputc('1', f);       /* magic BCS1 */
+    fseek(f, 13, SEEK_SET); fputc(6, f);         /* 1.6 */
+    fseek(f, 18, SEEK_SET); fputc(0xFF, f);      /* column count: not that of 1.5 */
+    fclose(f);
+
+    bcsv_reader_t rd = bcsv_reader_create();
+    TEST_ASSERT(!bcsv_reader_open(rd, tmpname("newer")), "open refused");
+    TEST_ASSERT(strstr(bcsv_last_error(), "Incompatible file version: 1.6") != NULL, "message names the version");
+    TEST_ASSERT(strstr(bcsv_last_error(), "upgrade bcsv") != NULL, "message says what to do");
+    TEST_ASSERT(!bcsv_reader_open_ex(rd, tmpname("newer"), true), "open_ex with rebuild refused");
+    TEST_ASSERT(strstr(bcsv_last_error(), "Incompatible file version: 1.6") != NULL, "same message");
+    TEST_ASSERT(!bcsv_reader_is_open(rd), "reader stays closed");
+    bcsv_reader_destroy(rd);
+    bcsv_clear_last_error();
+}
+
 /* ── Exit-status children: the consumer's tripwire (POSIX) ────────────────── */
 /* The Unity consumer's abort happened while the *process* tore the library
  * down at exit. These children re-exec this binary in one of the modes below
@@ -685,6 +716,7 @@ int main(int argc, char** argv) {
     test_idempotent_destroy();
     test_shutdown_bulk();
     test_poison_api();
+    test_newer_file_refused();
 #ifndef _WIN32
     test_exit_status_children();
     test_child_files_readable();

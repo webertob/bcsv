@@ -46,6 +46,30 @@ namespace bcsv {
         }
     }
 
+    inline void FileHeader::requireReadable() const {
+        const bool newerFormat = const_section_.magic == BCSV_MAGIC_1_6;
+        if (!newerFormat && !isValidMagic()) {
+            throw std::runtime_error("Invalid magic number in BCSV header. Expected: 0x" + 
+                                     std::to_string(BCSV_MAGIC) + ", Got: 0x" + std::to_string(const_section_.magic));
+        }
+        if (!newerFormat && isVersionCompatible()) {
+            return;
+        }
+        const std::string fileVersion = std::to_string(versionMajor()) + "." + std::to_string(versionMinor());
+        std::string msg = "Incompatible file version: " + fileVersion +
+                          " (Expected: " + std::to_string(version::MAJOR) + "." +
+                          std::to_string(version::MINOR) + " or earlier). ";
+        if (isVersionCompatible()) {   // new magic, but damaged version bytes
+            msg += "The file has the format of bcsv 1.6 or later; upgrade bcsv to read it.";
+        } else {
+            msg += "The file was written by bcsv " + versionString() + ", this is bcsv " + getVersion();
+            msg += versionMajor() < version::MAJOR
+                ? "; use bcsv " + std::to_string(versionMajor()) + ".x to read it."
+                : "; upgrade bcsv to " + fileVersion + " or later to read it.";
+        }
+        throw detail::IncompatibleVersionError(msg);
+    }
+
     namespace detail {
         inline void validateHeaderPacketSize(uint32_t packetSize) {
             // 0 is allowed for stream-mode files.
@@ -155,10 +179,7 @@ namespace bcsv {
                 throw std::runtime_error("Failed to read BCSV header from stream");
             }
             
-            if (!isValidMagic()) {
-                throw std::runtime_error("Invalid magic number in BCSV header. Expected: 0x" + 
-                                       std::to_string(BCSV_MAGIC) + ", Got: 0x" + std::to_string(const_section_.magic));
-            }
+            requireReadable();
             
             // Validate packet size (0 is allowed for stream-mode files)
             detail::validateHeaderPacketSize(const_section_.packet_size);
@@ -232,10 +253,7 @@ namespace bcsv {
             throw std::runtime_error("Failed to read BCSV header from stream");
         }
         
-        if (!isValidMagic()) {
-            throw std::runtime_error("Invalid magic number in BCSV header. Expected: 0x" + 
-                                   std::to_string(BCSV_MAGIC) + ", Got: 0x" + std::to_string(const_section_.magic));
-        }
+        requireReadable();
 
         // Validate packet size (0 is allowed for stream-mode files)
         detail::validateHeaderPacketSize(const_section_.packet_size);
