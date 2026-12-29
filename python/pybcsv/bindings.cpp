@@ -503,6 +503,18 @@ namespace {
         }
     }
 
+    /// A list of plain ints in range (or of True/False) as a numpy array, without
+    /// numpy's slower conversion; nothing if any element is something else.
+    template<typename T>
+    nb::object exact_list_to_array(const nb::object& np, const nb::object& list, const nb::object& dtype) {
+        const Py_ssize_t n = PyList_Size(list.ptr());
+        nb::object arr = np.attr("empty")(n, "dtype"_a = dtype);
+        T* out = reinterpret_cast<T*>(nb::cast<intptr_t>(arr.attr("ctypes").attr("data")));
+        for (Py_ssize_t i = 0; i < n; ++i)
+            if (!fast_scalar<T>(NB_LIST_GET_ITEM(list.ptr(), i), out[i])) return nb::object();
+        return arr;
+    }
+
     template<typename T>
     nb::object to_exact_array(const nb::object& np, const nb::object& data, const nb::object& dtype,
                               bcsv::ColumnType ct, const std::string& name) {
@@ -534,8 +546,14 @@ namespace {
                 return np.attr("ascontiguousarray")(src, "dtype"_a = dtype);
             }
         }
-        // Python objects and strings: numpy converts, then each element is compared.
         nb::object arr;
+        if (PyList_Check(src.ptr()))
+            arr = exact_list_to_array<T>(np, src, dtype);
+        else if (is_array && nb::cast<size_t>(src.attr("ndim")) == 1)
+            arr = exact_list_to_array<T>(np, src.attr("tolist")(), dtype);
+        if (arr.is_valid()) return arr;
+
+        // Other objects and strings: numpy converts, then each element is compared.
         try {
             arr = np.attr("ascontiguousarray")(src, "dtype"_a = dtype);
         } catch (nb::python_error& e) {

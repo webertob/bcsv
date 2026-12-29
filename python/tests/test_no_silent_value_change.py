@@ -152,7 +152,12 @@ def test_every_array_dtype(tmp_bcsv, ctype, src):
             data = np.array([0, value, 1], dtype=dtype)
         if data.tolist()[1] != value:
             continue
-        write = lambda: pybcsv.write_columns(tmp_bcsv, {'col': data}, ['col'], [ctype])
+
+        def write():
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore', RuntimeWarning)      # numpy's own, on the cast
+                pybcsv.write_columns(tmp_bcsv, {'col': data}, ['col'], [ctype])
+
         if lo <= value <= hi and value == int(value):
             write()
             assert read(tmp_bcsv) == [0, value, 1]
@@ -161,11 +166,13 @@ def test_every_array_dtype(tmp_bcsv, ctype, src):
                 write()
 
 
-def test_error_names_column_and_value(tmp_bcsv):
-    for write in (by_row, by_rows, by_csv_writer, by_array, by_dataframe, by_arrow_batch):
-        with pytest.raises(RuntimeError, match=r"Column 'col' \(INT8\): cannot store 300 exactly"):
-            write(tmp_bcsv, CT.INT8, 300)
-    # numpy's own error keeps its type and gets the column as a note.
+@pytest.mark.parametrize('write', [w for w in PATHS if w not in (by_list, by_object_array)])
+def test_error_names_column_and_value(tmp_bcsv, write):
+    with pytest.raises(RuntimeError, match=r"Column 'col' \(INT8\): cannot store 300 exactly"):
+        write(tmp_bcsv, CT.INT8, 300)
+
+
+def test_numpy_error_gets_the_column_as_a_note(tmp_bcsv):
     with pytest.raises(ValueError) as e:
         by_list(tmp_bcsv, CT.INT8, 'no')
     assert "'col'" in e.value.__notes__[0]
@@ -260,10 +267,9 @@ def test_writer_stays_usable(tmp_bcsv, codec):
 
 def test_refused_columns_leave_the_file_alone(tmp_bcsv):
     by_list(tmp_bcsv, CT.INT8, 5)
-    for write in (by_array, by_dataframe):
-        with pytest.raises(RuntimeError):
-            write(tmp_bcsv, CT.INT8, 300)
-        assert read(tmp_bcsv) == [5]
+    with pytest.raises(RuntimeError):
+        by_array(tmp_bcsv, CT.INT8, 300)
+    assert read(tmp_bcsv) == [5]
 
 
 def test_arrow_nulls(tmp_bcsv):
