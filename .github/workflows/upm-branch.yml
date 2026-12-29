@@ -7,6 +7,8 @@
 # (its gate refuses to ship any channel unless every packager's tag run
 # concluded success), so the upm branch only ever advances on a fully
 # shipped release — and never from a master push, since those runs are gone.
+# A manual run starts from any ref, so it refuses release candidates and ci/
+# branches itself.
 
 name: Update UPM Branch
 
@@ -47,12 +49,20 @@ jobs:
 
       - name: Determine version
         id: version
+        env:
+          REF_NAME: ${{ github.ref_name }}
         run: |
           # Read VERSION.txt, not the committed unity/package.json. package.json
           # is only patched during packing, so the committed copy lags behind
           # every release - reading it here stamped the upm branch and all its
           # -upm tags 1.5.3 from v1.5.4 onwards.
           VERSION="$(cat VERSION.txt)"
+
+          # check_versions.py accepts X.Y.Z-rc.N, which must not reach users.
+          if [[ "$VERSION" == *-* || "$REF_NAME" == ci/* ]]; then
+            echo "::error::Refusing to publish $VERSION from $REF_NAME: release candidates and ci/ branches never go to the upm branch."
+            exit 1
+          fi
 
           # Resolve the exact commit and (on a tag build) tag name for this run.
           # A workflow_run checkout is the hub's commit; a manual dispatch uses
