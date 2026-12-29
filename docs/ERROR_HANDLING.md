@@ -64,6 +64,16 @@ while (reader.readNext()) {
 // readNext() returns false - this is normal, not an error condition
 ```
 
+`readNext()` throws on damaged data. Rows are coded against the rows before them, so
+a program that goes on after the exception gets an exception for every further row
+until the next packet starts, never a wrong value; if the data ends first, `readNext()`
+returns false with an error message. In stream mode there are no packets:
+the rest of the file is lost, except with the flat row codec at compression level 0,
+where each row stands alone. `ReaderDirectAccess::read(index)` recovers by itself.
+
+`readNext()` cannot continue after `read(index)` has loaded a packet (both use one
+stream): it returns false with an error message. Open the file again, or read on by index.
+
 ### 2. Writer Error Handling ✅
 
 **All error conditions properly handled:**
@@ -182,6 +192,7 @@ and errors travel through a thread-local channel:
 - **`bcsv_writer_close` returns nothing but can fail**: it writes the last packet
   and the footer. Check `bcsv_last_error()` after it (empty: the file is
   complete), before any other call. The C# and Unity `BcsvWriter.Close()` do that
+  `false` with an error text is never the end of the data.
   and throw `BcsvException`; their `Dispose()` stays silent.
 
 ---

@@ -144,6 +144,8 @@ namespace bcsv {
             file_codec_.setupRead(stream_, file_header_);
 
             row_pos_ = 0;
+            row_failed_ = false;
+            position_moved_ = false;
 
         } catch (const std::exception& ex) {
             err_msg_ = ex.what();
@@ -182,14 +184,14 @@ namespace bcsv {
 
             return true;
             
-        } catch (const std::exception& ex) {
-            err_msg_ = std::string("Error: Failed to read file header: ") + ex.what();
         } catch (const detail::IncompatibleVersionError& ex) {
             err_msg_ = std::string("Error: ") + ex.what();
             if constexpr (DEBUG_OUTPUTS) {
                 std::cerr << err_msg_ << "\n";
             }
             return false;
+        } catch (const std::exception& ex) {
+            err_msg_ = std::string("Error: Failed to read file header: ") + ex.what();
             if constexpr (DEBUG_OUTPUTS) {
                 std::cerr << err_msg_ << "\n";
             }
@@ -199,10 +201,25 @@ namespace bcsv {
 
     /**
      * @brief Read next row from file via file codec
+     *
+     * Rows are coded against the rows before them, so after an exception the
+     * rest of the packet cannot be decoded: each further call skips a row and
+     * throws, until a packet starts or the data ends. Stream files have no
+     * packets; only their flat uncompressed rows stand alone, each with its
+     * own checksum, and are read on.
+     *
+     * ReaderDirectAccess::read() uses the same stream and row. Once it has
+     * loaded a packet, the sequential position is gone and readNext() returns
+     * false with an error message.
      */
     template<LayoutConcept LayoutType>
-    bool Reader<LayoutType>::readNext() {
+    bool Reader<LayoutType>::readNext() try {
         if (!isOpen()) {
+            return false;
+        }
+
+        if (position_moved_) [[unlikely]] {
+            setEndMessage();
             return false;
         }
 
@@ -210,7 +227,7 @@ namespace bcsv {
         // directly: the batch codec's background thread may be touching the
         // stream concurrently, so its state is not ours to inspect here.
         if (!file_codec_.readGood(stream_)) {
-            err_msg_.clear();   // end of file: not an error, and none from before remains
+            setEndMessage();
             return false;
         }
 
@@ -219,8 +236,16 @@ namespace bcsv {
 
         // Check for EOF sentinel
         if (rowRawData.data() == EOF_SENTINEL.data()) {
-            err_msg_.clear();
+            setEndMessage();
             return false;
+        }
+
+        if (row_failed_) [[unlikely]] {
+            const bool standsAlone = row_codec_.isFlat() && file_codec_.codecId() == FileCodecId::STREAM_001;
+            if (!standsAlone && !file_codec_.packetBoundaryCrossed()) {
+                throw std::runtime_error("Error: Row skipped, it cannot be decoded after a damaged row");
+            }
+            row_failed_ = false;    // a known state again: the codecs start anew with a packet
         }
 
         // Check for ZoH repeat sentinel — reuse previous row
@@ -252,6 +277,24 @@ namespace bcsv {
         row_codec_.deserialize(rowRawData, row_);
         row_pos_++;
         return true;        
+    } catch (...) {
+        row_failed_ = true;
+        throw;
+    }
+
+    /// The end of the file is not an error, and none from before remains - unless
+    /// the last row failed: then rows are missing here, and a caller that went on
+    /// must not take this for a clean end. Nor is it the end after a direct read.
+    template<LayoutConcept LayoutType>
+    void Reader<LayoutType>::setEndMessage() {
+        if (position_moved_) {
+            err_msg_ = "Error: readNext() cannot continue after read(index), which moved the file position; "
+                       "open the file again, or read on by index";
+        } else if (row_failed_) {
+            err_msg_ = "Error: End of the data after a row that could not be read";
+        } else {
+            err_msg_.clear();
+        }
     }
 
     template<LayoutConcept LayoutType>
@@ -447,6 +490,9 @@ namespace bcsv {
         cached_row_count_ = 0;
         cached_decode_pos_ = SIZE_MAX;
 
+        // From here on the stream and the file codec are not where readNext() left them.
+        Base::position_moved_ = true;
+
         // Seek file codec to the target packet
         if (!Base::file_codec_.seekToPacket(Base::stream_,
                 static_cast<std::streamoff>(pktEntry.byte_offset))) {
@@ -610,6 +656,10 @@ namespace bcsv {
             da_row_codec_.reset();
             decodeFrom = 0;
         }
+
+        // Codec and row_ are in between two rows until the loop is through. If a
+        // row fails, the next read has to start again at the packet's first row.
+        cached_decode_pos_ = SIZE_MAX;
 
         // Sequential decode from decodeFrom through rowInPacket.
         // ZoH repeats (empty rows) are skipped — row_ retains its previous
