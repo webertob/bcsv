@@ -141,7 +141,7 @@ Pipeline layout (rationale: header comment of `release-publish.yml`):
   `'!v*-*'` so the CI-authored `*-upm` tags never start a run — keep it. In the spokes
   `'v*-rc.[0-9]+'` follows it: the last matching pattern decides.
 - **Release candidates** (`vX.Y.Z-rc.N`) start the three spokes and publish nothing: the
-  hub ignores the tag, the TestPyPI job skips it, `upm-branch.yml` refuses the version.
+  hub ignores the tag, the TestPyPI job skips it, `upm-branch.yml` skips it.
   Push the tag by name, never with `--tags`.
 - `ci.yml` is **on-demand only** (manual dispatch, weekly cron, push to a `ci/**` branch):
   no other push and no PR starts it, so a branch with no CI runs is not a red flag. To
@@ -152,8 +152,10 @@ Pipeline layout (rationale: header comment of `release-publish.yml`):
   already landed. The hub runs its YAML from the tag commit; `upm-branch.yml` from master.
 
 Invariants when editing any workflow: a spoke must never gain a publish job; no
-branch-push trigger should be re-added to the packagers; nothing may publish for a
-release candidate or a `ci/**` branch.
+branch-push trigger should be re-added to the packagers; only a `vX.Y.Z` tag may
+publish, no release candidate and no branch.
+`tests/integration/test_publishing_guards.py` (CTest, `ci.yml`, wheels spoke) checks all
+three: a new publishing job or trigger has to be added there.
 
 ## Architectural Decision Records (ADRs)
 

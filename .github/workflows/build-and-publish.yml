@@ -53,6 +53,10 @@ jobs:
           fi
           python3 scripts/check_versions.py "${ARGS[@]}"
           python3 scripts/check_action_pins.py
+      - name: Check that only a release tag can publish
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q python3-pytest python3-yaml
+          python3 -m pytest -q tests/integration/test_publishing_guards.py
 
   # ── Build sdist ─────────────────────────────────────────────────────
   build-sdist:
