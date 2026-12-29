@@ -339,3 +339,16 @@ jobs:
       # Every matrix entry is a single-config Ninja preset, so no -C.
       - name: Test
         run: ctest --test-dir ${{ matrix.build-dir }} --output-on-failure --timeout 300
+
+      # A wrong result that only MSVC's optimizer produces cannot be reproduced
+      # elsewhere; the object files show the code it generated.
+      - name: Keep the object files of failed tests (Windows)
+        if: failure() && runner.os == 'Windows'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: msvc-release-objects
+          path: |
+            ${{ matrix.build-dir }}/tests/CMakeFiles/bcsv_gtest.dir/*.obj
+            ${{ matrix.build-dir }}/bin/bcsv_c_api.dll
+          if-no-files-found: warn
+          retention-days: 3
