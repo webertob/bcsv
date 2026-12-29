@@ -33,6 +33,7 @@ import argparse
 import ctypes
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -273,7 +274,8 @@ def check_native_self_contained(lib_path: str) -> list[str]:
         dumpbin = shutil.which("dumpbin")
         if not dumpbin:
             vc = os.environ.get("VCToolsInstallDir", "")
-            cand = Path(vc) / "bin" / "Hostx64" / "x64" / "dumpbin.exe"
+            arch = "arm64" if platform.machine().lower() == "arm64" else "x64"
+            cand = Path(vc) / "bin" / f"Host{arch}" / arch / "dumpbin.exe"
             if vc and cand.exists():
                 dumpbin = str(cand)
         if not dumpbin:

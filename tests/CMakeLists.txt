@@ -189,6 +189,14 @@ if(Python3_FOUND)
     set_tests_properties(pytest_versions PROPERTIES TIMEOUT 120
         ENVIRONMENT "BCSV_CMAKE=${CMAKE_COMMAND}")
 
+    # Only a vX.Y.Z tag may publish. Skipped without PyYAML; ci.yml has it.
+    add_test(NAME pytest_publishing_guards
+        COMMAND ${Python3_EXECUTABLE} -m pytest -x
+            "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_publishing_guards.py" -q
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+    )
+    set_tests_properties(pytest_publishing_guards PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 5)
+
     # Installs this build to a temporary prefix and consumes it from a separate
     # project. Needs a native Unix toolchain, so it is not registered for
     # Windows or cross builds; the package needs the batch codec's define.

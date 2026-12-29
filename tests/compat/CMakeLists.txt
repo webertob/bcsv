@@ -1,7 +1,10 @@
 # Builds old_reader.cpp against the sources of a released tag, taken with
 # `git archive`, so that tests can ask the released reader what it says about a
 # file. Where the tag is not there (shallow CI checkout, source archive) nothing
-# is built and the tests that need it report themselves as skipped.
+# is built and the tests that need it report themselves as skipped. The Linux
+# jobs of ci.yml set BCSV_REQUIRE_OLD_READER, so there nothing can be skipped.
+
+option(BCSV_REQUIRE_OLD_READER "Fail the configuration if the released reader cannot be built" OFF)
 
 set(_tag v1.5.26)
 set(_version 1.5.26)
@@ -19,6 +22,10 @@ if(GIT_FOUND)
         RESULT_VARIABLE _result OUTPUT_QUIET ERROR_QUIET)
 endif()
 if(NOT _result EQUAL 0)
+    if(BCSV_REQUIRE_OLD_READER)
+        message(FATAL_ERROR "Old reader ${_tag}: git cannot read the tag, and "
+                            "BCSV_REQUIRE_OLD_READER is ON")
+    endif()
     message(STATUS "Old reader ${_tag}: tag not available (no git, or a shallow "
                    "checkout without tags); tests that need it are skipped")
     return()
