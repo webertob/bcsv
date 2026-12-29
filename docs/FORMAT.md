@@ -327,36 +327,23 @@ After the last row all slots are active, so further rows would have no activatio
 ## Appendix A. Files of the releases 1.0 to 1.4
 
 All have the magic `BCSV`. **Releases 1.3.0 to 1.4.3** write the 24-byte header with version 1.4.0 and the packets of 1.5; nothing special is needed.
-**Releases 1.0 to 1.2** have a shorter header with the version at offset 4:
+**Releases 1.0 to 1.2** have a shorter header with the version at offset 4. Only release 1.2 is read:
 
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 4 | `BCSV` |
-| 4 | 3 | version |
+| 4 | 3 | version, not reliable |
 | 7 | 1 | compression level |
-| 8 | 2 | flags: bit 0 = `ZERO_ORDER_HOLD`; 1.2 also bits 1 and 2 as in 2.2 |
+| 8 | 2 | flags: bit 0 = `ZERO_ORDER_HOLD`, bits 1 and 2 as in 2.2 |
 | 10 | 2 | column count N, not 0 |
-| 12 | 4 | packet size; **missing in 1.0** |
-| 12 or 16 | | N types, u16 in 1.0 and 1.1, u8 in 1.2; then N × u16 name length; then the names |
+| 12 | 4 | packet size |
+| 16 | | N types as u8; then N × u16 name length; then the names |
 
-**Which header is it?** Byte 4 = 1 and bytes 10–11 not 0: a short header. (In the 24-byte header, bytes 10–11 are the top of the creation time and always 0.) If the version is 1.3, it is a file of release 1.2.
-Otherwise it is 1.0 or 1.1: take the one of the two layouts whose types are all ≤ 11 and that ends exactly at `PKCT` or at the end of the file. The version bytes do not tell: release 1.0.0 and release 1.1.0 can both say 1.1.0,
-and 1.1 built without git says 1.0.3.
+**Which header is it?** Byte 4 = 1 and bytes 10–11 not 0: a short header. (In the 24-byte header, bytes 10–11 are the top of the creation time and always 0.) It is a file of release 1.2 if this layout fits: all types are
+≤ 11 and the names end exactly at the first packet, the footer or the end of the file. Otherwise it is refused as a file of release 1.0 or 1.1, which used 16-bit type codes. The version bytes do not tell: releases built
+without git stamp other numbers than tagged ones.
 
 **Release 1.2:** packets, rows and footer are those of 1.5.
-
-**Releases 1.0 and 1.1:** no footer. Packets until the end of the file:
-
-```
-packet := "PKCT" | u32 stored_size | u64 first_row | u32 row_count | u32 crc32 | (row_count - 1) × u16 length | block
-```
-
-`crc32` (as in zlib) covers the whole packet with this field set to 0. `block` has `stored_size` bytes: one LZ4 block if the level is above 0, else the rows themselves. The last row takes what is left.
-A row, columns in their order:
-
-- Without `ZERO_ORDER_HOLD`: all columns with their natural size and without padding, BOOL as one byte, STRING as u32 with the offset from the start of the row in the upper and the length in the lower 16 bits; then the text.
-- With `ZERO_ORDER_HOLD`: length 0 = same as the row before, also across packets. Otherwise N bits, padded to bytes: the value of a BOOL column, "changed" for all others; then each changed column, STRING as
-  `u16 length | text`. An unchanged column keeps its value, at the start of the file 0 or the empty string.
 
 ## Appendix B. What a 1.5-compatible file is
 

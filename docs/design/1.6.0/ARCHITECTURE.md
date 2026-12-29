@@ -30,11 +30,11 @@ F8 moves cell parsing into one file. F9 converts files in both directions, mostl
 | K1 | A 1.5.x program never reads a 1.6.x file. 1.5.27 and later say `Incompatible file version: 1.6 (Expected: 1.5 or earlier)`, for static layouts too | `tests/compat/`: programs of 1.5.27 on 1.6 files of every kind |
 | K2 | 1.5.26 and older refuse with `Invalid magic number in BCSV header` (1.5.0 to 1.5.13: a generic text). **Accepted**: released programs cannot be changed. Their `bcsvRepair` refuses too and leaves the file unchanged | `tests/compat/`: 1.5.26 reader, 1.5.25 `bcsvRepair` |
 | K3 | Every later 1.x file starts with `BCS1` and has creation time and version at the same offsets (FORMAT.md 2.1), so that K1 also holds for 1.7 and later | `version_gate_test.cpp`: a file with a higher minor and otherwise random bytes after the header |
-| K4 | 1.6 programs read every file that a 1.0 to 1.6 release wrote, in all bindings and tools | `tests/golden_compat_test.cpp` with the corpus extended to 1.0–1.4 |
+| K4 | 1.6 programs read every file that a 1.2 to 1.6 release wrote, in all bindings and tools. Files of 1.0 and 1.1 are refused with a clear message (owner: none exist) | `tests/golden_compat_test.cpp` with the corpus extended to 1.0–1.4 |
 | K5 | A 1.6 file can be converted into a file that 1.5 programs read, only on explicit request (section 8.2) | `tests/compat/`: 1.5.26 and 1.5.0 read the result, values compared |
 | K6 | Writers never write a 1.5 file. There is no option for it in any writer | `static_assert` next to the magic; no writer API takes a version |
 
-**K4 is new work.** Tested with files from the real old releases: 1.5.26 reads those of 1.3.0, 1.4.0 and 1.4.3, but refuses all of 1.0.0, 1.1.0, 1.1.2 and 1.2.0. Section 3.3 has the solution, section 12 the open question about it.
+**K4:** 1.5.26 reads files of 1.3.0, 1.4.0 and 1.4.3 but refuses those of 1.2.0, whose header differs. Section 3.3 has the solution.
 
 ## 2. Module map
 
@@ -52,7 +52,7 @@ New files:
 | `include/bcsv/small_float.h` | `SmallFloat<Storage, ExpBits, ManBits, HasInf>` and its three aliases | – |
 | `include/bcsv/csv_cell.h` | `parseCell<T>()`: the only text-to-value conversion for CSV | `std_charconv_compat.h` |
 | `include/bcsv/file_convert.h` | `convertFile()`: upgrade, downgrade, codec change, metadata change. The only code that can write a 1.5 header | `FileHeader`, `FileFooter`, `scanPackets()`, `Reader`, `Writer` |
-| `include/bcsv/legacy_1x.h` | Read files of the releases 1.0–1.2: their headers, and the packets of 1.0/1.1. Read-only; nothing else knows these formats | `lz4_block.hpp` |
+| `include/bcsv/legacy_1x.h` | Parse the short header of release 1.2 and recognise files of 1.0/1.1 to refuse them. Read-only; nothing else knows these layouts | – |
 | `src/tools/bcsvConvert.cpp` | CLI for `convertFile()` | `cli_app.h` |
 | `python/pybcsv/companion.py` | Import a legacy `.meta.json` into a file. The only code left that knows that format | `convert_file()` |
 
@@ -135,11 +135,9 @@ Format: FORMAT.md appendix A. Files of 1.3 and 1.4 need nothing.
 
 - **1.2:** only the header differs. `readFromBinary()` recognises the short header, lets `legacy_1x.h` parse it, and fills the fields of the 24-byte header in memory. Packets, rows and footer use the codecs of today. Tested: with a
   rewritten header, 1.5.26 reads real 1.2.0 files (packet LZ4, with and without ZoH) with equal values.
-- **1.0 and 1.1:** `FileCodecLegacy` reads the old packets, checks CRC-32, and hands out each row re-encoded as FLAT001. So the row codec, `Row` and everything above stay unaware of the old format. The write functions of this codec throw.
-  `scanPackets()` builds the index from the packet headers, and `ReaderDirectAccess` does so without `rebuildFooter`, because these files never have a footer. Tested: a 60-line Python decoder reads files of 1.0.0, 1.1.0 and 1.1.2, with and
-  without ZoH, without a wrong value.
-- The version bytes of these files are not reliable (FORMAT.md appendix A), so the layout is recognised by structure. Error texts therefore name "an old 1.0/1.1 file", not a version.
-- Everything is in `legacy_1x.h`, about 300 lines. Removing it means deleting the file, one branch in `readFromBinary()` and one codec id.
+- **1.0 and 1.1:** refused with a text that names these releases. Their headers have 16-bit type codes, so the layout of 1.2 does not fit them.
+- The version bytes of these files are not reliable (FORMAT.md appendix A), so the layout is recognised by structure.
+- Everything is in `legacy_1x.h`, about 60 lines. Removing it means deleting the file and one branch in `readFromBinary()`.
 
 ## 4. Metadata
 
@@ -511,7 +509,7 @@ Net production lines, without tests (estimates; removed lines counted). If a pac
 | Feature | Core | Bindings | Tools, build | Net |
 |---|---|---|---|---|
 | F10 | `section.h` 130, header −60 | – | – | +70 |
-| K4: files of 1.0–1.2 | `legacy_1x.h` 300, scan and header branch 20 | – | – | +320 |
+| K4: files of 1.2 | `legacy_1x.h` 60, header branch 10 | – | – | +70 |
 | F1 + F2 | metadata 360, footer/reader/writer 150 | C 250, Python 180, C# −280 | 110 | +770 |
 | F3 | – | Python 90, companion −170 | – | −80 |
 | F4 + F6 | codec 600, primitives moved −100, dispatch −60 | 30 | 10 | +480 |
@@ -528,7 +526,6 @@ Constraints for the packages in [PLAN.md](PLAN.md):
 - The new magic and the version bump are one commit (3.2). Between them, files would claim to be 1.6 with the magic of 1.5.
 - `tests/compat/` needs programs of 1.5.27 (K1), 1.5.26 (K2, K5), 1.5.25 `bcsvRepair` (K2) and 1.5.0 (K5).
 - `legacy_1x.h` depends only on the header package and touches no other new feature.
-- Old release builds without git stamp other version bytes than tagged ones. The corpus generator for 1.1 should produce both.
 - Without metadata and without new column types, no file is larger than with 1.5.26 as long as the row codec is the same.
 - `Reader::open()` gets about 1–4 µs slower because it now verifies the footer. The open-time gate must allow for that.
 
@@ -560,9 +557,7 @@ and to 1.5 and back to 1.6 with equal values.
 
 ## 12. Open decisions for the owner
 
-1. **Do files of the releases 1.0 and 1.1 exist anywhere?** K4 demands reading them. It has never worked in the 1.5 line, and it costs about 250 lines that serve nothing else. All 1241 files in the recording archive on this
-   computer are 1.5 files. Release 1.2 costs only about 60 lines, 1.3 and 1.4 nothing.
-   *Recommendation: if nobody has such files, read 1.2 to 1.6 and refuse 1.0/1.1 with a text that names them.* The design covers the full requirement until this is decided.
+None at the moment.
 
 Decided: new file magic instead of carriers. Explicit downgrade. FP8 ships with both types. zstd is in every shipped artifact. Defaults stay Delta002 with batch LZ4.
 
@@ -579,5 +574,5 @@ Decided: new file magic instead of carriers. Explicit downgrade. FP8 ships with 
 | F7 small floats | medium, touches about 40 places and all bindings | medium | **weak**: no consumer; not a size gain (ToDo.md, E9) | Kept by the owner. Adding a type later would need another minor |
 | F8 CSV, strictness, C# exceptions | medium | medium: behaviour changes for callers | good: removes a duplicate parser | Needs clear release notes |
 | F9 conversion and downgrade | medium | low: packets are copied, or recoded with tested codecs | good | The downgrade is the way back for users who upgraded too early |
-| K4 files of 1.0–1.2 | medium, about 320 lines | low: read-only and isolated | **weak** for 1.0/1.1: no known file | Open decision 1 |
+| K4 files of 1.2 | small, about 70 lines | low: read-only header adapter | fine |
 | F10 compressed schema | small | low | weak in size: about 1.3 KB per file | Shares all code with F1 |

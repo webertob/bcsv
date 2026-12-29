@@ -25,7 +25,7 @@ sequentially and captures the context, options considered, and rationale.
 | [013](0013-zstd-as-block-compressor.md) | zstd is a run-time choice inside the batch codec, with vendored sources | Proposed | 2026-12-29 |
 | [014](0014-small-float-types.md) | Small floats are stored like integers of the same size | Proposed | 2026-12-29 |
 | [015](0015-conversion-and-downgrade.md) | Conversion copies packets; downgrade is explicit; the JSON companion is retired | Proposed | 2026-12-29 |
-| [016](0016-reading-files-of-1-0-to-1-2.md) | Files of the releases 1.0 to 1.2 are read through one isolated adapter | Proposed | 2026-12-29 |
+| [016](0016-reading-files-of-1-0-to-1-2.md) | Files of release 1.2 are read through a small header adapter; 1.0 and 1.1 are refused | Accepted | 2026-12-29 |
 
 ADRs 008–016 belong to 1.6.0; the complete design is in
 [docs/design/1.6.0/ARCHITECTURE.md](../design/1.6.0/ARCHITECTURE.md).
