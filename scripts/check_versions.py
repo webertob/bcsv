@@ -44,7 +44,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # candidate. Always use fullmatch(). update_version.sh and the Python benchmarks
 # import it from here; the two CMake files and tag_regex in python/pyproject.toml
 # cannot, and tests/integration/test_versions.py holds them to the same cases.
-VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?")
+VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.(?:0|[1-9][0-9]*))?")
 
 # The version badge of README.md. shields.io separates the badge's fields with
 # "-", so a dash inside the version is written twice (see badge_text()).

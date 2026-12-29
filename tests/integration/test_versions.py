@@ -22,7 +22,7 @@ from check_versions import VERSION_RE, pep440_version  # noqa: E402
 
 VALID = ["1.5.26", "1.6.0", "1.6.0-rc.0", "1.6.0-rc.1", "10.20.30-rc.12"]
 INVALID = ["1.6.0rc1", "1.6.0-rc", "1.6-rc.1", "1.6.0-rc.", "1.6.0-RC.1",
-           "1.6.0-beta.1", "1.6.0-rc.1-dev", "1.6", "v1.6.0"]
+           "1.6.0-beta.1", "1.6.0-rc.01", "1.6.0-rc.1-dev", "1.6", "v1.6.0"]
 
 # Everything update_version.sh writes or its closing check_versions.py reads
 STAMPED = ["VERSION.txt", "README.md", "unity/package.json",

@@ -29,7 +29,7 @@ endif()
 file(READ "${_PY_VERSION_FILE}" _PY_FILE_VERSION)
 string(STRIP "${_PY_FILE_VERSION}" _PY_FILE_VERSION)
 # Same pattern as cmake/GetGitVersion.cmake, which an sdist does not contain.
-string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)(-rc\\.[0-9]+)?$" _PY_FV_MATCH "${_PY_FILE_VERSION}")
+string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)(-rc\\.(0|[1-9][0-9]*))?$" _PY_FV_MATCH "${_PY_FILE_VERSION}")
 if(NOT _PY_FV_MATCH)
     message(FATAL_ERROR
         "[pybcsv] ${_PY_VERSION_FILE} contains '${_PY_FILE_VERSION}', not a valid X.Y.Z or X.Y.Z-rc.N version.")

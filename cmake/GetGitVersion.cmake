@@ -39,7 +39,7 @@ endif()
 file(READ "${_VERSION_FILE}" _FILE_VERSION)
 string(STRIP "${_FILE_VERSION}" _FILE_VERSION)
 # Same pattern as python/CMakeLists.txt and VERSION_RE in scripts/check_versions.py.
-string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)(-rc\\.[0-9]+)?$" _FV_MATCH "${_FILE_VERSION}")
+string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)(-rc\\.(0|[1-9][0-9]*))?$" _FV_MATCH "${_FILE_VERSION}")
 if(NOT _FV_MATCH)
     message(FATAL_ERROR
         "VERSION.txt contains '${_FILE_VERSION}', which is not a valid X.Y.Z or X.Y.Z-rc.N version.")
