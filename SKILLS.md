@@ -24,15 +24,17 @@ Declared in `include/bcsv/`:
 | `WriterFlat<LayoutType>` | writer.h | Alias for `Writer<LayoutType, RowCodecFlat001<LayoutType>>`. |
 | `WriterZoH<LayoutType>` | writer.h | Alias for `Writer<LayoutType, RowCodecZoH001<LayoutType>>`. |
 | `WriterDelta<LayoutType>` | writer.h | Alias for `Writer<LayoutType, RowCodecDelta002<LayoutType>>` (same as `Writer<LayoutType>`). |
+| `WriterDeltaSparse<LayoutType>` | writer.h | Alias for `Writer<LayoutType, RowCodecDelta003<LayoutType>>`. |
 | `RowCodecFlat001<LayoutType>` | codec_row/row_codec_flat001.h | Dense flat row codec — serialize, deserialize. |
 | `RowCodecZoH001<LayoutType>` | codec_row/row_codec_zoh001.h | Zero-Order-Hold codec — delta-encodes unchanged columns. |
 | `RowCodecDelta002<LayoutType>` | codec_row/row_codec_delta002.h | Delta + VLE encoding — type-grouped loops, FoC/ZoH per column. |
+| `RowCodecDelta003<LayoutType>` | codec_row/row_codec_delta003.h | As Delta002, but a column costs nothing until it changes for the first time in a packet. |
 | `RowCodecDispatch<LayoutType>` | codec_row/row_codec_dispatch.h | Runtime codec selection for Reader — type-erased heap context + function pointers (not a union). |
 | `FileCodecDispatch` | codec_file/file_codec_dispatch.h | Runtime file-codec selection for Reader/Writer. |
 | `FileHeader` / `FileFooter` | file_header.h, file_footer.h | Fixed header + schema section; footer index + `ConstSection`. |
 | `Sampler<Layout>` | sampler/sampler.h | Bytecode VM for row filtering and column projection. |
 
-> Change tracking is internal to the ZoH001 and Delta002 codecs. There is no public tracking API.
+> Change tracking is internal to the row codecs. There is no public tracking API.
 > `Writer<Layout>` (and `Writer::open`'s default flags
 > `BATCH_COMPRESS | DELTA_ENCODING`) selects Delta002; the writer strips the
 > row-codec bits from caller flags and sets them from its compile-time codec.
@@ -111,7 +113,7 @@ manual builds must supply both (see `README.md` § Installation).
 | `codec_row/row_codec_flat001.h` / `.hpp` | `RowCodecFlat001<>` — dense flat codec |
 | `codec_row/row_codec_zoh001.h` / `.hpp` | `RowCodecZoH001<>` — ZoH delta codec (composes Flat001 for the first row) |
 | `codec_row/row_codec_delta002.h` / `.hpp` | `RowCodecDelta002<>` — delta + VLE codec (default) |
-| `codec_row/row_codec_delta003.h` / `.hpp` | `RowCodecDelta003<>` — like Delta002, but idle columns cost nothing; not yet used by Writer and Reader |
+| `codec_row/row_codec_delta003.h` / `.hpp` | `RowCodecDelta003<>` — like Delta002, but idle columns cost nothing |
 | `codec_row/delta_primitives.h` | Arithmetic and bit access of the delta codecs (internal) |
 | `codec_row/row_codec_dispatch.h` | `RowCodecDispatch<>` — runtime codec selection for Reader (type-erased heap context + function pointers) |
 | `codec_file/file_codec_concept.h` | FileCodec concept + sentinels |

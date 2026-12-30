@@ -93,7 +93,7 @@ bcsv_layout_t layout = bcsv_layout_create();
 bcsv_layout_add_column(layout, 0, "id", BCSV_TYPE_INT32);
 bcsv_layout_add_column(layout, 1, "value", BCSV_TYPE_DOUBLE);
 
-// Create flat writer (use bcsv_writer_create_zoh / _delta for ZoH / Delta)
+// Create flat writer (for the other row codecs see "Writer codecs" below)
 bcsv_writer_t writer = bcsv_writer_create(layout);
 bcsv_writer_open(writer, "data.bcsv", true, /*compress=*/0, /*block_size_kb=*/8192, BCSV_FLAG_NONE);
 
@@ -123,7 +123,7 @@ bcsv_layout_destroy(layout);
 
 - **Version API**: `bcsv_version()` returns the library version string (unified with file format version since v1.5.0).
 - **Writer settings**: `bcsv_writer_open()` clamps out-of-range values instead of rejecting them: `compress` to 0–9 (negative: 9), `block_size_kb` to 64–1048576.
-- **Writer codecs**: `bcsv_writer_create(layout)` (flat), `bcsv_writer_create_zoh(layout)` (zero-order hold), `bcsv_writer_create_delta(layout)` (delta + VLE encoding).
+- **Writer codecs**: `bcsv_writer_create(layout)` (flat), `bcsv_writer_create_zoh(layout)` (zero-order hold), `bcsv_writer_create_delta(layout)` (delta + VLE encoding). Since 1.6 `bcsv_writer_create_ex(layout, name)` takes the codec by name: `"flat"`, `"zoh"`, `"delta"` or `"delta_sparse"`.
 - **Extended reader**: `bcsv_reader_open_ex(reader, filename, rebuild_footer)` opens with optional footer rebuild (indexes the complete packets of a file whose writer never reached close(); see `src/tools/CLI_TOOLS.md` § bcsvRepair); `bcsv_reader_read(reader, index)` provides random-access by row index. A `NO_FILE_INDEX` file needs no rebuild to open: the first `bcsv_reader_read()` builds the index from the packets, and fails with `Cannot build the packet index: ...` if they disagree with the footer's row count.
 - **Row position semantics**: `bcsv_reader_index()` returns the core `rowPos()`. It starts at 0; after each successful sequential `bcsv_reader_next()` it is **1-based** (the count of rows consumed, so the current row is `bcsv_reader_index() - 1`), while after random-access `bcsv_reader_read(reader, index)` it is the **0-based** `index` passed to `read()`. `bcsv_sampler_source_row_pos()` follows the sequential convention (1-based after a matching row). Python `Reader.row_pos()` follows the same sequential convention (0 before reading, 1-based count of rows consumed after `read_next()`).
 - **Handle ownership**: layout handles passed to writer/CSV-writer creation are borrowed, as is a reader passed to the sampler; keep the owner alive until the borrower is destroyed. `bcsv_writer_row()` / `bcsv_reader_row()` return borrowed handles that must not be destroyed. `bcsv_shutdown()` closes/destroys all live handles in kind order at exit (ADR-0006).
@@ -446,7 +446,7 @@ outputs, and passing them to a writer does nothing.**
 A combination that no file can have, or a bit without a meaning, makes `open()` fail, before an
 existing file is overwritten. (1.5 ignored such bits.)
 
-> **Development state:** `DELTA_SPARSE`, `SCHEMA_SECTION` and `HEADER_METADATA` are registered but not
+> **Development state:** `SCHEMA_SECTION` and `HEADER_METADATA` are registered but not
 > implemented. Readers refuse files that have one of them.
 
 The row-codec bits describe how the rows in a file were actually encoded, so
@@ -461,10 +461,12 @@ reads as if it works, and has no effect**:
 writer.Open(path, flags: FileFlags.ZeroOrderHold | FileFlags.BatchCompress);
 ```
 
-The codec is chosen where the writer is constructed, and nowhere else:
+The codec is chosen where the writer is constructed, and nowhere else. `delta` is the default.
+`delta_sparse` (1.6) is for files with many columns of which most rarely change: such a column costs nothing
+in a row, so wide recordings are smaller, above all without compression, and faster to write and to read.
 
 ```cpp
-bcsv::Writer<Layout, ZoHCodec> writer(layout);   // C++: a template argument
+bcsv::WriterZoH<bcsv::Layout> writer(layout);    // C++: a template argument
 ```
 ```csharp
 new BcsvWriter(layout, "zoh");                   // C#
@@ -473,12 +475,12 @@ new BcsvWriter(layout, "zoh");                   // C#
 pybcsv.Writer(layout, "zoh")                     # Python
 ```
 
-Asking for `BATCH_COMPRESS` (8) alone, with three different codecs, gives three
-different headers — and none of them is 8:
+Asking for `BATCH_COMPRESS` (8) alone gives a different header with each codec:
 
 | row codec | asked | in the file |
 |---|---:|---|
 | `delta` | 8 | 24 = `BATCH_COMPRESS \| DELTA_ENCODING` |
+| `delta_sparse` | 8 | 72 = `BATCH_COMPRESS \| DELTA_SPARSE` |
 | `zoh` | 8 | 9 = `ZERO_ORDER_HOLD \| BATCH_COMPRESS` |
 | `flat` | 8 | 8 = `BATCH_COMPRESS` |
 

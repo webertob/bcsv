@@ -267,7 +267,7 @@ BCSV requires **C++20** with full library support for `<span>`, `<bit>`, `<conce
 
 - ✅ Streaming LZ4 compression with constant write latency
 - ✅ File indexing (`FileFooter`) for O(log N) random access (`ReaderDirectAccess`)
-- ✅ Delta + VLE row codec (`RowCodecDelta002`, the default row codec)
+- ✅ Delta + VLE row codec (`RowCodecDelta002`, the default row codec); `delta_sparse` for wide files with many idle columns
 - ✅ Six file codecs (stream, stream-LZ4, packet, packet-LZ4, packet-LZ4-batch, packet-zstd-batch)
 - ✅ Sampler API — bytecode VM for row filtering and column projection
 - ✅ 11 CLI tools including `bcsvSampler`, `bcsvGenerator`, `bcsvValidate`, `bcsvRepair`, `bcsvCast`, `bcsvCompare`
@@ -302,7 +302,7 @@ bcsv/
 │   ├── bcsv.h             #    Main include file
 │   ├── reader.hpp         #    Reader implementation
 │   ├── writer.hpp         #    Writer implementation
-│   ├── codec_row/         #    Flat001, ZoH001, Delta002 + dispatch
+│   ├── codec_row/         #    Flat001, ZoH001, Delta002, Delta003 + dispatch
 │   ├── codec_file/        #    Stream / packet / LZ4 / batch codecs + packet scan
 │   └── ...                #    Supporting headers
 ├── include/lz4-1.10.0/    #    Bundled LZ4 (compiled/linked by CMake)
@@ -354,7 +354,7 @@ All types are stored in **little-endian** format with **IEEE 754** for floating 
 
 **Bit-exactness guarantee:** the binary format round-trips every IEEE-754 bit
 pattern — `NaN` (including payload bits), `±Inf`, signed zero (`-0.0`), and
-subnormals — through all row codecs (flat, ZoH, delta) on both the flexible
+subnormals — through all row codecs on both the flexible
 and static APIs. The CSV bridge (`csv2bcsv`/`bcsv2csv`, `CsvWriter`/`CsvReader`)
 preserves special *values* (`nan`, `inf`, `-inf`, `-0`) but not NaN payload bits.
 

@@ -80,6 +80,24 @@ class TestCodecSelection(unittest.TestCase):
     def test_delta_codec(self):
         self._roundtrip("delta")
 
+    def test_delta_sparse_codec(self):
+        self._roundtrip("delta_sparse")
+
+    def test_the_codec_is_in_the_file_flags(self):
+        flags = pybcsv.FileFlags
+        for codec, flag in (("flat", flags.NONE), ("zoh", flags.ZERO_ORDER_HOLD),
+                            ("delta", flags.DELTA_ENCODING), ("delta_sparse", flags.DELTA_SPARSE)):
+            with self.subTest(codec=codec):
+                path = _tmp()
+                try:
+                    with pybcsv.Writer(_make_layout(), codec) as writer:
+                        writer.open(path, True)
+                    with pybcsv.Reader() as reader:
+                        reader.open(path)
+                        self.assertEqual(reader.file_flags(), flags.BATCH_COMPRESS | flag)
+                finally:
+                    os.unlink(path)
+
     def test_flat_uncompressed(self):
         self._roundtrip("flat", compression=0)
 
@@ -329,6 +347,9 @@ class TestAllTypeRoundtrip(unittest.TestCase):
 
     def test_delta_all_types(self):
         self._test_codec("delta")
+
+    def test_delta_sparse_all_types(self):
+        self._test_codec("delta_sparse")
 
 
 if __name__ == "__main__":

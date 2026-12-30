@@ -73,7 +73,7 @@ struct Config {
     bool   pad_partial_rows  = false; // --pad-partial-rows: pad short rows with empty cells
 
     // Codec selection (standardised with bcsvGenerator / bcsvSampler)
-    std::string row_codec  = bcsv_cli::DEFAULT_ROW_CODEC;   // delta | zoh | flat
+    std::string row_codec  = bcsv_cli::DEFAULT_ROW_CODEC;   // one of VALID_ROW_CODECS
     std::string file_codec = bcsv_cli::DEFAULT_FILE_CODEC;  // packet_lz4_batch | ...
     size_t compression_level = bcsv::DEFAULT_COMPRESSION_LEVEL;
     size_t block_size_kb     = bcsv::DEFAULT_PACKET_SIZE_KB;
@@ -471,7 +471,7 @@ static WriteResult writePass(const Config& config, std::vector<ColumnPlan>& plan
     bcsv_cli::IndexRangeCursor row_cursor(row_set);
 
     auto codec_settings = bcsv_cli::resolveCodecFlags(
-        config.file_codec, config.row_codec, config.compression_level);
+        config.file_codec, config.compression_level);
 
     bool write_ok = true;
     auto write_rows = [&](auto& writer) {

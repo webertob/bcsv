@@ -226,6 +226,7 @@ public class BcsvTests : IDisposable
     [InlineData("flat")]
     [InlineData("zoh")]
     [InlineData("delta")]
+    [InlineData("delta_sparse")]
     public void WriteRead_AllCodecs(string codec)
     {
         var path = TmpFile($"codec_{codec}.bcsv");
@@ -783,26 +784,15 @@ public class BcsvTests : IDisposable
     /// <summary>Asserts that a header's row-codec bits say what was asked for.</summary>
     private static void AssertRowCodec(FileFlags flags, string codec)
     {
-        bool zoh   = flags.HasFlag(FileFlags.ZeroOrderHold);
-        bool delta = flags.HasFlag(FileFlags.DeltaEncoding);
-
-        switch (codec)
+        var expected = codec switch
         {
-            case "flat":
-                Assert.False(zoh,   "flat must not set the zero-order-hold bit");
-                Assert.False(delta, "flat must not set the delta bit");
-                break;
-            case "zoh":
-                Assert.True(zoh,    "zoh must set the zero-order-hold bit");
-                Assert.False(delta, "zoh must not set the delta bit");
-                break;
-            case "delta":
-                Assert.True(delta,  "delta must set the delta bit");
-                Assert.False(zoh,   "delta must not set the zero-order-hold bit");
-                break;
-            default:
-                throw new ArgumentOutOfRangeException(nameof(codec), codec, "unknown codec");
-        }
+            "flat"         => FileFlags.None,
+            "zoh"          => FileFlags.ZeroOrderHold,
+            "delta"        => FileFlags.DeltaEncoding,
+            "delta_sparse" => FileFlags.DeltaSparse,
+            _ => throw new ArgumentOutOfRangeException(nameof(codec), codec, "unknown codec"),
+        };
+        Assert.Equal(expected, flags & (FileFlags.ZeroOrderHold | FileFlags.DeltaEncoding | FileFlags.DeltaSparse));
     }
 
     /// <summary>

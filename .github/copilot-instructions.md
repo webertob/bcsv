@@ -64,7 +64,7 @@ Installed locations: `$PREFIX/bin/` (11 CLI tools), `$PREFIX/lib/libbcsv_c_api.s
 
 ```
 include/bcsv/         # C++20 headers (.h = declarations, .hpp = implementations); version_generated.h is generated into build tree/release zip
-  codec_row/           # Row codecs (flat001, zoh001, delta002) + dispatch
+  codec_row/           # Row codecs (flat001, zoh001, delta002, delta003) + dispatch
   codec_file/          # File codecs (stream, packet, LZ4 variants) + packet_scan
   sampler/             # Bytecode VM for row filtering/projection
 include/lz4-1.10.0/   # Bundled LZ4 (compiled/linked by CMake; system liblz4 >= 1.9.4 used if found)

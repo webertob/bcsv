@@ -86,7 +86,7 @@ def test_nan_float_column(tmp_bcsv):
     assert math.isnan(_roundtrip(tmp_bcsv, CT.DOUBLE, float('nan'), 'delta'))
 
 
-@pytest.mark.parametrize('codec', ['delta', 'zoh', 'flat'])
+@pytest.mark.parametrize('codec', ['delta', 'delta_sparse', 'zoh', 'flat'])
 def test_string_column_unchanged_and_changed_values(tmp_bcsv, codec):
     """A STRING column holding the same object row after row (a constant meta
     column) and one that changes, across a flush (packet boundary)."""

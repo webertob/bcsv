@@ -157,14 +157,9 @@ internal static partial class NativeMethods
     internal static extern int bcsv_reader_file_flags(nint reader);
 
     // ── Writer ─────────────────────────────────────────────────────────
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern nint bcsv_writer_create(nint layout);
-
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern nint bcsv_writer_create_zoh(nint layout);
-
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern nint bcsv_writer_create_delta(nint layout);
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    internal static extern nint bcsv_writer_create_ex(nint layout,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string rowCodec);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void bcsv_writer_destroy(nint writer);

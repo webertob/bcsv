@@ -43,6 +43,7 @@
 #include "codec_row/row_codec_flat001.h"        // Flat001 codec
 #include "codec_row/row_codec_zoh001.h"         // ZoH001 codec
 #include "codec_row/row_codec_delta002.h"       // Delta row codec
+#include "codec_row/row_codec_delta003.h"       // Delta row codec without cost for idle columns
 #include "codec_row/row_codec_dispatch.h"       // Runtime dispatch
 #include "codec_file/file_codec_concept.h"      // FileCodec concept + sentinels
 #include "codec_file/file_codec_stream001.h"    // Stream-raw file codec
@@ -71,6 +72,7 @@
 #include "codec_row/row_codec_flat001.hpp"      // Flat001 codec implementation
 #include "codec_row/row_codec_zoh001.hpp"       // ZoH001 codec implementation
 #include "codec_row/row_codec_delta002.hpp"     // Delta row codec implementation
+#include "codec_row/row_codec_delta003.hpp"     // Delta003 codec implementation
 #include "writer.hpp"
 #include "csv_writer.hpp"         // CsvWriter implementation
 #include "csv_reader.hpp"         // CsvReader implementation

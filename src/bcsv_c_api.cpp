@@ -104,7 +104,6 @@ static bool null_arg(const char* where, const char* what, const void* p) noexcep
 // through a single indirect call instead of a per-call switch/case.
 
 struct WriterHandle {
-    enum class Type { Flat, ZoH, Delta } type;   // kept for open() flag auto-set
     void* ptr;                                    // concrete Writer<L,Codec>*
     bcsv::Row* cached_row;                        // stable pointer to writer's Row
 
@@ -132,9 +131,8 @@ struct WriterHandle {
 
 /// Factory: wires all function pointers once for a concrete Writer type W.
 template<typename W>
-WriterHandle* createWriterHandle(WriterHandle::Type type, W* writer) {
+WriterHandle* createWriterHandle(W* writer) {
     auto* h = new WriterHandle();
-    h->type       = type;
     h->ptr        = writer;
     h->cached_row = &writer->row();
     h->writeRow_fn = [](void* p) { static_cast<W*>(p)->writeRow(); };
@@ -505,6 +503,22 @@ inline void check_row_array(
     } catch (...) { \
         set_last_error_unknown(__func__); \
     }
+
+template<typename WriterT>
+static bcsv_writer_t create_writer(bcsv_layout_t layout) {
+    const bcsv::Layout empty;
+    const auto& l = layout ? *static_cast<const bcsv::Layout*>(layout) : empty;
+    return reinterpret_cast<bcsv_writer_t>(reg_register(createWriterHandle(new WriterT(l)), HandleKind::Writer));
+}
+
+static bcsv_writer_t create_writer(bcsv_layout_t layout, std::string_view row_codec) {
+    if (row_codec == "flat")         return create_writer<bcsv::WriterFlat<bcsv::Layout>>(layout);
+    if (row_codec == "zoh")          return create_writer<bcsv::WriterZoH<bcsv::Layout>>(layout);
+    if (row_codec == "delta")        return create_writer<bcsv::WriterDelta<bcsv::Layout>>(layout);
+    if (row_codec == "delta_sparse") return create_writer<bcsv::WriterDeltaSparse<bcsv::Layout>>(layout);
+    throw std::invalid_argument("Unknown row codec: '" + std::string(row_codec) +
+                                "'. Use 'delta', 'delta_sparse', 'zoh', or 'flat'.");
+}
 
 extern "C" {
 
@@ -903,40 +917,20 @@ uint8_t bcsv_reader_compression_level(const_bcsv_reader_t reader) {
 // Writer API
 // ============================================================================
 bcsv_writer_t bcsv_writer_create(bcsv_layout_t layout) {
-    BCSV_CAPI_TRY_RETURN("bcsv_writer_create", nullptr, ([&]() {
-        bcsv::Layout empty;
-        auto& l = layout ? *static_cast<bcsv::Layout*>(layout) : empty;
-        return reinterpret_cast<bcsv_writer_t>(
-            reg_register(createWriterHandle(WriterHandle::Type::Flat,
-                               // WriterFlat, not Writer<Layout>: the latter takes
-                               // the default template argument, which is
-                               // RowCodecDelta002.  Until 1.5.17 this function
-                               // was documented as the flat writer, tagged its
-                               // handle Type::Flat, and returned a delta writer —
-                               // so "flat" was unreachable through the C API and
-                               // through both C# bindings, which route it here.
-                               new bcsv::WriterFlat<bcsv::Layout>(l)), HandleKind::Writer));
-    })())
+    BCSV_CAPI_TRY_RETURN("bcsv_writer_create", nullptr, create_writer(layout, "flat"))
 }
 
 bcsv_writer_t bcsv_writer_create_zoh(bcsv_layout_t layout) {
-    BCSV_CAPI_TRY_RETURN("bcsv_writer_create_zoh", nullptr, ([&]() {
-        bcsv::Layout empty;
-        auto& l = layout ? *static_cast<bcsv::Layout*>(layout) : empty;
-        return reinterpret_cast<bcsv_writer_t>(
-            reg_register(createWriterHandle(WriterHandle::Type::ZoH,
-                               new bcsv::WriterZoH<bcsv::Layout>(l)), HandleKind::Writer));
-    })())
+    BCSV_CAPI_TRY_RETURN("bcsv_writer_create_zoh", nullptr, create_writer(layout, "zoh"))
 }
 
 bcsv_writer_t bcsv_writer_create_delta(bcsv_layout_t layout) {
-    BCSV_CAPI_TRY_RETURN("bcsv_writer_create_delta", nullptr, ([&]() {
-        bcsv::Layout empty;
-        auto& l = layout ? *static_cast<bcsv::Layout*>(layout) : empty;
-        return reinterpret_cast<bcsv_writer_t>(
-            reg_register(createWriterHandle(WriterHandle::Type::Delta,
-                               new bcsv::WriterDelta<bcsv::Layout>(l)), HandleKind::Writer));
-    })())
+    BCSV_CAPI_TRY_RETURN("bcsv_writer_create_delta", nullptr, create_writer(layout, "delta"))
+}
+
+bcsv_writer_t bcsv_writer_create_ex(bcsv_layout_t layout, const char* row_codec) {
+    if (null_arg("bcsv_writer_create_ex", "row_codec", row_codec)) return nullptr;
+    BCSV_CAPI_TRY_RETURN("bcsv_writer_create_ex", nullptr, create_writer(layout, row_codec))
 }
 
 void bcsv_writer_destroy(bcsv_writer_t writer) {
@@ -979,12 +973,6 @@ bool bcsv_writer_open(bcsv_writer_t writer, const char* filename, bool overwrite
     block_size_kb = std::max(block_size_kb, 0);
     try {
         auto* h = static_cast<WriterHandle*>(writer);
-        // Auto-set codec flags so the file header is correct
-        if (h->type == WriterHandle::Type::ZoH) {
-            flags = static_cast<bcsv_file_flags_t>(flags | BCSV_FLAG_ZOH);
-        } else if (h->type == WriterHandle::Type::Delta) {
-            flags = static_cast<bcsv_file_flags_t>(flags | BCSV_FLAG_DELTA_ENCODING);
-        }
         bool ok = h->open_fn(h->ptr, filename, overwrite,
                              static_cast<size_t>(compress),
                              static_cast<size_t>(block_size_kb),

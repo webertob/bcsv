@@ -256,7 +256,7 @@ def test_empty_and_long_columns(tmp_bcsv):
         assert sum(read(tmp_bcsv)) == 7
 
 
-@pytest.mark.parametrize('codec', ['delta', 'zoh', 'flat'])
+@pytest.mark.parametrize('codec', ['delta', 'delta_sparse', 'zoh', 'flat'])
 def test_writer_stays_usable(tmp_bcsv, codec):
     """A refused row leaves nothing behind, neither in the file nor in the next row."""
     lay = pybcsv.Layout()

@@ -188,7 +188,7 @@ class TestCodecs:
 
     def test_row_codecs(self, tmp_path):
         pq_path = tmp_path / "c4.parquet"
-        for codec in ("delta", "zoh", "flat"):
+        for codec in ("delta", "delta_sparse", "zoh", "flat"):
             bcsv_path = tmp_path / f"r_{codec}.bcsv"
             pq.write_table(_flat_table(5), str(pq_path))
             result = parquet_to_bcsv(
