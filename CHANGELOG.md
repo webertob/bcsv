@@ -71,9 +71,10 @@ Calls that stored or returned wrong data without an error now report an error:
   reads the whole file to count them).
 - **C API:** `bcsv_reader_read_columns()` and `bcsv_sampler_next()` say why they
   stopped short.
-- **C API, C#, Unity:** opening a stream-mode file works; it failed with
-  "FileFooter missing or invalid" unless `rebuildFooter` was given. Opening such
-  a file reads it once to count the rows, so the time grows with its size.
+- **C API, C#, Unity:** a plain open of a stream-mode file works; it failed with
+  "FileFooter missing or invalid" unless the footer rebuild was asked for.
+  Opening such a file reads it once to count the rows, so the time grows with
+  its size.
 
 ### Known limitation
 
