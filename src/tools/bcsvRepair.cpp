@@ -369,7 +369,7 @@ static RowWalk walkCutPacket(const std::string& path, const bcsv::FileHeader& he
                 // Of more than one byte: the start of an end marker, with zeros behind it.
                 const bool marker = end - walk.end > 1 && end > content_end;
                 walk.stop = marker ? RowWalk::Stop::CUT : RowWalk::Stop::DAMAGED;
-                walk.error = "zero bytes where a row should start";
+                walk.error = "zero bytes where a row should start, the last row may be wrong";
                 return walk;
             }
             if (!repeat) row_codec.deserialize(bytes, row);
