@@ -20,12 +20,13 @@ the API stays compatible.
 - **`bcsvRepair --in-place`** without `--backup` refuses a repair that drops rows,
   or that cannot tell whether it does: exit code 1, the file is not touched. With
   one damaged bit in the file header it replaced an intact file by an empty one
-  and reported success. A crashed file is repaired in place as before if only an
-  incomplete row or the footer is missing; one that ends inside a batch packet,
-  or with zero bytes right behind a row, now needs `--backup` or `-o`.
+  and reported success. A crashed file is repaired in place as before,
+  also if its last batch packet is cut. Only if no row is left, or if
+  a compressed flat file ends with zero bytes right behind a row, does it now need
+  `--backup` or `-o`.
 - **`bcsvRepair`:** `rows_discarded` is no longer 0 for a stream file in which a
-  damaged row length hides complete rows, and no longer unknown for a packet file
-  that ends with zero bytes behind a complete packet.
+  damaged row length hides complete rows, and no longer unknown for a file
+  that ends with zero bytes.
 - **Sampler (C++, C, Python, C#, Unity):** setting an expression on a `Sampler`
   that has delivered rows discards the current row. It could go on returning the
   row, or the columns, of the previous selection. `sourceRowPos()` is 0 and
@@ -40,6 +41,8 @@ the API stays compatible.
   directory, and can be repeated.
 - **`ReaderDirectAccess::read()`** refuses a row of length 0 in a file that is not
   zero-order-hold, as `readNext()` does (it returned the row before).
+- **`Row::get(index, value)`** into an integer returns false for a floating-point
+  cell that is NaN, infinite or out of range (undefined behaviour before).
 - **Rows without data:** files whose columns are all VOID can be read, and
   `ReaderDirectAccess::read()` works on files without columns. No undefined
   behaviour for layouts without columns.

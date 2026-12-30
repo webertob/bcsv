@@ -380,15 +380,20 @@ TEST_P(UnclosedFileTest, RepairFooterMatchesSequentialAndDryRun) {
 
         const ToolRun dry = runTool(tool, "-i \"" + cut + "\" --dry-run --json");
         const ToolRun cp  = runTool(tool, "-i \"" + cut + "\" -o \"" + repaired + "\" --json");
-        const ToolRun ip  = runTool(tool, "-i \"" + inplace + "\" --in-place --backup --json");
+        const ToolRun ip  = runTool(tool, "-i \"" + inplace + "\" --in-place --json");
         ASSERT_EQ(dry.exit_code, 0) << dry.out;
         ASSERT_EQ(cp.exit_code, 0) << cp.out;
-        ASSERT_EQ(ip.exit_code, 0) << ip.out;
         const uint64_t dryRows = jsonRowsRecovered(dry.out);
         EXPECT_EQ(dryRows, jsonRowsRecovered(cp.out));
         EXPECT_EQ(dryRows, jsonRowsRecovered(ip.out));
+        // In place, a file is not replaced by one without rows if it may have held any.
+        const bool allLost = dryRows == 0 && dry.out.find("\"rows_discarded\": null") != std::string::npos;
+        ASSERT_EQ(ip.exit_code, allLost ? 1 : 0) << ip.out;
+        std::vector<std::string> outputs = {repaired};
+        if (allLost) EXPECT_EQ(fs::file_size(inplace), c.bytes);
+        else         outputs.push_back(inplace);
 
-        for (const std::string& out : {repaired, inplace}) {
+        for (const std::string& out : outputs) {
             bool ok = false;
             const uint64_t fRows = footerRows(out, &ok);
             ASSERT_TRUE(ok) << "repaired file has no valid footer: " << out;

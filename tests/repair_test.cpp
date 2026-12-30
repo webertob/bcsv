@@ -1255,7 +1255,7 @@ TEST_F(RepairTest, CrashedFilesAreRepairedInPlace) {
             const auto last = readFooter(path).packetIndex().back();
             ASSERT_GT(last.first_row, 0u);
             const std::string what = end;
-            if (what == "first row" && batch) continue;   // a cut batch packet: see below
+            if (what == "first row" && batch) continue;   // see BatchPacketCutByACrashIsRepairedInPlace
             const size_t behind = what == "zeros" ? 0 : sizeof(PacketHeader);
             truncateFile(path, last.byte_offset + behind + (what == "first row" ? 20 : 0));
             if (what.starts_with("zeros")) appendZeros(path, 4096);
@@ -1266,6 +1266,74 @@ TEST_F(RepairTest, CrashedFilesAreRepairedInPlace) {
         }
     }
 }
+
+// Zero bytes behind a row: what a power loss leaves. Delta files have no repeats, and
+// an uncompressed flat file shows that it is one.
+TEST_F(RepairTest, ZeroFillBehindARowIsRepairedInPlace) {
+    for (const auto& kind : kFileKinds) {
+        if (kind.flags == FileFlags::BATCH_COMPRESS) continue;
+        for (auto codec : {RowCodec::Flat, RowCodec::Delta}) {
+            if (codec == RowCodec::Flat && kind.level > 0) continue;
+            SCOPED_TRACE(std::string(kind.name) + (codec == RowCodec::Flat ? " flat" : " delta"));
+            auto path = testFile("zero_fill.bcsv");
+            writeFile(path, 300, codec, kind.level, kind.flags);
+            if (kind.flags == FileFlags::NONE) openLastPacket(path);
+            appendZeros(path, 4096);
+            EXPECT_TRUE(jsonContains(dryRunJson(path).stdout_text, "rows_discarded", "0,"));
+            auto out = runRepair({"-i", path, "--in-place"});
+            EXPECT_EQ(out.exit_code, 0) << out.stderr_text;
+            verifyRepairedFile(path, 300);
+        }
+    }
+}
+
+#ifdef BCSV_HAS_BATCH_CODEC
+TEST_F(RepairTest, BatchPacketCutByACrashIsRepairedInPlace) {
+    auto path = testFile("batch_crash.bcsv");
+    writeFile(path, kIndexedRows, RowCodec::Flat, 1, FileFlags::BATCH_COMPRESS, 64);
+    const auto footer = readFooter(path);
+    const auto& index = footer.packetIndex();
+    ASSERT_GE(index.size(), 3u);
+    const uint64_t last = index.back().byte_offset;
+    const uint64_t end = fs::file_size(path) - footer.encodedSize();
+    const std::string whole = readBytes(path);
+    auto restore = [&](uint64_t bytes) {
+        std::ofstream(path, std::ios::binary) << whole.substr(0, static_cast<size_t>(bytes));
+    };
+    for (uint64_t bytes : {last + 17, last + 24, (last + end) / 2, end - 9, end - 8, end - 1}) {
+        SCOPED_TRACE(std::to_string(bytes - last) + " of " + std::to_string(end - last) + " bytes");
+        restore(bytes);
+        auto out = runRepair({"-i", path, "--in-place", "--json"});
+        EXPECT_EQ(out.exit_code, 0) << out.stdout_text;
+        EXPECT_TRUE(jsonContains(out.stdout_text, "rows_discarded", "null"));
+        verifyRepairedFile(path, static_cast<size_t>(index.back().first_row));
+    }
+
+    // A damaged size makes a complete packet look cut. Every bit of both sizes of the
+    // first, a middle and the last packet; without a footer, with a part of it, and
+    // with the last packet really cut.
+    for (uint64_t bytes : {end, end + 30, (last + end) / 2}) {
+        for (size_t packet : {size_t{0}, index.size() / 2, index.size() - 1}) {
+            for (int bit = 0; bit < 64; ++bit) {
+                SCOPED_TRACE("file of " + std::to_string(bytes) + " bytes, packet " + std::to_string(packet)
+                             + ", bit " + std::to_string(bit));
+                restore(bytes);
+                const auto at = index[packet].byte_offset + sizeof(PacketHeader) + bit / 8;
+                flipBit(path, at, bit % 8);
+                const std::string damaged = readBytes(path);
+                if (runRepair({"-i", path, "--in-place"}).exit_code == 0) {
+                    // The damaged packet was kept as it is, or is the one that was cut.
+                    const bool cut = bytes < end;
+                    if (!cut || at < last) flipBit(path, at, bit % 8);
+                    verifyRepairedFile(path, cut ? static_cast<size_t>(index.back().first_row) : kIndexedRows);
+                } else {
+                    EXPECT_TRUE(readBytes(path) == damaged) << "the file was modified";
+                }
+            }
+        }
+    }
+}
+#endif
 
 TEST_F(RepairTest, UnknownOrTotalLossInPlaceNeedsABackup) {
     // The only packet is cut: nothing of a batch packet, or of a first row, is left.
