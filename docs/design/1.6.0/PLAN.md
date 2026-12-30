@@ -84,6 +84,14 @@ one package at a time, and reruns the gate after each merge. Agents rebase befor
 validating 1.6.0 is checked against 1.5; if it applies and can be fixed without changing the format or the public API, it is
 fixed there too, with a test. Reviewers and authors name such defects in their reports. 1.5.28 is released after 1.6.0.
 
+### Interrupted files (owner's rule)
+
+A file that ends early (no footer, a cut last packet or row, zero bytes at the end) is a normal case: recordings get interrupted.
+Every reader and tool, in every language, returns all complete data and succeeds. No exception, no error; at most an information that
+the footer is missing and data may be missing. `convertFile()` and `bcsvRepair` handle such a file without extra options. Errors are for
+damage inside the data and for explicit validation (`bcsvValidate`), which is opt-in. Every package that reads files tests this by
+cutting files at many positions.
+
 ### Line budget
 
 Net production lines (added minus removed, without tests, docs, comment-only changes and vendored
