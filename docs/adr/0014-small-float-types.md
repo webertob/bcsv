@@ -1,6 +1,6 @@
 # ADR-0014: Small floats are stored like integers of the same size
 
-**Status:** Proposed
+**Status:** Accepted (owner decision, 2026-12-29)
 **Date:** 2026-12-29
 **Features:** F7 (E9)
 
@@ -27,5 +27,4 @@ FP16 and FP8 are requested as column types. "FP8" has two common layouts. The ch
 
 - All bit patterns survive, including NaN payloads and −0, without special cases.
 - No binding needs a half-precision type. FP8 appears as `float32` in NumPy and Arrow.
-- The owner confirmed on 2026-12-29 that both FP8 types ship.
 - A downgrade to 1.5 refuses such columns or, on request, stores them as FLOAT ([ADR-0015](0015-conversion-and-downgrade.md)).

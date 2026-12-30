@@ -266,7 +266,7 @@ public:
         for (uint8_t ct = static_cast<uint8_t>(ColumnType::UINT8);
              ct < static_cast<uint8_t>(ColumnType::STRING); ++ct) {
             for (size_t i = 0; i < COLUMN_COUNT; ++i) {
-                if (static_cast<uint8_t>(types[i]) == ct) {
+                if (detail::storageType(types[i]) == ColumnType{ct}) {
                     r[i] = numericBitPos;
                     numericBitPos += delta_detail::codeBits(sizeOf(types[i]));
                 }
@@ -286,7 +286,7 @@ private:
     static constexpr size_t countType() {
         size_t n = 0;
         for (size_t i = 0; i < COLUMN_COUNT; ++i)
-            if (LayoutType::COLUMN_TYPES[i] == CT) ++n;
+            if (detail::storageType(LayoutType::COLUMN_TYPES[i]) == CT) ++n;
         return n;
     }
 
@@ -296,7 +296,7 @@ private:
         std::array<size_t, (N > 0 ? N : 1)> r{};
         size_t idx = 0;
         for (size_t i = 0; i < COLUMN_COUNT; ++i) {
-            if (LayoutType::COLUMN_TYPES[i] == CT)
+            if (detail::storageType(LayoutType::COLUMN_TYPES[i]) == CT)
                 r[idx++] = i;
         }
         return r;

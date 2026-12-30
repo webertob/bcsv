@@ -267,7 +267,7 @@ BCSV requires **C++20** with full library support for `<span>`, `<bit>`, `<conce
 
 - ✅ Streaming LZ4 compression with constant write latency
 - ✅ File indexing (`FileFooter`) for O(log N) random access (`ReaderDirectAccess`)
-- ✅ Delta + VLE row codec (`RowCodecDelta002`, the default row codec); `delta_sparse` for wide files with many idle columns
+- ✅ Delta + VLE row codec (`RowCodecDelta002`, the default row codec); `delta_sparse` for wide files with many idle columns and for repeated strings
 - ✅ Six file codecs (stream, stream-LZ4, packet, packet-LZ4, packet-LZ4-batch, packet-zstd-batch)
 - ✅ Sampler API — bytecode VM for row filtering and column projection
 - ✅ 11 CLI tools including `bcsvSampler`, `bcsvGenerator`, `bcsvValidate`, `bcsvRepair`, `bcsvCast`, `bcsvCompare`
@@ -347,7 +347,8 @@ bcsv/
 
 ### Data Types
 
-Supports 12 types: `BOOL`, `UINT8/16/32/64`, `INT8/16/32/64`, `FLOAT`, `DOUBLE`, `STRING`
+Supports 15 types: `BOOL`, `UINT8/16/32/64`, `INT8/16/32/64`, `FLOAT`, `DOUBLE`, `STRING` and, since 1.6, the small floats
+`FLOAT16`, `FLOAT8_E4M3`, `FLOAT8_E5M2` ([how each language handles them](docs/API_OVERVIEW.md#small-floats-since-16))
 
 All types are stored in **little-endian** format with **IEEE 754** for floating point. See [docs/INTEROPERABILITY.md](docs/INTEROPERABILITY.md#type-compatibility).
 

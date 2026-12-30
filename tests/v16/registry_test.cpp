@@ -126,13 +126,13 @@ TEST(WriterFlags, ARefusedOpenCreatesNoDirectory) {
 
 // ── Column types ────────────────────────────────────────────────────────────
 
-TEST(ColumnTypes, SmallFloatsAreNamedAndRefused) {
+TEST(ColumnTypes, SmallFloatsBelongToFilesOf16) {
     const std::pair<ColumnType, std::string> types[] = {{ColumnType::FLOAT16, "float16"},
                                                         {ColumnType::FLOAT8_E4M3, "float8_e4m3"},
                                                         {ColumnType::FLOAT8_E5M2, "float8_e5m2"}};
     for (const auto& [type, name] : types) {
         EXPECT_EQ(toString(type), name);
-        EXPECT_EQ(errorOf([&, t = type] { detail::requireKnownType(t, 7); }).find("Column type " + name + " at column index 7 is not implemented"), 0u);
+        EXPECT_NO_THROW(detail::requireKnownType(type, 7));
         // A file of 1.5 cannot have them at all.
         EXPECT_NE(errorOf([&, t = type] { detail::requireKnownType(t, 0, BCSV_MAGIC); }).find("Invalid column type"), std::string::npos);
     }
@@ -143,8 +143,8 @@ TEST(ColumnTypes, SmallFloatsAreNamedAndRefused) {
 }
 
 /// Layout refuses them in every way to set a type, and stays as it was.
-TEST(ColumnTypes, LayoutTakesOnlyTypesWithAnImplementation) {
-    for (const ColumnType type : {ColumnType::FLOAT16, ColumnType::FLOAT8_E5M2, static_cast<ColumnType>(15), static_cast<ColumnType>(254)}) {
+TEST(ColumnTypes, LayoutTakesOnlyKnownTypes) {
+    for (const ColumnType type : {static_cast<ColumnType>(15), static_cast<ColumnType>(254)}) {
         Layout layout({{"x", ColumnType::INT32}});
         EXPECT_THROW(layout.addColumn({"y", type}), std::runtime_error);
         EXPECT_THROW(layout.setColumnType(0, type), std::runtime_error);
@@ -155,7 +155,8 @@ TEST(ColumnTypes, LayoutTakesOnlyTypesWithAnImplementation) {
     }
 }
 
-TEST(ColumnTypes, FileWithATypeWithoutImplementationIsRefused) {
+/// A type of another release: unknown to 1.6, or a small float in a file of 1.5.
+TEST(ColumnTypes, FileWithAnUnknownTypeIsRefused) {
     const bcsv_test::ScopedTempDir dir("column_types");
     const fs::path file = dir.path() / "type.bcsv";
     {
@@ -163,27 +164,42 @@ TEST(ColumnTypes, FileWithATypeWithoutImplementationIsRefused) {
         ASSERT_TRUE(writer.open(file, true)) << writer.getErrorMsg();
     }
     const Bytes good = readFile(file);
-    const std::pair<uint64_t, std::string> cases[] = {
-        {12, "float16 at column index 1 is not implemented"}, {14, "float8_e5m2 at column index 1 is not implemented"},
-        {15, "Invalid column type (15) at column index 1"}};
-    for (const auto& [type, message] : cases) {
-        writeFile(file, storeLE(good, FileHeader::FIXED_HEADER_SIZE + 1, 1, type));
+    const auto expectRefused = [&](const Bytes& bytes, unsigned type) {
+        writeFile(file, storeLE(bytes, FileHeader::FIXED_HEADER_SIZE + 1, 1, type));
         Reader<Layout> reader;
         EXPECT_FALSE(reader.open(file));
+        const std::string message = "Invalid column type (" + std::to_string(type) + ") at column index 1";
         EXPECT_NE(reader.getErrorMsg().find(message), std::string::npos) << reader.getErrorMsg();
-        Reader<LayoutStatic<bool, uint16_t>> fixed;
+        Reader<LayoutStatic<bool, float16>> fixed;
         EXPECT_FALSE(fixed.open(file));
-    }
+    };
+    expectRefused(good, 15);
+    const Bytes old = storeLE(storeLE(good, 0, 4, BCSV_MAGIC), 12, 3, 0x0501);   // version 1.5.0
+    for (const unsigned type : {12u, 13u, 14u}) expectRefused(old, type);
 }
 
 TEST(ColumnTypes, VisitGivesTheCppType) {
-    for (int i = 0; i <= static_cast<int>(ColumnType::STRING); ++i) {
+    for (int i = 0; i <= static_cast<int>(ColumnType::FLOAT8_E5M2); ++i) {
         const auto type = static_cast<ColumnType>(i);
         EXPECT_EQ(visitColumnType(type, []<typename T>() { return toColumnType<T>(); }), type);
+        EXPECT_EQ(visitColumnType(type, []<typename T>() { return ValueType(T()).index(); }), static_cast<size_t>(i));
+        EXPECT_EQ(visitColumnType(type, []<typename T>() { return sizeof(T); }), sizeOf(type));
     }
-    for (const ColumnType type : {ColumnType::FLOAT16, ColumnType::VOID}) {
+    for (const ColumnType type : {static_cast<ColumnType>(15), ColumnType::VOID}) {
         EXPECT_THROW(visitColumnType(type, []<typename T>() {}), std::runtime_error);
     }
+}
+
+TEST(ColumnTypes, VoidCellErrorsNameTheCaller) {
+    Row row(Layout({{"v", ColumnType::VOID}}));
+    const auto message = [](const auto& call) {
+        try { call(); } catch (const std::runtime_error& e) { return std::string(e.what()); }
+        return std::string();
+    };
+    double value = 0;
+    EXPECT_EQ(message([&] { row.visit([](size_t, auto&) {}); }), "Row::visit: a VOID column has no value");
+    EXPECT_EQ(message([&] { row.visitConst([](size_t, const auto&) {}); }), "Row::visitConst: a VOID column has no value");
+    EXPECT_EQ(message([&] { (void)row.get(0, value); }), "Row::get: a VOID column has no value");
 }
 
 // ── Footer ──────────────────────────────────────────────────────────────────

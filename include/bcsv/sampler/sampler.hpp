@@ -423,7 +423,7 @@ namespace bcsv {
         for (size_t c = 0; c < col_count; ++c) {
             // Skip the load opcode (we accept any LOAD_xxx)
             uint8_t op = bc.code[ip++];
-            if (op > static_cast<uint8_t>(SamplerOpcode::LOAD_STRING))
+            if (op > static_cast<uint8_t>(SamplerOpcode::LAST_LOAD))
                 return false;
 
             // row_offset must be 0

@@ -77,17 +77,8 @@ struct ColumnProbeState {
         optimal_type  = type;
         tol           = tolerance;
 
-        switch (type) {
-            case bcsv::ColumnType::BOOL:
-                alive = false;
-                break;
-            case bcsv::ColumnType::STRING:
-                if (!probeStrings)
-                    alive = false;
-                break;
-            default:
-                break;
-        }
+        alive = type != bcsv::ColumnType::BOOL && type != bcsv::ColumnType::VOID &&
+                (type != bcsv::ColumnType::STRING || probeStrings);
     }
 
     static bcsv::ColumnType deriveIntSigned(int64_t min, int64_t max) {
@@ -237,6 +228,9 @@ struct ColumnProbeState {
         optimal_type = deriveFromFloat(
             f_bool_alive, f_ladder_alive, f_float_roundtrip,
             int_min, int_max, int_all_positive, original_type);
+        // The values of a small float can need an integer that is larger than itself.
+        if (bcsv::sizeOf(optimal_type) > bcsv::sizeOf(original_type))
+            optimal_type = original_type;
     }
 
     void visitString(const std::string& s) {
@@ -276,6 +270,15 @@ struct ColumnProbeState {
         optimal_type = deriveFromFloat(
             f_bool_alive, f_ladder_alive, f_float_roundtrip,
             int_min, int_max, int_all_positive, bcsv::ColumnType::DOUBLE);
+    }
+
+    /// One cell as visitTyped() delivers it.
+    template<typename T>
+    void visit(const T& v) {
+        if constexpr (std::is_same_v<T, std::string>) visitString(v);
+        else if constexpr (!std::is_integral_v<T>)    visitFloat(static_cast<double>(v));
+        else if constexpr (std::is_signed_v<T>)       visitIntegerSigned(v);
+        else                                          visitIntegerUnsigned(v);
     }
 
     void checkStabilization() {
@@ -342,6 +345,20 @@ inline bool roundedFitsInt(bcsv::ColumnType dst, double r) {
     }
 }
 
+// Does the floating-point type T hold v within tol? NaN counts as held, whatever its payload.
+template<typename T, typename Src>
+inline bool floatHolds(Src v, double tol) {
+    if constexpr (std::is_integral_v<Src>) {
+        (void)tol;                                         // integer casts must be exact
+        if constexpr (std::is_floating_point_v<T>) return magFitsMantissa(absMag(v), std::numeric_limits<T>::digits);
+        else                                       return static_cast<double>(static_cast<T>(v)) == static_cast<double>(v);
+    } else {
+        const double d      = static_cast<double>(v);
+        const double stored = static_cast<double>(static_cast<T>(d));
+        return stored == d || std::isnan(d) || std::fabs(stored - d) <= tol;
+    }
+}
+
 // ── Loss model (bcsvCast spec §9) ──
 // True iff casting a cell of value v (source Src) to dst loses data within tol.
 // Increments oor on a range overflow, and unparseable on a non-numeric string cell
@@ -359,42 +376,28 @@ inline bool cellLoses(bcsv::ColumnType dst, const Src& v, double tol,
         return cellLoses<double>(dst, d, tol, oor, unparseable);
     } else {
         (void)unparseable;                                 // only string cells can be unparseable
-        if (dst == bcsv::ColumnType::STRING) return false; // any → string is lossless
-        if constexpr (std::is_integral_v<Src>) {           // integer source (never bool)
-            switch (dst) {
-                case bcsv::ColumnType::BOOL:   return !(v == Src(0) || v == Src(1));
-                case bcsv::ColumnType::FLOAT:  return !magFitsMantissa(absMag(v), 24);
-                case bcsv::ColumnType::DOUBLE: return !magFitsMantissa(absMag(v), 53);
-                case bcsv::ColumnType::INT8:   if (!std::in_range<int8_t>(v))   { ++oor; return true; } return false;
-                case bcsv::ColumnType::INT16:  if (!std::in_range<int16_t>(v))  { ++oor; return true; } return false;
-                case bcsv::ColumnType::INT32:  if (!std::in_range<int32_t>(v))  { ++oor; return true; } return false;
-                case bcsv::ColumnType::INT64:  if (!std::in_range<int64_t>(v))  { ++oor; return true; } return false;
-                case bcsv::ColumnType::UINT8:  if (!std::in_range<uint8_t>(v))  { ++oor; return true; } return false;
-                case bcsv::ColumnType::UINT16: if (!std::in_range<uint16_t>(v)) { ++oor; return true; } return false;
-                case bcsv::ColumnType::UINT32: if (!std::in_range<uint32_t>(v)) { ++oor; return true; } return false;
-                case bcsv::ColumnType::UINT64: if (!std::in_range<uint64_t>(v)) { ++oor; return true; } return false;
-                default: return true;
+        if (dst == bcsv::ColumnType::VOID) return true;
+        return bcsv::visitColumnType(dst, [&]<typename T>() {
+            if constexpr (std::is_same_v<T, std::string>) {
+                return false;                              // any → string is lossless
+            } else if constexpr (std::is_same_v<T, bool>) {
+                return !(v == Src(0) || v == Src(1));
+            } else if constexpr (!std::is_integral_v<T>) {
+                return !floatHolds<T>(v, tol);
+            } else if constexpr (std::is_integral_v<Src>) {   // never bool
+                if (std::in_range<T>(v)) return false;
+                ++oor;
+                return true;
+            } else {
+                const double d = static_cast<double>(v);
+                if (!std::isfinite(d)) return true;        // NaN/±Inf → int = loss
+                const double r = std::round(d);
+                if (std::fabs(d - r) > tol) return true;   // not whole within tol
+                if (roundedFitsInt(dst, r)) return false;
+                ++oor;
+                return true;
             }
-        } else {                                           // float / double source
-            const double dv = static_cast<double>(v);
-            switch (dst) {
-                case bcsv::ColumnType::DOUBLE: return false;   // float→double exact
-                case bcsv::ColumnType::FLOAT: {
-                    if (std::isnan(dv)) return false;          // NaN canonicalization accepted
-                    const float  f    = static_cast<float>(dv);
-                    const double back = static_cast<double>(f);
-                    return std::fabs(dv - back) > tol;
-                }
-                case bcsv::ColumnType::BOOL:   return !(dv == 0.0 || dv == 1.0);
-                default: {                                     // integer target
-                    if (!std::isfinite(dv)) return true;       // NaN/±Inf → int = loss
-                    const double r = std::round(dv);
-                    if (std::fabs(dv - r) > tol) return true;  // not whole within tol
-                    if (!roundedFitsInt(dst, r)) { ++oor; return true; }
-                    return false;
-                }
-            }
-        }
+        });
     }
 }
 
@@ -409,28 +412,14 @@ inline T satToInt(Src v, uint64_t& clamped) {
         return std::numeric_limits<T>::max();
 }
 
-inline std::string numToString(float v) {
-    char buf[64];
-    auto r = bcsv::compat::to_chars(buf, buf + sizeof(buf), v);
-    return std::string(buf, r.ptr);
-}
-inline std::string numToString(double v) {
-    char buf[64];
-    auto r = bcsv::compat::to_chars(buf, buf + sizeof(buf), v);
-    return std::string(buf, r.ptr);
-}
-
-inline bcsv::ValueType zeroOf(bcsv::ColumnType dst) {
-    switch (dst) {
-        case bcsv::ColumnType::INT8:   return bcsv::ValueType{int8_t(0)};
-        case bcsv::ColumnType::INT16:  return bcsv::ValueType{int16_t(0)};
-        case bcsv::ColumnType::INT32:  return bcsv::ValueType{int32_t(0)};
-        case bcsv::ColumnType::INT64:  return bcsv::ValueType{int64_t(0)};
-        case bcsv::ColumnType::UINT8:  return bcsv::ValueType{uint8_t(0)};
-        case bcsv::ColumnType::UINT16: return bcsv::ValueType{uint16_t(0)};
-        case bcsv::ColumnType::UINT32: return bcsv::ValueType{uint32_t(0)};
-        case bcsv::ColumnType::UINT64: return bcsv::ValueType{uint64_t(0)};
-        default:                       return bcsv::ValueType{int64_t(0)};
+template<typename T>
+inline std::string numToString(T v) {
+    if constexpr (bcsv::detail::is_small_float_v<T>) {
+        return numToString(static_cast<float>(v));
+    } else {
+        char buf[64];
+        auto r = bcsv::compat::to_chars(buf, buf + sizeof(buf), v);
+        return std::string(buf, r.ptr);
     }
 }
 
@@ -446,7 +435,7 @@ inline bcsv::ValueType doubleToIntForced(bcsv::ColumnType dst, double dv, double
         if (!(std::fabs(dv) <= tol || std::fabs(dv - 1.0) <= tol)) ++clamped;
         return bcsv::ValueType{b};
     }
-    if (std::isnan(dv)) { ++clamped; return zeroOf(dst); }
+    if (std::isnan(dv)) { ++clamped; return doubleToIntForced(dst, 0.0, tol, clamped); }
 
     const double r     = std::round(dv);
     auto         count = [&](double stored) { if (std::fabs(stored - dv) > tol) ++clamped; };
@@ -475,42 +464,22 @@ inline bcsv::ValueType doubleToIntForced(bcsv::ColumnType dst, double dv, double
 // `tol` relaxes the "clamped" count for float/double sources (integer casts are exact).
 template<typename Src>
 inline bcsv::ValueType coerce(bcsv::ColumnType dst, Src v, double tol, uint64_t& clamped) {
-    if constexpr (std::is_integral_v<Src>) {           // integer source (never bool)
-        (void)tol;                                     // integer casts are exact
-        switch (dst) {
-            case bcsv::ColumnType::STRING: return bcsv::ValueType{std::to_string(v)};
-            case bcsv::ColumnType::BOOL:
-                if (!(v == Src(0) || v == Src(1))) ++clamped;
-                return bcsv::ValueType{v != Src(0)};
-            case bcsv::ColumnType::INT8:   return bcsv::ValueType{satToInt<int8_t>(v, clamped)};
-            case bcsv::ColumnType::INT16:  return bcsv::ValueType{satToInt<int16_t>(v, clamped)};
-            case bcsv::ColumnType::INT32:  return bcsv::ValueType{satToInt<int32_t>(v, clamped)};
-            case bcsv::ColumnType::INT64:  return bcsv::ValueType{satToInt<int64_t>(v, clamped)};
-            case bcsv::ColumnType::UINT8:  return bcsv::ValueType{satToInt<uint8_t>(v, clamped)};
-            case bcsv::ColumnType::UINT16: return bcsv::ValueType{satToInt<uint16_t>(v, clamped)};
-            case bcsv::ColumnType::UINT32: return bcsv::ValueType{satToInt<uint32_t>(v, clamped)};
-            case bcsv::ColumnType::UINT64: return bcsv::ValueType{satToInt<uint64_t>(v, clamped)};
-            case bcsv::ColumnType::FLOAT:
-                if (!magFitsMantissa(absMag(v), 24)) ++clamped;
-                return bcsv::ValueType{static_cast<float>(v)};
-            case bcsv::ColumnType::DOUBLE:
-                if (!magFitsMantissa(absMag(v), 53)) ++clamped;
-                return bcsv::ValueType{static_cast<double>(v)};
-            default: throw std::runtime_error("coerce: bad integer-source target");
+    return bcsv::visitColumnType(dst, [&]<typename T>() -> bcsv::ValueType {
+        if constexpr (std::is_same_v<T, std::string>) {
+            if constexpr (std::is_integral_v<Src>) return std::to_string(v);
+            else                                   return numToString(v);
+        } else if constexpr (!std::is_integral_v<T>) {
+            if (!floatHolds<T>(v, tol)) ++clamped;
+            return static_cast<T>(v);
+        } else if constexpr (!std::is_integral_v<Src>) {
+            return doubleToIntForced(dst, static_cast<double>(v), tol, clamped);
+        } else if constexpr (std::is_same_v<T, bool>) {
+            if (!(v == Src(0) || v == Src(1))) ++clamped;
+            return v != Src(0);
+        } else {
+            return satToInt<T>(v, clamped);
         }
-    } else {                                           // float / double source
-        switch (dst) {
-            case bcsv::ColumnType::STRING: return bcsv::ValueType{numToString(v)};
-            case bcsv::ColumnType::DOUBLE: return bcsv::ValueType{static_cast<double>(v)};
-            case bcsv::ColumnType::FLOAT: {
-                const double dv = static_cast<double>(v);
-                const float  f  = static_cast<float>(dv);
-                if (!std::isnan(dv) && std::fabs(static_cast<double>(f) - dv) > tol) ++clamped;
-                return bcsv::ValueType{f};
-            }
-            default: return doubleToIntForced(dst, static_cast<double>(v), tol, clamped);
-        }
-    }
+    });
 }
 
 // ════════════════════════════════════════════════════════════════════
@@ -746,21 +715,11 @@ struct CsvColumnProbe {
 // bool. This is the single dispatch shared by the loss scan and the convert pass.
 template<typename RowT, typename Visitor>
 inline void visitTyped(const RowT& row, size_t i, bcsv::ColumnType t, Visitor&& vis) {
-    switch (t) {
-        case bcsv::ColumnType::BOOL:   row.template visitConst<bool>(i, [&](size_t, const bool& b) { vis(static_cast<uint8_t>(b ? 1 : 0)); }, 1); break;
-        case bcsv::ColumnType::INT8:   row.template visitConst<int8_t>(i, [&](size_t, const int8_t& v) { vis(v); }, 1); break;
-        case bcsv::ColumnType::INT16:  row.template visitConst<int16_t>(i, [&](size_t, const int16_t& v) { vis(v); }, 1); break;
-        case bcsv::ColumnType::INT32:  row.template visitConst<int32_t>(i, [&](size_t, const int32_t& v) { vis(v); }, 1); break;
-        case bcsv::ColumnType::INT64:  row.template visitConst<int64_t>(i, [&](size_t, const int64_t& v) { vis(v); }, 1); break;
-        case bcsv::ColumnType::UINT8:  row.template visitConst<uint8_t>(i, [&](size_t, const uint8_t& v) { vis(v); }, 1); break;
-        case bcsv::ColumnType::UINT16: row.template visitConst<uint16_t>(i, [&](size_t, const uint16_t& v) { vis(v); }, 1); break;
-        case bcsv::ColumnType::UINT32: row.template visitConst<uint32_t>(i, [&](size_t, const uint32_t& v) { vis(v); }, 1); break;
-        case bcsv::ColumnType::UINT64: row.template visitConst<uint64_t>(i, [&](size_t, const uint64_t& v) { vis(v); }, 1); break;
-        case bcsv::ColumnType::FLOAT:  row.template visitConst<float>(i, [&](size_t, const float& v) { vis(v); }, 1); break;
-        case bcsv::ColumnType::DOUBLE: row.template visitConst<double>(i, [&](size_t, const double& v) { vis(v); }, 1); break;
-        case bcsv::ColumnType::STRING: row.template visitConst<std::string>(i, [&](size_t, const std::string& s) { vis(s); }, 1); break;
-        default: break;
-    }
+    if (t == bcsv::ColumnType::VOID) return;
+    bcsv::visitColumnType(t, [&]<typename T>() {
+        if constexpr (std::is_same_v<T, bool>) vis(static_cast<uint8_t>(row.template get<bool>(i)));
+        else                                   vis(row.template get<T>(i));
+    });
 }
 
 } // namespace bcsv_cli

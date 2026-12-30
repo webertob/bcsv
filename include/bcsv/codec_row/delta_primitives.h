@@ -73,7 +73,7 @@ BCSV_ALWAYS_INLINE T applyDelta(T prev, uint64_t delta) {
     if constexpr (std::is_floating_point_v<T>)
         return std::bit_cast<T>(static_cast<U>(p ^ d));
     else
-        return static_cast<T>(static_cast<U>(p + static_cast<U>(zigzagDecode(d))));
+        return std::bit_cast<T>(static_cast<U>(p + static_cast<U>(zigzagDecode(d))));
 }
 
 template<typename T>
@@ -82,7 +82,7 @@ BCSV_ALWAYS_INLINE T computeGradient(T curr, T prev) {
     if constexpr (std::is_floating_point_v<T>)
         return curr - prev;
     else
-        return static_cast<T>(static_cast<U>(static_cast<U>(curr) - static_cast<U>(prev)));
+        return std::bit_cast<T>(static_cast<U>(std::bit_cast<U>(curr) - std::bit_cast<U>(prev)));
 }
 
 /// The value of code 1.
@@ -92,7 +92,7 @@ BCSV_ALWAYS_INLINE T predict(T prev, T grad) {
     if constexpr (std::is_floating_point_v<T>)
         return prev + grad;
     else
-        return static_cast<T>(static_cast<U>(static_cast<U>(prev) + static_cast<U>(grad)));
+        return std::bit_cast<T>(static_cast<U>(std::bit_cast<U>(prev) + std::bit_cast<U>(grad)));
 }
 
 /// True if code 1 gives exactly the bits of curr. Never for a NaN prediction: which NaN

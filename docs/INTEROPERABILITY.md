@@ -232,6 +232,8 @@ All numeric types are **bit-compatible** across languages:
 | INT64 | int64_t | int64_t | int | long | 8 bytes | Little |
 | FLOAT | float | float | float | float | 4 bytes | IEEE 754 |
 | DOUBLE | double | double | float | double | 8 bytes | IEEE 754 |
+| FLOAT16 | bcsv::float16 | float | float | float | 2 bytes | IEEE 754 |
+| FLOAT8_E4M3, FLOAT8_E5M2 | bcsv::float8_e4m3, float8_e5m2 | float | float | float | 1 byte | N/A |
 
 **All platforms use little-endian and IEEE 754 floating point.**
 
@@ -249,6 +251,7 @@ Caveats at the boundaries:
 - **CSV bridge** (`csv2bcsv`/`bcsv2csv`, `CsvWriter`/`CsvReader`): special
   *values* are preserved (`nan`, `inf`, `-inf`, `-0`), NaN payload bits are
   not (text has no representation for them).
+- **Sampler**: a sampler expression may change the payload of a signalling `NaN`.
 - **pandas** (`pybcsv.write_dataframe`): float `NaN` is preserved by default
   (`nan_policy="preserve"`). pandas cannot distinguish `None` from `NaN` in
   float columns — both are written as `NaN`. Non-float columns cannot

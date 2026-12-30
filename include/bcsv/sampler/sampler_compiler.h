@@ -27,10 +27,13 @@ namespace bcsv {
     // ── Opcodes ─────────────────────────────────────────────────────
 
     enum class SamplerOpcode : uint8_t {
-        // Load (type-specialised)
-        LOAD_BOOL,   LOAD_INT8,   LOAD_INT16,  LOAD_INT32,  LOAD_INT64,
+        // Load, one for each ColumnType with the same value
+        LOAD_BOOL,
         LOAD_UINT8,  LOAD_UINT16, LOAD_UINT32, LOAD_UINT64,
+        LOAD_INT8,   LOAD_INT16,  LOAD_INT32,  LOAD_INT64,
         LOAD_FLOAT,  LOAD_DOUBLE, LOAD_STRING,
+        LOAD_FLOAT16, LOAD_FLOAT8_E4M3, LOAD_FLOAT8_E5M2,
+        LAST_LOAD = LOAD_FLOAT8_E5M2,
 
         // Constants
         CONST_BOOL,  CONST_INT,   CONST_UINT,  CONST_FLOAT, CONST_STRING,
@@ -111,7 +114,7 @@ namespace bcsv {
 
     constexpr SamplerOpcodeInfo samplerOpcodeInfo(SamplerOpcode op) {
         using Op = SamplerOpcode;
-        if (op <= Op::LOAD_STRING) return {4, 0, +1};   // row offset i16 + column u16
+        if (op <= Op::LAST_LOAD) return {4, 0, +1};   // row offset i16 + column u16
         switch (op) {
             case Op::CONST_BOOL:    return {1, 0, +1};
             case Op::CONST_INT:
@@ -260,26 +263,12 @@ namespace bcsv {
                 auto op = static_cast<SamplerOpcode>(bc.code[ip++]);
                 out << opcodeName(op);
 
+                if (op <= SamplerOpcode::LAST_LOAD) {
+                    int16_t ro = readI16(bc.code, ip); ip += 2;
+                    uint16_t col = readU16(bc.code, ip); ip += 2;
+                    out << " row_off=" << ro << " col=" << col;
+                }
                 switch (op) {
-                    // Load: row_off:i16, col:u16
-                    case SamplerOpcode::LOAD_BOOL:
-                    case SamplerOpcode::LOAD_INT8:
-                    case SamplerOpcode::LOAD_INT16:
-                    case SamplerOpcode::LOAD_INT32:
-                    case SamplerOpcode::LOAD_INT64:
-                    case SamplerOpcode::LOAD_UINT8:
-                    case SamplerOpcode::LOAD_UINT16:
-                    case SamplerOpcode::LOAD_UINT32:
-                    case SamplerOpcode::LOAD_UINT64:
-                    case SamplerOpcode::LOAD_FLOAT:
-                    case SamplerOpcode::LOAD_DOUBLE:
-                    case SamplerOpcode::LOAD_STRING: {
-                        int16_t ro = readI16(bc.code, ip); ip += 2;
-                        uint16_t col = readU16(bc.code, ip); ip += 2;
-                        out << " row_off=" << ro << " col=" << col;
-                        break;
-                    }
-
                     case SamplerOpcode::CONST_BOOL: {
                         out << " " << (bc.code[ip++] ? "true" : "false");
                         break;
@@ -418,23 +407,8 @@ namespace bcsv {
         // ── Type-specific load ──────────────────────────────────────
 
         void emitLoad(int16_t row_off, uint16_t col, ColumnType ct) {
-            SamplerOpcode op;
-            switch (ct) {
-                case ColumnType::BOOL:   op = SamplerOpcode::LOAD_BOOL;   break;
-                case ColumnType::INT8:   op = SamplerOpcode::LOAD_INT8;   break;
-                case ColumnType::INT16:  op = SamplerOpcode::LOAD_INT16;  break;
-                case ColumnType::INT32:  op = SamplerOpcode::LOAD_INT32;  break;
-                case ColumnType::INT64:  op = SamplerOpcode::LOAD_INT64;  break;
-                case ColumnType::UINT8:  op = SamplerOpcode::LOAD_UINT8;  break;
-                case ColumnType::UINT16: op = SamplerOpcode::LOAD_UINT16; break;
-                case ColumnType::UINT32: op = SamplerOpcode::LOAD_UINT32; break;
-                case ColumnType::UINT64: op = SamplerOpcode::LOAD_UINT64; break;
-                case ColumnType::FLOAT:  op = SamplerOpcode::LOAD_FLOAT;  break;
-                case ColumnType::DOUBLE: op = SamplerOpcode::LOAD_DOUBLE; break;
-                case ColumnType::STRING: op = SamplerOpcode::LOAD_STRING; break;
-                default:                 op = SamplerOpcode::LOAD_INT64;  break;
-            }
-            emit(op);
+            // A VOID column has no value. Its load throws, unless the rows pass through unread.
+            emit(ct == ColumnType::VOID ? SamplerOpcode::LOAD_INT64 : static_cast<SamplerOpcode>(ct));
             emitI16(row_off);
             emitU16(col);
         }
@@ -692,6 +666,9 @@ namespace bcsv {
                 case SamplerOpcode::LOAD_FLOAT:    return "LOAD_FLOAT";
                 case SamplerOpcode::LOAD_DOUBLE:   return "LOAD_DOUBLE";
                 case SamplerOpcode::LOAD_STRING:   return "LOAD_STRING";
+                case SamplerOpcode::LOAD_FLOAT16:     return "LOAD_FLOAT16";
+                case SamplerOpcode::LOAD_FLOAT8_E4M3: return "LOAD_FLOAT8_E4M3";
+                case SamplerOpcode::LOAD_FLOAT8_E5M2: return "LOAD_FLOAT8_E5M2";
                 case SamplerOpcode::CONST_BOOL:    return "CONST_BOOL";
                 case SamplerOpcode::CONST_INT:     return "CONST_INT";
                 case SamplerOpcode::CONST_UINT:    return "CONST_UINT";

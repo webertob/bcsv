@@ -72,7 +72,9 @@ def _get_bcsv_type_from_pandas_dtype(dtype) -> ColumnType:
             # Default to INT64 for other integer types
             return ColumnType.INT64
     elif pd.api.types.is_float_dtype(dtype):
-        if dtype == np.float32:
+        if getattr(dtype, "numpy_dtype", dtype) == np.float16:   # also Arrow-backed
+            return ColumnType.FLOAT16
+        elif dtype == np.float32:
             return ColumnType.FLOAT
         else:
             return ColumnType.DOUBLE
@@ -99,6 +101,9 @@ def _get_pandas_dtype_from_bcsv_type(col_type: ColumnType) -> Union[str, np.dtyp
         ColumnType.FLOAT: np.float32,
         ColumnType.DOUBLE: np.float64,
         ColumnType.STRING: str,
+        ColumnType.FLOAT16: np.float16,
+        ColumnType.FLOAT8_E4M3: np.float32,
+        ColumnType.FLOAT8_E5M2: np.float32,
     }
     return type_mapping.get(col_type, str)
 
@@ -178,7 +183,8 @@ def write_dataframe(df,
         col_types.append(ct)
 
         col = df[col_name]
-        is_float_col = ct in (ColumnType.FLOAT, ColumnType.DOUBLE)
+        is_float_col = ct in (ColumnType.FLOAT, ColumnType.DOUBLE, ColumnType.FLOAT16,
+                              ColumnType.FLOAT8_E4M3, ColumnType.FLOAT8_E5M2)
 
         if col.isna().any():
             if is_float_col and nan_policy == "preserve":

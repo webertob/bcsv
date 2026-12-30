@@ -221,45 +221,7 @@ static std::vector<ColumnProbeState> scanFile(
             if (!p.alive)
                 continue;
 
-            switch (p.original_type) {
-                case bcsv::ColumnType::INT8:
-                    reader.row().visitConst<int8_t>(i, [&](size_t, const int8_t& v) { p.visitIntegerSigned(static_cast<int64_t>(v)); }, 1);
-                    break;
-                case bcsv::ColumnType::INT16:
-                    reader.row().visitConst<int16_t>(i, [&](size_t, const int16_t& v) { p.visitIntegerSigned(static_cast<int64_t>(v)); }, 1);
-                    break;
-                case bcsv::ColumnType::INT32:
-                    reader.row().visitConst<int32_t>(i, [&](size_t, const int32_t& v) { p.visitIntegerSigned(static_cast<int64_t>(v)); }, 1);
-                    break;
-                case bcsv::ColumnType::INT64:
-                    reader.row().visitConst<int64_t>(i, [&](size_t, const int64_t& v) { p.visitIntegerSigned(v); }, 1);
-                    break;
-                case bcsv::ColumnType::UINT8:
-                    reader.row().visitConst<uint8_t>(i, [&](size_t, const uint8_t& v) { p.visitIntegerUnsigned(static_cast<uint64_t>(v)); }, 1);
-                    break;
-                case bcsv::ColumnType::UINT16:
-                    reader.row().visitConst<uint16_t>(i, [&](size_t, const uint16_t& v) { p.visitIntegerUnsigned(static_cast<uint64_t>(v)); }, 1);
-                    break;
-                case bcsv::ColumnType::UINT32:
-                    reader.row().visitConst<uint32_t>(i, [&](size_t, const uint32_t& v) { p.visitIntegerUnsigned(static_cast<uint64_t>(v)); }, 1);
-                    break;
-                case bcsv::ColumnType::UINT64:
-                    reader.row().visitConst<uint64_t>(i, [&](size_t, const uint64_t& v) { p.visitIntegerUnsigned(v); }, 1);
-                    break;
-                case bcsv::ColumnType::FLOAT:
-                    reader.row().visitConst<float>(i, [&](size_t, const float& v) { p.visitFloat(static_cast<double>(v)); }, 1);
-                    break;
-                case bcsv::ColumnType::DOUBLE:
-                    reader.row().visitConst<double>(i, [&](size_t, const double& v) { p.visitFloat(v); }, 1);
-                    break;
-                case bcsv::ColumnType::STRING:
-                    reader.row().visitConst<std::string>(i, [&](size_t, const std::string& s) { p.visitString(s); }, 1);
-                    break;
-                default:
-                    p.alive = false;
-                    --alive_count;
-                    break;
-            }
+            visitTyped(reader.row(), i, p.original_type, [&](const auto& v) { p.visit(v); });
         }
 
         for (size_t i : selected_cols_out) {

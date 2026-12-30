@@ -472,6 +472,26 @@ with Delta they read slower (0.76 times). To compare library versions, use
 
 ---
 
+## Small floats (since 1.6)
+
+| Column type | Format | Largest value | Too large becomes |
+|---|---|---|---|
+| `FLOAT16` | IEEE 754 binary16 | 65504 | infinity |
+| `FLOAT8_E4M3` | OCP E4M3, no infinity | 448 | NaN |
+| `FLOAT8_E5M2` | OCP E5M2 | 57344 | infinity |
+
+They only store: calculate with `float` or `double`. Reading is exact, writing rounds to the nearest value, ties to even.
+
+| | One cell | Whole columns |
+|---|---|---|
+| C++ | `bcsv::float16`, `float8_e4m3`, `float8_e5m2`; explicit conversion: `row.set(0, float16(0.1f))`, `static_cast<float>(row.get<float16>(0))` | – |
+| C, C#, Unity | as `float`: `bcsv_row_get_float16()`, `bcsv_row_get_float8()`, `GetFloat16()`, `GetFloat8()` and the setters. The `float8` functions serve both FLOAT8 types. `bcsv_row_get_double()` and `GetDouble()` read them too | raw bits: `uint16_t` / `ushort`, `uint8_t` / `byte` |
+| Python | `float` | `FLOAT16`: `numpy.float16`, Arrow `halffloat`. FLOAT8: `float32`, because neither has an 8-bit float |
+
+pybcsv raises an error for a value that is too large, as for all types. In CSV files they are written like a `float`; a cell that is too
+large, or nonzero but rounds to 0, counts as a parse error. The CLI tools name them `float16` (or `f16`, `half`), `float8_e4m3` and `float8_e5m2`; `csv2bcsv` and
+`bcsvCast` use them only on request.
+
 ## File Flags, and those that are output-only
 
 `FileFlags` is a bit set carried in every file's header, and it is reported by
@@ -508,6 +528,7 @@ writer.Open(path, flags: FileFlags.ZeroOrderHold | FileFlags.BatchCompress);
 The codec is chosen where the writer is constructed, and nowhere else. `delta` is the default.
 `delta_sparse` (1.6) is for files with many columns of which most rarely change: such a column costs nothing
 in a row, so wide recordings are smaller, above all without compression, and faster to write and to read.
+It also suits strings that come again, such as states or names: a repeat within a packet is a short reference.
 
 ```cpp
 bcsv::WriterZoH<bcsv::Layout> writer(layout);    // C++: a template argument

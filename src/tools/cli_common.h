@@ -148,21 +148,7 @@ inline void printVersion(const std::string& tool, std::ostream& os = std::cout) 
 
 /// Convert ColumnType to human-readable string.
 inline std::string columnTypeStr(bcsv::ColumnType type) {
-    switch (type) {
-        case bcsv::ColumnType::BOOL:   return "bool";
-        case bcsv::ColumnType::INT8:   return "int8";
-        case bcsv::ColumnType::UINT8:  return "uint8";
-        case bcsv::ColumnType::INT16:  return "int16";
-        case bcsv::ColumnType::UINT16: return "uint16";
-        case bcsv::ColumnType::INT32:  return "int32";
-        case bcsv::ColumnType::UINT32: return "uint32";
-        case bcsv::ColumnType::INT64:  return "int64";
-        case bcsv::ColumnType::UINT64: return "uint64";
-        case bcsv::ColumnType::FLOAT:  return "float";
-        case bcsv::ColumnType::DOUBLE: return "double";
-        case bcsv::ColumnType::STRING: return "string";
-        default:                       return "unknown";
-    }
+    return type == bcsv::ColumnType::VOID ? "unknown" : std::string(bcsv::toString(type));
 }
 
 // ── formatBytes ────────────────────────────────────────────────────
@@ -465,51 +451,6 @@ inline std::string jsonStr(const std::string& s) {
     return out;
 }
 
-// ── Column type classification ────────────────────────────────────
-
-/// True for BOOL and every fixed-width integer type.
-inline bool isIntegerType(bcsv::ColumnType t) noexcept {
-    switch (t) {
-        case bcsv::ColumnType::BOOL:
-        case bcsv::ColumnType::INT8:   case bcsv::ColumnType::INT16:
-        case bcsv::ColumnType::INT32:  case bcsv::ColumnType::INT64:
-        case bcsv::ColumnType::UINT8:  case bcsv::ColumnType::UINT16:
-        case bcsv::ColumnType::UINT32: case bcsv::ColumnType::UINT64:
-            return true;
-        default:
-            return false;
-    }
-}
-
-inline bool isSignedIntType(bcsv::ColumnType t) noexcept {
-    switch (t) {
-        case bcsv::ColumnType::INT8:  case bcsv::ColumnType::INT16:
-        case bcsv::ColumnType::INT32: case bcsv::ColumnType::INT64:
-            return true;
-        default:
-            return false;
-    }
-}
-
-inline bool isUnsignedIntType(bcsv::ColumnType t) noexcept {
-    switch (t) {
-        case bcsv::ColumnType::UINT8:  case bcsv::ColumnType::UINT16:
-        case bcsv::ColumnType::UINT32: case bcsv::ColumnType::UINT64:
-            return true;
-        default:
-            return false;
-    }
-}
-
-inline bool isFloatType(bcsv::ColumnType t) noexcept {
-    return t == bcsv::ColumnType::FLOAT || t == bcsv::ColumnType::DOUBLE;
-}
-
-/// Every type except VOID is a legal cast source/target.
-inline bool isCastableType(bcsv::ColumnType t) noexcept {
-    return t != bcsv::ColumnType::VOID;
-}
-
 // ── Type-name parsing (canonical names + aliases) ─────────────────
 
 /// Parse a type name (canonical or alias, case-insensitive) into a ColumnType.
@@ -548,6 +489,8 @@ inline bcsv::ColumnType parseColumnType(std::string s, bool allow_void = false) 
         {"uint64", bcsv::ColumnType::UINT64}, {"ui64", bcsv::ColumnType::UINT64}, {"u64", bcsv::ColumnType::UINT64}, {"ulong", bcsv::ColumnType::UINT64},
         {"float", bcsv::ColumnType::FLOAT},   {"f", bcsv::ColumnType::FLOAT}, {"f32", bcsv::ColumnType::FLOAT}, {"single", bcsv::ColumnType::FLOAT},
         {"double", bcsv::ColumnType::DOUBLE}, {"d", bcsv::ColumnType::DOUBLE}, {"f64", bcsv::ColumnType::DOUBLE},
+        {"float16", bcsv::ColumnType::FLOAT16}, {"f16", bcsv::ColumnType::FLOAT16}, {"half", bcsv::ColumnType::FLOAT16},
+        {"float8_e4m3", bcsv::ColumnType::FLOAT8_E4M3}, {"float8_e5m2", bcsv::ColumnType::FLOAT8_E5M2},
         {"string", bcsv::ColumnType::STRING}, {"str", bcsv::ColumnType::STRING}, {"s", bcsv::ColumnType::STRING},
     };
     auto it = ALIASES.find(s);
@@ -556,8 +499,8 @@ inline bcsv::ColumnType parseColumnType(std::string s, bool allow_void = false) 
 
     throw std::runtime_error(
         "Unknown type '" + s + "'. Valid: bool int8 int16 int32 int64 "
-        "uint8 uint16 uint32 uint64 float double string "
-        "(aliases: i8..i64, ui8..ui64/u8..u64, b, ch/char/byte, f/f32, d/f64, "
+        "uint8 uint16 uint32 uint64 float double string float16 float8_e4m3 float8_e5m2 "
+        "(aliases: i8..i64, ui8..ui64/u8..u64, b, ch/char/byte, f/f32, d/f64, f16/half, "
         "str/s, int=int32, long=int64, uint=uint32, short, ushort, ulong)");
 }
 

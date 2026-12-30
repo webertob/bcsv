@@ -124,7 +124,7 @@ csv2bcsv --skip-header --names 'time,value' data.csv  # Replace a junk header
 csv2bcsv --types 'id=uint64,3:5=float' data.csv       # Force column types
 csv2bcsv --rows '0:9999' --cols '0:3,temp' data.csv   # Convert a subset
 csv2bcsv --sample 0 data.csv                          # Full pre-scan (one write pass)
-csv2bcsv --row-codec delta_sparse wide.csv out.bcsv   # Many columns that rarely change; reading needs 1.6
+csv2bcsv --row-codec delta_sparse wide.csv out.bcsv   # Many columns that rarely change, or repeated strings; reading needs 1.6
 csv2bcsv --benchmark data.csv output.bcsv             # Measure throughput
 ```
 
@@ -209,8 +209,10 @@ file, reported as `"passes":3` in the benchmark JSON):
 
 For known-hostile data (e.g. auto-incrementing IDs that outgrow the sample),
 `--sample 0` scans the whole file before writing — guaranteeing a single write
-pass. Forced `--types` columns never widen: misfitting cells are clamped
-(saturated) with a warning summary, or abort the conversion under `--strict`.
+pass. Forced `--types` columns never widen: a misfitting cell is stored with a
+warning summary, or aborts the conversion under `--strict`. An integer column
+takes the saturated value; in a float column a value that is too large becomes
+infinity (`NaN` in `float8_e4m3`, which has no infinity).
 
 The output is written to a temp file and atomically renamed, so a failed or
 aborted conversion never destroys an existing output file.
@@ -689,15 +691,16 @@ Whether values are compared strictly or with cross-type coercion depends on whet
 
 | Comparison | Mechanism | Precision |
 |-----------|-----------|-----------|
-| int vs int | `std::cmp_equal` (C++20) | Lossless, handles all signedness |
-| INT8–UINT16 vs FLOAT | Both compared in `float` | Always exact |
-| INT32/UINT32 vs FLOAT/DOUBLE | Both promoted to `double` | Always exact |
-| INT64/UINT64 vs FLOAT/DOUBLE | Both promoted to `double` | Exact only within ±2^53 |
-| FLOAT vs DOUBLE | Widen float to `double` | Always exact |
+| int vs int (BOOL included) | `std::cmp_equal` (C++20) | Lossless, handles all signedness |
+| BOOL–UINT32 vs float | Both widened to `double` | Always exact |
+| INT64/UINT64 vs float | Both widened to `double` | Exact only within ±2^53 |
+| float vs float | Both widened to `double` | Always exact |
 | STRING vs STRING | Exact string match | — |
 | STRING vs numeric | Mismatch (use `--string-to-value` to parse string as number) | — |
 
-For INT64/UINT64 vs float/double: if the integer exceeds `±2^53`, default behavior is to report as mismatch. Use `--allow-imprecise` to proceed with double comparison.
+"float" stands for FLOAT16, FLOAT8_E4M3, FLOAT8_E5M2, FLOAT and DOUBLE. `NaN` equals `NaN` between two float columns, and never an integer or a string. `--tolerance` applies to every comparison with a float column and to STRING vs numeric; integers compare exactly. An infinity equals the same infinity at any tolerance.
+
+For INT64/UINT64 vs float: if the integer exceeds `±2^53`, default behavior is to report as mismatch. Use `--allow-imprecise` to proceed with double comparison.
 
 String-to-value (`--string-to-value`): trims leading/trailing whitespace, then attempts to parse as number. If parse fails (e.g. `"12x"`), the cells are a mismatch.
 
@@ -814,7 +817,7 @@ Quote it (shells expand unquoted `{ }`). Two mutually exclusive forms:
 - **Map** — `'0=int32,price=uint64,7:8=float,-1=bool'` (index, `i:j` range, or column **name** `=` type; negative-from-end indices allowed; a subset of columns; numeric-looking names must be addressed by index).
 - **List** — `'int32,uint64,bool,...'` (one type per column, covering **every** column).
 
-Type names: `bool int8 int16 int32 int64 uint8 uint16 uint32 uint64 float double string`, plus aliases `i8..i64`, `ui8..ui64`/`u8..u64`, `b`, `ch`/`char`/`byte` (→uint8), `f`/`f32`, `d`/`f64`, `str`/`s`, `int`=int32, `long`=int64, `short`, `ushort`, `uint`=uint32, `ulong`.
+Type names: `bool int8 int16 int32 int64 uint8 uint16 uint32 uint64 float double string float16 float8_e4m3 float8_e5m2`, plus aliases `i8..i64`, `ui8..ui64`/`u8..u64`, `b`, `ch`/`char`/`byte` (→uint8), `f`/`f32`, `d`/`f64`, `f16`/`half`, `str`/`s`, `int`=int32, `long`=int64, `short`, `ushort`, `uint`=uint32, `ulong`.
 
 ### Options
 
@@ -832,7 +835,7 @@ Type names: `bool int8 int16 int32 int64 uint8 uint16 uint32 uint64 float double
 
 ### Force semantics (`--static`)
 
-Non-representable cells are made deterministic rather than rejected: out-of-range → **saturate/clamp** to the target min/max; float→int → round to nearest (`std::round`); `NaN`→0; `±Inf`→min/max; a non-numeric **string** → hard error (exit 1). Each affected column is reported on stderr.
+Non-representable cells are made deterministic rather than rejected. Integer targets: out-of-range → **saturate/clamp** to the target min/max; float→int → round to nearest (`std::round`); `NaN`→0; `±Inf`→min/max. A BOOL target takes every nonzero value, `NaN` included, as true. Float targets round to the nearest value of the type: too large → infinity, or `NaN` in `float8_e4m3`, which has no infinity; `NaN` stays `NaN`. A non-numeric **string** is a hard error (exit 1). Each affected column is reported on stderr.
 
 ### Exit Codes
 
