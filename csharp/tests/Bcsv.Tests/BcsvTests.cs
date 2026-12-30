@@ -689,7 +689,7 @@ public class BcsvTests : IDisposable
             File.WriteAllBytes(path, bytes[..size]);
             Assert.Throws<BcsvException>(() => BcsvColumns.ReadColumns(path));
             using var reader = new BcsvReader();
-            if (reader.TryOpen(path)) { while (reader.ReadNext()) { } }
+            if (reader.TryOpen(path)) Assert.Throws<BcsvException>(() => { while (reader.ReadNext()) { } });
             Assert.NotEqual("", reader.ErrorMessage);
         }
     }
