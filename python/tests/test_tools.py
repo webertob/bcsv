@@ -12,6 +12,8 @@ source build with PYBCSV_BUILD_TOOLS=ON followed by `pip install`), so the
 functional tests skip themselves when csv2bcsv is not resolvable.
 """
 
+import json
+
 import pytest
 
 import pybcsv
@@ -70,3 +72,16 @@ def test_csv_roundtrip_via_tools(tmp_path):
     assert reader.open(str(bcsv_path))
     assert reader.row_count() == 3
     reader.close()
+
+
+@needs_tools
+def test_downgrade_via_tools(tmp_path):
+    csv_in = tmp_path / "in.csv"
+    csv_in.write_text("id,value\n1,1.5\n2,2.5\n")
+    source, old = tmp_path / "data.bcsv", tmp_path / "old.bcsv"
+    tools.run("csv2bcsv", csv_in, source)
+
+    report = json.loads(tools.run("bcsvConvert", "--to", "1.5", "--json", source, old).stdout)
+    assert report["rows"] == 2
+    assert "file version: 1.6.0 -> 1.5.0" in report["changes"]
+    assert old.read_bytes()[:4] == b"BCSV"

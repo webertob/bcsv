@@ -153,6 +153,7 @@ PATH in an activated venv with no compiler or CMake required:
 | `bcsv2csv` | BCSV → CSV with row/column selection |
 | `bcsvHeader` | Show a file's schema |
 | `bcsvHead` / `bcsvTail` | Show the first/last N rows |
+| `bcsvConvert` | Other codecs or metadata; a file that bcsv 1.5 can read (`--to 1.5`) |
 | `bcsvCast` | Change/narrow column types |
 | `bcsvSampler` | Filter/project rows with a condition expression |
 | `bcsvValidate` | Integrity-check a file |

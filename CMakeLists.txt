@@ -368,6 +368,7 @@ if(BUILD_TOOLS)
             bcsvRepair
             bcsvCast
             bcsvCompare
+            bcsvConvert
         RUNTIME DESTINATION bin
     )
 endif()

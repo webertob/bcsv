@@ -19,7 +19,7 @@
  *   - encodingDescription()     — row/file codec + level → summary string
  *   - printLayoutSummary()      — tabular layout dump to any ostream
  *   - resolveCodecFlags()       — file codec string → FileFlags + compression level
- *   - printMetadata(), copyMetadata() — header and footer metadata of a file
+ *   - printMetadata(), copyMetadata(), addMetadata() — header and footer metadata
  *   - writeViaTemp()            — write beside the target, then rename
  *   - VALID_FILE_CODECS / VALID_ROW_CODECS — canonical string lists
  *
@@ -577,6 +577,23 @@ inline void printMetadata(std::ostream& os, const char* label, const bcsv::Metad
         const std::string quoted = jsonStr(key);   // no control characters on the terminal
         os << "  " << quoted.substr(1, quoted.size() - 2) << " (" << metadataType(value)
            << ") = " << metadataValue(value) << "\n";
+    }
+}
+
+/// Set the KEY=VALUE pairs of `option` in `metadata`, as texts or as JSON text.
+inline void addMetadata(bcsv::Metadata& metadata, const std::vector<std::string>& pairs,
+                        const std::string& option, bool json) {
+    for (const std::string& pair : pairs) {
+        const size_t eq = pair.find('=');
+        if (eq == std::string::npos)
+            throw std::invalid_argument(option + ": expected KEY=VALUE, got '" + pair + "'");
+        const std::string value = pair.substr(eq + 1);
+        try {
+            metadata.set(pair.substr(0, eq), json ? bcsv::MetadataValue(bcsv::Json{value})
+                                                  : bcsv::MetadataValue(value));
+        } catch (const std::invalid_argument& e) {
+            throw std::invalid_argument(option + ": " + e.what());
+        }
     }
 }
 
