@@ -17,6 +17,23 @@ the API stays compatible.
 
 ### Fixed
 
+- **Interrupted files are read without an error.** A file whose writer never reached
+  `close()` has no footer and may end inside a packet or row. Every reader (C++, C,
+  Python, C#, Unity) and every reading tool now opens it, delivers its complete rows
+  and ends normally. Before, a row loop raised at the cut packet,
+  `read_columns()`, `read_dataframe()` and the other bulk readers returned nothing,
+  a file cut in its first packet did not open, and `ReaderDirectAccess::open()`,
+  `bcsv_reader_open()` and C#'s `Open()` refused a file without a footer.
+  `rowCount()` and `read(index)` include the complete rows of a cut
+  `packet`/`packet_lz4` packet. This applies to a file that simply ends, or has zero
+  bytes behind its last complete packet or row.
+- **Damage is an error:** a packet, row or footer that is all there but
+  does not match its checksum or is malformed. New errors: a damaged footer (a row
+  loop ignored it), a wrong row length in a stream file with valid rows behind it (it
+  looked like the end), pybcsv `count_rows()` on a damaged file without a valid
+  footer (it counted the rows before the damage), and Unity's `BcsvPlayer`, which plays no damaged recording.
+- **Tools:** the reading tools print one line on stderr for an interrupted file;
+  `bcsvValidate` reports it as before.
 - **`bcsvRepair --in-place`** without `--backup` refuses a repair that drops rows,
   or that cannot tell whether it does: exit code 1, the file is not touched. With
   one damaged bit in the file header it replaced an intact file by an empty one

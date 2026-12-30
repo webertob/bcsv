@@ -148,7 +148,8 @@ bcsv_reader_t       bcsv_reader_create  (void);
 void                bcsv_reader_destroy (bcsv_reader_t reader);
 
 void                bcsv_reader_close   (bcsv_reader_t reader);
-// A stream-mode file has no footer: it is read once at open to count its rows.
+// A file without a footer is read once at open to count its complete rows: stream
+// mode, or a writer that never reached close(). An interrupted file is no error.
 bool                bcsv_reader_open    (bcsv_reader_t reader, const char* filename);
 bool                bcsv_reader_open_ex (bcsv_reader_t reader, const char* filename, bool rebuild_footer);  // open with optional footer rebuild
 bool                bcsv_reader_is_open (const_bcsv_reader_t reader);

@@ -76,6 +76,8 @@ int main(int argc, char* argv[]) {
             return 1;
         }
 
+        bcsv_cli::noteIfInterrupted(config.input_file, reader.fileFlags());
+
         const auto& layout = reader.layout();
         if (config.verbose) {
             std::cerr << "Layout contains " << layout.columnCount() << " columns" << std::endl;

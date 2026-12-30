@@ -186,6 +186,33 @@ namespace BCSV.Tests
             }
         }
 
+        /// <summary>A recording whose writer was never closed is no error.</summary>
+        [Test]
+        public void AnInterruptedRecordingIsReadUpToItsLastCompleteRow()
+        {
+            foreach (var flags in new[] { FileFlags.BatchCompress, FileFlags.None, FileFlags.StreamMode })
+            {
+                string path = Recording(50000, flags);
+                byte[] bytes = File.ReadAllBytes(path);
+                Array.Resize(ref bytes, bytes.Length * 2 / 3);
+                File.WriteAllBytes(path, bytes);
+                using (var reader = new BcsvReader())
+                {
+                    Assert.IsTrue(reader.TryOpen(path), reader.ErrorMessage);
+                    int rows = 0;
+                    while (reader.ReadNext()) Assert.AreEqual(rows++, reader.Row.GetInt32(0));
+                    Assert.AreEqual("", reader.ErrorMessage);
+                    Assert.AreEqual(rows, reader.RowCount);
+                    Assert.Less(rows, 50000);
+                    // The batch file is a single packet, one compressed block: cut, it has no rows.
+                    if (flags == FileFlags.BatchCompress) Assert.AreEqual(0, rows);
+                    else Assert.Greater(rows, 0);
+                    using (var data = BcsvColumns.ReadColumns(path))
+                        Assert.AreEqual(rows, data.RowCount);
+                }
+            }
+        }
+
         // ── A file that cannot be finished ──────────────────────────────
 
         [Test]

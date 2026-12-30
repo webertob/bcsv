@@ -29,6 +29,7 @@
  */
 
 #include "file_codec_concept.h"
+#include "file_end.h"
 #include "../byte_buffer.h"
 #include "../checksum.hpp"
 #include "../definitions.h"
@@ -65,6 +66,7 @@ public:
         packet_size_limit_ = header.getPacketSize();
         single_packet_ = false;
         max_row_length_ = MAX_ROW_LENGTH;
+        first_packet_pos_ = is.tellg();
         // Open first packet for reading (absorbed from former openFirstPacketForRead).
         // May be false if the file is empty (footer immediately after file header).
         packet_open_ = openPacketRead(is);
@@ -153,7 +155,7 @@ public:
         try {
             vleDecode<uint64_t, true>(is, rowLen, &packet_hash_);
         } catch (const std::exception& ex) {
-            if (is.eof()) {
+            if (endsHere(is)) {
                 return EOF_SENTINEL;
             }
             throw std::runtime_error(
@@ -162,7 +164,9 @@ public:
 
         // Handle packet terminator → try to open next packet
         while (rowLen == PCKT_TERMINATOR) {
-            closePacketRead(is);
+            if (!closePacketRead(is)) {
+                return EOF_SENTINEL;
+            }
             if (single_packet_) {          // direct access: this packet only
                 packet_open_ = false;
                 return EOF_SENTINEL;
@@ -175,7 +179,7 @@ public:
             try {
                 vleDecode<uint64_t, true>(is, rowLen, &packet_hash_);
             } catch (const std::exception& ex) {
-                if (is.eof()) {
+                if (endsHere(is)) {
                     return EOF_SENTINEL;
                 }
                 throw std::runtime_error(
@@ -198,6 +202,9 @@ public:
         is.read(reinterpret_cast<char*>(read_buffer_.data()),
                 static_cast<std::streamsize>(rowLen));
         if (!is || is.gcount() != static_cast<std::streamsize>(rowLen)) {
+            if (endsHere(is)) {
+                return EOF_SENTINEL;
+            }
             throw std::runtime_error("FileCodecPacket001::readRow: failed to read row data");
         }
         packet_hash_.update(read_buffer_);
@@ -234,7 +241,9 @@ public:
             throw std::runtime_error(
                 "FileCodecPacket001::finishPacketRead: expected packet terminator");
         }
-        closePacketRead(is);
+        if (!closePacketRead(is)) {
+            throw std::runtime_error("FileCodecPacket001: Failed to read packet checksum");
+        }
         packet_open_ = false;
     }
 
@@ -386,30 +395,43 @@ protected:
         packet_hash_.reset();
 
         if (!success) {
-            if (header.magic == FOOTER_BIDX_MAGIC) {
-                is.clear();
-                is.seekg(packet_pos_);
-                return false;   // End of data — footer reached
-            } else if (is.eof()) {
-                return false;   // End of file
-            } else {
-                is.clear();
-                is.seekg(packet_pos_);
-                throw std::runtime_error("FileCodecPacket001: Failed to read packet header");
+            // Footer or end of the file - or damage, which is no end.
+            const bool end = !is.bad() && detail::packetsEndAt(is, static_cast<uint64_t>(std::streamoff(packet_pos_)));
+            is.clear();
+            is.seekg(packet_pos_);
+            if (!end) {
+                throw std::runtime_error(header.magic == FOOTER_BIDX_MAGIC
+                    ? "FileCodecPacket001: the file footer is damaged"
+                    : "FileCodecPacket001: Failed to read packet header");
             }
+            return false;
         }
+        packet_first_row_ = header.first_row_index;
         return true;
     }
 
-    /// Close current packet on read side: validate payload checksum.
+    /// After a failed read inside the packet: true if the file simply ends here
+    /// (interrupted), false if data is damaged. Nothing more can be read either way.
+    BCSV_NOINLINE bool endsHere(std::istream& is) {
+        const bool end = detail::fileEndsInPacket(is, static_cast<uint64_t>(std::streamoff(packet_pos_)),
+                                                  packet_first_row_,
+                                                  static_cast<uint64_t>(std::streamoff(first_packet_pos_)));
+        is.setstate(std::ios::eofbit);
+        if (end) packet_open_ = false;
+        return end;
+    }
+
+    /// Close current packet on read side: validate payload checksum. Returns false
+    /// if the file ends inside the checksum.
     /// Note: sequential streaming deliberately delivers rows before this
     /// end-of-packet checksum can be verified (buffering every packet would
     /// break constant-memory/streaming semantics); direct access instead
     /// validates it via finishPacketRead() before serving a cached row.
-    void closePacketRead(std::istream& is) {
+    bool closePacketRead(std::istream& is) {
         uint64_t expectedHash = 0;
         is.read(reinterpret_cast<char*>(&expectedHash), sizeof(expectedHash));
         if (!is || is.gcount() != sizeof(expectedHash)) {
+            if (endsHere(is)) return false;
             throw std::runtime_error("FileCodecPacket001: Failed to read packet checksum");
         }
 
@@ -417,6 +439,7 @@ protected:
         if (calculatedHash != expectedHash) {
             throw std::runtime_error("FileCodecPacket001: Packet checksum mismatch");
         }
+        return true;
     }
 
     // ── State ───────────────────────────────────────────────────────────
@@ -432,6 +455,8 @@ protected:
     bool                    build_index_{true};
     PacketIndex             packet_index_;
     std::streampos          packet_pos_{0};
+    std::streampos          first_packet_pos_{0};
+    uint64_t                packet_first_row_{0};
 };
 
 static_assert(FileCodecConcept<FileCodecPacket001>,

@@ -217,11 +217,12 @@ int main(int argc, char* argv[]) {
         auto input_file_size = std::filesystem::file_size(config.input_file);
         auto bench_start = std::chrono::steady_clock::now();
 
-        // Open BCSV file — try ReaderDirectAccess first (supports rowCount),
-        // fall back to plain Reader for stream-mode files without a footer.
+        // Open BCSV file — ReaderDirectAccess if there is a footer (supports rowCount),
+        // else a plain Reader, so that the file is not walked twice.
         bcsv::ReaderDirectAccess<bcsv::Layout> da_reader;
         bcsv::Reader<bcsv::Layout> seq_reader;
-        bool has_direct_access = da_reader.open(config.input_file);
+        bool has_direct_access = bcsv_cli::hasFooter(config.input_file)
+                                    && da_reader.open(config.input_file);
 
         // Obtain a reference to the reader we'll actually use for sequential I/O.
         // Both Reader and ReaderDirectAccess expose readNext() / row() / layout().
@@ -235,10 +236,12 @@ int main(int argc, char* argv[]) {
                                          " (" + seq_reader.getErrorMsg() + ")");
             }
             if (config.verbose) {
-                std::cerr << "Using sequential reader (stream-mode file)" << std::endl;
+                std::cerr << "Using sequential reader (no file footer)" << std::endl;
             }
         }
         
+        bcsv_cli::noteIfInterrupted(config.input_file, reader.fileFlags());
+
         const auto& layout = reader.layout();
 
         if (config.verbose) {

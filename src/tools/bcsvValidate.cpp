@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -111,7 +112,36 @@ static std::string whyIncomplete(const std::string& path, const bcsv::FileHeader
     std::ifstream is(path, std::ios::binary);
     const auto scan = bcsv::scanStreamRows(is, header, bcsv::FileHeader::getBinarySize(layout),
                                            bcsv::detail::dataColumnCount(layout));
+    if (scan.damaged) return "a row is damaged";
     return scan.end == file_size ? "" : "the file ends inside a row: it was cut off";
+}
+
+/// For the modes that compare rows: whether the file ends inside a row or packet.
+/// The reader delivers the complete rows before that without an error; a
+/// validation reports it. Only a missing footer is not reported here.
+static bool isCutOff(const std::string& path, const bcsv::Reader<bcsv::Layout>& reader) {
+    const auto& header = reader.fileHeader();
+    if (header.hasFlag(bcsv::FileFlags::STREAM_MODE)) {
+        return !whyIncomplete(path, header, reader.layout(), std::filesystem::file_size(path)).empty();
+    }
+    if (bcsv_cli::hasFooter(path)) return false;
+    std::ifstream is(path, std::ios::binary);
+    const auto scan = bcsv::scanPackets(is, header, bcsv::FileHeader::getBinarySize(reader.layout()), false);
+    is.clear();
+    if (scan.has_tail) {
+        // flush() leaves the header of the next packet behind
+        return scan.tail_offset + sizeof(bcsv::PacketHeader) != std::filesystem::file_size(path);
+    }
+    char rest[4] = {};
+    is.seekg(static_cast<std::streamoff>(scan.end));
+    is.read(rest, sizeof(rest));
+    return std::memcmp(rest, bcsv::MAGIC_BYTES_FOOTER_BIDX, static_cast<size_t>(is.gcount())) != 0;
+}
+
+static bool reportCutOff(const std::string& path, const bcsv::Reader<bcsv::Layout>& reader) {
+    const bool cut = isCutOff(path, reader);
+    if (cut) std::cerr << "Incomplete: " << path << " ends inside a row or packet: it was cut off\n";
+    return cut;
 }
 
 // ── Mode 1: Structure Validation ────────────────────────────────────
@@ -126,7 +156,8 @@ static int validateStructure(const Config& cfg) {
 
     // Try ReaderDirectAccess first for full metadata
     bcsv::ReaderDirectAccess<bcsv::Layout> da_reader;
-    bool has_footer = da_reader.open(cfg.input_file);
+    // (it also opens a file without one)
+    bool has_footer = bcsv_cli::hasFooter(cfg.input_file) && da_reader.open(cfg.input_file);
 
     // If no footer, fall back to sequential reader
     if (!has_footer) {
@@ -338,11 +369,12 @@ static int validatePattern(const Config& cfg) {
         }
     }
 
+    const bool cut_off = reportCutOff(cfg.input_file, reader);
     reader.close();
 
     bool row_count_ok = (actual_rows == expected_rows);
     bool content_ok = validator.passed();
-    bool overall_ok = row_count_ok && content_ok;
+    bool overall_ok = row_count_ok && content_ok && !cut_off;
 
     // ── Output ──────────────────────────────────────────────────
 
@@ -526,13 +558,15 @@ static int validateComparison(const Config& cfg) {
         }
     }
 
+    bool cut_off = reportCutOff(cfg.input_file, reader_a);
+    if (!csv_b && reportCutOff(cfg.compare_file, reader_bcsv_b)) cut_off = true;
     reader_a.close();
     if (csv_b) reader_csv_b->close();
     else reader_bcsv_b.close();
 
     bool row_count_ok = (rows_a == rows_b);
     bool content_ok = validator.passed();
-    bool overall_ok = row_count_ok && content_ok;
+    bool overall_ok = row_count_ok && content_ok && !cut_off;
 
     // ── Output ──────────────────────────────────────────────────
 

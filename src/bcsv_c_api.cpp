@@ -751,17 +751,7 @@ bool bcsv_reader_open(bcsv_reader_t reader, const char* filename) {
         null_arg("bcsv_reader_open", "filename", filename)) return false;
     try {
         auto* r = static_cast<bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader);
-        bool ok = r->open(filename);
-        if (!ok) {
-            // A stream-mode file never has a footer, so the direct-access open
-            // refuses it. It is not damaged: open it by walking its rows.
-            bcsv::Reader<bcsv::Layout> header;
-            if (header.open(filename) &&
-                (header.fileFlags() & bcsv::FileFlags::STREAM_MODE) != bcsv::FileFlags::NONE) {
-                header.close();
-                ok = r->open(filename, true);
-            }
-        }
+        const bool ok = r->open(filename);
         if (ok) {
             clear_last_error();
         } else {

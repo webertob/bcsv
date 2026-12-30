@@ -113,6 +113,7 @@ both (see `README.md` § Installation).
 | `codec_file/file_codec_packet001.h` | Packet-Raw + footer index |
 | `codec_file/file_codec_packet_lz4_001.h` | Packet-LZ4-Streaming (per-row LZ4) |
 | `codec_file/file_codec_packet_lz4_batch001.h` | Packet-LZ4-Batch (whole-packet async LZ4, default with `BATCH_COMPRESS`) |
+| `codec_file/file_end.h` | Tells an interrupted file (simply ends, or zero bytes at its end) from a damaged one |
 | `codec_file/packet_scan.h` | `scanPackets()` — complete packets found by walking framing (footer rebuild, bcsvRepair) |
 
 ### Sampler (`include/bcsv/sampler/`)
