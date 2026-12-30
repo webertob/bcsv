@@ -47,7 +47,10 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
             NativeMethods.bcsv_reader_destroy(handle);
     }
 
-    /// <summary>Opens a file. Throws BcsvException on failure.</summary>
+    /// <summary>
+    /// Opens a file. Throws BcsvException on failure.
+    /// A stream-mode file is read once to count its rows.
+    /// </summary>
     public void Open(string filename)
     {
         if (!TryOpen(filename))

@@ -235,7 +235,7 @@ TEST_F(VersionGateTest, OtherMajorSaysWhichVersionToUse) {
 
 // The new magic decides alone: damaged version bytes do not open the file.
 TEST_F(VersionGateTest, NewMagicWithAnOldVersionIsRefused) {
-    ASSERT_EQ(bcsv::BCSV_MAGIC_1_6, 0x31534342u);
+    ASSERT_EQ(bcsv::detail::BCSV_MAGIC_1_6, 0x31534342u);
     fs::path path = writeFile("magic.bcsv");
     patchByte(path, 3, '1');
     expectRefusedAsIncompatible(path);
@@ -308,7 +308,7 @@ TEST_F(VersionGateTest, WriterDropsUndefinedFlagBits) {
         std::ifstream f(path, std::ios::binary);
         f.seekg(16);
         f.read(reinterpret_cast<char*>(&stored), sizeof(stored));
-        const auto kept = static_cast<bcsv::FileFlags>(passed) & bcsv::DEFINED_FILE_FLAGS;
+        const auto kept = static_cast<bcsv::FileFlags>(passed) & bcsv::detail::DEFINED_FILE_FLAGS;
         EXPECT_EQ(static_cast<bcsv::FileFlags>(stored),   // Delta: from the row codec
                   (kept & ~bcsv::ROW_CODEC_FLAGS_MASK) | bcsv::FileFlags::DELTA_ENCODING) << std::hex << passed;
         expectReadsBack(path);
@@ -331,7 +331,7 @@ TEST_F(VersionGateTest, MaskHoldsExactlyTheFlagsOfTheEnum) {
     [&]<size_t... Bit>(std::index_sequence<Bit...>) {
         ([&] {
             constexpr auto flag = static_cast<bcsv::FileFlags>(uint16_t{1} << Bit);
-            EXPECT_EQ(hasName<flag>(), (bcsv::DEFINED_FILE_FLAGS & flag) != bcsv::FileFlags::NONE)
+            EXPECT_EQ(hasName<flag>(), (bcsv::detail::DEFINED_FILE_FLAGS & flag) != bcsv::FileFlags::NONE)
                 << "bit " << Bit << ": keep DEFINED_FILE_FLAGS in line with enum FileFlags";
         }(), ...);
     }(std::make_index_sequence<16>{});

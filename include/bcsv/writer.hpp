@@ -220,7 +220,7 @@ namespace bcsv {
             // not by the user.  Strip any row-codec flags the caller passed
             // and let RowCodecFileFlags set the correct ones.  Bits without a
             // meaning are not written either: a later version may define them.
-            const FileFlags safeFlags = (flags & DEFINED_FILE_FLAGS & ~ROW_CODEC_FLAGS_MASK)
+            const FileFlags safeFlags = (flags & detail::DEFINED_FILE_FLAGS & ~ROW_CODEC_FLAGS_MASK)
                                       | RowCodecFileFlags<CodecType>::value;
             file_header_.setFlags(safeFlags);
             // Compute the packet size without overflowing blockSizeKB * 1024

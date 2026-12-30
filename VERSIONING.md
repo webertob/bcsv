@@ -364,8 +364,9 @@ if (magic == BCSV_MAGIC_1_6 ||                // "BCS1": files of bcsv 1.6 and l
 ```
 Files of releases 1.0 to 1.2 have a shorter fixed header without the creation time
 and are not supported; they are recognised by it, not by their version bytes, and
-refused with a message that says so. A newer format must keep the version bytes at their offsets (12, 13, 14) and start
-with one of the two magics; then every 1.5.27+ reader names its version.
+refused with a message that says so. A newer format must keep the version bytes
+at their offsets (12, 13, 14) and start with one of the two magics; then every
+1.5.27+ reader names its version.
 
 All three rules are covered by `tests/version_gate_test.cpp`, which stamps
 patched version bytes into real files.  **This gate is what makes a MINOR safe.**
@@ -374,12 +375,13 @@ every older reader refuses the file outright rather than parsing the prefix it
 recognises and then reading packets from the wrong offset.  Note the corollary
 the tests also pin: `FileHeader::readFromBinary` does *not* validate `FileFlags`,
 so an unknown feature bit alone is not a gate — a feature bit must ship with the
-`version::MINOR` bump that gates it.
+`version::MINOR` bump that gates it.  `Writer::open` drops bits this version
+does not define.
 
 One function must be kept in sync with any header change:
-`FileHeader::getBinarySize(layout)` is a layout-only first-packet offset used by `bcsvRepair` and `ReaderDirectAccess::buildFileFooter()` (`packet_scan`). Update it with any new header section or header-size API.
-`FileHeader::readFromBinary` does not validate `FileFlags`; `Writer::open` drops
-bits this version does not define.
+`FileHeader::getBinarySize(layout)` is a layout-only first-packet offset used by
+`bcsvRepair` and `ReaderDirectAccess::buildFileFooter()` (`packet_scan`). Update
+it with any new header section or header-size API.
 
 ## Codec Registry
 

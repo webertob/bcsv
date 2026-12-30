@@ -118,8 +118,7 @@ namespace {
 
     // FLOAT and DOUBLE columns; integer and BOOL columns go through
     // exact_scalar(). target_type is a string literal (the C++ type name, for
-    // error messages). It used to be a const std::string&, which constructed and
-    // destroyed a std::string for every value converted — measurable on a wide row.
+    // error messages).
     double convert_float(const nb::object& value, const char* target_type) {
         try {
             return nb::cast<double>(value);

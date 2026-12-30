@@ -362,7 +362,7 @@ reader.file_flags() -> FileFlags
 reader.compression_level() -> int
 reader.version_string() -> str
 reader.creation_time() -> int           # Unix epoch seconds from file header (0 = unknown)
-reader.count_rows() -> int              # row count from the footer; without one, the rows of the complete packets
+reader.count_rows() -> int              # row count from the footer; without one, the rows of the complete packets (stream mode: rows counted)
 
 # Iterator protocol
 for row in reader:
@@ -382,6 +382,7 @@ Random-access reader — reads any row by index without scanning.
 ```python
 da = pybcsv.ReaderDirectAccess()
 da.open(filename: str, rebuild_footer: bool = False)  # rebuild: index the complete packets of a file without a footer
+                                        # (stream mode: rows are counted, there is no index and read(index) fails)
 da.read(index: int) -> list             # read row at index
 da.row_count() -> int
 da.layout() -> Layout
@@ -404,7 +405,7 @@ packet. What each reader does with such a file:
 | Reader | Result |
 |---|---|
 | `Reader` (sequential) | every row of the complete packets, then `RuntimeError` at the cut one (`packet`/`packet_lz4` files also deliver the complete rows of the cut packet first) |
-| `ReaderDirectAccess.open(path, rebuild_footer=True)`, `Reader.count_rows()` | index the complete packets; `row_count()` is their rows. The walk is bounded by the file |
+| `ReaderDirectAccess.open(path, rebuild_footer=True)`, `Reader.count_rows()` | index the complete packets; `row_count()` is their rows. The walk is bounded by the file. A stream-mode file has no packets: its rows are counted, and `read(index)` fails |
 | `read_to_arrow`, `read_columns`, `read_dataframe`, `read_polars` | the rows the packets hold — what the sequential `Reader` delivers, so a cut packet raises `RuntimeError` |
 | `iter_arrow_batches` on a `ReaderDirectAccess` opened with `rebuild_footer=True` | the rows of the complete packets |
 

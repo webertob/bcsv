@@ -111,9 +111,10 @@ namespace bcsv {
         bool                    isOpen() const                  { return stream_.is_open(); }
         /// True after writeRow() failed on a row (longer than MAX_ROW_LENGTH, or an
         /// exception while it was serialized or passed on): the row codec's
-        /// reference state may no longer match what a reader will reconstruct, so further writes throw until the file is closed — or,
-        /// with packet-based file codecs, flush() starts a new packet, where
-        /// both sides start anew. Stream files have no packets. See writeRow().
+        /// reference state may no longer match what a reader will reconstruct,
+        /// so further writes throw until the file is closed — or, with
+        /// packet-based file codecs, flush() starts a new packet, where both
+        /// sides start anew. Stream files have no packets. See writeRow().
         bool                    isPoisoned() const              { return write_poisoned_; }
         bool                    open(const FilePath& filepath, bool overwrite = false, size_t compressionLevel = DEFAULT_COMPRESSION_LEVEL, size_t blockSizeKB = DEFAULT_PACKET_SIZE_KB, FileFlags flags = FileFlags::BATCH_COMPRESS | FileFlags::DELTA_ENCODING);
         RowType&                row()                           { return row_; }

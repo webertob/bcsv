@@ -39,17 +39,10 @@ const fs::path DATA_DIR = BCSV_GOLDEN_DATA_DIR;
 
 /// Directories whose files must be read but cannot be yet.
 const std::map<std::string, std::string> NOT_YET_READABLE{
-    {"1.2.0", "1.2.0 wrote a 16-byte header without creation time, which the reader takes for "
-              "the 24-byte one; needs the legacy reader of ADR-0016. Parsing the header is not "
+    {"1.2.0", "1.2.0 wrote a 16-byte header without creation time, which the reader refuses; "
+              "needs the legacy reader of ADR-0016. Parsing the header is not "
               "enough: FileHeader::getBinarySize() is 8 bytes too large for these files, and the "
               "footer check and the index rebuild of ReaderDirectAccess start from it"},
-};
-
-/// Files that must be refused but are not yet: "<directory>/<case>".
-const std::map<std::string, std::string> NOT_YET_REFUSED{
-    {"1.0.0/uint8first_flat_packetlz4",
-     "opens without error as 2 columns (INT64, BOOL) and no rows: the version gate reads the "
-     "first column's type as the major version; needs the 1.0 check of the 1.6 reader"},
 };
 
 /// (directory, case) of every file of `releases`.
@@ -219,9 +212,6 @@ TEST_P(GoldenRefused, VersionBytes) {
 }
 
 TEST_P(GoldenRefused, ReaderRefuses) {
-    const std::string key = dir() + "/" + caseName();
-    if (NOT_YET_REFUSED.count(key)) GTEST_SKIP() << NOT_YET_REFUSED.at(key);
-
     bcsv::Reader<bcsv::Layout> reader;
     EXPECT_FALSE(reader.open(file()));
     EXPECT_FALSE(reader.isOpen());
