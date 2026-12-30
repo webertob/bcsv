@@ -21,7 +21,7 @@
   </PropertyGroup>
 
   <!-- Include NuGet README and the root LICENSE (which carries the LZ4,
-       xxHash and CLI11 third-party notices required for binary redistribution). -->
+       zstd, xxHash and CLI11 third-party notices required for binary redistribution). -->
   <ItemGroup>
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />
     <None Include="..\..\..\LICENSE" Pack="true" PackagePath="\" Link="LICENSE" />

@@ -205,8 +205,8 @@ if(Python3_FOUND)
 
     # Installs this build to a temporary prefix and consumes it from a separate
     # project. Needs a native Unix toolchain, so it is not registered for
-    # Windows or cross builds; the package needs the batch codec's define.
-    if(NOT WIN32 AND NOT CMAKE_CROSSCOMPILING AND BUILD_TOOLS AND BCSV_ENABLE_BATCH_CODEC)
+    # Windows or cross builds; the consumer uses the batch codec and zstd.
+    if(NOT WIN32 AND NOT CMAKE_CROSSCOMPILING AND BUILD_TOOLS AND BCSV_ENABLE_ZSTD)
         add_test(NAME pytest_installed_package
             COMMAND ${Python3_EXECUTABLE} -m pytest -x
                 "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_installed_package.py" -v

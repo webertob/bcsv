@@ -16,7 +16,7 @@
  * A C++20 binary-CSV library for reading and writing structured data with
  * type safety, compression support, and efficient I/O operations.  The C++
  * API is header-only; CMake (or the release include archive) generates the
- * version header, and the bundled LZ4/xxHash sources are compiled/linked.
+ * version header, and the bundled LZ4, xxHash and zstd sources are compiled/linked.
  * 
  * This header includes all BCSV component declarations:
  * - FileHeader: Binary file header management

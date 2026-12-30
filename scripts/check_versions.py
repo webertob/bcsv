@@ -184,7 +184,7 @@ def warn_untracked_references() -> None:
 def check_license_copies() -> list[str]:
     """Packaged license copies must be byte-identical to the root LICENSE.
 
-    The root LICENSE carries the MIT grant plus the LZ4/xxHash/CLI11 notices
+    The root LICENSE carries the MIT grant plus the LZ4/zstd/xxHash/CLI11 notices
     required for binary redistribution. python/LICENSE ships in the sdist/wheel
     metadata and unity/LICENSE.md ships in the UPM package; both are synced
     copies, so drift means a package silently distributing stale attribution.
