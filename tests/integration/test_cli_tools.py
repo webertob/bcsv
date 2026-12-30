@@ -1687,6 +1687,18 @@ class TestFileModes:
         assert out.stat().st_mode & 0o777 == 0o640
 
 
+@pytest.mark.parametrize("tool,args", [("bcsvSampler", ["-c", "true", "-f"]), ("bcsv2csv", [])])
+def test_output_must_not_be_the_input(tools, tmp_path, tool, args):
+    """Up to 1.5.27 the input was truncated while it was read."""
+    path = tmp_path / "in.bcsv"
+    run_tool(tools["bcsvGenerator"], "-o", path, "-n", "20000", "--block-size", "64")
+    before = path.read_bytes()
+    for output in (path, f"{tmp_path}/./in.bcsv"):
+        r = run_tool(tools[tool], *args, path, output, check=False)
+        assert r.returncode == 1 and "input file" in r.stderr, r.stderr
+        assert path.read_bytes() == before
+
+
 READING_TOOLS = ["2csv", "head", "tail", "compare_good_bad", "compare_bad_good", "validate",
                  "validate_compare", "sampler", "cast", "cast_static"]
 

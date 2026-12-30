@@ -312,6 +312,8 @@ bcsv2csv --cols '0:2,temp' data.bcsv           # Columns 0-2 and 'temp'
 bcsv2csv -d $'\t' --no-header data.bcsv        # Tab-separated, no header
 ```
 
+The output must not be the input file.
+
 ### Options
 
 | Option | Description | Default |
@@ -479,6 +481,8 @@ bcsvSampler -c 'X[0][0] > 100' data.bcsv                           # Filter rows
 bcsvSampler -s 'X[0][0], X[0][2]' data.bcsv projected.bcsv         # Project columns
 bcsvSampler -c 'X[0][1] > 0' -s 'X[0][0], X[0][1]' data.bcsv out.bcsv  # Both
 ```
+
+The output must not be the input file, also with `-f`.
 
 ### Options
 

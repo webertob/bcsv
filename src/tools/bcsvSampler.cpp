@@ -155,6 +155,13 @@ int main(int argc, char* argv[]) {
             return 2;
         }
 
+        // Opening the output would truncate the file that is being read.
+        if (std::error_code ec; !cfg.disassemble &&
+            std::filesystem::equivalent(cfg.input_file, cfg.output_file, ec)) {
+            std::cerr << "Error: OUTPUT_FILE is the input file: " << cfg.output_file << "\n";
+            return 1;
+        }
+
         // Check overwrite safety
         if (!cfg.overwrite && !cfg.disassemble &&
             std::filesystem::exists(cfg.output_file)) {
