@@ -20,6 +20,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <bit>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -429,6 +430,118 @@ TEST_F(FileConvert, To1_5WithOtherCodecs) {
     fs::remove(out_);
     expectRefused({.target = FormatTarget::V1_5, .row_codec = "delta_sparse"}, "--row-codec");
     expectRefused({.target = FormatTarget::V1_5, .file_codec = "packet_zstd_batch"}, "--file-codec");
+}
+
+/// Every bit pattern of each type, next to other columns.
+TEST_F(FileConvert, SmallFloats) {
+    const auto check = [&]<typename T>(ColumnType type, int patterns) {
+        SCOPED_TRACE(toString(type));
+        const std::string name(toString(type));
+        const Layout layout({{"x", type}, {"text", ColumnType::STRING}, {"y", type}, {"n", ColumnType::INT32}});
+        const auto bitsOf = [&](int r, size_t c) { return static_cast<decltype(T().bits())>(c == 0 ? r : r * 7 + 1); };
+        WriterDeltaSparse<Layout> writer(layout);
+        ASSERT_TRUE(writer.open(in_, true, 6, 64)) << writer.getErrorMsg();
+        for (int r = 0; r < patterns; ++r) {
+            for (const size_t c : {0, 2}) writer.row().set(c, T::fromBits(bitsOf(r, c)));
+            writer.row().set(1, "text " + std::to_string(r / 10));
+            writer.row().set(3, r);
+            writer.writeRow();
+        }
+        writer.close();
+        const auto rows = rowsOf(in_);
+
+        // In 1.6 the type stays, copied and recoded.
+        for (const char* codec : {"", "zoh", "flat"}) {
+            const ConvertReport report = convertFile(in_, out_, {.row_codec = codec, .overwrite = true});
+            EXPECT_TRUE(Facts(out_).layout == layout);
+            EXPECT_EQ(rowsOf(out_), rows);
+            EXPECT_EQ(report.packets_copied, *codec == 0);
+        }
+        fs::remove(out_);
+
+        expectRefused({.target = FormatTarget::V1_5}, "--widen-floats) to store them as float: x (" + name + "), y (" + name + ")");
+        const ConvertReport report = convertFile(in_, out_, {.target = FormatTarget::V1_5, .widen_small_floats = true});
+        expect1_5(out_);
+        EXPECT_FALSE(report.packets_copied);
+        EXPECT_TRUE(reports(report, "column stored as float: x (" + name + ")"));
+        EXPECT_TRUE(reports(report, "column stored as float: y (" + name + ")"));
+        EXPECT_TRUE(Facts(out_).layout == Layout({{"x", ColumnType::FLOAT}, {"text", ColumnType::STRING}, {"y", ColumnType::FLOAT}, {"n", ColumnType::INT32}}));
+        Reader<Layout> reader;
+        ASSERT_TRUE(reader.open(out_)) << reader.getErrorMsg();
+        int r = 0;
+        for (; reader.readNext(); ++r) {
+            for (const size_t c : {0, 2}) {
+                const T source = T::fromBits(bitsOf(r, c));
+                const float value = reader.row().get<float>(c);
+                ASSERT_EQ(std::bit_cast<uint32_t>(value), std::bit_cast<uint32_t>(static_cast<float>(source))) << r;
+                ASSERT_EQ(T(value).bits(), source.bits()) << r;   // nothing is lost
+            }
+            ASSERT_EQ(reader.row().get<std::string>(1), "text " + std::to_string(r / 10));
+            ASSERT_EQ(reader.row().get<int32_t>(3), r);
+        }
+        EXPECT_EQ(r, patterns);
+        reader.close();
+        expectOldReadersAgree(out_, rowsOf(out_));
+        fs::remove(out_);
+    };
+    check.operator()<float16>(ColumnType::FLOAT16, 65536);
+    check.operator()<float8_e4m3>(ColumnType::FLOAT8_E4M3, 256);
+    check.operator()<float8_e5m2>(ColumnType::FLOAT8_E5M2, 256);
+}
+
+TEST_F(FileConvert, WidensNextToAColumnWithoutData) {
+    Writer<Layout> writer(Layout({{"nothing", ColumnType::VOID}, {"x", ColumnType::FLOAT16}}));
+    ASSERT_TRUE(writer.open(in_, true)) << writer.getErrorMsg();
+    writer.row().set(1, float16(1.5f));
+    writer.writeRow();
+    writer.close();
+    EXPECT_EQ(convertFile(in_, out_, {.target = FormatTarget::V1_5, .widen_small_floats = true}).rows, 1u);
+    Reader<Layout> reader;
+    ASSERT_TRUE(reader.open(out_) && reader.readNext()) << reader.getErrorMsg();
+    EXPECT_EQ(reader.layout().columnType(0), ColumnType::VOID);
+    EXPECT_EQ(reader.row().get<float>(1), 1.5f);
+}
+
+/// Repeated strings are references in delta_sparse, which 1.5 does not have.
+TEST_F(FileConvert, StringDictionary) {
+    const Layout layout({{"few", ColumnType::STRING}, {"n", ColumnType::INT32}, {"many", ColumnType::STRING}});
+    const auto text = [](int i, size_t length) { return "<" + std::to_string(i) + ">" + std::string(length, 'x'); };
+    for (const FileCodecId file : FILE_CODECS) {
+        SCOPED_TRACE(toString(file));
+        WriterDeltaSparse<Layout> writer(layout);
+        ASSERT_TRUE(writer.open(in_, true, isCompressed(file) ? 6 : 0, 8192, fileCodecFlags(file))) << writer.getErrorMsg();
+        for (int r = 0; r < 2000; ++r) {
+            writer.row().set(0, r % 11 == 0 ? std::string() : text(r * 7 % 40, 50));
+            writer.row().set(1, r);
+            writer.row().set(2, text(1000 + r % 300, 500));   // 150 KB: more than the dictionary of a column takes
+            writer.writeRow();
+            if (r == 1000) writer.flush();
+        }
+        writer.close();
+        const auto rows = rowsOf(in_);
+        ASSERT_EQ(rows.size(), 2000u);
+        if (!isCompressed(file)) {
+            const Bytes bytes = readFile(in_);
+            const std::string content(bytes.begin(), bytes.end());
+            const auto count = [&](const std::string& needle) {
+                size_t n = 0;
+                for (size_t at = content.find(needle); at != std::string::npos; at = content.find(needle, at + 1)) ++n;
+                return n;
+            };
+            const size_t packets = isStream(file) ? 1 : 2;
+            EXPECT_EQ(count(text(7, 50)), packets) << "the dictionary was not used";
+            EXPECT_GT(count(text(1299, 500)), packets) << "the dictionary was not full";
+        }
+
+        const ConvertReport report = convertFile(in_, out_, {.target = FormatTarget::V1_5, .overwrite = true});
+        expect1_5(out_);
+        EXPECT_TRUE(reports(report, "row codec: delta_sparse -> delta"));
+        EXPECT_EQ(rowsOf(out_), rows);
+        expectOldReadersAgree(out_, rows);
+        convertFile(out_, back_, {.row_codec = "delta_sparse", .overwrite = true});
+        EXPECT_EQ(Facts(back_).rowCodec(), RowCodecId::DELTA003);
+        EXPECT_EQ(rowsOf(back_), rows);
+    }
 }
 
 /// Writers up to 1.5.26 stored every bit of the caller. In a file of 1.6 these would select other codecs.
