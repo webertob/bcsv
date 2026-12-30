@@ -4,7 +4,12 @@ Port of tests/test_cli_tools.sh — CSV round-trip, codec variants, head/tail,
 header display, generator, pipeline, and edge cases.
 """
 import csv
+import io
+import json
+import os
 import re
+import struct
+import subprocess
 import pytest
 from pathlib import Path
 from helpers import (
@@ -1349,3 +1354,315 @@ class TestSmallFloats:
         assert self.rows(run_tool(tools["bcsvHead"], tmp / "s.bcsv").stdout) == ["b,h", "inf,65504", "57344,-0.5"]
         run_tool(tools["bcsvCast"], "--static", "0=float16,1=float8_e4m3,2=float8_e4m3", bcsv, tmp / "other.bcsv")
         assert run_tool(tools["bcsvCompare"], bcsv, tmp / "other.bcsv", check=False).returncode != 0
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Files of 1.6: new codecs, header and footer metadata, interrupted files
+# ═══════════════════════════════════════════════════════════════════════
+
+GOLDEN = Path(__file__).resolve().parents[1] / "golden" / "data"
+
+
+@pytest.fixture(scope="module")
+def reference_files(bin_dir, tmp_path_factory):
+    """Files with every column type, header and footer metadata and a column
+    unit, one for each row and file codec (tests/v16/support)."""
+    writer = bin_dir / "write_reference_files"
+    if not writer.is_file():
+        writer = writer.with_suffix(".exe")
+    if not writer.is_file():
+        pytest.skip("write_reference_files is not built (BUILD_TESTS)")
+    directory = tmp_path_factory.mktemp("reference")
+    r = run_tool(writer, directory, check=False)
+    if "zstd" in r.stderr.lower():
+        pytest.skip("this build has no zstd")
+    assert r.returncode == 0, r.stderr
+    return directory
+
+
+def validate_json(tools, path, *args):
+    r = run_tool(tools["bcsvValidate"], "--json", "-i", path, *args, check=False)
+    assert r.returncode in (0, 1), r.stderr
+    return json.loads(r.stdout)
+
+
+def metadata_lines(tools, path):
+    """The metadata part of bcsvHeader -m."""
+    out = run_tool(tools["bcsvHeader"], "-m", path).stdout
+    return [line for line in out.split("\nLayout")[0].splitlines()[2:] if line]
+
+
+def xxh64(data):
+    """xxHash64 with seed 0, the checksum of sections and footers."""
+    p1, p2, p3 = 11400714785074694791, 14029467366897019727, 1609587929392839161
+    p4, p5, mask = 9650029242287828579, 2870177450012600261, (1 << 64) - 1
+
+    def rotl(x, r):
+        return ((x << r) | (x >> (64 - r))) & mask
+
+    def lane(acc, value):
+        return rotl((acc + value * p2) & mask, 31) * p1 & mask
+
+    pos = 0
+    if len(data) >= 32:
+        acc = [(p1 + p2) & mask, p2, 0, -p1 & mask]
+        while pos + 32 <= len(data):
+            for i in range(4):
+                acc[i] = lane(acc[i], int.from_bytes(data[pos:pos + 8], "little"))
+                pos += 8
+        h = sum(rotl(a, r) for a, r in zip(acc, (1, 7, 12, 18))) & mask
+        for a in acc:
+            h = ((h ^ lane(0, a)) * p1 + p4) & mask
+    else:
+        h = p5
+    h = (h + len(data)) & mask
+    for size, factor, r, p, q in ((8, None, 27, p1, p4), (4, p1, 23, p2, p3), (1, p5, 11, p1, 0)):
+        while pos + size <= len(data):
+            value = int.from_bytes(data[pos:pos + size], "little")
+            h ^= lane(0, value) if factor is None else value * factor & mask
+            h = (rotl(h, r) * p + q) & mask
+            pos += size
+    h = (h ^ (h >> 33)) * p2 & mask
+    h = (h ^ (h >> 29)) * p3 & mask
+    return h ^ (h >> 32)
+
+
+def add_footer_metadata(path, entries):
+    """Give a file without footer metadata some: entries are (key, type, value
+    bytes), sorted by key, keys and values below 64 bytes (docs/FORMAT.md 4, 5, 8)."""
+    data = path.read_bytes()
+    size, rows = struct.unpack_from("<IQ", data, len(data) - 20)
+    footer = data[len(data) - size:]
+    assert footer[:4] == b"BIDX"
+    payload = struct.pack("<I", len(entries))
+    previous = ""
+    for key, kind, value in entries:
+        # Keys are front-coded. A length below 64 takes one byte: length << 2.
+        shared = len(os.path.commonprefix([previous, key]))
+        payload += bytes([shared << 2, (len(key) - shared) << 2]) + key[shared:].encode()
+        payload += bytes([kind, len(value) << 2]) + value
+        previous = key
+    section = struct.pack("<BBHII", 2, 0, 0, len(payload), len(payload)) + payload
+    section += struct.pack("<Q", xxh64(section))
+    footer = b"BID2" + section + footer[4:-24]
+    footer += b"EIDX" + struct.pack("<IQ", len(footer) + 24, rows)
+    footer += struct.pack("<Q", xxh64(footer))
+    path.write_bytes(data[:len(data) - size] + footer)
+
+
+class TestMetadata:
+    CSV = "time,speed,temp\n1,10,20\n2,11,21\n3,12,22\n"
+    UNITS = ["--metadata", "bcsv.col.0.unit=s", "--metadata", "bcsv.col.1.unit=m/s",
+             "--metadata", "bcsv.col.2.unit=degC", "--metadata", "car=a=b \"c\"\x01"]
+
+    @pytest.fixture
+    def source(self, tools, tmp_path):
+        csv_path = tmp_path / "m.csv"
+        csv_path.write_text(self.CSV)
+        out = tmp_path / "m.bcsv"
+        # INPUT_FILE after --metadata: one option takes one pair
+        run_tool(tools["csv2bcsv"], *self.UNITS, "--metadata-json",
+                 'setup={"gear": 3}', csv_path, out)
+        return out
+
+    def test_csv2bcsv_writes_header_metadata(self, tools, source):
+        report = validate_json(tools, source)
+        header = report["header_metadata"]
+        assert header["car"] == {"type": "string", "value": "a=b \"c\"\x01"}
+        assert header["setup"] == {"type": "json", "value": '{"gear": 3}'}
+        assert header["bcsv.col.1.unit"]["value"] == "m/s"
+        assert report["footer_metadata"] == {}
+        assert '  bcsv.col.2.unit (string) = "degC"' in metadata_lines(tools, source)
+
+    @pytest.mark.parametrize("pair", ["novalue", "=x", "bcsv.unknown=1", "bcsv.col.3.unit=m",
+                                      "bcsv.col.0.index=true"])
+    def test_csv2bcsv_refuses_bad_metadata(self, tools, tmp_path, pair):
+        csv_path = tmp_path / "m.csv"
+        csv_path.write_text(self.CSV)
+        out = tmp_path / "bad.bcsv"
+        r = run_tool(tools["csv2bcsv"], "--metadata", pair, csv_path, out, check=False)
+        assert r.returncode == 2, r.stderr
+        assert "--metadata" in r.stderr
+        assert list(tmp_path.iterdir()) == [csv_path]
+
+    def test_header_shows_version_and_sections(self, tools, source):
+        out = run_tool(tools["bcsvHeader"], "-v", source).stdout
+        assert "(magic BCS1)" in out
+        assert re.search(r"Created: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC", out)
+        assert re.search(r"header \d+ bytes \(schema 22, metadata \d+\), footer \d+ bytes", out)
+        old = run_tool(tools["bcsvHeader"], "-v", GOLDEN / "1.5.26" / "core_zoh_packet.bcsv").stdout
+        assert "(magic BCSV)" in old
+
+    def test_header_size_of_a_compressed_schema(self, tools, reference_files):
+        path = reference_files / "delta_packet.bcsv"
+        out = run_tool(tools["bcsvHeader"], "-v", path).stdout
+        total, schema, metadata = map(int, re.search(
+            r"header (\d+) bytes \(schema (\d+) compressed, metadata (\d+)\)", out).groups())
+        data = path.read_bytes()
+        assert data[24] == 1 and data[24 + schema] == 2       # the two sections
+        assert total == 24 + schema + metadata + 4
+        assert re.search(r"footer \d+ bytes \(metadata \d+\)", out)
+
+    @pytest.mark.parametrize("name", ["delta_sparse_packet_zstd_batch", "flat_stream",
+                                      "zoh_packet_lz4"])
+    def test_cast_keeps_metadata_and_codecs(self, tools, reference_files, tmp_path, name):
+        source = reference_files / f"{name}.bcsv"
+        out = tmp_path / "cast.bcsv"
+        run_tool(tools["bcsvCast"], "--optimize", source, out)
+        assert metadata_lines(tools, out) == metadata_lines(tools, source)
+        assert len(metadata_lines(tools, out)) >= 3
+        before, after = validate_json(tools, source), validate_json(tools, out)
+        for key in ("row_codec", "file_codec", "header_metadata", "footer_metadata"):
+            assert after[key] == before[key]
+        run_tool(tools["bcsvCast"], "--in-place", "--static", "0=int8", out)
+        assert metadata_lines(tools, out) == metadata_lines(tools, source)
+
+    @pytest.mark.parametrize("selection,units", [
+        ('X[0][2], X[0][0] + X[0][1], X[0]["speed"], X[-1][0]', {0: "degC", 2: "m/s", 3: "s"}),
+        ("X[0][1], X[0][*]", {0: "m/s", 1: "s", 2: "m/s", 3: "degC"}),
+        ("X[0], X[0][2]", {0: "s", 1: "m/s", 2: "degC", 3: "degC"}),
+        (None, {0: "s", 1: "m/s", 2: "degC"}),
+    ])
+    def test_sampler_renumbers_columns(self, tools, source, tmp_path, selection, units):
+        out = tmp_path / "s.bcsv"
+        args = ["-s", selection] if selection else ["-c", "X[0][0] > 1"]
+        run_tool(tools["bcsvSampler"], *args, source, out)
+        header = validate_json(tools, out)["header_metadata"]
+        found = {int(key.split(".")[2]): entry["value"]
+                 for key, entry in header.items() if key.startswith("bcsv.col.")}
+        assert found == units
+        assert header["car"]["value"] == "a=b \"c\"\x01"
+
+    @pytest.mark.parametrize("file_codec", ["packet_lz4_batch", "stream"])
+    def test_sampler_drops_nulls_filled(self, tools, tmp_path, file_codec):
+        csv_path = tmp_path / "m.csv"
+        csv_path.write_text(self.CSV)
+        source, out = tmp_path / "m.bcsv", tmp_path / "s.bcsv"
+        run_tool(tools["csv2bcsv"], csv_path, source)
+        add_footer_metadata(source, [("bcsv.col.1.nulls_filled", 3, b"\x02"),
+                                     ("bcsv.col.1.unit", 5, b"m"), ("end", 5, b"ok")])
+        assert len(validate_json(tools, source)["footer_metadata"]) == 3
+        run_tool(tools["bcsvSampler"], "-s", "X[0][1]", "--file-codec", file_codec, source, out)
+        report = validate_json(tools, out)
+        # A stream file has no footer: the pairs are in its header then.
+        kept, empty = (("header_metadata", "footer_metadata") if file_codec == "stream"
+                       else ("footer_metadata", "header_metadata"))
+        assert sorted(report[kept]) == ["bcsv.col.0.unit", "end"]
+        assert report[empty] == {}
+
+    @pytest.mark.parametrize("tool", ["bcsvCompare", "bcsvValidate"])
+    def test_compare_metadata(self, tools, source, tmp_path, tool):
+        other = tmp_path / "other.bcsv"
+        csv_path = tmp_path / "m.csv"
+        run_tool(tools["csv2bcsv"], "--metadata", "car=other", csv_path, other)
+
+        def compare(a, b, *args):
+            files = [a, b] if tool == "bcsvCompare" else ["-i", a, "--compare", b]
+            return run_tool(tools[tool], *files, "-v", *args, check=False)
+
+        assert compare(source, other).returncode == 0
+        assert compare(source, source, "--metadata").returncode == 0
+        r = compare(source, other, "--metadata")
+        assert r.returncode == 1
+        output = r.stdout + r.stderr
+        assert 'header metadata differs: "car"' in output
+        assert 'header metadata differs: "bcsv.col.0.unit"' in output
+        assert "identical" not in output and "PASSED" not in output.split("Result:")[-1]
+
+    def test_validate_metadata_needs_two_bcsv_files(self, tools, source, tmp_path):
+        for args in (["--metadata"], ["--metadata", "--compare", tmp_path / "m.csv"]):
+            r = run_tool(tools["bcsvValidate"], "-i", source, *args, check=False)
+            assert r.returncode == 2 and "--metadata" in r.stderr
+
+
+def csv_records(tools, tool, path, *args):
+    """Header and rows that a tool prints. Strings can hold line ends and bytes
+    that are not UTF-8."""
+    r = subprocess.run([str(tools[tool]), *args, str(path)], capture_output=True, timeout=30)
+    assert r.returncode == 0, (tool, r.stderr)
+    text = r.stdout.decode("utf-8", errors="surrogateescape")
+    return list(csv.reader(io.StringIO(text, newline="")))
+
+
+def require_interrupted_support(tools, reference_files, tmp_path):
+    """The library part of the rule for interrupted files is its own package."""
+    path = tmp_path / "probe.bcsv"
+    path.write_bytes((reference_files / "flat_packet.bcsv").read_bytes()[:-5000])
+    if run_tool(tools["bcsvHead"], path, "-n", "1000000", check=False).returncode != 0:
+        pytest.skip("this library still fails on a file that ends inside a packet")
+
+
+class TestEveryToolReads:
+    """Each reading tool on files of 1.2, 1.5 and 1.6, complete and interrupted."""
+
+    def check(self, tools, path, tmp_path, complete):
+        """All tools succeed and see the same rows; returns header and rows."""
+        lines = csv_records(tools, "bcsv2csv", path, "-o", "-")
+        rows = len(lines) - 1
+        assert csv_records(tools, "bcsvHead", path, "-n", "1000000") == lines
+        assert csv_records(tools, "bcsvTail", path, "-n", "1000000") == lines
+        assert csv_records(tools, "bcsvTail", path, "-n", "1")[1:] == lines[1:][-1:]
+        run_tool(tools["bcsvHeader"], "-v", "-m", path)
+        compare = run_tool(tools["bcsvCompare"], "--metadata", path, path, check=False)
+        if compare.returncode == 0 and rows:
+            run_tool(tools["bcsvCompare"], "--rows", "-1:", path, path)
+        for i, args in enumerate((["bcsvSampler", "-c", "true"], ["bcsvCast", "--optimize"])):
+            out = tmp_path / f"out{i}.bcsv"
+            out.unlink(missing_ok=True)
+            run_tool(tools[args[0]], *args[1:], path, out)
+            assert len(csv_records(tools, "bcsv2csv", out, "-o", "-")) == len(lines), args[0]
+        run_tool(tools["bcsvCast"], "--scan", path)
+
+        # bcsvValidate is the one that reports an interrupted file.
+        report = validate_json(tools, path)
+        assert report["row_count"] == rows
+        assert report["valid"] is complete
+        r = run_tool(tools["bcsvValidate"], "-i", path, "--compare", path, "--metadata", check=False)
+        assert r.returncode == 0 or (not complete and r.returncode == 1), r.stderr
+        if compare.returncode != 0:
+            # bcsvCompare reads by ReaderDirectAccess, which needs the footer unless
+            # the library part of the rule for interrupted files is in.
+            assert not complete and compare.returncode == 2, compare.stderr
+            pytest.skip("bcsvCompare: this library opens no interrupted packet file by index")
+        return lines
+
+    @pytest.mark.parametrize("name,complete", [
+        ("1.2.0/core_zoh_packetlz4", True), ("1.2.0/core_flat_stream", True),
+        ("1.2.0/crash_flat_packet", False), ("1.2.0/crash_zoh_packetlz4", False),
+        ("1.5.26/core_flat_packet", True), ("1.5.26/core_delta_stream", True),
+        ("1.5.26/crash_delta_batch", False), ("1.5.26/crash_delta_packetlz4", False),
+    ])
+    def test_old_files(self, tools, tmp_path, name, complete):
+        self.check(tools, GOLDEN / f"{name}.bcsv", tmp_path, complete)
+
+    @pytest.mark.parametrize("name", ["delta_sparse_packet_zstd_batch", "delta_packet_lz4",
+                                      "zoh_stream_lz4", "flat_packet"])
+    def test_file_cut_at_many_positions(self, tools, reference_files, tmp_path, name):
+        require_interrupted_support(tools, reference_files, tmp_path)
+        data = (reference_files / f"{name}.bcsv").read_bytes()
+        full = self.check(tools, reference_files / f"{name}.bcsv", tmp_path, True)
+        assert len(full) == 2001
+        start = validate_json(tools, reference_files / f"{name}.bcsv")["header_size"]
+        cuts = [start, start + 1, start + 9, start + 30, len(data) - 30, len(data) - 1]
+        cuts += [start + (len(data) - start) * k // 7 for k in range(1, 7)]
+        path = tmp_path / "cut.bcsv"
+        previous = 1
+        for cut in sorted(cuts):
+            path.write_bytes(data[:cut])
+            stream = "stream" in name
+            # A stream file that ends with a row is complete: it never has a footer.
+            complete = validate_json(tools, path)["valid"] if stream else False
+            lines = self.check(tools, path, tmp_path, complete)
+            assert lines == full[:len(lines)], cut
+            assert len(lines) >= previous, cut
+            previous = len(lines)
+
+    @pytest.mark.parametrize("directory", ["1.0.3", "1.1.0"])
+    def test_files_of_1_0_and_1_1_are_refused_by_name(self, tools, directory):
+        files = sorted((GOLDEN / directory).glob("*.bcsv"))
+        assert files, directory
+        for tool, args in (("bcsvHeader", []), ("bcsvHead", []), ("bcsv2csv", ["-o", "-"])):
+            r = run_tool(tools[tool], files[0], *args, check=False)
+            assert r.returncode == 1
+            assert "1.0" in r.stderr and "1.1" in r.stderr, r.stderr
+

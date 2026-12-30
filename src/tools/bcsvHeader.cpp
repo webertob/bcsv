@@ -26,6 +26,7 @@
 struct Config {
     std::string input_file;
     bool verbose = false;
+    bool metadata = false;
 };
 
 int main(int argc, char* argv[]) {
@@ -38,16 +39,19 @@ int main(int argc, char* argv[]) {
     app.add_option("INPUT_FILE", config.input_file, "Input BCSV file path")
         ->required();
     app.add_flag("-v,--verbose", config.verbose,
-                 "Additional details (file size, compression level, codecs, row count)");
+                 "Additional details (version, creation time, sizes, codecs, row count)");
+    app.add_flag("-m,--metadata", config.metadata,
+                 "Metadata and column attributes of header and footer");
 
     app.footer(
         "Output Format:\n"
         "  Summary line, type histogram, then a table of index (0-based),\n"
-        "  name, and type. With -v, also file size, compression level,\n"
-        "  row/file codecs and row count (when a footer is present).\n\n"
+        "  name, and type. With -v, also file version, creation time, sizes,\n"
+        "  row/file codecs and row count (when a footer is present). With -m,\n"
+        "  the metadata as 'key (type) = value'.\n\n"
         "Examples:\n"
         "  bcsvHeader data.bcsv\n"
-        "  bcsvHeader -v data.bcsv");
+        "  bcsvHeader -v -m data.bcsv");
 
     if (auto rc = bcsv_cli::parseHandled(app, argc, argv, 2)) return *rc;
 
@@ -58,62 +62,46 @@ int main(int argc, char* argv[]) {
             return 1;
         }
 
-        // Try ReaderDirectAccess first to get row count
-        bcsv::ReaderDirectAccess<bcsv::Layout> reader;
-        bool has_row_count = reader.open(config.input_file);
-
-        if (!has_row_count) {
-            // Fall back to plain Reader (footer may be missing)
-            bcsv::Reader<bcsv::Layout> plain_reader;
-            if (!plain_reader.open(config.input_file)) {
-                std::cerr << "Error: Cannot open BCSV file: " << config.input_file << "\n"
-                          << "  " << plain_reader.getErrorMsg() << std::endl;
-                return 1;
-            }
-            // We only need the layout; close immediately
-            const auto& layout = plain_reader.layout();
-            const size_t column_count = layout.columnCount();
-
-            std::cout << "BCSV Header Structure: " << config.input_file << std::endl;
-            std::cout << "Columns: " << column_count << std::endl;
-            if (config.verbose) {
-                auto file_size = std::filesystem::file_size(config.input_file);
-                std::cout << "File size: " << bcsv_cli::formatBytes(file_size) << std::endl;
-                std::cout << "Compression level: " << (int)plain_reader.compressionLevel() << std::endl;
-                auto codecs = bcsv_cli::codecNamesFromFlags(
-                    plain_reader.fileFlags(), plain_reader.compressionLevel());
-                std::cout << "Row codec: " << codecs.row_codec << std::endl;
-                std::cout << "File codec: " << codecs.file_codec << std::endl;
-                std::cout << "Row count: (unavailable – no file footer)" << std::endl;
-            }
-            std::cout << std::endl;
-            bcsv_cli::printLayoutSummary("Layout", layout, std::cout);
-            plain_reader.close();
-            return 0;
+        // ReaderDirectAccess knows the row count; it needs a valid footer
+        bcsv::ReaderDirectAccess<bcsv::Layout> direct;
+        bcsv::Reader<bcsv::Layout> plain;
+        const bool has_row_count = direct.open(config.input_file);
+        if (!has_row_count && !plain.open(config.input_file)) {
+            std::cerr << "Error: Cannot open BCSV file: " << config.input_file << "\n"
+                      << "  " << plain.getErrorMsg() << std::endl;
+            return 1;
         }
-
-        const auto& layout = reader.layout();
-        const size_t column_count = layout.columnCount();
+        const auto& reader = has_row_count ? direct : plain;
+        const auto& header = reader.fileHeader();
 
         // Print file-level info
         std::cout << "BCSV Header Structure: " << config.input_file << std::endl;
-        std::cout << "Columns: " << column_count << std::endl;
+        std::cout << "Columns: " << reader.layout().columnCount() << std::endl;
         if (config.verbose) {
             auto file_size = std::filesystem::file_size(config.input_file);
-            std::cout << "File size: " << bcsv_cli::formatBytes(file_size) << std::endl;
-            std::cout << "Compression level: " << (int)reader.compressionLevel() << std::endl;
             auto codecs = bcsv_cli::codecNamesFromFlags(
                 reader.fileFlags(), reader.compressionLevel());
-            std::cout << "Row codec: " << codecs.row_codec << std::endl;
-            std::cout << "File codec: " << codecs.file_codec << std::endl;
-            std::cout << "Row count: " << reader.rowCount() << std::endl;
+            std::cout << "File version: " << header.versionString() << " (magic "
+                      << (header.getMagic() == bcsv::BCSV_MAGIC_1_6 ? "BCS1" : "BCSV") << ")\n"
+                      << "Created: " << bcsv_cli::formatTimestamp(header.getCreationTime()) << "\n"
+                      << "File size: " << bcsv_cli::formatBytes(file_size) << "\n"
+                      << "Sections: " << bcsv_cli::sectionSummary(config.input_file, reader,
+                             reader.hasFooter() ? &direct.fileFooter() : nullptr) << "\n"
+                      << "Compression level: " << (int)reader.compressionLevel() << "\n"
+                      << "Row codec: " << codecs.row_codec << "\n"
+                      << "File codec: " << codecs.file_codec << "\n"
+                      << "Row count: " << (has_row_count ? std::to_string(direct.rowCount())
+                                                         : "(unavailable – no file footer)") << std::endl;
+        }
+        if (config.metadata) {
+            bcsv_cli::printMetadata(std::cout, "Header metadata", reader.headerMetadata());
+            bcsv_cli::printMetadata(std::cout, "Footer metadata", reader.footerMetadata());
         }
         std::cout << std::endl;
 
         // Print column table using shared helper
-        bcsv_cli::printLayoutSummary("Layout", layout, std::cout);
+        bcsv_cli::printLayoutSummary("Layout", reader.layout(), std::cout);
 
-        reader.close();
         return 0;
     } catch (const std::exception& ex) {
         std::cerr << "Error: " << ex.what() << std::endl;

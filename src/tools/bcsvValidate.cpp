@@ -52,6 +52,7 @@ struct Config {
 
     // File comparison
     std::string compare_file;                 // empty → skip comparison mode
+    bool        metadata = false;             // compare the metadata too
 
     // Output
     bool   json          = false;
@@ -75,27 +76,7 @@ struct Config {
 // jsonStr now lives in cli_common.h (shared with bcsvCast); bring it into scope
 // so existing unqualified call sites keep working.
 using bcsv_cli::jsonStr;
-
-// ── Formatting helpers ──────────────────────────────────────────────
-
-static std::string formatTimestamp(uint64_t epoch) {
-    if (epoch == 0) return "(not set)";
-    constexpr uint64_t YEAR_10000 = 253402300800;   // more is no date: another unit, or damage
-    if (epoch >= YEAR_10000) return std::to_string(epoch) + " (out of range)";
-    const std::chrono::sys_seconds tp{std::chrono::seconds{epoch}};
-    auto dp = std::chrono::floor<std::chrono::days>(tp);
-    std::chrono::year_month_day ymd{dp};
-    std::chrono::hh_mm_ss hms{std::chrono::floor<std::chrono::seconds>(tp - dp)};
-    std::ostringstream ss;
-    ss << std::setfill('0')
-       << static_cast<int>(ymd.year()) << '-'
-       << std::setw(2) << static_cast<unsigned>(ymd.month()) << '-'
-       << std::setw(2) << static_cast<unsigned>(ymd.day()) << ' '
-       << std::setw(2) << hms.hours().count() << ':'
-       << std::setw(2) << hms.minutes().count() << ':'
-       << std::setw(2) << hms.seconds().count() << " UTC";
-    return ss.str();
-}
+using bcsv_cli::formatTimestamp;
 
 /// Why a file without a valid footer is not complete, or empty if it is. The
 /// sequential reader delivers what is there and ends without an error where the
@@ -191,9 +172,7 @@ static int validateStructure(const Config& cfg) {
     }
     const bool valid = row_walk_ok && incomplete.empty();
 
-    // Close
-    if (has_footer) da_reader.close();
-    else reader.close();
+    const auto& open_reader = has_footer ? da_reader : reader;   // both close at the end
 
     // Compute avg rows per packet (needs row_count)
     if (total_packets > 0 && row_count > 0) {
@@ -222,6 +201,9 @@ static int validateStructure(const Config& cfg) {
            << "  \"row_codec\": " << jsonStr(codecs.row_codec) << ",\n"
            << "  \"file_codec\": " << jsonStr(codecs.file_codec) << ",\n"
            << "  \"has_footer\": " << (has_footer ? "true" : "false") << ",\n"
+           << "  \"header_size\": " << hdr.headerSize() << ",\n"
+           << "  \"header_metadata\": " << bcsv_cli::metadataJson(open_reader.headerMetadata()) << ",\n"
+           << "  \"footer_metadata\": " << bcsv_cli::metadataJson(open_reader.footerMetadata()) << ",\n"
            << "  \"columns\": [";
         for (size_t c = 0; c < col_count; ++c) {
             if (c > 0) ss << ",";
@@ -245,9 +227,13 @@ static int validateStructure(const Config& cfg) {
                   << "Avg rows/packet: " << (has_footer ? std::to_string(static_cast<size_t>(avg_rows_per_packet)) : "n/a") << "\n"
                   << "Row codec:       " << codecs.row_codec << "\n"
                   << "File codec:      " << codecs.file_codec << "\n"
-                  << "Footer present:  " << (has_footer ? "yes" : "no") << "\n\n";
+                  << "Footer present:  " << (has_footer ? "yes" : "no") << "\n"
+                  << "Sections:        " << bcsv_cli::sectionSummary(cfg.input_file, open_reader,
+                         has_footer ? &da_reader.fileFooter() : nullptr) << "\n\n";
 
         bcsv_cli::printLayoutSummary("Layout", layout, std::cerr);
+        bcsv_cli::printMetadata(std::cerr, "Header metadata", open_reader.headerMetadata());
+        bcsv_cli::printMetadata(std::cerr, "Footer metadata", open_reader.footerMetadata());
 
         if (cfg.deep) {
             std::cerr << "\nDeep check:      " << (row_walk_ok ? "PASSED" : "FAILED") << "\n";
@@ -411,6 +397,10 @@ static int validateComparison(const Config& cfg) {
 
     const auto& layout_a = reader_a.layout();
     const bool csv_b = isCsvFile(cfg.compare_file);
+    if (cfg.metadata && csv_b) {
+        std::cerr << "Error: --metadata needs two BCSV files: CSV has no metadata\n";
+        return 2;
+    }
 
     // Open file B (BCSV or CSV)
     bcsv::Reader<bcsv::Layout> reader_bcsv_b;
@@ -524,13 +514,16 @@ static int validateComparison(const Config& cfg) {
         }
     }
 
+    const auto metadata_diff = cfg.metadata
+        ? bcsv_cli::metadataDifferences(reader_a, reader_bcsv_b) : std::vector<std::string>{};
+
     reader_a.close();
     if (csv_b) reader_csv_b->close();
     else reader_bcsv_b.close();
 
     bool row_count_ok = (rows_a == rows_b);
     bool content_ok = validator.passed();
-    bool overall_ok = row_count_ok && content_ok;
+    bool overall_ok = row_count_ok && content_ok && metadata_diff.empty();
 
     // ── Output ──────────────────────────────────────────────────
 
@@ -543,8 +536,14 @@ static int validateComparison(const Config& cfg) {
            << "  \"rows_b\": " << rows_b << ",\n"
            << "  \"row_count_match\": " << (row_count_ok ? "true" : "false") << ",\n"
            << "  \"tolerance\": " << cfg.tolerance << ",\n"
-           << "  \"mismatches\": " << validator.errorCount() << ",\n"
-           << "  \"valid\": " << (overall_ok ? "true" : "false") << ",\n"
+           << "  \"mismatches\": " << validator.errorCount() << ",\n";
+        if (cfg.metadata) {
+            ss << "  \"metadata_differences\": [";
+            for (size_t i = 0; i < metadata_diff.size(); ++i)
+                ss << (i ? ", " : "") << jsonStr(metadata_diff[i]);
+            ss << "],\n";
+        }
+        ss << "  \"valid\": " << (overall_ok ? "true" : "false") << ",\n"
            << "  \"details\": " << validator.toJson() << "\n"
            << "}";
         std::cout << ss.str() << "\n";
@@ -564,6 +563,7 @@ static int validateComparison(const Config& cfg) {
         }
 
         std::cerr << "\n" << validator.summary() << "\n";
+        for (const auto& line : metadata_diff) std::cerr << line << "\n";
         std::cerr << "Result: " << (overall_ok ? "PASSED" : "FAILED") << "\n";
     }
 
@@ -590,6 +590,7 @@ int main(int argc, char* argv[]) {
         ->capture_default_str();
     app.add_flag("--list", cfg.list_profiles, "List available profiles and exit");
     app.add_option("--compare", cfg.compare_file, "Second file to compare (BCSV or CSV)");
+    app.add_flag("--metadata", cfg.metadata, "With --compare: header and footer metadata must be equal");
     app.add_option("--tolerance", cfg.tolerance, "Float/double comparison tolerance")
         ->check(CLI::NonNegativeNumber)
         ->capture_default_str();
@@ -641,6 +642,8 @@ int main(int argc, char* argv[]) {
         // ── Dispatch mode ───────────────────────────────────────
         if (cfg.input_file.empty())
             throw std::runtime_error("Input file is required (-i FILE).");
+        if (cfg.metadata && cfg.compare_file.empty())
+            throw std::runtime_error("--metadata needs --compare; the structure check shows the metadata.");
 
         if (!cfg.compare_file.empty()) {
             return validateComparison(cfg);

@@ -257,16 +257,25 @@ class TestSamplerEncodings:
         ("packet-file", ["--file-codec", "packet"]),
         ("packet-lz4-file", ["--file-codec", "packet_lz4"]),
         ("flat-packet", ["--row-codec", "flat", "--file-codec", "packet"]),
+        ("delta-sparse", ["--row-codec", "delta_sparse"]),
+        ("zstd", ["--file-codec", "packet_zstd_batch"]),
     ])
     def test_encoding_variant(self, tools, sampler_data, tmp_path,
                               variant, extra_args):
         out_bcsv = tmp_path / f"enc_{variant}.bcsv"
         out_csv = tmp_path / f"enc_{variant}.csv"
-        run_tool(tools["bcsvSampler"], "-c", "X[0][1] > 50.0",
-                 *extra_args, "--file-codec", "packet_lz4", "-f", sampler_data["bcsv"], out_bcsv,
-                 timeout=10, check=False)
+        r = run_tool(tools["bcsvSampler"], "-c", "X[0][1] > 50.0",
+                     *extra_args, "-f", sampler_data["bcsv"], out_bcsv,
+                     timeout=10, check=False)
+        if variant == "zstd" and "BCSV_ENABLE_ZSTD=OFF" in r.stderr:
+            pytest.skip("this build has no zstd")
+        assert r.returncode == 0, r.stderr
         run_tool(tools["bcsv2csv"], out_bcsv, out_csv, check=False)
         assert csv_rows(out_csv) == 2
+        # The requested codecs are the ones in the file.
+        header = run_tool(tools["bcsvHeader"], "-v", out_bcsv).stdout
+        for option, name in zip(extra_args[::2], extra_args[1::2]):
+            assert f"{option[2:].replace('-', ' ').capitalize()}: {name}\n" in header
 
 
 # ═══════════════════════════════════════════════════════════════════════

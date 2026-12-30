@@ -17,6 +17,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <numeric>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -426,9 +427,15 @@ static void applyPlan(
         std::cerr << "Row codec: " << names.row_codec << std::endl;
     }
 
+    // Columns keep their index, so all metadata stays.
+    std::vector<size_t> sources(num_cols);
+    std::iota(sources.begin(), sources.end(), size_t{0});
+
     size_t total_rows = 0;
     bcsv_cli::withWriter(dst_layout, names.row_codec, [&](auto& writer) {
-        writer.open(output_path, true, comp_level, block_size_kb, flags);
+        bcsv_cli::copyMetadata(reader, writer, sources);
+        if (!writer.open(output_path, true, comp_level, block_size_kb, flags))
+            throw std::runtime_error("Cannot open output file: " + writer.getErrorMsg());
 
         while (reader.readNext()) {
             ++total_rows;

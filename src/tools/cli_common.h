@@ -19,28 +19,37 @@
  *   - encodingDescription()     — row/file codec + level → summary string
  *   - printLayoutSummary()      — tabular layout dump to any ostream
  *   - resolveCodecFlags()       — file codec string → FileFlags + compression level
+ *   - printMetadata(), copyMetadata() — header and footer metadata of a file
+ *   - writeViaTemp()            — write beside the target, then rename
  *   - VALID_FILE_CODECS / VALID_ROW_CODECS — canonical string lists
  *
  * Tools opt-in to specific helpers via ordinary #include.
  */
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>   // mkstemp (POSIX), std::stod
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <limits>
 #include <map>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 #include <bcsv/bcsv.h>
 
@@ -516,11 +525,160 @@ inline std::string jsonStr(const std::string& s) {
             case '\n': out += "\\n";  break;
             case '\r': out += "\\r";  break;
             case '\t': out += "\\t";  break;
-            default:   out += c;      break;
+            default:
+                if (static_cast<unsigned char>(c) < 0x20) {   // not allowed as it is
+                    out += "\\u00";
+                    out += "01"[c >> 4];
+                    out += "0123456789abcdef"[c & 15];
+                } else {
+                    out += c;
+                }
+                break;
         }
     }
     out += '"';
     return out;
+}
+
+// ── Header and footer ─────────────────────────────────────────────
+
+/// Creation time of a file header as text.
+inline std::string formatTimestamp(uint64_t epoch) {
+    if (epoch == 0) return "(not set)";
+    constexpr uint64_t YEAR_10000 = 253402300800;   // more is no date: another unit, or damage
+    if (epoch >= YEAR_10000) return std::to_string(epoch) + " (out of range)";
+    const std::chrono::sys_seconds tp{std::chrono::seconds{epoch}};
+    auto dp = std::chrono::floor<std::chrono::days>(tp);
+    std::chrono::year_month_day ymd{dp};
+    std::chrono::hh_mm_ss hms{tp - dp};
+    std::ostringstream ss;
+    ss << std::setfill('0')
+       << static_cast<int>(ymd.year()) << '-'
+       << std::setw(2) << static_cast<unsigned>(ymd.month()) << '-'
+       << std::setw(2) << static_cast<unsigned>(ymd.day()) << ' '
+       << std::setw(2) << hms.hours().count() << ':'
+       << std::setw(2) << hms.minutes().count() << ':'
+       << std::setw(2) << hms.seconds().count() << " UTC";
+    return ss.str();
+}
+
+/// Sizes of the header and the footer in words. `footer` is nullptr without a valid one.
+inline std::string sectionSummary(const std::string& path, const bcsv::Reader<bcsv::Layout>& reader,
+                                  const bcsv::FileFooter* footer) {
+    const bcsv::FileHeader& header = reader.fileHeader();
+    std::string text = "header " + std::to_string(header.headerSize()) + " bytes";
+    if (header.getMagic() == bcsv::BCSV_MAGIC_1_6) {
+        // Fixed part, names and types (plain or a section), metadata, checksum
+        const bool packed = header.hasFlag(bcsv::FileFlags::SCHEMA_SECTION);
+        size_t schema = 0;
+        if (packed) {
+            uint32_t stored = 0;   // at byte 8 of the section, which follows the fixed part
+            std::ifstream is(path, std::ios::binary);
+            is.seekg(bcsv::FileHeader::FIXED_HEADER_SIZE + 8);
+            is.read(reinterpret_cast<char*>(&stored), sizeof(stored));
+            schema = bcsv::SectionHead::SIZE + stored + bcsv::SectionHead::CHECKSUM_SIZE;
+        } else {
+            for (size_t i = 0; i < reader.layout().columnCount(); ++i)
+                schema += 3 + reader.layout().columnName(i).size();
+        }
+        text += " (schema " + std::to_string(schema) + (packed ? " compressed" : "");
+        if (header.hasFlag(bcsv::FileFlags::HEADER_METADATA))
+            text += ", metadata " + std::to_string(header.headerSize() - schema - 4 -
+                                                   bcsv::FileHeader::FIXED_HEADER_SIZE);
+        text += ")";
+    }
+    if (!footer) return text + ", no footer";
+    text += ", footer " + std::to_string(footer->encodedSize()) + " bytes";
+    if (!footer->metadataSection().empty())
+        text += " (metadata " + std::to_string(footer->metadataSection().size()) + ")";
+    return text;
+}
+
+// ── Metadata ──────────────────────────────────────────────────────
+
+/// A metadata value as JSON text. Bytes are hex; JSON metadata is stored unchecked,
+/// so it is a string here.
+inline std::string metadataValue(const bcsv::MetadataValue& value) {
+    std::ostringstream os;
+    os << std::boolalpha << std::setprecision(std::numeric_limits<double>::max_digits10);
+    std::visit([&os](const auto& v) {
+        using T = std::decay_t<decltype(v)>;
+        if constexpr (std::is_same_v<T, std::monostate>) os << "null";
+        else if constexpr (std::is_same_v<T, std::string>) os << jsonStr(v);
+        else if constexpr (std::is_same_v<T, bcsv::Json>) os << jsonStr(v.text);
+        else if constexpr (std::is_same_v<T, std::vector<std::byte>>) {
+            os << '"' << std::hex << std::setfill('0');
+            for (std::byte b : v) os << std::setw(2) << std::to_integer<int>(b);
+            os << '"';
+        } else if constexpr (std::is_same_v<T, double>) {
+            const char* quote = std::isfinite(v) ? "" : "\"";
+            os << quote << v << quote;
+        } else os << v;   // bool and integers
+    }, value);
+    return os.str();
+}
+
+/// The type of a metadata value, by the index of the variant.
+inline const char* metadataType(const bcsv::MetadataValue& value) {
+    static constexpr const char* NAMES[] = {"null", "bool", "int64", "uint64",
+                                            "double", "string", "json", "bytes"};
+    return NAMES[value.index()];
+}
+
+/// One line per pair: "  key (type) = value". Nothing is printed for no pairs.
+inline void printMetadata(std::ostream& os, const char* label, const bcsv::Metadata& metadata) {
+    if (!metadata.empty()) os << label << ":\n";
+    for (const auto& [key, value] : metadata) {
+        const std::string quoted = jsonStr(key);   // no control characters on the terminal
+        os << "  " << quoted.substr(1, quoted.size() - 2) << " (" << metadataType(value)
+           << ") = " << metadataValue(value) << "\n";
+    }
+}
+
+/// {"key": {"type": "double", "value": 1.5}, ...}
+inline std::string metadataJson(const bcsv::Metadata& metadata) {
+    std::string out;
+    for (const auto& [key, value] : metadata)
+        out += (out.empty() ? "" : ", ") + jsonStr(key) + ": {\"type\": \"" + metadataType(value) +
+               "\", \"value\": " + metadataValue(value) + "}";
+    return "{" + out + "}";
+}
+
+/// What differs between the header and footer metadata of two files, one line per key.
+inline std::vector<std::string> metadataDifferences(const bcsv::Reader<bcsv::Layout>& a,
+                                                    const bcsv::Reader<bcsv::Layout>& b) {
+    std::vector<std::string> out;
+    const auto compare = [&out](const char* part, const bcsv::Metadata& ma, const bcsv::Metadata& mb) {
+        std::map<std::string, std::string> of_a, of_b;
+        // As text, not by operator==: a NaN equals itself then.
+        for (const auto& [key, value] : ma) of_a[key] = metadataType(value) + metadataValue(value);
+        for (const auto& [key, value] : mb) of_b[key] = metadataType(value) + metadataValue(value);
+        for (const auto& [key, text] : of_b) of_a.try_emplace(key);
+        for (const auto& [key, text] : of_a)
+            if (of_b[key] != text)
+                out.push_back(std::string(part) + " metadata differs: " + jsonStr(key));
+    };
+    compare("header", a.headerMetadata(), b.headerMetadata());
+    compare("footer", a.footerMetadata(), b.footerMetadata());
+    return out;
+}
+
+/// Give `writer`, before open(), the metadata of the file that `reader` has open. Output column k
+/// gets the attributes of source column sources[k], or none for SIZE_MAX. The attribute `drop`
+/// is left out. Without a footer in the output (stream mode), its pairs go into the header.
+template<typename Writer>
+void copyMetadata(const bcsv::Reader<bcsv::Layout>& reader, Writer& writer,
+                  std::span<const size_t> sources, bool stream = false, const char* drop = nullptr) {
+    bcsv::Metadata header = reader.headerMetadata().selectColumns(sources);
+    bcsv::Metadata footer = reader.footerMetadata().selectColumns(sources);
+    for (size_t k = 0; drop && k < sources.size(); ++k)
+        footer.erase("bcsv.col." + std::to_string(k) + "." + drop);
+    for (const auto& [key, value] : footer) {
+        if (stream) header.set(key, value);
+        else header.erase(key);   // in both only in foreign files: the footer wins
+    }
+    writer.setMetadata(std::move(header));
+    if (!stream) writer.setFooterMetadata(std::move(footer));
 }
 
 // ── Type-name parsing (canonical names + aliases) ─────────────────

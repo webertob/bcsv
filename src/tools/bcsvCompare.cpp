@@ -64,6 +64,7 @@ struct Config {
     CheckFlags  flags;
     double      tolerance = 0.0;
     std::string rows_str, cols_str;
+    bool        metadata = false;
     bool        verbose = false;
 };
 
@@ -117,14 +118,32 @@ static CheckMode parseMode(const std::string& spec) {
 // Emit result
 // ================================================================
 
-static void emitResult(const bcsv_compare::FileComparisonResult& result, bool verbose) {
-    if (verbose)
+static void emitResult(const bcsv_compare::FileComparisonResult& result,
+                       const std::vector<std::string>& metadata, bool verbose) {
+    if (!verbose)
+        return;
+    for (const auto& line : metadata)
+        std::cout << "  " << line << "\n";
+    if (result.mismatches.empty() && !metadata.empty())
+        std::cout << "Result: different\n";
+    else
         std::cout << bcsv_compare::formatSummary(result);
 }
 
 // ================================================================
 // Comparison
 // ================================================================
+
+/// Open for reading from the first row, with a row count. A stream-mode file has
+/// no footer, so its rows are counted.
+static bool openFile(bcsv::ReaderDirectAccess<bcsv::Layout>& reader, const std::string& path) {
+    if (reader.open(path)) return true;
+    bcsv::Reader<bcsv::Layout> header;
+    if (header.open(path) && (header.fileFlags() & bcsv::FileFlags::STREAM_MODE) != bcsv::FileFlags::NONE) {
+        return reader.open(path, true);
+    }
+    return false;
+}
 
 static int compareFiles(const Config& cfg) {
     const auto& f      = cfg.flags;
@@ -140,12 +159,12 @@ static int compareFiles(const Config& cfg) {
     }
 
     bcsv::ReaderDirectAccess<bcsv::Layout> readerA, readerB;
-    if (!readerA.open(cfg.file_a)) {
+    if (!openFile(readerA, cfg.file_a)) {
         std::cerr << "Error: Cannot open: " << cfg.file_a
                   << "\n  " << readerA.getErrorMsg() << "\n";
         return 2;
     }
-    if (!readerB.open(cfg.file_b)) {
+    if (!openFile(readerB, cfg.file_b)) {
         std::cerr << "Error: Cannot open: " << cfg.file_b
                   << "\n  " << readerB.getErrorMsg() << "\n";
         readerA.close();
@@ -168,6 +187,12 @@ static int compareFiles(const Config& cfg) {
     result.cols_a    = layoutA.columnCount();
     result.cols_b    = layoutB.columnCount();
 
+    std::vector<std::string> metadata;
+    if (cfg.metadata)
+        metadata = bcsv_cli::metadataDifferences(readerA, readerB);
+    if (!metadata.empty())
+        result.identical = false;
+
     {
         auto lchk = bcsv_compare::compareLayouts(layoutA, layoutB,
                                                  f.checkNames, f.checkTypes);
@@ -175,7 +200,7 @@ static int compareFiles(const Config& cfg) {
                                  lchk.structural.begin(), lchk.structural.end());
         if (!lchk.ok) {
             result.identical = false;
-            emitResult(result, cfg.verbose);
+            emitResult(result, metadata, cfg.verbose);
             readerA.close();
             readerB.close();
             return 1;
@@ -191,14 +216,14 @@ static int compareFiles(const Config& cfg) {
         m.file_a_val = std::to_string(readerA.rowCount());
         m.file_b_val = std::to_string(readerB.rowCount());
         result.mismatches.push_back(std::move(m));
-        emitResult(result, cfg.verbose);
+        emitResult(result, metadata, cfg.verbose);
         readerA.close();
         readerB.close();
         return 1;
     }
 
     if (!f.checkValues) {
-        emitResult(result, cfg.verbose);
+        emitResult(result, metadata, cfg.verbose);
         readerA.close();
         readerB.close();
         return result.identical ? 0 : 1;
@@ -265,7 +290,7 @@ static int compareFiles(const Config& cfg) {
 
     readerA.close();
     readerB.close();
-    emitResult(result, cfg.verbose);
+    emitResult(result, metadata, cfg.verbose);
     return result.identical ? 0 : 1;
 }
 
@@ -295,6 +320,8 @@ int main(int argc, char* argv[]) {
                    "Absolute epsilon for float/double (default: 0.0)");
     app.add_option("--rows", cfg.rows_str, "Row indices to compare, e.g. 0:99,-10:");
     app.add_option("--cols", cfg.cols_str, "Column indices to compare");
+    app.add_flag("--metadata", cfg.metadata,
+                 "Header and footer metadata must be equal too");
     app.add_flag("-v,--verbose", cfg.verbose, "Report mismatch details to stdout");
 
     app.footer(

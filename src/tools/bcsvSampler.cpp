@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <chrono>
 #include <iomanip>
+#include <numeric>
 #include <stdexcept>
 #include <bcsv/bcsv.h>
 #include <bcsv/sampler/sampler.h>
@@ -74,6 +75,30 @@ static void printCompileError(const std::string& label,
     }
 
     std::cerr << "  " << cr.error_msg << "\n";
+}
+
+/// For each output column the source column that it copies, or SIZE_MAX if it
+/// is computed. `selection` has compiled; empty means all columns.
+static std::vector<size_t> selectionSources(const std::string& selection,
+                                            const bcsv::Layout& source) {
+    std::vector<size_t> all(source.columnCount());
+    std::iota(all.begin(), all.end(), size_t{0});
+    if (selection.empty())
+        return all;
+
+    std::vector<size_t> sources;
+    const auto parsed = bcsv::SamplerParser::parseSelection(selection);
+    for (const auto& item : parsed.selection.items) {
+        if (item->is_row_ref() || (item->is_cell_ref() && item->as_cell_ref().is_wildcard)) {
+            sources.insert(sources.end(), all.begin(), all.end());
+        } else if (item->is_cell_ref()) {
+            const auto& cell = item->as_cell_ref();
+            sources.push_back(cell.is_name ? source.columnIndex(cell.col_name) : cell.col_index);
+        } else {
+            sources.push_back(SIZE_MAX);
+        }
+    }
+    return sources;
 }
 
 // ── Main ────────────────────────────────────────────────────────────
@@ -212,7 +237,13 @@ int main(int argc, char* argv[]) {
         auto start_time = std::chrono::steady_clock::now();
         size_t rows_out = 0;
 
+        // Attributes follow their column. Rows are dropped, so a count of
+        // filled nulls would be wrong.
+        const auto sources = selectionSources(cfg.selection, src_layout);
+        const bool stream = (codec_settings.flags & bcsv::FileFlags::STREAM_MODE) != bcsv::FileFlags::NONE;
+
         auto do_write = [&](auto& writer) {
+            bcsv_cli::copyMetadata(reader, writer, sources, stream, "nulls_filled");
             if (!writer.open(cfg.output_file, cfg.overwrite,
                              codec_settings.comp_level,
                              cfg.block_size_kb, codec_settings.flags)) {
