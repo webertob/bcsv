@@ -78,6 +78,12 @@ one package at a time, and reruns the gate after each merge. Agents rebase befor
 - The golden corpus keeps the files of released versions. Benchmark baseline stays 1.5.26. `tests/compat` additionally gets
   the programs of 1.5.27 (1.4).
 
+### Defects that also affect 1.5
+
+`release/1.5.28` is developed alongside 1.6.0 and takes bugfixes only. Every defect found while building, reviewing or
+validating 1.6.0 is checked against 1.5; if it applies and can be fixed without changing the format or the public API, it is
+fixed there too, with a test. Reviewers and authors name such defects in their reports. 1.5.28 is released after 1.6.0.
+
 ### Line budget
 
 Net production lines (added minus removed, without tests, docs, comment-only changes and vendored
