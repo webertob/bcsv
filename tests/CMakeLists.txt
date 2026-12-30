@@ -133,7 +133,7 @@ if(Python3_FOUND)
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
     )
     set_tests_properties(pytest_cli_tools PROPERTIES
-        TIMEOUT 300
+        TIMEOUT 900   # hundreds of tool runs; a Debug build on a slow host needs minutes
         ENVIRONMENT "BCSV_BUILD_DIR=${CMAKE_BINARY_DIR}"
     )
 
