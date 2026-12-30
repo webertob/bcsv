@@ -36,6 +36,7 @@
 #include "file_header.h"
 #include "layout.h"
 #include "layout_guard.h"
+#include "metadata.h"
 #include "packet_header.h"
 #include "reader.h"
 #include "row.h"
@@ -64,6 +65,7 @@
 #include "column_name_index.hpp"
 #include "file_header.hpp"
 #include "layout.hpp"
+#include "metadata.hpp"
 #include "reader.hpp"
 #include "row.hpp"
 #include "codec_row/row_codec_flat001.hpp"      // Flat001 codec implementation
