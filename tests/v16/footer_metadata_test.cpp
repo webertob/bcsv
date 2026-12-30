@@ -702,6 +702,31 @@ TEST_F(Repair, DamageIsNotTakenForAnInterruption) {
     }
 }
 
+// The zero bytes at the end of a zero-order-hold file are rows. Without its flag nobody can tell.
+TEST_F(Repair, RepeatsAreNotDroppedIfTheHeaderLostTheFlag) {
+    for (const auto& [flags, level] : RECORDINGS) {
+        if (flags == FileFlags::BATCH_COMPRESS) continue;   // has them inside a block
+        SCOPED_TRACE("flags " + std::to_string(static_cast<unsigned>(flags)) + " level " + std::to_string(level));
+        WriterZoH<Layout> writer(Layout({{"x", ColumnType::INT32}}));
+        ASSERT_TRUE(writer.open(file_, true, level, 64, flags)) << writer.getErrorMsg();
+        for (int r = 0; r < 500; ++r) {
+            writer.row().set<int32_t>(0, std::min(r, 300) + 0x01010101);
+            writer.writeRow();
+        }
+        writer.close();
+        const Bytes closed = readFile(file_);
+        const size_t tail = flags == FileFlags::STREAM_MODE ? 0 : 5 + 8 + footerOf(file_).encodedSize();   // end marker, checksum, footer
+        const Bytes good = asFileOf1_5(truncate(closed, closed.size() - tail)), bad = flipBit(good, 16, 0);
+        ASSERT_EQ(loadLE(good, good.size() - 8, 8), 0u) << "repeats at the end";
+        writeFile(file_, bad);
+        EXPECT_EQ(run("--in-place"), 1) << report_;
+        EXPECT_EQ(readFile(file_), bad);
+        writeFile(file_, good);
+        EXPECT_EQ(run("--in-place"), 0) << report_;
+        EXPECT_TRUE(reports("\"rows_recovered\": 500,")) << report_;
+    }
+}
+
 TEST_F(Repair, SaysThatTheHeaderIsDamaged) {
     ASSERT_NO_FATAL_FAILURE(writeFileWithRows(file_, 2500, {}));
     const Bytes good = readFile(file_);

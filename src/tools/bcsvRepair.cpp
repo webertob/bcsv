@@ -724,6 +724,13 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
     std::optional<uint64_t> readable_dropped = 0;
     bool ends_early = false;
 
+    // Zero bytes at the end are no data, unless they are repeats of a zero-order-hold file whose header
+    // has lost the flag: a header checksum or another row codec rules that out.
+    const bool header_has_checksum = file_header.getMagic() == bcsv::BCSV_MAGIC_1_6;
+    auto contentEnd = [&](uint64_t from) {
+        return header_has_checksum || file_header.hasFlag(bcsv::FileFlags::DELTA_ENCODING)
+            ? endOfContent(cfg.input_file, from) : result.file_size_original;
+    };
     // So many zero bytes at the end were not written by a writer: the last bytes of a file are a checksum.
     auto isZeroFilled = [&](uint64_t content_end) {
         return result.file_size_original - content_end >= sizeof(uint64_t);
@@ -758,7 +765,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
                 + " bytes after last valid row (truncated/corrupt)");
             // A cut row never was complete. But a damaged length can make any row look
             // cut, and a damaged header leaves no row at all.
-            const uint64_t content_end = endOfContent(cfg.input_file, cut_offset);
+            const uint64_t content_end = contentEnd(cut_offset);
             const bool nothing_lost = content_end == cut_offset
                 || (walk.rows > 0 && (walk.stop == RowWalk::Stop::CUT || isZeroFilled(content_end))
                     && !rowFollows(cfg.input_file, cut_offset, content_end, walk.largest_record));
@@ -810,7 +817,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
     new_footer = bcsv::FileFooter(scan.index, 0, existing_footer.metadataSection());
     cut_offset = scan.end;
 
-    const uint64_t content_end = endOfContent(cfg.input_file, cut_offset);
+    const uint64_t content_end = contentEnd(cut_offset);
     bool only_a_cut_row_is_left = false;
     if (scan.has_tail) {
         const size_t tail_idx = scan.index.size();
@@ -927,7 +934,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
             ? scan.tail_offset + sizeof(bcsv::PacketHeader) : effective_cut);
         ends_early = total_rows > 0
             && ((scan.has_tail && scan.tail.truncated) || isZeroFilled(content_end))
-            && (!scan.index.empty() || file_header.getMagic() == bcsv::BCSV_MAGIC_1_6)
+            && (!scan.index.empty() || header_has_checksum)
             && trailer.start_magic != bcsv::FOOTER_EIDX_MAGIC && !next.readNext(rest, behind, 0);
         if (metadata.empty() && magic == bcsv::FOOTER_BID2_MAGIC) {
             result.warnings.push_back("The footer is damaged: its metadata is lost");
