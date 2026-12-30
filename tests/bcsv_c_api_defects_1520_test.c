@@ -517,17 +517,16 @@ static void test_newer_file_refused(void) {
     FILE* f = fopen(tmpname("newer"), "r+b");
     TEST_ASSERT(f != NULL, "file opened for patching");
     if (!f) return;
-    fseek(f, 3, SEEK_SET);  fputc('1', f);       /* magic BCS1 */
-    fseek(f, 13, SEEK_SET); fputc(6, f);         /* 1.6 */
-    fseek(f, 18, SEEK_SET); fputc(0xFF, f);      /* column count: not that of 1.5 */
+    fseek(f, 13, SEEK_SET); fputc(99, f);        /* 1.99 */
+    fseek(f, 18, SEEK_SET); fputc(0xFF, f);      /* column count: may mean anything there */
     fclose(f);
 
     bcsv_reader_t rd = bcsv_reader_create();
     TEST_ASSERT(!bcsv_reader_open(rd, tmpname("newer")), "open refused");
-    TEST_ASSERT(strstr(bcsv_last_error(), "Incompatible file version: 1.6") != NULL, "message names the version");
+    TEST_ASSERT(strstr(bcsv_last_error(), "Incompatible file version: 1.99") != NULL, "message names the version");
     TEST_ASSERT(strstr(bcsv_last_error(), "upgrade bcsv") != NULL, "message says what to do");
     TEST_ASSERT(!bcsv_reader_open_ex(rd, tmpname("newer"), true), "open_ex with rebuild refused");
-    TEST_ASSERT(strstr(bcsv_last_error(), "Incompatible file version: 1.6") != NULL, "same message");
+    TEST_ASSERT(strstr(bcsv_last_error(), "Incompatible file version: 1.99") != NULL, "same message");
     TEST_ASSERT(!bcsv_reader_is_open(rd), "reader stays closed");
     bcsv_reader_destroy(rd);
     bcsv_clear_last_error();

@@ -54,9 +54,9 @@ Notable contracts pinned by these files:
   What the library cannot do yet is skipped through two tables at the top of the
   test. `golden/generate_golden_legacy.sh` regenerates the files.
 - **Version gate** (`version_gate_test.cpp`): Rule A (major must match), Rule B
-  (newer minor refused before packet parsing, including with an unknown flag bit),
-  Rule C (patch accepted in both directions); an unknown flag bit alone is not a
-  gate.
+  (newer minor refused before anything behind the version is read), Rule C (patch
+  accepted in both directions); magic and version must fit together; which flags
+  are ignored in files of 1.5 and refused in files of 1.6.
 - **Codecs/limits:** compression levels 0–9 (default 6, LZ4HC on the default
   batch codec for 6–9); maximum 65,535 columns; max row length 16 MB; NaN payload
   bits/signed zero/subnormals preserved on all row codecs (CSV bridge preserves
@@ -108,15 +108,14 @@ include them.) Shared helpers are headers in `v16/support/`:
 
 - `corruption.hpp`: reads a file into bytes and flips a bit, truncates, or
   overwrites a little-endian length field with `hostileValues()`.
-- `old_reader.hpp`: `readWithOldReader(file)` gives what the **released 1.5.26
+- `old_reader.hpp`: `readWithOldReader("1.5.27", file)` gives what a **released
   reader** (`Reader` and `ReaderDirectAccess`) says about a file: opened, its
-  exact message, rows read. Use it to prove that 1.5 refuses a 1.6 file with the
-  version message.
+  exact message, rows read. Use it to prove that 1.5 refuses a 1.6 file.
 
-`compat/CMakeLists.txt` builds that reader from `git archive v1.5.26` into
-`build/<preset>/bin/bcsv_old_reader`, in its own process and with the old headers
-only. Without the tag (the default shallow checkout of `actions/checkout`, a
-source archive) it is not built and the tests that start with
+`compat/CMakeLists.txt` lists the releases (1.5.26, 1.5.27) and builds each reader
+from `git archive` of its tag into `build/<preset>/bin/bcsv_old_reader_<version>`,
+so it runs in its own process and sees the old headers only. Without the tags (the default
+shallow checkout of `actions/checkout`, a source archive) none is built and the tests that start with
 `SKIP_WITHOUT_OLD_READER()` are reported as skipped. CI needs `fetch-depth: 0`
 for them to run.
 

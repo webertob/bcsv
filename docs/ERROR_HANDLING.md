@@ -49,7 +49,7 @@ if (!reader.open("data.bcsv")) {
 // Format/layout errors
 if (!reader.open("data.bcsv")) {
     // Possible errors:
-    // - "Invalid magic number in BCSV header. Expected: 0x..., Got: 0x..."
+    // - "Invalid magic number in BCSV header: this is not a BCSV file"
     // - "Error: Incompatible file version: X.Y (Expected: A.B or earlier). The file was written by ..."
     //   (checked first: nothing else of such a file is looked at)
     // - "Column type mismatch at index N..."

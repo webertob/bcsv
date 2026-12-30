@@ -26,17 +26,21 @@
 
 namespace bcsv {
 
-    inline FileHeader::FileHeader(size_t columnCount, size_t compressionLevel, uint8_t major, uint8_t minor, uint8_t patch) {
-        const_section_.magic = BCSV_MAGIC;
+    inline FileHeader::FileHeader(size_t columnCount, size_t compressionLevel) {
+        stampVersion();
         const_section_.creation_time = static_cast<uint64_t>(std::time(nullptr));
-        const_section_.version_major = major;
-        const_section_.version_minor = minor;
-        const_section_.version_patch = patch;
         const_section_.compression_level = static_cast<uint8_t>(compressionLevel <= 9 ? compressionLevel : 9); // Clamp to 0-9
-        const_section_.flags = 0;             // All flags reserved for future use
+        const_section_.flags = 0;
         const_section_.column_count = static_cast<uint16_t>(columnCount <= MAX_COLUMN_COUNT ? columnCount : MAX_COLUMN_COUNT);
         const_section_.packet_size  = 8 * 1024 * 1024;  // Default 8MB packet size
-    }          
+    }
+
+    inline void FileHeader::stampVersion() {
+        const_section_.magic = BCSV_MAGIC_1_6;
+        const_section_.version_major = static_cast<uint8_t>(version::MAJOR);
+        const_section_.version_minor = static_cast<uint8_t>(version::MINOR);
+        const_section_.version_patch = static_cast<uint8_t>(version::PATCH);
+    }
 
     inline void FileHeader::setFlag(FileFlags flag, bool value) {
         if (value) {
@@ -60,28 +64,24 @@ namespace bcsv {
     }
 
     inline void FileHeader::requireReadable() const {
+        if (!isValidMagic()) {
+            throw std::runtime_error("Invalid magic number in BCSV header: this is not a BCSV file");
+        }
         refuseShortHeader();
-        const bool newerFormat = const_section_.magic == detail::BCSV_MAGIC_1_6;
-        if (!newerFormat && !isValidMagic()) {
-            throw std::runtime_error("Invalid magic number in BCSV header. Expected: 0x" + 
-                                     std::to_string(BCSV_MAGIC) + ", Got: 0x" + std::to_string(const_section_.magic));
+        const bool magic_1_6   = const_section_.magic == BCSV_MAGIC_1_6;
+        const bool version_1_6 = versionMajor() > 1 || (versionMajor() == 1 && versionMinor() >= 6);
+        if (versionMajor() == 0 || version_1_6 != magic_1_6) {
+            throw std::runtime_error(std::string("Damaged BCSV header: the magic number ") +
+                                     (magic_1_6 ? "BCS1" : "BCSV") + " does not fit version " + versionString());
         }
-        if (!newerFormat && isVersionCompatible()) {
-            return;
+        if (!isVersionCompatible()) {
+            const std::string fileVersion = std::to_string(versionMajor()) + "." + std::to_string(versionMinor());
+            throw detail::IncompatibleVersionError(
+                "Incompatible file version: " + fileVersion +
+                " (Expected: " + std::to_string(version::MAJOR) + "." + std::to_string(version::MINOR) +
+                " or earlier). The file was written by bcsv " + versionString() + ", this is bcsv " + getVersion() +
+                "; upgrade bcsv to " + fileVersion + " or later to read it.");
         }
-        const std::string fileVersion = std::to_string(versionMajor()) + "." + std::to_string(versionMinor());
-        std::string msg = "Incompatible file version: " + fileVersion +
-                          " (Expected: " + std::to_string(version::MAJOR) + "." +
-                          std::to_string(version::MINOR) + " or earlier). ";
-        if (isVersionCompatible()) {   // new magic, but damaged version bytes
-            msg += "The file has the format of bcsv 1.6 or later; upgrade bcsv to read it.";
-        } else {
-            msg += "The file was written by bcsv " + versionString() + ", this is bcsv " + getVersion();
-            msg += versionMajor() < version::MAJOR
-                ? "; use bcsv " + std::to_string(versionMajor()) + ".x to read it."
-                : "; upgrade bcsv to " + fileVersion + " or later to read it.";
-        }
-        throw detail::IncompatibleVersionError(msg);
     }
 
     namespace detail {
@@ -114,6 +114,21 @@ namespace bcsv {
         }
     } // namespace detail
 
+    inline void FileHeader::readFixedHeader(std::istream& stream) {
+        stream.read(reinterpret_cast<char*>(&const_section_), sizeof(const_section_));
+        if (!stream.good()) {
+            if (stream.gcount() >= static_cast<std::streamsize>(SHORT_HEADER_SIZE)) refuseShortHeader();
+            throw std::runtime_error("Failed to read BCSV header from stream");
+        }
+        requireReadable();
+        if (const_section_.magic == BCSV_MAGIC_1_6) {
+            detail::validateFlags(getFlags());
+        } else {
+            setFlags(getFlags() & detail::FILE_FLAGS_1_5);
+        }
+        detail::validateHeaderPacketSize(const_section_.packet_size);
+    }
+
     // FileHeader method implementations that require ColumnLayout definition
     template<LayoutConcept LayoutType>
     inline size_t FileHeader::getBinarySize(const LayoutType& layout) {
@@ -128,7 +143,8 @@ namespace bcsv {
 
     template<LayoutConcept LayoutType>
     inline void FileHeader::writeToBinary(std::ostream& stream, const LayoutType& layout) {
-        // Update header with current column count
+        detail::validateFlags(getFlags());
+        stampVersion();
         const_section_.column_count = static_cast<uint16_t>(layout.columnCount());
 
         // Write fixed header
@@ -187,17 +203,7 @@ namespace bcsv {
             // Clear the layout first to ensure clean state on failure
             columnLayout.clear();
             
-            // Read fixed header
-            stream.read(reinterpret_cast<char*>(&const_section_), sizeof(const_section_));
-            if (!stream.good()) {
-                if (stream.gcount() >= static_cast<std::streamsize>(SHORT_HEADER_SIZE)) refuseShortHeader();
-                throw std::runtime_error("Failed to read BCSV header from stream");
-            }
-            
-            requireReadable();
-            
-            // Validate packet size (0 is allowed for stream-mode files)
-            detail::validateHeaderPacketSize(const_section_.packet_size);
+            readFixedHeader(stream);
 
             // Validate column count
             if (const_section_.column_count > MAX_COLUMN_COUNT) {
@@ -262,18 +268,8 @@ namespace bcsv {
     // Specialized version for LayoutStatic - validates that binary matches static definition
     template<typename... ColumnTypes>
     void FileHeader::readFromBinary(std::istream& stream, LayoutStatic<ColumnTypes...>& layout) {
-        // Read fixed header
-        stream.read(reinterpret_cast<char*>(&const_section_), sizeof(const_section_));
-        if (!stream.good()) {
-            if (stream.gcount() >= static_cast<std::streamsize>(SHORT_HEADER_SIZE)) refuseShortHeader();
-            throw std::runtime_error("Failed to read BCSV header from stream");
-        }
-        
-        requireReadable();
+        readFixedHeader(stream);
 
-        // Validate packet size (0 is allowed for stream-mode files)
-        detail::validateHeaderPacketSize(const_section_.packet_size);
-        
         // Validate column count matches static definition (this also covers MAX_COLUMN_COUNT)
         if (const_section_.column_count != layout.columnCount()) {
             throw std::runtime_error("Column count mismatch. Static layout expects " + 

@@ -179,10 +179,11 @@ Technical design, requirements, and implementation roadmap
 
 ## File Format Specification
 
-### Wire format 1.5.x (current)
+### Wire format 1.5.x
 
-Unchanged across every 1.5 release (through 1.5.27) — patch releases since 1.5.0
-were format-neutral, so this section is versioned by the format, not by the library.
+Unchanged across every 1.5 release. Files of 1.6 start with the magic `BCS1`
+instead of `BCSV`; everything else that 1.6 adds is in [docs/FORMAT.md](docs/FORMAT.md),
+the reference for writing a decoder.
 
 ```
 ┌─────────────────────────────────────────────────────────┐

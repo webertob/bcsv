@@ -356,27 +356,27 @@ Rule C — Patch is compatible in both directions.
 
 Implemented in `FileHeader::readFromBinary()`, before anything behind the fixed
 24-byte header is read, so it holds for every reader and tool:
-```cpp
-if (magic == BCSV_MAGIC_1_6 ||                // "BCS1": files of bcsv 1.6 and later
-    versionMajor() != version::MAJOR ||       // Rule A
-    versionMinor() > version::MINOR)          // Rule B
-    → reject                                  // Rule C: patch not checked
-```
+
+1. The file starts with one of two magics: `BCS1` since 1.6, `BCSV` up to 1.5. Magic
+   and version must fit together, anything else is damage. The new magic makes
+   programs up to 1.5.26 refuse files of 1.6; from 1.5.27 on they name the version.
+2. Rules A and B. The patch is not checked.
+3. The flags. In a `BCS1` file an unknown bit or an impossible combination is
+   damage. In a `BCSV` file the bits 5 to 15 are ignored, because writers up to
+   1.5.26 stored whatever the caller passed.
+
 Files of releases 1.0 to 1.2 have a shorter fixed header without the creation time
 and are not supported; they are recognised by it, not by their version bytes, and
-refused with a message that says so. A newer format must keep the version bytes
-at their offsets (12, 13, 14) and start with one of the two magics; then every
-1.5.27+ reader names its version.
+refused with a message that says so. Every later 1.x version keeps the magic
+`BCS1` and the version bytes at their offsets (12, 13, 14); then every 1.5.27+
+reader names its version. The exact rules are in [docs/FORMAT.md](docs/FORMAT.md),
+section 2.
 
-All three rules are covered by `tests/version_gate_test.cpp`, which stamps
-patched version bytes into real files.  **This gate is what makes a MINOR safe.**
+All of this is covered by `tests/version_gate_test.cpp`, which patches real files, and by
+`tests/compat/`, which runs released readers.  **This gate is what makes a MINOR safe.**
 A new header section or feature bit may move the packet stream precisely because
 every older reader refuses the file outright rather than parsing the prefix it
-recognises and then reading packets from the wrong offset.  Note the corollary
-the tests also pin: `FileHeader::readFromBinary` does *not* validate `FileFlags`,
-so an unknown feature bit alone is not a gate — a feature bit must ship with the
-`version::MINOR` bump that gates it.  `Writer::open` drops bits this version
-does not define.
+recognises and then reading packets from the wrong offset.
 
 One function must be kept in sync with any header change:
 `FileHeader::getBinarySize(layout)` is a layout-only first-packet offset used by

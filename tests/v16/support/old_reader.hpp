@@ -11,10 +11,10 @@
 
 /**
  * @file old_reader.hpp
- * @brief What the released 1.5.26 reader says about a file.
+ * @brief What a released reader (1.5.26 or 1.5.27) says about a file.
  *
  *     SKIP_WITHOUT_OLD_READER();
- *     const auto old = bcsv_test::readWithOldReader(file);
+ *     const auto old = bcsv_test::readWithOldReader("1.5.26", file);
  *     EXPECT_EQ(old.open_message, "Error: Incompatible file version: 1.6 (Expected: 1.5 or earlier)");
  *
  * The reader runs in its own process (tests/compat/), so it cannot clash with
@@ -35,7 +35,7 @@
 #define SKIP_WITHOUT_OLD_READER()                                                        \
     do {                                                                                 \
         if (!bcsv_test::hasOldReader()) {                                                \
-            GTEST_SKIP() << "reader of v1.5.26 not built: the tag was not available at " \
+            GTEST_SKIP() << "old readers not built: a release tag was not available at " \
                             "configure time (shallow checkout? fetch the tags and "      \
                             "configure again)";                                          \
         }                                                                                \
@@ -54,22 +54,23 @@ struct OldReading {
 };
 
 inline bool hasOldReader() {
-#ifdef BCSV_OLD_READER
+#ifdef BCSV_OLD_READER_PREFIX
     return true;
 #else
     return false;
 #endif
 }
 
-/// Throws if the old reader is not built (see SKIP_WITHOUT_OLD_READER) or did
-/// not finish.
-inline OldReading readWithOldReader(const std::filesystem::path& file) {
-#ifndef BCSV_OLD_READER
+/// @p version is one of those in tests/compat/CMakeLists.txt. Throws if the old
+/// readers are not built (see SKIP_WITHOUT_OLD_READER) or the reader did not finish.
+inline OldReading readWithOldReader([[maybe_unused]] const std::string& version,
+                                    const std::filesystem::path& file) {
+#ifndef BCSV_OLD_READER_PREFIX
     throw std::logic_error("old reader not built, cannot read " + file.string());
 #else
     const ScopedTempDir dir("old_reader");
     const std::filesystem::path result = dir.path() / "result";
-    std::string cmd = std::string("\"") + BCSV_OLD_READER + "\" \"" + file.string() + "\" \"" +
+    std::string cmd = "\"" BCSV_OLD_READER_PREFIX + version + BCSV_OLD_READER_SUFFIX "\" \"" + file.string() + "\" \"" +
                       result.string() + "\"";
 #ifdef _WIN32
     cmd = "\"" + cmd + "\"";   // cmd.exe strips one pair of quotes

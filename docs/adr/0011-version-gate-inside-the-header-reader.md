@@ -33,4 +33,6 @@ wrong as soon as a header contains anything else.
 - Readers from 1.6 on report a version mismatch whatever a newer header looks like, for static layouts too.
 - Tests that read headers of other versions through `readFromBinary()` must be adapted. `UnknownFlagBitAloneIsNotAGate` splits in
   two: a 1.5 file with an unknown bit is read as if the bit were clear, a 1.6 file is refused.
+- `writeToBinary()` stamps the magic and version of this library, so `FileHeader::setVersion()` and the version parameters of
+  the constructor have no use any more and are removed.
 - Public C++ API break: `FileHeader::getBinarySize()`.

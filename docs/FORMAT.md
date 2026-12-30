@@ -43,8 +43,8 @@ Check in this order, and interpret nothing else before the last check:
 
 1. **Magic.** Neither of the two: not a BCSV file.
 2. **`BCSV` only:** the file may have one of the headers of the releases 1.0 to 1.2 (appendix A).
-3. **Version.** `BCS1`: refuse a file whose major is not 1 or whose minor is newer than the reader's, and name its version. Then reject a minor below 6. `BCSV`: reject a major other than 1 and a minor above 5.
-   A magic that does not fit the version is damage.
+3. **Version.** A magic that does not fit the version is damage: `BCS1` stands for 1.6 and later, `BCSV` for 1.0 to 1.5. Then refuse a file
+   whose major is not 1 or whose minor is newer than the reader's, and name its version.
 4. **Flags** (2.2).
 
 ### 2.2 Flags

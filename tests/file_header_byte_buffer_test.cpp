@@ -46,15 +46,6 @@ TEST_F(FileHeaderTest, VersionString) {
     EXPECT_EQ(std::count(vs.begin(), vs.end(), '.'), 2);
 }
 
-TEST_F(FileHeaderTest, SetVersion) {
-    FileHeader hdr;
-    hdr.setVersion(2, 3, 4);
-    EXPECT_EQ(hdr.versionMajor(), 2);
-    EXPECT_EQ(hdr.versionMinor(), 3);
-    EXPECT_EQ(hdr.versionPatch(), 4);
-    EXPECT_EQ(hdr.versionString(), "2.3.4");
-}
-
 // --- Compression ---
 
 TEST_F(FileHeaderTest, CompressionLevel_Clamped) {
@@ -105,7 +96,7 @@ TEST_F(FileHeaderTest, SetAndGetFlags) {
 TEST_F(FileHeaderTest, MagicNumber) {
     FileHeader hdr;
     EXPECT_TRUE(hdr.isValidMagic());
-    EXPECT_EQ(hdr.getMagic(), BCSV_MAGIC);
+    EXPECT_EQ(hdr.getMagic(), BCSV_MAGIC_1_6);
 }
 
 // --- Binary round-trip ---
@@ -146,6 +137,27 @@ TEST_F(FileHeaderTest, WriteReadRoundTrip) {
     EXPECT_EQ(read_layout.columnType(0), ColumnType::INT32);
     EXPECT_EQ(read_layout.columnType(1), ColumnType::STRING);
     EXPECT_EQ(read_layout.columnType(2), ColumnType::DOUBLE);
+}
+
+// There is no way to write a file of 1.5: not even with a header read from one.
+TEST_F(FileHeaderTest, WritesOnlyItsOwnVersion) {
+    Layout layout;
+    layout.addColumn(ColumnDefinition("x", ColumnType::INT32));
+    std::ostringstream oss(std::ios::binary);
+    FileHeader(layout.columnCount(), 0).writeToBinary(oss, layout);
+    const std::string own = oss.str();
+    std::string old = own;
+    old[3]  = 'V';
+    old[13] = 5;
+
+    std::istringstream iss(old, std::ios::binary);
+    FileHeader hdr;
+    hdr.readFromBinary(iss, layout);
+    EXPECT_EQ(hdr.getMagic(), BCSV_MAGIC);
+    EXPECT_EQ(hdr.versionMinor(), 5);
+    std::ostringstream again(std::ios::binary);
+    hdr.writeToBinary(again, layout);
+    EXPECT_EQ(again.str(), own);
 }
 
 TEST_F(FileHeaderTest, BinarySize_MatchesOutput) {
@@ -234,7 +246,8 @@ TEST_F(FileHeaderTest, VersionCompatibility_AcceptsOlderMinor) {
         writer_hdr.writeToBinary(oss, layout);
         std::string data = oss.str();
 
-        // Patch byte offset 13 (minor version) to current - 1
+        // The header of 1.5: magic BCSV, minor version current - 1
+        data[3]  = 'V';
         data[13] = static_cast<char>(version::MINOR - 1);
 
         std::istringstream iss(data, std::ios::binary);

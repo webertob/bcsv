@@ -11,6 +11,7 @@
 
 /* This file holds all constants and definitions used throughout the BCSV library */
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <cstddef>
 #include <array>
@@ -114,16 +115,15 @@ namespace bcsv {
 
     // Constants for the binary file format
     // uint32 constants store magic as little-endian integers; char arrays hold the on-disk byte order.
-    constexpr uint32_t BCSV_MAGIC = 0x56534342;         // LE bytes: "BCSV"
-    namespace detail {
-        constexpr uint32_t BCSV_MAGIC_1_6 = 0x31534342; // LE bytes: "BCS1" - files of bcsv 1.6 and later; known here only to refuse them by version
-    }
+    constexpr uint32_t BCSV_MAGIC     = 0x56534342;     // LE bytes: "BCSV" - files up to 1.5
+    constexpr uint32_t BCSV_MAGIC_1_6 = 0x31534342;     // LE bytes: "BCS1" - files of 1.6 and later 1.x, so that older programs refuse them
+    static_assert(version::MAJOR == 1 && version::MINOR >= 6,
+                  "Magic BCS1 needs a version of at least 1.6: VERSION.txt was reset, e.g. by a merge from the 1.5 line");
     // NOTE: PCKT_MAGIC on-disk bytes read "PKCT" (K/C transposed vs the intended "PCKT").
     // Kept as-is to avoid invalidating all existing files; correct in the next breaking change.
     constexpr uint32_t PCKT_MAGIC = 0x54434B50;         // LE bytes: "PKCT"
     constexpr uint32_t FOOTER_BIDX_MAGIC = 0x58444942;  // LE bytes: "BIDX"
     constexpr uint32_t FOOTER_EIDX_MAGIC = 0x58444945;  // LE bytes: "EIDX"
-    constexpr char MAGIC_BYTES_BCSV[4] = { 'B', 'C', 'S', 'V' };
     constexpr char MAGIC_BYTES_PCKT[4] = { 'P', 'K', 'C', 'T' };  // matches LE of PCKT_MAGIC
     constexpr char MAGIC_BYTES_FOOTER_BIDX[4] = { 'B', 'I', 'D', 'X' };
     constexpr char MAGIC_BYTES_FOOTER_EIDX[4] = { 'E', 'I', 'D', 'X' };
@@ -201,6 +201,24 @@ namespace bcsv {
         /// must be added here too (tests/version_gate_test.cpp checks that).
         inline constexpr FileFlags DEFINED_FILE_FLAGS =
             ROW_CODEC_FLAGS_MASK | FileFlags::NO_FILE_INDEX | FileFlags::STREAM_MODE | FileFlags::BATCH_COMPRESS;
+
+        /// The flags of files up to 1.5. Writers up to 1.5.26 also stored any other
+        /// bit the caller passed, so readers ignore the rest in those files.
+        inline constexpr FileFlags FILE_FLAGS_1_5 = static_cast<FileFlags>(0x001F);
+
+        /// The rules for the flags of a file with the magic BCS1 (docs/FORMAT.md 2.2),
+        /// for reading and for writing. Throws std::runtime_error.
+        inline void validateFlags(FileFlags flags) {
+            const auto fail = [&](const char* reason) {
+                char hex[8];
+                std::snprintf(hex, sizeof(hex), "0x%04X", static_cast<unsigned>(flags));
+                throw std::runtime_error(std::string("Invalid file flags ") + hex + ": " + reason);
+            };
+            if ((flags & ~DEFINED_FILE_FLAGS) != FileFlags::NONE)
+                fail("unknown bits");
+            if (std::popcount(static_cast<uint16_t>(flags & ROW_CODEC_FLAGS_MASK)) > 1)
+                fail("more than one row codec");
+        }
     }
 
     /**

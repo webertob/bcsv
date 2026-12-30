@@ -1121,14 +1121,13 @@ class TestExitCodes:
 class TestNewerFile:
     """Every tool that reads BCSV names the version and leaves the file alone."""
 
-    @pytest.fixture(params=["BCSV", "BCS1"])   # BCS1: the magic of bcsv 1.6 and later
-    def newer(self, tools, tmp_path, request):
+    @pytest.fixture
+    def newer(self, tools, tmp_path):
         path = tmp_path / "newer.bcsv"
         run_tool(tools["bcsvGenerator"], "-p", "mixed_generic", "-n", "200", "-o", path, "-f")
         data = bytearray(path.read_bytes())
-        data[0:4] = request.param.encode()
         data[13] += 1
-        data[18:24] = b"\xff" * 6      # column count and packet size: no 1.5 meaning
+        data[18:24] = b"\xff" * 6      # column count and packet size: anything in a newer version
         path.write_bytes(data[:-10])    # and what looks like a damaged end
         return path
 
@@ -1152,8 +1151,8 @@ class TestNewerFile:
         names = {"IN": newer, "OUT": out, "GOOD": good}
         r = run_tool(tools[tool], *[names.get(a, a) for a in args], check=False)
         assert r.returncode in (1, 2), r.stdout + r.stderr
-        assert "Incompatible file version: 1.6 (Expected: 1.5 or earlier)" in r.stdout + r.stderr
-        assert "upgrade bcsv to 1.6 or later" in r.stdout + r.stderr
+        assert "Incompatible file version: 1.7 (Expected: 1.6 or earlier)" in r.stdout + r.stderr
+        assert "upgrade bcsv to 1.7 or later" in r.stdout + r.stderr
         assert newer.read_bytes() == before
         assert sorted(p.name for p in tmp_path.iterdir()) == ["good.bcsv", "newer.bcsv"]
 

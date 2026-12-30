@@ -477,10 +477,6 @@ if (!reader.open("data.bcsv")) {
 const auto& header = reader.fileHeader();
 std::cout << "file " << header.versionString()
           << ", library " << bcsv::getVersion() << "\n";
-
-// The same rules open() applies (shown for clarity; open() already ran them):
-bool compatible = header.versionMajor() == bcsv::version::MAJOR &&
-                  header.versionMinor() <= bcsv::version::MINOR;
 ```
 
 ### 4. Use Consistent Naming

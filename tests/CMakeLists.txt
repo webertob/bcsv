@@ -116,7 +116,7 @@ foreach(_tool Repair Validate)
     endif()
 endforeach()
 
-# Reader of a released version for the tests in v16/ (skipped without the tag)
+# Readers of released versions for the tests in v16/ (skipped without the tags)
 add_subdirectory(compat)
 
 include(GoogleTest)

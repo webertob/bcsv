@@ -108,7 +108,7 @@ void decodeSection(std::span<const std::byte> section, const SectionHead& head, 
 
 ### 3.2 Header reading and writing
 
-A 1.6 file starts with `BCS1` (`BCSV_MAGIC_16` = 0x31534342). The header is the 24 fixed bytes, the schema as plain block or as section, and the metadata section if there is one. The column
+A 1.6 file starts with `BCS1` (`BCSV_MAGIC_1_6` = 0x31534342). The header is the 24 fixed bytes, the schema as plain block or as section, and the metadata section if there is one. The column
 count always means the columns. Tested with the magic changed in a real file: the readers of 1.5.0, 1.5.13, 1.5.17, 1.5.25 and 1.5.26 and `bcsvRepair` of 1.5.13, 1.5.25 and 1.5.26 refuse it, and the file stays unchanged.
 
 ```cpp
@@ -204,10 +204,10 @@ Format: FORMAT.md section 8.
 
 Bits and combinations: FORMAT.md 2.2. The caller of `Writer::open()` may set `ZSTD_COMPRESS`; `SCHEMA_SECTION`, `HEADER_METADATA` and the row-codec bits come from the writer.
 
-**Validation.** `validateFlags(minor, level, flags)` in `definitions.h` is the only place with these rules.
+**Validation.** `validateFlags(level, flags)` in `definitions.h` is the only place with these rules.
 `FileHeader::readFromBinary()` and `writeToBinary()` call it, so neither side can produce or accept a wrong combination.
 
-- `BCSV` files: never an error. Writers up to 1.5.26 stored whatever bits the caller passed (tested: `0xE8` is stored as `0xF8`); 1.5.27 fixes the writer, but the files exist. `readFromBinary()` clears
+- `BCSV` files: never an error, so it is not called for them. Writers up to 1.5.26 stored whatever bits the caller passed (tested: `0xE8` is stored as `0xF8`); 1.5.27 fixes the writer, but the files exist. `readFromBinary()` clears
   bits 5–15 in memory, so no codec sees them and `convertFile()` does not carry them into a 1.6 file, where they would select other codecs.
 - `BCS1` files: an unknown bit or an impossible combination throws. Combinations that 1.5 writers do produce stay valid, for example `STREAM_MODE | BATCH_COMPRESS`.
 - `Writer::open()` replaces the bits it owns as today; for any other violation it returns `false` with a text.
