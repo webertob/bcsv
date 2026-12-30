@@ -489,7 +489,8 @@ TEST(SmallFloatTools, CastReportsEveryLoss) {
     expect(cast<int8_t>(float16(-3.0f)), -3, false);
     expect(cast<int8_t>(float16(300.0f)), 127, true);
     expect(cast<bool>(float8_e5m2(1.0f)), 1, false);
-    EXPECT_EQ(cast<std::string>(float16(0.1f)).value, "0.099975586");
+    // by value: the digit count of the text differs between standard libraries
+    EXPECT_EQ(std::stof(cast<std::string>(float16(0.1f)).value), 0.0999755859375f);
 }
 
 TEST(SmallFloatTools, ProbeNeverWidens) {
