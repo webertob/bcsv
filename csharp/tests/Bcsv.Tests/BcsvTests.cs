@@ -830,18 +830,71 @@ public class BcsvTests : IDisposable
         Assert.False(reader.FileFlags.HasFlag(FileFlags.DeltaEncoding));
     }
 
+    [Theory]
+    [InlineData("flat")]
+    [InlineData("zoh")]
+    [InlineData("delta")]
+    [InlineData("delta_sparse")]
+    public void SmallFloats_RoundTrip(string rowCodec)
+    {
+        var path = TmpFile("small_floats.bcsv");
+        using var layout = new BcsvLayout();
+        layout.AddColumn("h", ColumnType.Float16);
+        layout.AddColumn("a", ColumnType.Float8E4M3);
+        layout.AddColumn("b", ColumnType.Float8E5M2);
+        using (var writer = new BcsvWriter(layout, rowCodec))
+        {
+            writer.Open(path);
+            writer.Row.SetFloat16(0, 0.1f);
+            writer.Row.SetFloat8(1, 3.25f);
+            writer.Row.SetFloat8(2, -0.25f);
+            writer.WriteRow();
+            writer.Row.SetFloat16(0, 1e6f);
+            writer.Row.SetFloat8(1, 1e6f);
+            writer.Row.SetFloat8(2, 1e6f);
+            writer.WriteRow();
+        }
+        using (var reader = new BcsvReader())
+        {
+            reader.Open(path);
+            Assert.Equal(ColumnType.Float8E4M3, reader.Layout.ColumnType(1));
+            Assert.True(reader.ReadNext());
+            Assert.Equal(0.0999755859375f, reader.Row.GetFloat16(0));
+            Assert.Equal(3.25f, reader.Row.GetFloat8(1));
+            Assert.Equal(-0.25f, reader.Row.GetFloat8(2));
+            Assert.Equal(3.25, reader.Row.GetDouble(1));
+            Assert.Throws<BcsvException>(() => reader.Row.GetFloat(0));
+            Assert.Throws<BcsvException>(() => reader.Row.GetFloat8(0));
+            Assert.Throws<BcsvException>(() => reader.Row.GetFloat16(1));
+            Assert.True(reader.ReadNext());
+            Assert.Equal(float.PositiveInfinity, reader.Row.GetFloat16(0));
+            Assert.Equal(float.NaN, reader.Row.GetFloat8(1));
+            Assert.Equal(float.PositiveInfinity, reader.Row.GetFloat8(2));
+        }
+
+        // Columns are the raw bits.
+        using var data = BcsvColumns.ReadColumns(path);
+        Assert.Equal(new ushort[] { 0x2E66, 0x7C00 }, data.GetColumn<ushort>(0));
+        Assert.Equal(new byte[] { 0x45, 0x7F }, data.GetColumn<byte>(1));
+        Assert.Equal(new byte[] { 0xB4, 0x7C }, data.GetColumn<byte>(2));
+        var copy = TmpFile("small_floats_copy.bcsv");
+        BcsvColumns.WriteColumns(copy, layout, new Dictionary<int, Array>
+        {
+            [0] = data.GetColumn<ushort>(0), [1] = data.GetColumn<byte>(1), [2] = data.GetColumn<byte>(2)
+        }, 2);
+        using var again = BcsvColumns.ReadColumns(copy);
+        Assert.Equal(data.GetColumn<ushort>(0), again.GetColumn<ushort>(0));
+        Assert.Equal(data.GetColumn<byte>(1), again.GetColumn<byte>(1));
+    }
+
     [Fact]
-    public void WhatIsNotImplementedYet_IsRefused()
+    public void UnknownColumnType_IsRefused()
     {
         using var layout = new BcsvLayout();
-        foreach (var type in new[] { ColumnType.Float16, ColumnType.Float8E4M3, ColumnType.Float8E5M2 })
-        {
-            var refused = Assert.Throws<BcsvException>(() => layout.AddColumn("x", type));
-            Assert.Contains("not implemented", refused.Message);
-        }
-        Assert.Equal(0, layout.ColumnCount);
         layout.AddColumn("x", ColumnType.Int32);
-        Assert.Throws<BcsvException>(() => layout.SetColumnType(0, ColumnType.Float16));
+        Assert.Throws<BcsvException>(() => layout.AddColumn("y", (ColumnType)15));
+        Assert.Throws<BcsvException>(() => layout.SetColumnType(0, (ColumnType)15));
+        Assert.Equal(1, layout.ColumnCount);
         Assert.Equal(ColumnType.Int32, layout.ColumnType(0));
     }
 

@@ -120,6 +120,13 @@ namespace bcsv {
                 }
                 out = static_cast<T>(d);
                 return CellStatus::OK;
+            } else if constexpr (is_small_float_v<T>) {
+                out = static_cast<T>(d);
+                const double stored = static_cast<double>(out);
+                if (stored == d || std::isnan(d)) return CellStatus::OK;
+                if (std::isfinite(stored) && stored != 0.0) return CellStatus::INEXACT;
+                out = T{};
+                return CellStatus::OUT_OF_RANGE;
             } else {
                 out = static_cast<T>(d);
                 if (static_cast<double>(out) == d || std::isnan(d)) {
@@ -207,41 +214,25 @@ namespace bcsv {
         }
     }
 
-    namespace detail {
-        template<typename T, typename RowType>
-        BCSV_ALWAYS_INLINE CellStatus parseAndSet(std::string_view cell, char decimalSeparator,
-                                                  RowType& row, size_t column, std::string& scratch) {
-            T value{};
-            const CellStatus status = parseCell(cell, decimalSeparator, value, scratch);
-            row.set(column, value);
-            return status;
-        }
-    } // namespace detail
-
     /// Parse `cell` as `type` and store the result of parseCell() in column `column` of `row`.
-    /// INVALID for a type that is not a column type. (Inlined into the row loops: calls per cell
+    /// INVALID for a VOID column. (Inlined into the row loops: calls per cell
     /// cost CsvReader about 10 %.)
     template<typename RowType>
     BCSV_ALWAYS_INLINE CellStatus parseCellInto(ColumnType type, std::string_view cell, char decimalSeparator,
                                     RowType& row, size_t column, std::string& scratch) {
-        switch (type) {
-            case ColumnType::BOOL:   return detail::parseAndSet<bool>(cell, decimalSeparator, row, column, scratch);
-            case ColumnType::INT8:   return detail::parseAndSet<int8_t>(cell, decimalSeparator, row, column, scratch);
-            case ColumnType::INT16:  return detail::parseAndSet<int16_t>(cell, decimalSeparator, row, column, scratch);
-            case ColumnType::INT32:  return detail::parseAndSet<int32_t>(cell, decimalSeparator, row, column, scratch);
-            case ColumnType::INT64:  return detail::parseAndSet<int64_t>(cell, decimalSeparator, row, column, scratch);
-            case ColumnType::UINT8:  return detail::parseAndSet<uint8_t>(cell, decimalSeparator, row, column, scratch);
-            case ColumnType::UINT16: return detail::parseAndSet<uint16_t>(cell, decimalSeparator, row, column, scratch);
-            case ColumnType::UINT32: return detail::parseAndSet<uint32_t>(cell, decimalSeparator, row, column, scratch);
-            case ColumnType::UINT64: return detail::parseAndSet<uint64_t>(cell, decimalSeparator, row, column, scratch);
-            case ColumnType::FLOAT:  return detail::parseAndSet<float>(cell, decimalSeparator, row, column, scratch);
-            case ColumnType::DOUBLE: return detail::parseAndSet<double>(cell, decimalSeparator, row, column, scratch);
-            case ColumnType::STRING:
+        if (type == ColumnType::VOID) return CellStatus::INVALID;
+        return visitColumnType(type, [&]<typename T>() BCSV_INLINE_LAMBDA {
+            if constexpr (std::is_same_v<T, std::string>) {
                 detail::unquoteCell(cell, scratch);   // reuses the capacity of scratch
                 row.set(column, scratch);
                 return CellStatus::OK;
-            default:                 return CellStatus::INVALID;
-        }
+            } else {
+                T value{};
+                const CellStatus status = parseCell(cell, decimalSeparator, value, scratch);
+                row.set(column, value);
+                return status;
+            }
+        });
     }
 
 } // namespace bcsv

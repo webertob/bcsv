@@ -54,6 +54,7 @@ public:
         , wire_data_size_(other.wire_data_size_)
         , packed_offsets_(other.packed_offsets_)
         , offsets_ptr_(other.offsets_ptr_)
+        , cells_(other.cells_)
     {}
 
     RowCodecFlat001& operator=(const RowCodecFlat001& other) {
@@ -65,6 +66,7 @@ public:
             wire_data_size_ = other.wire_data_size_;
             packed_offsets_ = other.packed_offsets_;
             offsets_ptr_ = other.offsets_ptr_;
+            cells_ = other.cells_;
             guard_ = std::move(newGuard);
         }
         return *this;
@@ -107,6 +109,13 @@ private:
     uint32_t wire_data_size_{0};
     const std::vector<uint32_t>* packed_offsets_{nullptr};
     const uint32_t* offsets_ptr_{nullptr};
+
+    /// The columns that are copied one by one: all but BOOL.
+    struct Cell {
+        uint32_t offset;   ///< in the row: into data_, or into strg_ for a string
+        uint32_t size;     ///< in bytes, 0 for a string
+    };
+    std::vector<Cell> cells_;
 };
 
 

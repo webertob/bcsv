@@ -349,10 +349,10 @@ static void BM_VisitConst_12col(benchmark::State& state) {
         size_t checksum = 0;
         row.visitConst([&checksum](size_t, const auto& value) {
             using T = std::decay_t<decltype(value)>;
-            if constexpr (std::is_arithmetic_v<T>) {
-                checksum += static_cast<size_t>(value);
-            } else {
+            if constexpr (std::is_same_v<T, std::string>) {
                 checksum += value.size();
+            } else {
+                checksum += static_cast<size_t>(value);
             }
         });
         benchmark::DoNotOptimize(checksum);
@@ -370,10 +370,10 @@ static void BM_VisitConst_72col(benchmark::State& state) {
         size_t checksum = 0;
         row.visitConst([&checksum](size_t, const auto& value) {
             using T = std::decay_t<decltype(value)>;
-            if constexpr (std::is_arithmetic_v<T>) {
-                checksum += static_cast<size_t>(value);
-            } else {
+            if constexpr (std::is_same_v<T, std::string>) {
                 checksum += value.size();
+            } else {
+                checksum += static_cast<size_t>(value);
             }
         });
         benchmark::DoNotOptimize(checksum);

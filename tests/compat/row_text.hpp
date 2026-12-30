@@ -42,8 +42,10 @@ std::string rowText(const RowType& row) {
             text += "f" + std::to_string(std::bit_cast<uint32_t>(value));
         } else if constexpr (std::is_same_v<T, double>) {
             text += "d" + std::to_string(std::bit_cast<uint64_t>(value));
-        } else {
+        } else if constexpr (std::is_arithmetic_v<T>) {
             text += std::to_string(+value);
+        } else {   // small floats, since 1.6
+            text += "s" + std::to_string(value.bits());
         }
         text += ' ';
     });

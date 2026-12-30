@@ -224,6 +224,8 @@ namespace bcsv {
                 appendString(value);
             } else if constexpr (std::is_same_v<T, float> || std::is_same_v<T, double>) {
                 appendFloat(value);
+            } else if constexpr (detail::is_small_float_v<T>) {
+                appendFloat(static_cast<float>(value));
             } else {
                 // int16..uint64: numeric types with no decimal separator concern
                 appendToChars(value);

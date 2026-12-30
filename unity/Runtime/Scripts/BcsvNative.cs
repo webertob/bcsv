@@ -348,6 +348,12 @@ namespace BCSV
         internal static extern double bcsv_row_get_double(nint row, int col);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern float bcsv_row_get_float16(nint row, int col);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern float bcsv_row_get_float8(nint row, int col);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         internal static extern IntPtr bcsv_row_get_string(nint row, int col);
 
         // Checked scalar getters: strict type match (see bcsv_c_api.h, ADR-0006).
@@ -398,6 +404,14 @@ namespace BCSV
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_row_try_get_float16(nint row, int col, out float value);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_row_try_get_float8(nint row, int col, out float value);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.U1)]
         internal static extern bool bcsv_row_try_get_string(nint row, int col, out IntPtr value);
 
         // Scalar setters
@@ -433,6 +447,12 @@ namespace BCSV
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         internal static extern void bcsv_row_set_double(nint row, int col, double value);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void bcsv_row_set_float16(nint row, int col, float value);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void bcsv_row_set_float8(nint row, int col, float value);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
         internal static extern void bcsv_row_set_string(nint row, int col,

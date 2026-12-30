@@ -114,7 +114,7 @@ Technical design, requirements, and implementation roadmap
 
 #### FR1: Schema Definition
 - ✅ Define layout in code (no external schema files)
-- ✅ Support 12 data types (bool, int8-64, uint8-64, float, double, string)
+- ✅ Support 15 data types (bool, int8-64, uint8-64, float, double, string, float16, float8_e4m3, float8_e5m2)
 - ✅ Column names embedded in file header
 - ✅ Type enforcement for all rows (no mixed types per column)
 - ✅ Maximum 65,535 columns per file
@@ -411,6 +411,7 @@ Static-layout codecs (`RowCodecFlat001<LayoutStatic<Ts...>, P>`) use
 include/bcsv/           C++20 headers (generated version_generated.h lives in build tree / release zip)
   bcsv.h                 Umbrella include
   definitions.h          Constants, enums (ColumnType, FileFlags, format version), codec registry
+  small_float.h          SmallFloat: float16, float8_e4m3, float8_e5m2
   layout.h / layout.hpp  Layout, LayoutStatic — column schema
   layout_guard.h         LayoutGuard — RAII structural lock
   row.h / row.hpp        Row, RowStatic — in-memory storage

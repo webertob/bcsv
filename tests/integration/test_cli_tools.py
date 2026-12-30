@@ -1296,3 +1296,52 @@ class TestCsvDiskFull:
                                stderr=subprocess.PIPE, text=True)
         assert r.returncode == 1
         assert "I/O failure" in r.stderr
+
+
+# ═══════════════════════════════════════════════════════════════════
+# Small floats through every tool
+# ═══════════════════════════════════════════════════════════════════
+
+class TestSmallFloats:
+    TYPES = "h=float16,a=float8_e4m3,b=float8_e5m2"
+    ROWS = ["h,a,b", "1.5,-448,0.25", "65504,3.25,inf", "-0.5,0.001953125,57344"]
+
+    @staticmethod
+    def rows(text):
+        return text.replace('"', "").split()
+
+    @pytest.fixture(params=["flat", "zoh", "delta", "delta_sparse"])
+    def files(self, tools, tmp_path, request):
+        source = tmp_path / "in.csv"
+        source.write_text("\n".join(self.ROWS) + "\n")
+        bcsv = tmp_path / "x.bcsv"
+        run_tool(tools["csv2bcsv"], "--types", self.TYPES, "--strict", "--row-codec", request.param, source, bcsv)
+        return tmp_path, source, bcsv
+
+    def test_text_output(self, tools, files):
+        tmp, _, bcsv = files
+        run_tool(tools["bcsv2csv"], bcsv, tmp / "out.csv")
+        assert self.rows((tmp / "out.csv").read_text()) == self.ROWS
+        assert self.rows(run_tool(tools["bcsvHead"], bcsv).stdout) == self.ROWS
+        assert self.rows(run_tool(tools["bcsvTail"], bcsv).stdout) == self.ROWS
+        header = run_tool(tools["bcsvHeader"], bcsv).stdout
+        assert all(name in header for name in ("float16", "float8_e4m3", "float8_e5m2"))
+
+    def test_loss_is_reported(self, tools, files):
+        """1000 is too large for float8_e4m3, 0.1 is rounded in float16."""
+        tmp, source, _ = files
+        source.write_text("h,a\n0.1,1000\n")
+        args = (tools["csv2bcsv"], "--types", "h=f16,a=float8_e4m3", source, tmp / "y.bcsv")
+        assert run_tool(args[0], "--strict", *args[1:], check=False).returncode != 0
+        run_tool(*args)
+        assert self.rows(run_tool(tools["bcsvHead"], tmp / "y.bcsv").stdout) == ["h,a", "0.099975586,nan"]
+
+    def test_cast_compare_and_sample(self, tools, files):
+        tmp, _, bcsv = files
+        run_tool(tools["bcsvCast"], "--dynamic", "0=double,1=float,2=float", bcsv, tmp / "wide.bcsv")
+        run_tool(tools["bcsvCast"], "--dynamic", self.TYPES, tmp / "wide.bcsv", tmp / "back.bcsv")
+        run_tool(tools["bcsvCompare"], bcsv, tmp / "back.bcsv")
+        run_tool(tools["bcsvSampler"], "-c", "X[0][1] > 0", "-s", "X[0][2], X[0][0]", bcsv, tmp / "s.bcsv")
+        assert self.rows(run_tool(tools["bcsvHead"], tmp / "s.bcsv").stdout) == ["b,h", "inf,65504", "57344,-0.5"]
+        run_tool(tools["bcsvCast"], "--static", "0=float16,1=float8_e4m3,2=float8_e4m3", bcsv, tmp / "other.bcsv")
+        assert run_tool(tools["bcsvCompare"], bcsv, tmp / "other.bcsv", check=False).returncode != 0
