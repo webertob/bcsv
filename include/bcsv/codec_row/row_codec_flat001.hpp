@@ -113,8 +113,9 @@ inline std::span<std::byte> RowCodecFlat001<LayoutType>::serialize(
                 std::memcpy(&buffer[pay_off], str.data(), len);
                 pay_off += len;
             }
-        } else if (const size_t len = sizeOf(type); len > 0) {   // VOID has no data
-            std::memcpy(&buffer[wire_off], &row.data_[off], len);
+        } else {
+            const size_t len = sizeOf(type);   // 0 for VOID, whose offset can be the end
+            std::memcpy(buffer.data() + wire_off, row.data_.data() + off, len);
             wire_off += len;
         }
     }
@@ -174,8 +175,9 @@ inline void RowCodecFlat001<LayoutType>::deserialize(
             } else {
                 str.clear();
             }
-        } else if (const size_t len = sizeOf(type); len > 0) {
-            std::memcpy(&row.data_[off], &buffer[wire_off], len);
+        } else {
+            const size_t len = sizeOf(type);
+            std::memcpy(row.data_.data() + off, buffer.data() + wire_off, len);
             wire_off += len;
         }
     }

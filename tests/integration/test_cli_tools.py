@@ -354,7 +354,11 @@ class TestBcsvHeader:
         r = run_tool(tools["bcsvHeader"], "-v", canon_csv["bcsv"], check=False)
         combined = r.stdout + r.stderr
         assert "Row codec: delta" in combined
-        assert "File codec: packet_lz4_batch" in combined
+        # A build without the batch codec has packet_lz4 as its default.
+        help_text = run_tool(tools["csv2bcsv"], "--help").stdout
+        default = re.search(r"--file-codec.*?\[(\w+)\]", help_text, re.S).group(1)
+        assert default in ("packet_lz4_batch", "packet_lz4")
+        assert f"File codec: {default}\n" in combined
 
     def test_verbose_flat_stream(self, tools, canon_csv, tmp_path):
         bcsv = tmp_path / "flat_stream.bcsv"
