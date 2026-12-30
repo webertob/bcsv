@@ -128,8 +128,9 @@ def sync_headers(project_root=None, force=False, verbose=False):
             _sync_file(item, target_dir / item.name, force, verbose)
         _prune_stale(target_dir, expected, verbose)
 
-    # LZ4 and xxHash headers + sources (needed for compilation) plus licenses.
+    # LZ4, zstd and xxHash headers + sources (needed for compilation) plus licenses.
     sync_vendored("lz4-1.10.0", (".h", ".c"))
+    sync_vendored("zstd-1.6.0", (".h", ".c"))
     sync_vendored("xxHash-0.8.3", (".h", ".c"))
     # CLI11 header (needed by the bundled CLI tools) plus its license.
     sync_vendored("CLI11-2.6.2", (".hpp", ".h"))
@@ -152,7 +153,7 @@ def sync_headers(project_root=None, force=False, verbose=False):
             _prune_stale(target_dir, expected, verbose)
 
     # Keep the packaged license in sync with the repository root (including the
-    # third-party LZ4/xxHash/CLI11 notices appended to it).
+    # third-party LZ4/zstd/xxHash/CLI11 notices appended to it).
     root_license = project_root / "LICENSE"
     target_license = python_dir / "LICENSE"
     if root_license.exists():

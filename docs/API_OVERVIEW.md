@@ -8,7 +8,7 @@ This document provides a comprehensive comparison of all BCSV APIs across differ
 
 | Feature | C++ API | C API | Python API | C# API |
 |---------|---------|-------|------------|--------|
-| **Type** | C++20 headers + CMake package (bundled LZ4/xxHash) | Shared library (`libbcsv_c_api`) | Pip package | NuGet package |
+| **Type** | C++20 headers + CMake package (bundled LZ4/zstd/xxHash) | Shared library (`libbcsv_c_api`) | Pip package | NuGet package |
 | **Performance** | Fastest | Fast | Fast (native bindings) | Fast (P/Invoke) |
 | **Type Safety** | Compile-time (static) / Runtime (flexible) | Runtime | Runtime | Runtime |
 | **Memory Management** | RAII / Manual | Manual | Automatic (GC) | Automatic (GC) |
@@ -20,7 +20,7 @@ This document provides a comprehensive comparison of all BCSV APIs across differ
 ## C++ API (Native)
 
 **Type:** C++20 header-based library (CMake target `bcsv::bcsv`; generated
-version header + bundled LZ4/xxHash linked)  
+version header + bundled LZ4/zstd/xxHash linked)  
 **Documentation:** [README.md](../README.md), [examples/](../examples/)  
 **Performance:** Fastest (zero abstraction overhead)
 
@@ -543,7 +543,7 @@ See [INTEROPERABILITY.md](INTEROPERABILITY.md) for cross-language examples and b
 | Columnar bulk I/O | ❌ | ✅ | ✅ | ✅ |
 | Pandas integration | N/A | N/A | ✅ | N/A |
 | Polars integration | N/A | N/A | ✅ | N/A |
-| C++ header API (CMake + generated version header + LZ4/xxHash) | ✅ | ❌ | ❌ | ❌ |
+| C++ header API (CMake + generated version header + LZ4/zstd/xxHash) | ✅ | ❌ | ❌ | ❌ |
 
 **Reading this table.** All five distribution channels ship the *same version
 number* from `VERSION.txt` — it is also the file-format version (see

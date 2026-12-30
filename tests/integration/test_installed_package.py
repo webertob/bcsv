@@ -58,9 +58,10 @@ add_custom_command(TARGET c_plain POST_BUILD
 """
 
 # Default settings on purpose: the default file codec exists only when the
-# package passes BCSV_HAS_BATCH_CODEC on to its consumers.
+# package passes BCSV_HAS_BATCH_CODEC on to its consumers, and zstd likewise.
 ROUNDTRIP_CPP = """\
 #include <bcsv/bcsv.h>
+#include <bcsv/block_codec.hpp>
 #include <cstdio>
 
 int main(int, char** argv) {
@@ -73,6 +74,9 @@ int main(int, char** argv) {
         writer.writeRow();
     }
     writer.close();
+
+    bcsv::BlockCodec zstd;  // links only if the package brings its zstd
+    zstd.init(bcsv::BlockAlgorithm::ZSTD, 3);
 
     bcsv::Reader<bcsv::Layout> reader;
     if (!reader.open(argv[1])) return 2;
@@ -239,8 +243,8 @@ def test_install_script_removes_what_was_installed(installed, tmp_path, build_di
 
     run("bash", script, "--prefix", prefix, "--uninstall")
     assert [p for p in prefix.rglob("*") if not p.is_dir()] == [foreign]
-    for own in ("include/bcsv", "include/lz4-1.10.0", "include/xxHash-0.8.3",
-                "lib/cmake/bcsv", "share/doc/bcsv"):
+    for own in ("include/bcsv", "include/lz4-1.10.0", "include/zstd-1.6.0",
+                "include/xxHash-0.8.3", "lib/cmake/bcsv", "share/doc/bcsv"):
         assert not (prefix / own).exists(), own
     for shared in ("bin", "lib", "include"):
         assert (prefix / shared).is_dir(), shared

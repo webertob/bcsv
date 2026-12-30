@@ -291,7 +291,7 @@ def test_arrow_nulls(tmp_bcsv):
     for ctype, dtype in [(CT.BOOL, pa.bool_()), *((c, pa.from_numpy_dtype(t)) for c, t in INTS.items())]:
         table = pa.table({'col': pa.array([1, None, 0], type=pa.int64()).cast(dtype)})
         with pytest.raises(RuntimeError, match=r"'col'.* 1 null value"):
-            pybcsv.write_from_arrow(tmp_bcsv, table)
+            pybcsv.write_from_arrow(table, tmp_bcsv)
         with pybcsv.Writer(layout(ctype)) as w:
             w.open(tmp_bcsv, overwrite=True)
             with pytest.raises(RuntimeError, match=r"'col'.* 1 null value"):
@@ -300,9 +300,38 @@ def test_arrow_nulls(tmp_bcsv):
         assert read(tmp_bcsv) == [0]
     # Float and string columns are as before: NaN and "".
     table = pa.table({'d': pa.array([1.5, None]), 's': pa.array(['x', None])})
-    pybcsv.write_from_arrow(tmp_bcsv, table)
+    pybcsv.write_from_arrow(table, tmp_bcsv)
     got = pybcsv.read_columns(tmp_bcsv)
     assert got['d'][0] == 1.5 and math.isnan(got['d'][1]) and got['s'] == ['x', '']
+
+
+@pytest.mark.parametrize('policy', [None, 'reject', 'nan', 'zero'])
+@pytest.mark.parametrize('kind,value,zero', [('int64', 7, 0), ('bool_', True, False),
+                                             ('float64', 1.5, 0.0), ('string', 'x', '')])
+def test_write_from_arrow_null_policy(tmp_bcsv, policy, kind, value, zero):
+    pa = pytest.importorskip('pyarrow')
+    table = pa.table({'col': pa.array([value, None], type=getattr(pa, kind)())})
+    write = lambda data: pybcsv.write_from_arrow(data, tmp_bcsv, null_policy=policy)
+    # What each policy stores for the null; absent: refused.
+    stored = {None: {'float64': math.nan, 'string': ''}, 'reject': {},
+              'nan': {'float64': math.nan}, 'zero': {kind: zero}}[policy]
+    for data in (table, table.to_batches()[0]):
+        if kind not in stored:
+            with pytest.raises(RuntimeError if policy is None else ValueError, match="'col'"):
+                write(data)
+            continue
+        write(data)
+        got = read(tmp_bcsv)
+        assert got[0] == value and len(got) == 2
+        assert math.isnan(got[1]) if stored[kind] != stored[kind] else got[1] == stored[kind]
+    write(table.slice(0, 1))                                   # no null: every policy
+    assert read(tmp_bcsv) == [value]
+
+
+def test_write_from_arrow_unknown_null_policy(tmp_bcsv):
+    pa = pytest.importorskip('pyarrow')
+    with pytest.raises(ValueError, match='null_policy'):
+        pybcsv.write_from_arrow(pa.table({'col': [1]}), tmp_bcsv, null_policy='drop')
 
 
 def test_polars_nulls(tmp_bcsv):

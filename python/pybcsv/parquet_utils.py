@@ -778,6 +778,8 @@ def _apply_null_policy(
 ) -> Tuple[pa.RecordBatch, int]:
     """Enforce `policy` on the nulls in `batch`, returning (batch, filled_count).
 
+    `batch` is a RecordBatch or a Table. Also used by write_from_arrow().
+
     ``"reject"`` (default) is the historical behaviour: any null in any column
     raises.
 
@@ -836,13 +838,11 @@ def _apply_null_policy(
             if policy == "nan"
             else _zero_scalar(field.type)
         )
-        # Explicit fill rather than relying on write_batch's to_numpy(): an
-        # integer null that reaches that path becomes INT_MIN, not 0.
         columns[i] = pc.fill_null(col, fill)
 
     if columns is None:
         return batch, 0
-    return pa.RecordBatch.from_arrays(columns, schema=batch.schema), filled
+    return type(batch).from_arrays(columns, schema=batch.schema), filled
 
 
 # ---- File-level metadata JSON companion (R2) ----

@@ -142,7 +142,7 @@ byte of the previous key at that position, if there is one (this covers the orde
 invalid UTF-8 in STRING and JSON; an integer or `vle` with unneeded bytes; a value length that does not fit; an unknown type; bytes left over. Empty metadata is not written at all.
 
 Keys that start with `bcsv.` are reserved. A decoder accepts all of them. Known ones: `bcsv.col.<i>.<attribute>` with
-`<i>` = column index in decimal without leading zeros, and `bcsv.provenance.<name>`. The list is in [ADR-0009](adr/0009-typed-metadata-and-reserved-keys.md).
+`<i>` = column index in decimal without leading zeros, and `bcsv.provenance.<name>`. The list is in the [design document](design/1.6.0/ARCHITECTURE.md), section 4.2.
 
 ## 6. Rows, packets, blocks
 

@@ -414,6 +414,8 @@ include/bcsv/           C++20 headers (generated version_generated.h lives in bu
   reader_concept.h, writer_concept.h  Reader/Writer concepts
   writer.h / writer.hpp  Writer (default Delta002), WriterFlat, WriterZoH, WriterDelta
   reader.h / reader.hpp  Reader, ReaderDirectAccess
+  section.h              Framed byte block with checksum and optional LZ4 (schema, metadata)
+  metadata.h / .hpp      Metadata: typed key/value pairs, column attributes
   csv_cell.h             parseCell: typed CSV cells
   csv_reader.h / .hpp    CsvReader
   csv_writer.h / .hpp    CsvWriter

@@ -2172,7 +2172,18 @@ NB_MODULE(_bcsv, m) {
 
     // ── Arrow C Data Interface: write_from_arrow ───────────────────────
 
-    m.def("write_from_arrow", [](const std::string& filename, nb::object table, const std::string& row_codec, size_t compression_level, bcsv::FileFlags flags) {
+    m.def("write_from_arrow", [](nb::object table, nb::object filename, const std::string& row_codec, size_t compression_level, bcsv::FileFlags flags, const std::optional<std::string>& null_policy) {
+        // The argument order of 1.5, told apart by type: no table is a str.
+        if (nb::isinstance<nb::str>(table)) {
+            if (PyErr_WarnEx(PyExc_DeprecationWarning, "write_from_arrow(filename, table) is deprecated; "
+                             "use write_from_arrow(table, filename)", 1) != 0)
+                throw nb::python_error();
+            std::swap(table, filename);
+        }
+        std::string path;
+        if (!nb::try_cast(filename, path))
+            throw nb::type_error("write_from_arrow: filename must be a str");
+
         // Import pyarrow
         nb::object pa;
         try {
@@ -2223,6 +2234,12 @@ NB_MODULE(_bcsv, m) {
             layout.addColumn({col_names[i], col_types[i]});
         }
 
+        // Without a policy, nulls are left to the conversion below: refused in
+        // integer and bool columns, NaN and "" in float and string columns.
+        if (null_policy)      // parquet_to_bcsv()'s rules, so they exist once
+            table = nb::module_::import_("pybcsv.parquet_utils")
+                        .attr("_apply_null_policy")(table, 0, *null_policy)[nb::int_(0)];
+
         // Convert Arrow columns to numpy/Python data via pyarrow
         // For numeric columns, use .to_numpy(zero_copy_only=False)
         // For string columns, use .to_pylist()
@@ -2254,9 +2271,11 @@ NB_MODULE(_bcsv, m) {
         }
 
         // Write via shared helper
-        write_columnar_core(layout, row_codec, filename,
+        write_columnar_core(layout, row_codec, path,
                             static_cast<size_t>(num_rows),
                             static_cast<size_t>(num_cols),
                             bufs, string_cols, is_string, col_types,
-                             compression_level, flags); }, nb::arg("filename"), nb::arg("table"), nb::arg("row_codec") = "delta", nb::arg("compression_level") = bcsv::DEFAULT_COMPRESSION_LEVEL, nb::arg("flags") = DEFAULT_FILE_FLAGS, "Write a pyarrow Table/RecordBatch to a BCSV file");
+                             compression_level, flags); }, nb::arg("table"), nb::arg("filename"), nb::arg("row_codec") = "delta", nb::arg("compression_level") = bcsv::DEFAULT_COMPRESSION_LEVEL, nb::arg("flags") = DEFAULT_FILE_FLAGS, nb::arg("null_policy") = nb::none(), "Write a pyarrow Table/RecordBatch to a BCSV file.\n"
+        "null_policy: 'reject', 'nan' or 'zero' as in parquet_to_bcsv(). None: nulls are refused in\n"
+        "integer and bool columns, and written as NaN and \"\" in float and string columns.");
 }
