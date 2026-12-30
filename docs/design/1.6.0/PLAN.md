@@ -140,7 +140,7 @@ would test the wrong code and pass (*verified*). `pandas` and `polars` are missi
 
 ```bash
 python3 -m venv <worktree>/.venv
-<repo>/tmp/run-limited.sh build <worktree>/.venv/bin/pip install <worktree>/python pytest numpy pandas pyarrow polars
+<repo>/tmp/run-limited.sh build <worktree>/.venv/bin/pip install <worktree>/python pytest numpy pandas pyarrow polars pyyaml
 <worktree>/.venv/bin/python -c "import pybcsv; print(pybcsv.__file__, pybcsv.__version__)"     # must lie in <worktree>/.venv
 ```
 
