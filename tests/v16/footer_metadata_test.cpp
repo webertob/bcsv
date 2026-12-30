@@ -42,39 +42,34 @@ FileFooter footerOf(const fs::path& file) {
 
 // ── The bytes ───────────────────────────────────────────────────────────────
 
-// The file of docs/FORMAT.md 9 with DELTA002 rows; only the flags and the packet differ.
+// The complete file of docs/FORMAT.md 9.
 TEST(FooterMetadata, ExampleOfTheFormatDocument) {
     const std::string header =
-        "42435331 0000000000000000 010600 00 1001 0400 00000100"
+        "42435331 0000000000000000 010600 00 4001 0400 00000100"
         "08000a0b 0100 0200 0100 0500 74 6f6e 76 7374617465"
         "02000000 35000000 35000000 04000000 003c 626373762e636f6c2e302e756e6974 05 08 6d73"
         "2418 322e756e6974 05 0c 6d2f73 0008 6f6b 01 04 01 000c 72756e 02 04 03 db5011a589a3a4e8"
-        "64f71820";   // xxh32 with the flags of DELTA002
-    // docs/FORMAT.md 7.7: head of 10 bits (BOOL, INT64, DOUBLE, STRING), numbers, strings.
-    const std::string rows =
-        "88 2503 0a 000000000000f83f 0400 69646c65"
-        "10 0100"
-        "40 0402 02 0300 72756e"
-        "40 0202 0400 69646c65"
-        "78 2303 000000000000f87f 0300 72756e"
-        "fcffffff01";
+        "d66c5290";
+    const std::string packet =
+        "504b4354 0000000000000000 a428bfb8"
+        "80 25030a000000000000f83f2469646c65"
+        "08 01"
+        "58 02 08000204 01 02 1c72756e"
+        "10 2200"
+        "68 63 040409 08 000000000000f87f"
+        "fcffffff01 c375915d2c494b6d";
     const std::string footer =
         "42494432"
         "02000000 10000000 10000000 01000000 001c 726f77735f6f6b 03 04 05 fdbfc34f28934866"
         "7a00000000000000 0000000000000000"
         "45494458 50000000 0500000000000000 00d22440f90ed61c";
-    Bytes expected = fileBytes(header + "504b4354 0000000000000000 a428bfb8" + rows);
+    Bytes expected = fileBytes(header + packet + footer);
     if (version::PATCH != 0) expected = withHeaderChecksum(storeLE(expected, 14, 1, version::PATCH));
-    const uint64_t checksum = Checksum::compute(hex(rows).data(), hex(rows).size());
-    expected.resize(expected.size() + 8);
-    expected = storeLE(expected, expected.size() - 8, 8, checksum);
-    const size_t footerAt = expected.size();
-    for (const uint8_t b : fileBytes(footer)) expected.push_back(b);
 
     const Layout layout({{"t", ColumnType::INT64}, {"on", ColumnType::BOOL}, {"v", ColumnType::DOUBLE}, {"state", ColumnType::STRING}});
     const ScopedTempDir dir("footer_example");
     const fs::path file = dir.path() / "example.bcsv";
-    WriterDelta<Layout> writer(layout);
+    WriterDeltaSparse<Layout> writer(layout);
     writer.setCreationTime(0);
     writer.setMetadata(exampleMetadata());
     ASSERT_TRUE(writer.open(file, true, 0, 64, FileFlags::NONE)) << writer.getErrorMsg();
@@ -100,7 +95,7 @@ TEST(FooterMetadata, ExampleOfTheFormatDocument) {
     EXPECT_EQ(reader.rowCount(), 5u);
     EXPECT_EQ(textOf(reader.headerMetadata()), textOf(exampleMetadata()));
     EXPECT_EQ(textOf(reader.footerMetadata()), textOf(rowsOk(5)));
-    EXPECT_EQ(reader.fileFooter().encodedSize(), expected.size() - footerAt);
+    EXPECT_EQ(reader.fileFooter().encodedSize(), fileBytes(footer).size());
     ASSERT_TRUE(reader.read(4));
     EXPECT_EQ(reader.row().get<double>(2), 2.0);
 }
@@ -622,6 +617,88 @@ TEST_F(Repair, AFlippedBitInTheHeaderNeverCostsRows) {
                 }
             }
         }
+    }
+}
+
+std::string recordedText(int row) {
+    std::string text(row == 1199 ? 20000 : row % 20, ' ');
+    for (size_t i = 0; i < text.size(); ++i) text[i] = static_cast<char>('a' + (i * i + static_cast<size_t>(row)) % 23);
+    return text;
+}
+
+/// Three packets, the last row is much larger than all others.
+void writeRecording(const fs::path& file, FileFlags flags, size_t level) {
+    Writer<Layout> writer(Layout({{"x", ColumnType::INT32}, {"text", ColumnType::STRING}}));
+    ASSERT_TRUE(writer.open(file, true, level, 64, flags)) << writer.getErrorMsg();
+    for (int r = 0; r < 1200; ++r) {
+        writer.row().set<int32_t>(0, r);
+        writer.row().set(1, recordedText(r));
+        writer.writeRow();
+        if (r % 500 == 499 && !detail::hasFlag(flags, FileFlags::STREAM_MODE)) writer.flush();
+    }
+    writer.close();
+}
+
+const std::pair<FileFlags, size_t> RECORDINGS[] = {
+    {FileFlags::BATCH_COMPRESS, 1}, {FileFlags::NONE, 0}, {FileFlags::NONE, 1}, {FileFlags::STREAM_MODE, 0}, {FileFlags::STREAM_MODE, 1}};
+
+// The owner's rule: a file that ends early is a normal case. No option is needed to repair it.
+TEST_F(Repair, AnInterruptedRecordingIsRepairedInPlace) {
+    for (const auto& [flags, level] : RECORDINGS) {
+        ASSERT_NO_FATAL_FAILURE(writeRecording(file_, flags, level));
+        const Bytes full = readFile(file_);
+        const bool stream = flags == FileFlags::STREAM_MODE;
+        const size_t start = headerChecksumOffset(full) + 4;
+        const size_t end = stream ? full.size() : full.size() - footerOf(file_).encodedSize();
+        for (int i = 0; i <= 60; ++i) {   // evenly over the file, then inside its last bytes
+            const size_t cut = i < 40 ? start + (end - start) * static_cast<size_t>(i) / 40 : full.size() - static_cast<size_t>(i - 39) * 7;
+            for (const size_t zeros : {0u, 4096u}) {
+                SCOPED_TRACE("flags " + std::to_string(static_cast<unsigned>(flags)) + " level " + std::to_string(level) + " cut at " +
+                             std::to_string(cut) + " of " + std::to_string(full.size()) + ", zeros " + std::to_string(zeros));
+                Bytes bad = truncate(full, cut);
+                bad.resize(cut + zeros);
+                writeFile(file_, bad);
+                const int status = run("--in-place");
+                if (reports("\"rows_recovered\": 0,") && cut > start + sizeof(PacketHeader)) {
+                    ASSERT_EQ(status, 1) << report_;   // then the header is suspect
+                    ASSERT_EQ(readFile(file_), bad);
+                    continue;
+                }
+                ASSERT_EQ(status, 0) << report_;
+                Reader<Layout> reader;
+                ASSERT_TRUE(reader.open(file_)) << reader.getErrorMsg();
+                int rows = 0;
+                for (; reader.readNext(); ++rows) ASSERT_EQ(reader.row().get<std::string>(1), recordedText(rows));
+                ASSERT_TRUE(reports("\"rows_recovered\": " + std::to_string(rows) + ",")) << report_;
+                ASSERT_EQ(reader.hasFooter(), !stream);
+                ASSERT_TRUE(rows == 1200 || cut < end) << rows;
+            }
+        }
+    }
+}
+
+// The same file, but the length in the middle is damaged, so that a row or packet seems to be cut.
+TEST_F(Repair, DamageIsNotTakenForAnInterruption) {
+    for (const auto& [flags, level] : RECORDINGS) {
+        SCOPED_TRACE("flags " + std::to_string(static_cast<unsigned>(flags)) + " level " + std::to_string(level));
+        ASSERT_NO_FATAL_FAILURE(writeRecording(file_, flags, level));
+        const Bytes full = readFile(file_);
+        const size_t start = headerChecksumOffset(full) + 4;
+        size_t length = start, end = full.size();
+        if (flags == FileFlags::STREAM_MODE) {
+            for (int r = 0; r < 600; ++r) length += 1 + (full[length] >> 3) + 4;   // rows below 32 bytes
+        } else {
+            length = footerOf(file_).packetIndex()[1].byte_offset + sizeof(PacketHeader) + (flags == FileFlags::BATCH_COMPRESS ? 4 : 0);
+            end -= footerOf(file_).encodedSize();
+        }
+        // 2^20 or more, behind which the file ends
+        const Bytes bad = flags == FileFlags::BATCH_COMPRESS ? flipBit(truncate(full, end), length + 2, 5)
+                                                             : storeLE(truncate(full, end), length, 4, (uint64_t{1} << 23) | 3);
+        writeFile(file_, bad);
+        EXPECT_EQ(run("--in-place"), 1) << report_;
+        EXPECT_TRUE(reports("an unknown number of rows")) << report_;
+        EXPECT_FALSE(reports("\"rows_recovered\": 0,")) << report_;
+        EXPECT_EQ(readFile(file_), bad);
     }
 }
 
