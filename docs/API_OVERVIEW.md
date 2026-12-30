@@ -659,28 +659,9 @@ Notes on the current gaps:
 - **Parquet conversion and null policies** are Python-only
   (`parquet2bcsv` / `bcsv2parquet`). Files they produce are ordinary BCSV and are
   readable from every binding.
-- **File-level metadata** rides in a `<file>.bcsv.meta.json` companion, written by
-  Python and readable from Python (`read_metadata_json`) and C#/Unity
-  (`BcsvMetadata.ReadCompanion`). C and C++ have no reader for it. The companion
-  records a SHA-256 of the BCSV file as its identity check; verifying it costs a
-  full read of that file, so `ReadCompanion(path, expectedRows, verifyDigest:
-  false)` keeps only the cheap `bcsv_bytes` / `bcsv_rows` pre-checks for callers
-  who open a large recording through random access. Verify once at ingest, skip
-  it per open. **Both readers return only the document's `key_value_metadata`
-  object**, which is copied verbatim out of the source Parquet footer; the
-  document level around it (`metadata_json_version`, `source_path`,
-  `source_sha256`, `bcsv_sha256`, `bcsv_bytes`, `bcsv_rows`) is consumed by the
-  binding check and is not exposed. The two levels share one namespace, so the
-  same key can appear at both and mean different things — at the document level
-  `source_sha256` is the digest of the *Parquet input*, while a pipeline whose
-  earlier stage stamped `source_sha256` into that Parquet's footer leaves a
-  second, different digest under that name inside `key_value_metadata`. Parse
-  the JSON directly when you need the document level. All of this is a stopgap:
-  the format gains an in-format metadata section in 1.6.0, and the transitional
-  companion APIs (`BcsvMetadata`/`ReadCompanion`, `pybcsv.read_metadata_json`)
-  are retired in that same release with a migration path from `.meta.json` — see
-  item E12 in `ToDo.md` and `DevelopmentTask_1.6.0.md` F1. Do not build long-lived
-  code against the companion.
+- **Metadata of Parquet files** is stored in the BCSV file and readable from every binding with
+  metadata access. The `.meta.json` files of pybcsv 1.5 are imported once with `bcsv-import-companion`, see
+  [python/README.md](../python/README.md).
 
 ---
 

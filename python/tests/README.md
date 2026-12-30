@@ -39,7 +39,7 @@ In CI, the `pybcsv` job in `.github/workflows/ci.yml` runs the suite, and
 cibuildwheel's test step runs `pytest {package}/tests/ -x -q --tb=short` per
 wheel. There is no `run_all_tests.py` runner any more; invoke pytest directly.
 
-## Test Modules (26)
+## Test Modules (27)
 
 | Module | Covers |
 |--------|--------|
@@ -52,7 +52,8 @@ wheel. There is no `run_all_tests.py` runner any more; invoke pytest directly.
 | `test_flush_async.py` | `Writer.flush(wait=False)` non-blocking flush semantics |
 | `test_interoperability.py` | Python ↔ C++ tool/file interoperability (needs built tools) |
 | `test_minimal_string.py` | Large string/row-size edge cases |
-| `test_parquet_conversion.py` | Parquet flatten/unflatten, schema mapping, null policies, metadata companion |
+| `test_parquet_conversion.py` | Parquet flatten/unflatten, schema mapping, null policies |
+| `test_parquet_metadata.py` | Metadata of Parquet conversions, null restore, `read_to_arrow(dictionary=True)`, `import_companion()` |
 | `test_performance_edge_cases.py` | Boundary values, large datasets, memory/performance edge cases |
 | `test_pybcsv_arrow.py` | Arrow C Data Interface (`read_to_arrow`, `write_from_arrow`) |
 | `test_pybcsv_codecs.py` | Flat/ZoH/Delta codecs, `FileFlags`, version/metadata accessors, type round-trips |

@@ -64,6 +64,7 @@ local_scheme = "no-local-version"
 [project.scripts]
 bcsv2parquet = "pybcsv.parquet_utils:bcsv2parquet_cli"
 parquet2bcsv = "pybcsv.parquet_utils:parquet2bcsv_cli"
+bcsv-import-companion = "pybcsv.companion:main"
 
 [project.optional-dependencies]
 pandas = ["pandas>=2.0.0"]

@@ -1938,6 +1938,9 @@ NB_MODULE(_bcsv, m) {
                     }
                 }
 
+                // The buffers are for the rows that are there: 512,000 by default is much for many columns.
+                batch_size = std::min(batch_size, r.rowCount() - std::min(start_row, r.rowCount()));
+
                 size_t out_cols = col_names.size();
                 std::vector<std::vector<uint8_t>> numeric_bufs(out_cols);
                 std::vector<ArrowStrings> string_bufs(out_cols);
@@ -2236,7 +2239,7 @@ NB_MODULE(_bcsv, m) {
 
     // ── Arrow C Data Interface: read_to_arrow ──────────────────────────
 
-    m.def("read_to_arrow", [](const std::string& filename, const std::optional<nb::list>& columns, int64_t chunk_size) -> nb::object {
+    m.def("read_to_arrow", [](const std::string& filename, const std::optional<nb::list>& columns, int64_t chunk_size, bool dictionary) -> nb::object {
         // Import pyarrow (optional dependency)
         nb::object pa;
         try {
@@ -2282,6 +2285,14 @@ NB_MODULE(_bcsv, m) {
             }
         }
         const size_t out_cols = col_indices.size();
+
+        auto finish = [&](nb::object table) {
+            for (size_t c = 0; dictionary && c < out_cols; ++c) {
+                if (col_types[c] == bcsv::ColumnType::STRING)
+                    table = table.attr("set_column")(c, col_names[c], table.attr("column")(c).attr("dictionary_encode")());
+            }
+            return table;
+        };
 
         // Read data — either chunked or full. The rows are what the packets
         // hold, i.e. what the sequential Reader delivers; the footer's row
@@ -2353,7 +2364,7 @@ NB_MODULE(_bcsv, m) {
             reader.close();
 
             // Return a pyarrow.Table from chunks
-            return pa.attr("Table").attr("from_batches")(batches);
+            return finish(pa.attr("Table").attr("from_batches")(batches));
         } else {
             // Full read: single RecordBatch
             size_t capacity = total_rows;
@@ -2416,9 +2427,10 @@ NB_MODULE(_bcsv, m) {
             }
 
             nb::object batch = build_arrow_record_batch(pa, out_cols, col_names, col_types, row_idx, numeric_bufs, string_bufs);
-            return pa.attr("Table").attr("from_batches")(nb::make_tuple(batch));
-        } }, nb::arg("filename"), nb::arg("columns") = nb::none(), nb::arg("chunk_size") = 0, "Read a BCSV file into a pyarrow.Table via Arrow C Data Interface (zero-copy).\n"
-                                                                                                                                                                                                                           "Set chunk_size > 0 for chunked reading (returns Table from multiple batches).");
+            return finish(pa.attr("Table").attr("from_batches")(nb::make_tuple(batch)));
+        } }, nb::arg("filename"), nb::arg("columns") = nb::none(), nb::arg("chunk_size") = 0, nb::kw_only(), nb::arg("dictionary") = false, "Read a BCSV file into a pyarrow.Table via Arrow C Data Interface (zero-copy).\n"
+        "Set chunk_size > 0 for chunked reading (returns Table from multiple batches).\n"
+        "dictionary=True returns string columns dictionary-encoded.");
 
     // ── Arrow C Data Interface: write_from_arrow ───────────────────────
 
