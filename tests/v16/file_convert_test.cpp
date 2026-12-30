@@ -12,6 +12,8 @@
 #include "compat/row_text.hpp"
 #include "support/allocations.hpp"
 #include "support/corruption.hpp"
+#include "support/example_file.hpp"
+#include "support/header_bytes.hpp"
 #include "support/metadata_helpers.hpp"
 #include "support/old_reader.hpp"
 
@@ -188,7 +190,7 @@ bool reports(const ConvertReport& report, const std::string& change) {
     return std::find(report.changes.begin(), report.changes.end(), change) != report.changes.end();
 }
 
-const std::string NO_FOOTER = "the input has no valid footer: it was not closed, and data may be missing at its end";
+const std::string NO_FOOTER = "the input has no valid footer: it was not closed, or it is damaged; data at the end and footer metadata may be missing";
 
 bool leftOut(const ConvertReport& report, const std::string& what) {
     return std::any_of(report.changes.begin(), report.changes.end(), [&](const std::string& change) {
@@ -429,6 +431,57 @@ TEST_F(FileConvert, To1_5WithOtherCodecs) {
     fs::remove(out_);
     expectRefused({.target = FormatTarget::V1_5, .row_codec = "delta_sparse"}, "--row-codec");
     expectRefused({.target = FormatTarget::V1_5, .file_codec = "packet_zstd_batch"}, "--file-codec");
+}
+
+/// The file of docs/FORMAT.md 9, from other codecs and from a file of 1.5.
+TEST_F(FileConvert, ExampleOfTheFormatDocument) {
+    Metadata footer;
+    footer.set("rows_ok", uint64_t{5});
+    const ConvertOptions toExample{.row_codec = "delta_sparse", .file_codec = "packet", .block_size_kb = 64,
+                                   .header_metadata = bcsv_test::exampleMetadata(), .footer_metadata = footer, .overwrite = true};
+    WriterZoH<Layout> writer(bcsv_test::exampleLayout());
+    writer.setCreationTime(0);
+    ASSERT_TRUE(writer.open(in_, true)) << writer.getErrorMsg();
+    bcsv_test::writeExampleRows(writer);
+    writer.close();
+    EXPECT_FALSE(convertFile(in_, out_, toExample).packets_copied);
+    EXPECT_EQ(readFile(out_), bcsv_test::exampleFile());
+    EXPECT_TRUE(convertFile(out_, back_).packets_copied);
+    EXPECT_EQ(readFile(back_), bcsv_test::exampleFile());
+
+    convertFile(out_, back_, {.target = FormatTarget::V1_5, .drop_metadata = true, .overwrite = true});
+    expect1_5(back_);
+    expectOldReadersAgree(back_, rowsOf(in_));
+    convertFile(back_, out_, toExample);
+    EXPECT_EQ(readFile(out_), bcsv_test::exampleFile());
+}
+
+/// 1.6 has a checksum at the end of the header, 1.5 does not, so every packet moves.
+TEST_F(FileConvert, HeaderChecksum) {
+    for (const FileCodecId file : FILE_CODECS) {
+        if (file == FileCodecId::PACKET_ZSTD_BATCH_001) continue;
+        SCOPED_TRACE(toString(file));
+        const Layout layout({{"a", ColumnType::INT32}, {"b", ColumnType::STRING}});   // too short for a compressed schema
+        write(in_, {.file_codec = file}, layout);
+        const Bytes good = readFile(in_);
+        ASSERT_EQ(bcsv_test::headerChecksumOffset(good) + 4, Facts(in_).header.headerSize());
+        convertFile(in_, out_, {.target = FormatTarget::V1_5, .overwrite = true});
+        EXPECT_EQ(readFile(out_), storeLE(bcsv_test::asFileOf1_5(good), 14, 1, 0));
+        EXPECT_EQ(Facts(out_).header.headerSize() + 4, Facts(in_).header.headerSize());
+        convertFile(out_, back_, {.overwrite = true});
+        EXPECT_EQ(readFile(back_), good);
+        fs::remove(out_);
+        fs::remove(back_);
+
+        // A damaged header is refused: salvage is for the rows, and these would have wrong values.
+        for (size_t offset = 0; offset < bcsv_test::headerChecksumOffset(good) + 4; ++offset) {
+            SCOPED_TRACE(offset);
+            writeFile(in_, flipBit(good, offset, offset % 8));
+            for (const FormatTarget target : {FormatTarget::V1_6, FormatTarget::V1_5}) expectRefused({.target = target, .salvage = true}, "");
+        }
+        writeFile(in_, flipBit(good, FileHeader::FIXED_HEADER_SIZE, 0));   // the type of a column
+        expectRefused({}, "Header checksum failed");
+    }
 }
 
 /// Every bit pattern of each type, next to other columns.
@@ -713,6 +766,33 @@ TEST_F(FileConvert, ZerosAtTheEnd) {
     }
 }
 
+#ifdef BCSV_TOOL_DIR
+/// Both use the same rules, and every row they keep can be read.
+TEST_F(FileConvert, KeepsTheRowsThatRepairKeeps) {
+    for (const FileCodecId file : {FileCodecId::PACKET_001, FileCodecId::PACKET_LZ4_001}) {
+        for (const RowCodecId row : {RowCodecId::DELTA002, RowCodecId::ZOH001}) {
+            write(in_, {.row_codec = row, .file_codec = file, .rows = 70}, cutLayout());
+            const Bytes good = readFile(in_);
+            for (size_t length = Facts(in_).header.headerSize() + 40; length < good.size(); length += 29) {
+                for (const size_t zeros : {0, 900}) {
+                    SCOPED_TRACE(std::string(toString(row)) + " " + std::string(toString(file)) + " " + std::to_string(length) + " + " + std::to_string(zeros));
+                    Bytes bytes = truncate(good, length);
+                    bytes.resize(length + zeros);
+                    writeFile(in_, bytes);
+                    fs::remove(back_);
+                    const ConvertReport report = convertFile(in_, out_, {.overwrite = true});
+                    ASSERT_EQ(bcsv_test::runTool("bcsvRepair", "-i " + bcsv_test::quoted(in_) + " -o " + bcsv_test::quoted(back_)), 0);
+                    const auto rows = rowsOf(back_);
+                    ASSERT_EQ(rows.size(), Facts(back_).rows);
+                    ASSERT_EQ(rows.size(), report.rows);
+                    ASSERT_EQ(rows, rowsOf(out_));
+                }
+            }
+        }
+    }
+}
+#endif
+
 /// Without a footer, damage is told from the end of a recording by what follows it.
 TEST_F(FileConvert, DamageInsideAFileWithoutFooter) {
     for (const FileCodecId file : FILE_CODECS) {
@@ -733,17 +813,13 @@ TEST_F(FileConvert, DamageInsideAFileWithoutFooter) {
                     ASSERT_EQ(rowsOf(out_), rows);   // some bits of a block do not change what it decompresses to
                     continue;
                 }
-                // Only a length that now reaches behind the end of a stream looks like a cut row.
-                ASSERT_TRUE(isStream(file)) << "damage was not noticed";
-                ConvertOptions again{.row_codec = "flat", .overwrite = true};
-                ASSERT_TRUE(leftOut(convertFile(in_, out_, again), "incomplete"));
-            } else {
-                ASSERT_NE(error.find("--salvage"), std::string::npos) << error;
-                ASSERT_EQ(filesInDirectory(), 1u);
-                if (!isStream(file)) expectRefused({}, "--salvage");
-                const ConvertReport report = convertFile(in_, out_, {.row_codec = "flat", .salvage = true});
-                ASSERT_TRUE(leftOut(report, "from the first damage on"));
+                FAIL() << "damage was not noticed";
             }
+            ASSERT_NE(error.find("--salvage"), std::string::npos) << error;
+            ASSERT_EQ(filesInDirectory(), 1u);
+            if (!isStream(file)) expectRefused({}, "--salvage");
+            const ConvertReport report = convertFile(in_, out_, {.row_codec = "flat", .salvage = true});
+            ASSERT_TRUE(leftOut(report, "from the first damage on"));
             const auto kept = rowsOf(out_);
             ASSERT_LT(kept.size(), 70u);
             ASSERT_TRUE(std::equal(kept.begin(), kept.end(), rows.begin()));

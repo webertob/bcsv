@@ -9,6 +9,7 @@
 
 /** @file footer_metadata_test.cpp  Metadata in the footer, the check of the footer in open(), repair (docs/FORMAT.md 8). */
 
+#include "support/example_file.hpp"
 #include "support/header_bytes.hpp"
 #include "support/metadata_helpers.hpp"
 #include "support/run_program.hpp"
@@ -44,47 +45,15 @@ FileFooter footerOf(const fs::path& file) {
 
 // The complete file of docs/FORMAT.md 9.
 TEST(FooterMetadata, ExampleOfTheFormatDocument) {
-    const std::string header =
-        "42435331 0000000000000000 010600 00 4001 0400 00000100"
-        "08000a0b 0100 0200 0100 0500 74 6f6e 76 7374617465"
-        "02000000 35000000 35000000 04000000 003c 626373762e636f6c2e302e756e6974 05 08 6d73"
-        "2418 322e756e6974 05 0c 6d2f73 0008 6f6b 01 04 01 000c 72756e 02 04 03 db5011a589a3a4e8"
-        "d66c5290";
-    const std::string packet =
-        "504b4354 0000000000000000 a428bfb8"
-        "80 25030a000000000000f83f2469646c65"
-        "08 01"
-        "58 02 08000204 01 02 1c72756e"
-        "10 2200"
-        "68 63 040409 08 000000000000f87f"
-        "fcffffff01 c375915d2c494b6d";
-    const std::string footer =
-        "42494432"
-        "02000000 10000000 10000000 01000000 001c 726f77735f6f6b 03 04 05 fdbfc34f28934866"
-        "7a00000000000000 0000000000000000"
-        "45494458 50000000 0500000000000000 00d22440f90ed61c";
-    Bytes expected = fileBytes(header + packet + footer);
-    if (version::PATCH != 0) expected = withHeaderChecksum(storeLE(expected, 14, 1, version::PATCH));
+    const Bytes expected = exampleFile();
 
-    const Layout layout({{"t", ColumnType::INT64}, {"on", ColumnType::BOOL}, {"v", ColumnType::DOUBLE}, {"state", ColumnType::STRING}});
     const ScopedTempDir dir("footer_example");
     const fs::path file = dir.path() / "example.bcsv";
-    WriterDeltaSparse<Layout> writer(layout);
+    WriterDeltaSparse<Layout> writer(exampleLayout());
     writer.setCreationTime(0);
     writer.setMetadata(exampleMetadata());
     ASSERT_TRUE(writer.open(file, true, 0, 64, FileFlags::NONE)) << writer.getErrorMsg();
-    const auto write = [&](int64_t t, bool on, double v, const char* state) {
-        writer.row().set(0, t);
-        writer.row().set(1, on);
-        writer.row().set(2, v);
-        writer.row().set(3, std::string(state));
-        writer.writeRow();
-    };
-    write(5, true, 1.5, "idle");
-    write(5, true, 1.5, "idle");
-    write(6, false, 1.5, "run");
-    write(7, false, 1.5, "idle");
-    write(8, true, 2.0, "run");
+    writeExampleRows(writer);
     writer.setFooterMetadata(rowsOk(5));
     writer.close();
     EXPECT_EQ(readFile(file), expected);
@@ -95,7 +64,7 @@ TEST(FooterMetadata, ExampleOfTheFormatDocument) {
     EXPECT_EQ(reader.rowCount(), 5u);
     EXPECT_EQ(textOf(reader.headerMetadata()), textOf(exampleMetadata()));
     EXPECT_EQ(textOf(reader.footerMetadata()), textOf(rowsOk(5)));
-    EXPECT_EQ(reader.fileFooter().encodedSize(), fileBytes(footer).size());
+    EXPECT_EQ(reader.fileFooter().encodedSize(), 80u);
     ASSERT_TRUE(reader.read(4));
     EXPECT_EQ(reader.row().get<double>(2), 2.0);
 }

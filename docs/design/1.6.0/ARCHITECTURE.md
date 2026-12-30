@@ -454,13 +454,13 @@ Memory use is a few packets plus the index. The output is a different path; in-p
 Converting a file of the same version without options gives identical bytes.
 
 **Interrupted or damaged.** In a file without a valid footer, what stops the scan is the end of an interrupted recording if no valid packet header follows it, and one of these holds:
-the packet or row needs more bytes than the file has; the file ends with zero bytes; less than a packet header is left; the rest is a cut footer. Everything else is damage, also every
-incomplete packet of a file whose footer is valid.
+the packet or row needs more bytes than the file has; the file ends with zero bytes; not more than a packet header is left before them; the rest is a cut or damaged footer. Everything else is damage, also every
+incomplete packet of a file that was closed, which the start of the trailer (`EIDX`) shows. In a stream file it is damage if a row with a right checksum follows. The code is in `packet_scan.h`, shared with `bcsvRepair`.
 
 - The complete rows of a cut row-framed packet are kept, as the readers do; the copy adds the end marker and the checksum. A cut batch packet has no readable rows. Without any complete row the output has none.
 - With zeros at the end, a row whose last bytes are part of them is left out, because the zeros may have replaced its end, unless it ends exactly with the file. In ZOH001 zero bytes are repeats of the row before and are kept;
-  from 512 on `changes` has a hint, as `bcsvRepair` gives it.
-- A stream has no packet headers. A damaged row length that reaches behind the end of the file looks like a cut row there; `changes` has the number of bytes that were left out.
+  from 512 on `changes` has a hint.
+- A damaged file header (its checksum fails) is always refused: `salvage` is for rows. The output for 1.5 has no header checksum.
 
 ### 8.2 Downgrade to a 1.5-compatible file (K5)
 

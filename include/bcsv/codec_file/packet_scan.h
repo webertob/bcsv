@@ -36,14 +36,23 @@
  */
 
 #include "file_codec_dispatch.h"
+#include "../codec_row/row_codec_dispatch.h"
 #include "../definitions.h"
 #include "../file_footer.h"
 #include "../file_header.h"
+#include "../layout.h"
 #include "../packet_header.h"
+#include "../row.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <istream>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace bcsv {
 
@@ -172,6 +181,7 @@ inline PacketScanReport scanPackets(std::istream& is, const FileHeader& header,
 struct StreamScan {
     uint64_t rows = 0;   ///< rows the sequential reader delivers before the end or the first damage
     uint64_t end  = 0;   ///< offset just past the last of them; the file size if the file is complete
+    uint64_t largest_record = 0;   ///< bytes of the largest of them
 };
 
 /**
@@ -214,7 +224,124 @@ inline StreamScan scanStreamRows(std::istream& is, const FileHeader& header,
         }
         ++scan.rows;
         scan.end += size;
+        scan.largest_record = std::max(scan.largest_record, size);
     }
 }
+
+// ── The end of an interrupted recording ─────────────────────────────────────
+
+namespace detail {
+
+/// What a walk over a sequence of row records found.
+struct RowWalk {
+    enum class Stop { END, CUT, DAMAGED };    // all bytes used / record cut by the end of the file / anything else
+
+    uint64_t rows           = 0;              // valid rows
+    uint64_t end            = 0;              // file offset just past the last valid row
+    uint64_t repeats_at_end = 0;              // how many of them are ZoH repeats at the very end
+    uint64_t largest_record = 0;              // bytes of the largest record
+    Stop     stop           = Stop::END;
+
+    void add(uint64_t record_bytes, bool repeat) {
+        ++rows;
+        end += record_bytes;
+        repeats_at_end = repeat ? repeats_at_end + 1 : 0;
+        largest_record = std::max(largest_record, record_bytes);
+    }
+};
+
+/// Whether a file may hold a record of length 0, a single zero byte. It is a
+/// "same as the row before" in a zero-order-hold file, so never its first row.
+/// Anywhere else the readers refuse it, and the usual source is a crash: the
+/// file system had extended the file but not yet written the data, and those
+/// bytes read as zeros.
+struct ZeroRecords {
+    bool zoh;          // header has ZERO_ORDER_HOLD
+    bool no_columns;   // every row is empty
+
+    bool allowed(uint64_t rows_before) const {
+        return no_columns || (zoh && rows_before > 0);
+    }
+};
+
+/// Repeats at the end of a zero-order-hold file from which on they are reported.
+inline constexpr uint64_t ZERO_TAIL_WARNING_ROWS = 512;
+
+/// Whether the file goes on behind a cut or damaged row of a stream file, in [from, end): with a
+/// row that has a right checksum and is not much larger than the largest one before.
+inline bool rowFollows(const std::string& path, uint64_t from, uint64_t end, uint64_t largest_record) {
+    if (end - from > MAX_COMPRESSED_ROW_LENGTH + 2 * sizeof(uint64_t)) return true;   // more than one row
+    std::string rest(static_cast<size_t>(end - from), '\0');
+    std::ifstream is(path, std::ios::binary);
+    is.seekg(static_cast<std::streamoff>(from));
+    if (!is.read(rest.data(), static_cast<std::streamsize>(rest.size()))) return true;
+    const size_t size = rest.size();
+    rest.append(sizeof(uint64_t), '\0');          // so that each length can be decoded
+    for (size_t at = 1; at < size; ++at) {
+        uint64_t length = 0;
+        const size_t row = at + vleDecode<uint64_t, true>(length, rest.data() + at, rest.size() - at);
+        if (length == 0 || length > 2 * largest_record || row + length + sizeof(uint32_t) > size) continue;
+        uint32_t checksum = 0;
+        std::memcpy(&checksum, rest.data() + row + length, sizeof(checksum));
+        if (checksum == Checksum::compute32(rest.data() + row, static_cast<size_t>(length))) return true;
+    }
+    return false;
+}
+
+/// The offset behind the last byte that is not zero, or `from`: a crash can leave zero bytes at the end.
+inline uint64_t endOfContent(const std::string& path, uint64_t from) {
+    std::ifstream is(path, std::ios::binary);
+    std::vector<char> chunk(64 * 1024);
+    for (uint64_t end = std::filesystem::file_size(path); end > from;) {
+        const uint64_t size = std::min<uint64_t>(chunk.size(), end - from);
+        is.seekg(static_cast<std::streamoff>(end - size));
+        if (!is.read(chunk.data(), static_cast<std::streamsize>(size))) return end;
+        const auto last = std::string_view(chunk.data(), static_cast<size_t>(size)).find_last_not_of('\0');
+        if (last != std::string_view::npos) return end - size + last + 1;
+        end -= size;
+    }
+    return from;
+}
+
+/// The rows at the start of the cut row-framed packet at `offset`, up to the first that is not
+/// complete. A row that ends in the zero bytes behind `content_end` was cut, unless the file ends
+/// with it; in a zero-order-hold file, where zero bytes are rows too, only if it cannot be decoded.
+/// @param decode  false: do not decode the rows, because the header may be wrong
+inline RowWalk walkCutPacket(const std::string& path, const FileHeader& header, const Layout& layout,
+                             uint64_t offset, uint64_t content_end, bool decode = true) {
+    const uint64_t file_size = std::filesystem::file_size(path);
+    const ZeroRecords zero{resolveRowCodecId(header.getFlags()) == RowCodecId::ZOH001, layout.columnCount() == 0};
+    std::ifstream is(path, std::ios::binary);
+    FileCodecDispatch file_codec;
+    RowCodecDispatch<Layout> row_codec;
+    Row row(layout);
+    RowWalk walk;
+    walk.end = offset + sizeof(PacketHeader);
+    walk.stop = RowWalk::Stop::CUT;
+    try {
+        file_codec.select(header.getCompressionLevel(), header.getFlags());
+        row_codec.selectCodec(header.getFlags(), layout);
+        is.seekg(static_cast<std::streamoff>(header.headerSize()));
+        file_codec.setupRead(is, header);
+        if (!file_codec.seekToPacket(is, static_cast<std::streamoff>(offset))) return walk;
+        while (true) {
+            const auto bytes = file_codec.readRow(is);
+            if (bytes.data() == EOF_SENTINEL.data()) return walk;
+            const auto end = static_cast<uint64_t>(is.tellg());
+            const bool repeat = bytes.data() == ZOH_REPEAT_SENTINEL.data();
+            if (repeat && !zero.allowed(walk.rows)) {
+                walk.stop = RowWalk::Stop::DAMAGED;
+                return walk;
+            }
+            if (!repeat && !zero.zoh && end > content_end && end < file_size) return walk;
+            if (!repeat && decode) row_codec.deserialize(bytes, row);
+            walk.add(end - walk.end, repeat);
+        }
+    } catch (const std::runtime_error&) {
+        return walk;   // the row that was cut
+    }
+}
+
+} // namespace detail
 
 } // namespace bcsv
