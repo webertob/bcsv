@@ -540,7 +540,7 @@ static WriteResult writePass(const Config& config, std::vector<ColumnPlan>& plan
         writer.close();
     };
 
-    bcsv_cli::withWriter(out_layout, config.row_codec, write_rows);
+    bcsv::visitWriter(out_layout, bcsv::rowCodecId(config.row_codec), write_rows);
     result.ok = write_ok;
     return result;
 }

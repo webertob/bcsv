@@ -177,7 +177,7 @@ int main(int argc, char* argv[]) {
             writer.close();
         };
 
-        bcsv_cli::withWriter(layout, cfg.row_codec, do_write);
+        bcsv::visitWriter(layout, bcsv::rowCodecId(cfg.row_codec), do_write);
 
         auto end_time = std::chrono::steady_clock::now();
         auto duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(

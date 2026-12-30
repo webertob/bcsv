@@ -13,6 +13,7 @@
 #include <fstream>
 #include <filesystem>
 #include <optional>
+#include <stdexcept>
 #include <string>
 
 #include "definitions.h"
@@ -162,5 +163,22 @@ namespace bcsv {
     /// As WriterDelta, but columns that rarely change cost nothing. Programs before 1.6 cannot read the files.
     template<LayoutConcept LayoutType>
     using WriterDeltaSparse = Writer<LayoutType, RowCodecDelta003<LayoutType>>;
+
+    /// Calls action(writer) with a closed writer for `layout` that has the row codec `id`, and
+    /// returns its result. For names see rowCodecId().
+    template<LayoutConcept LayoutType, typename Action>
+    decltype(auto) visitWriter(const LayoutType& layout, RowCodecId id, Action&& action) {
+        const auto call = [&]<typename WriterType>() -> decltype(auto) {
+            WriterType writer(layout);
+            return action(writer);
+        };
+        switch (id) {
+            case RowCodecId::FLAT001:  return call.template operator()<WriterFlat<LayoutType>>();
+            case RowCodecId::ZOH001:   return call.template operator()<WriterZoH<LayoutType>>();
+            case RowCodecId::DELTA002: return call.template operator()<WriterDelta<LayoutType>>();
+            case RowCodecId::DELTA003: return call.template operator()<WriterDeltaSparse<LayoutType>>();
+        }
+        throw std::logic_error("visitWriter: unknown row codec");
+    }
 
 } // namespace bcsv

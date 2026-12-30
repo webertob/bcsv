@@ -52,6 +52,7 @@ New files:
 | `include/bcsv/small_float.h` | `SmallFloat<Storage, ExpBits, ManBits, HasInf>` and its three aliases | – |
 | `include/bcsv/csv_cell.h` | `parseCell<T>()`: the only text-to-value conversion for CSV | `std_charconv_compat.h` |
 | `include/bcsv/file_convert.h` | `convertFile()`: upgrade, downgrade, codec change, metadata change. The only code that can write a 1.5 header | `FileHeader`, `FileFooter`, `scanPackets()`, `Reader`, `Writer` |
+| `include/bcsv/codec_names.h` | The names of the codecs and their flags, for `convertFile()`, tools and bindings | `definitions.h` |
 | `include/bcsv/legacy_1x.h` | Parse the short header of release 1.2 and recognise files of 1.0/1.1 to refuse them. Read-only; nothing else knows these layouts | – |
 | `src/tools/bcsvConvert.cpp` | CLI for `convertFile()` | `cli_app.h` |
 | `python/pybcsv/companion.py` | Import a legacy `.meta.json` into a file. The only code left that knows that format | `convert_file()` |
@@ -64,7 +65,7 @@ Changed files:
 | `file_header.h/.hpp` | New magic; version gate inside `readFromBinary()`; one schema parser on a memory span; `headerSize()`; owns the header `Metadata` |
 | `file_footer.h` | `BID2`; keeps the encoded metadata section |
 | `reader.h/.hpp` | Gate moves out to `FileHeader`; `file_footer_` and its reading move from `ReaderDirectAccess` to `Reader`; three metadata getters |
-| `writer.h/.hpp` | Metadata and creation-time setters; passes the footer section to `finalize()`; `visitWriter(layout, rowCodec, fn)`, moved from `withWriter()` in `cli_common.h` |
+| `writer.h/.hpp` | Metadata and creation-time setters; passes the footer section to `finalize()`; `visitWriter(layout, RowCodecId, fn)`, moved from `withWriter()` in `cli_common.h` |
 | `codec_file/file_codec_*.h`, `file_codec_dispatch.h` | `finalize(os, rows, footerSection = {})`; `isFooterMagic()` |
 | `codec_file/file_codec_packet_lz4_batch001.h` → `file_codec_packet_batch001.h` | Uses `BlockCodec`, also in the static `scanPacket()`; the old class name stays as an alias |
 | `codec_file/packet_scan.h` | Passes the block algorithm to `scanPacket()`; `detail::missingFileCodec()` covers zstd |
@@ -426,21 +427,25 @@ struct ConvertOptions {
     std::optional<Metadata> header_metadata, footer_metadata;       // empty: keep
     bool                    drop_metadata = false;                  // V1_5 only
     bool                    widen_small_floats = false;             // V1_5 only: FLOAT16 and FLOAT8 become FLOAT
-    bool                    salvage = false;                        // accept a packet file without a valid footer
+    bool                    salvage = false;                        // accept a packet file without a valid footer, or a cut stream file when recoding
+    bool                    overwrite = false;                      // replace an existing output file
 };
 struct ConvertReport { uint64_t rows; bool rows_known; bool packets_copied; std::vector<std::string> changes; };
 ConvertReport convertFile(const std::filesystem::path& in, const std::filesystem::path& out, const ConvertOptions& = {});
 ```
 
-1. Read the header. Packet files: read the footer; if it is missing or damaged, refuse unless `salvage`, then use `scanPackets()`. Stream files and 1.0/1.1 files never have a footer: no `salvage` needed.
+1. Read the header. Packet files: read the footer; if it is missing or damaged, refuse unless `salvage`, then use `scanPackets()`. Stream files never have a footer. If they are recoded, `scanStreamRows()` counts
+   their rows first; a cut or damaged one is refused unless `salvage`.
 2. Compare the input with the target and the options. Refuse here, before the output is created, if something cannot be held (8.2).
 3. **Copy**, if row codec, file codec, level, packet size and column types stay the same: write the new header with the old creation time; copy the bytes from `headerSize()` to the end of the last packet in 1 MiB
    pieces, hashing them (stream files: to the end of the file, a cut last row included); write a footer whose offsets are shifted by the difference of the header sizes. Packets contain no file offsets.
 4. **Recode** otherwise: read and write rows with `visitWriter()`. For `V1_5` this makes a temporary 1.6 file with 1.5 codecs next to the output, and step 3 turns it into the final file. So there is one place that writes a
    1.5 header, and `Writer` has no option for it.
-5. Read the output back. After a copy, header, footer, row count and the hash of the copied region must match; after recoding, all values are compared.
+5. Read the output back. After a copy, header, footer, row count and the hash of the whole file must match; after recoding, a hash over the values of all rows (as Flat001 bytes).
 
-Memory use is a few packets plus the index. The output is a different path; in-place use is the caller's temp file and rename. `changes` lists in words what is different, for example `row codec: delta_sparse -> delta`.
+The output is written to a temporary file next to it, which gets its name after step 5. So a failure leaves neither of them, and an existing output unchanged.
+
+Memory use is a few packets plus the index. The output is a different path; in-place use is the caller's temp file and rename (`overwrite` accepts a temp file that exists). `changes` lists in words what is different, for example `row codec: delta_sparse -> delta`.
 Converting a file of the same version without options gives identical bytes.
 
 ### 8.2 Downgrade to a 1.5-compatible file (K5)
