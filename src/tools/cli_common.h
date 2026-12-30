@@ -39,6 +39,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 #include <bcsv/bcsv.h>
@@ -596,6 +597,22 @@ inline std::filesystem::path makeTempSibling(const std::filesystem::path& target
                                  (dir.empty() ? std::string(".") : dir.string()));
 #endif
     return std::filesystem::path(tmpl);
+}
+
+/// Let write(temp_path) create a file beside `target`, then rename it over
+/// `target`. If it throws, the temp file is removed and `target` stays as it was.
+template<typename Write>
+void writeViaTemp(const std::filesystem::path& target, const std::string& prefix,
+                  Write&& write) {
+    const std::filesystem::path tmp = makeTempSibling(target, prefix);
+    try {
+        write(tmp);
+        std::filesystem::rename(tmp, target);
+    } catch (...) {
+        std::error_code ec;
+        std::filesystem::remove(tmp, ec);
+        throw;
+    }
 }
 
 } // namespace bcsv_cli
