@@ -140,6 +140,8 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
     }
 
     /// <summary>Current row (reference — data changes on ReadNext/Read).</summary>
+    /// <remarks>Do not set values on it. A file can store only what changed since the row
+    /// before (zero-order hold, delta), so a value set here can show up in later rows.</remarks>
     public BcsvRow Row => _row;
 
     /// <summary>

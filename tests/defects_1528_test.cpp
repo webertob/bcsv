@@ -20,6 +20,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "test_temp_utils.h"
 
@@ -185,6 +186,59 @@ TEST_F(Defects1528Test, RepeatWithoutTheFlagIsRefusedByDirectAccess) {
     ASSERT_TRUE(sequential.open(path));
     ASSERT_TRUE(sequential.readNext());
     EXPECT_THROW(sequential.readNext(), std::runtime_error);
+}
+
+// The conversion is undefined: it stored INT_MIN or 0 and returned true.
+template<typename T>
+void expectIntegerFromDouble(double value, bool fits) {
+    SCOPED_TRACE(std::to_string(value) + " into " + std::string(toString(toColumnType<T>())));
+    Layout layout;
+    layout.addColumn({"d", ColumnType::DOUBLE});
+    layout.addColumn({"f", ColumnType::FLOAT});
+    Row row(layout);
+    row.set(0, value);
+    row.set(1, static_cast<float>(value));
+    T out = 77;
+    EXPECT_EQ(row.get(0, out), fits);
+    EXPECT_EQ(out, fits ? static_cast<T>(static_cast<int64_t>(value)) : T{77});
+    const LayoutStatic<double, float> fixed;
+    RowStatic<double, float> fixedRow(fixed);
+    fixedRow.set(0, value);
+    fixedRow.set(1, static_cast<float>(value));
+    out = 77;
+    EXPECT_EQ(fixedRow.get(0, out), fits);
+    EXPECT_EQ(out, fits ? static_cast<T>(static_cast<int64_t>(value)) : T{77});
+    if (static_cast<double>(static_cast<float>(value)) != value) return;
+    out = 77;
+    EXPECT_EQ(row.get(1, out), fits);
+    EXPECT_EQ(fixedRow.get(1, out), fits);
+}
+
+TEST_F(Defects1528Test, IntegerFromAFloatingPointCell) {
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    for (double value : {std::numeric_limits<double>::quiet_NaN(), inf, -inf, 1e30, -1e30}) {
+        expectIntegerFromDouble<int8_t>(value, false);
+        expectIntegerFromDouble<uint8_t>(value, false);
+        expectIntegerFromDouble<int32_t>(value, false);
+        expectIntegerFromDouble<uint32_t>(value, false);
+        expectIntegerFromDouble<int64_t>(value, false);
+        expectIntegerFromDouble<uint64_t>(value, false);
+    }
+    for (auto [value, fits] : std::initializer_list<std::pair<double, bool>>{{127.9, true}, {128.0, false}, {-128.9, true}, {-129.0, false}}) {
+        expectIntegerFromDouble<int8_t>(value, fits);
+    }
+    for (auto [value, fits] : std::initializer_list<std::pair<double, bool>>{{255.5, true}, {256.0, false}, {-0.5, true}, {-1.0, false}}) {
+        expectIntegerFromDouble<uint8_t>(value, fits);
+    }
+    for (auto [value, fits] : std::initializer_list<std::pair<double, bool>>{{2147483647.0, true}, {2147483648.0, false},
+                               {-2147483648.0, true}, {-2147483649.0, false}}) {
+        expectIntegerFromDouble<int32_t>(value, fits);
+    }
+    for (auto [value, fits] : std::initializer_list<std::pair<double, bool>>{{0x1p62, true}, {0x1p63, false}, {-0x1p63, true}, {-0x1.8p63, false}}) {
+        expectIntegerFromDouble<int64_t>(value, fits);
+    }
+    expectIntegerFromDouble<uint64_t>(0x1p62, true);
+    expectIntegerFromDouble<uint64_t>(0x1p64, false);
 }
 
 // As a double it rounds to INT64_MIN, and was stored without a parse error.

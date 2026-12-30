@@ -163,6 +163,8 @@ bool                bcsv_reader_next    (bcsv_reader_t reader);          // read
                                                                          // false with a bcsv_last_error() text is an error, not the end
 bool                bcsv_reader_read    (bcsv_reader_t reader, size_t index); // random-access read by row index, returns true on success
 const_bcsv_row_t    bcsv_reader_row     (const_bcsv_reader_t reader);    // returns reference to internal row (no copy)
+                                                                         // never cast const away to set values: in zero-order-hold and
+                                                                         // delta files they can show up in later rows (use bcsv_row_clone)
 size_t              bcsv_reader_index   (const_bcsv_reader_t reader);    // sequential: rows consumed (1 after first next()); direct read: 0-based index
 size_t              bcsv_reader_count_rows(const_bcsv_reader_t reader);  // total row count: from the footer, or counted for stream-mode files
 

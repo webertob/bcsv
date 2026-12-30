@@ -59,6 +59,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -322,6 +323,22 @@ namespace bcsv {
     // =========================================================================
     // 3. FLEXIBLE / CONVERTING ACCESS
     // =========================================================================
+    namespace detail {
+        template<typename T, typename Src>
+        inline constexpr bool CAN_OVERFLOW =
+            std::is_floating_point_v<Src> && std::is_integral_v<T> && !std::is_same_v<T, bool>;
+
+        /// Whether an integer T can hold the truncated value; if not, the conversion
+        /// is undefined. False for NaN.
+        template<typename T, typename Src>
+        BCSV_ALWAYS_INLINE bool fitsInteger(Src value) noexcept {
+            constexpr Src LOWEST = static_cast<Src>(std::numeric_limits<T>::min());
+            constexpr Src END = static_cast<Src>(std::numeric_limits<T>::max() / 2 + 1) * 2;   // 2^digits
+            // LOWEST - 1 can round to LOWEST, which itself is in range.
+            return (value > LOWEST - 1 || value == LOWEST) && value < END;
+        }
+    }
+
     template<typename T>
     inline bool Row::get(size_t index, T &dst) const {
         bool success = false;
@@ -331,6 +348,9 @@ namespace bcsv {
             
             if constexpr (std::is_assignable_v<T&, SrcType>) {
                 if constexpr (std::is_arithmetic_v<T> && std::is_arithmetic_v<SrcType>) {
+                    if constexpr (detail::CAN_OVERFLOW<T, SrcType>) {
+                        if (!detail::fitsInteger<T>(value)) [[unlikely]] return;
+                    }
                     dst = static_cast<T>(value);
                     success = true;
                 } else if constexpr (!std::is_arithmetic_v<SrcType>) {
@@ -1025,6 +1045,9 @@ namespace bcsv {
                 
                 if constexpr (std::is_assignable_v<T&, const SrcType&>) {
                     if constexpr (std::is_arithmetic_v<T> && std::is_arithmetic_v<SrcType>) {
+                        if constexpr (detail::CAN_OVERFLOW<T, SrcType>) {
+                            if (!detail::fitsInteger<T>(value)) [[unlikely]] return;
+                        }
                         dst = static_cast<T>(value);
                     } else {
                         dst = value;
