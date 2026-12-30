@@ -37,13 +37,21 @@ namespace {
 thread_local size_t allocated_bytes = 0;
 }
 #ifndef BCSV_TEST_SANITIZED
-void* operator new(size_t size) {
+// Not inlined: GCC otherwise sees free() meet a pointer from new and, in a
+// Release build, rejects it as mismatched (-Werror=mismatched-new-delete).
+// MSVC has no such warning and would object to the attribute here.
+#ifdef __GNUC__
+#define BCSV_TEST_NOINLINE __attribute__((noinline))
+#else
+#define BCSV_TEST_NOINLINE
+#endif
+BCSV_TEST_NOINLINE void* operator new(size_t size) {
     allocated_bytes += size;
     if (void* p = std::malloc(size ? size : 1)) return p;
     throw std::bad_alloc();
 }
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, size_t) noexcept { std::free(p); }
+BCSV_TEST_NOINLINE void operator delete(void* p) noexcept { std::free(p); }
+BCSV_TEST_NOINLINE void operator delete(void* p, size_t) noexcept { std::free(p); }
 #endif
 
 namespace {
