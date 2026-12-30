@@ -187,7 +187,7 @@ namespace BCSV.Tests
         }
 
         [Test]
-        public void SmallFloatsRoundTrip()
+        public void SmallFloatsRoundTrip([Values("flat", "zoh", "delta", "delta_sparse")] string rowCodec)
         {
             string path = TmpFile("small_floats.bcsv");
             using (var layout = new BcsvLayout())
@@ -195,7 +195,7 @@ namespace BCSV.Tests
                 layout.AddColumn("h", ColumnType.Float16)
                       .AddColumn("a", ColumnType.Float8E4M3)
                       .AddColumn("b", ColumnType.Float8E5M2);
-                using (var writer = new BcsvWriter(layout))
+                using (var writer = new BcsvWriter(layout, rowCodec))
                 {
                     writer.Open(path);
                     writer.Row.SetFloat16(0, 0.1f);

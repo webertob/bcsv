@@ -15,7 +15,6 @@
 #include "type_probe.h"
 
 #include <bcsv/bcsv.h>
-#include <bcsv/codec_row/row_codec_delta003.hpp>
 #include <bcsv/sampler/sampler.hpp>
 
 #include <gtest/gtest.h>
@@ -267,12 +266,11 @@ TEST(SmallFloatCodecs, Delta003) { checkCodecInBothLayouts<RowCodecDelta003>(); 
 
 // ── Files ───────────────────────────────────────────────────────────────────
 
-template<typename WriterT>
-void checkFile(const std::filesystem::path& file, FileFlags row_codec) {
-    const Layout layout = dynamicLayout(FloatLayout::COLUMN_TYPES);
+template<template<typename> class WriterT, typename LayoutT>
+void checkFile(const std::filesystem::path& file, FileFlags row_codec, const LayoutT& layout) {
     const auto patterns = allPatterns();
     {
-        WriterT writer(layout);
+        WriterT<LayoutT> writer(layout);
         ASSERT_TRUE(writer.open(file, true, 1, 64)) << writer.getErrorMsg();
         for (const Patterns& p : patterns) {
             fill(writer.row(), p, true);
@@ -282,7 +280,7 @@ void checkFile(const std::filesystem::path& file, FileFlags row_codec) {
     Reader<Layout> reader;
     ASSERT_TRUE(reader.open(file)) << reader.getErrorMsg();
     EXPECT_EQ(reader.fileFlags() & ROW_CODEC_FLAGS_MASK, row_codec);
-    EXPECT_EQ(reader.layout().columnTypes(), layout.columnTypes());
+    EXPECT_TRUE(std::ranges::equal(reader.layout().columnTypes(), layout.columnTypes()));
     Reader<FloatLayout> fixed;
     ASSERT_TRUE(fixed.open(file)) << fixed.getErrorMsg();
     for (const Patterns& p : patterns) {
@@ -304,9 +302,14 @@ void checkFile(const std::filesystem::path& file, FileFlags row_codec) {
 
 TEST(SmallFloatFiles, EveryRowCodec) {
     const bcsv_test::ScopedTempDir dir("small_float_files");
-    checkFile<WriterFlat<Layout>>(dir.path() / "flat.bcsv", FileFlags::NONE);
-    checkFile<WriterZoH<Layout>>(dir.path() / "zoh.bcsv", FileFlags::ZERO_ORDER_HOLD);
-    checkFile<WriterDelta<Layout>>(dir.path() / "delta.bcsv", FileFlags::DELTA_ENCODING);
+    const auto check = [&](const auto& layout) {
+        checkFile<WriterFlat>(dir.path() / "flat.bcsv", FileFlags::NONE, layout);
+        checkFile<WriterZoH>(dir.path() / "zoh.bcsv", FileFlags::ZERO_ORDER_HOLD, layout);
+        checkFile<WriterDelta>(dir.path() / "delta.bcsv", FileFlags::DELTA_ENCODING, layout);
+        checkFile<WriterDeltaSparse>(dir.path() / "delta_sparse.bcsv", FileFlags::DELTA_SPARSE, layout);
+    };
+    check(dynamicLayout(FloatLayout::COLUMN_TYPES));
+    check(FloatLayout());
 }
 
 // ── CSV ─────────────────────────────────────────────────────────────────────

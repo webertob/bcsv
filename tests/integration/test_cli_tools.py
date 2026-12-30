@@ -1310,12 +1310,12 @@ class TestSmallFloats:
     def rows(text):
         return text.replace('"', "").split()
 
-    @pytest.fixture
-    def files(self, tools, tmp_path):
+    @pytest.fixture(params=["flat", "zoh", "delta", "delta_sparse"])
+    def files(self, tools, tmp_path, request):
         source = tmp_path / "in.csv"
         source.write_text("\n".join(self.ROWS) + "\n")
         bcsv = tmp_path / "x.bcsv"
-        run_tool(tools["csv2bcsv"], "--types", self.TYPES, "--strict", source, bcsv)
+        run_tool(tools["csv2bcsv"], "--types", self.TYPES, "--strict", "--row-codec", request.param, source, bcsv)
         return tmp_path, source, bcsv
 
     def test_text_output(self, tools, files):

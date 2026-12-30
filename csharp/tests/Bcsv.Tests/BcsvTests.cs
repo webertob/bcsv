@@ -830,15 +830,19 @@ public class BcsvTests : IDisposable
         Assert.False(reader.FileFlags.HasFlag(FileFlags.DeltaEncoding));
     }
 
-    [Fact]
-    public void SmallFloats_RoundTrip()
+    [Theory]
+    [InlineData("flat")]
+    [InlineData("zoh")]
+    [InlineData("delta")]
+    [InlineData("delta_sparse")]
+    public void SmallFloats_RoundTrip(string rowCodec)
     {
         var path = TmpFile("small_floats.bcsv");
         using var layout = new BcsvLayout();
         layout.AddColumn("h", ColumnType.Float16);
         layout.AddColumn("a", ColumnType.Float8E4M3);
         layout.AddColumn("b", ColumnType.Float8E5M2);
-        using (var writer = new BcsvWriter(layout))
+        using (var writer = new BcsvWriter(layout, rowCodec))
         {
             writer.Open(path);
             writer.Row.SetFloat16(0, 0.1f);

@@ -18,7 +18,7 @@ import pybcsv
 pytestmark = pytest.mark.filterwarnings('ignore:invalid value:RuntimeWarning')
 
 CT = pybcsv.ColumnType
-CODECS = ('flat', 'zoh', 'delta')
+CODECS = ('flat', 'zoh', 'delta', 'delta_sparse')
 
 
 
