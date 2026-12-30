@@ -207,6 +207,9 @@ public:
 
     // ── Boundary / state signals ────────────────────────────────────────
 
+    /// Offset of the packet that setupRead() or readRow() last tried to read.
+    std::streamoff failedPacketOffset() const { return packet_pos_; }
+
     /// True if the last readRow() call crossed a packet boundary.
     /// Reader uses this to reset RowCodec state at packet transitions.
     bool packetBoundaryCrossed() const noexcept {

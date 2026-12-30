@@ -837,6 +837,7 @@ int main(int argc, char* argv[]) {
             }
             for (size_t i = 0; i < plan.size(); ++i) selected_cols.push_back(i);
         }
+        bcsv_cli::noteIfInterrupted(config.input_file, flags);
 
         // Preserve the source packet/block size (bytes → KB; it was written as
         // blockSizeKB*1024, so this recovers it exactly).  Fall back to the

@@ -324,7 +324,7 @@ bcsv2csv --slice ::2 data.bcsv       # Every 2nd row (stepping is --slice-only)
 
 `--rows` conflicts with the legacy `--firstRow/--lastRow/--slice` flags (exit 2).
 Negative `--rows` indices need the row count: direct-access files answer it from
-the footer; stream-mode files cost one extra counting pass.
+the footer; files without one (stream mode, interrupted) cost one extra counting pass.
 
 ---
 
@@ -362,7 +362,8 @@ Layout (4 columns)  [ 1xbool, 1xfloat, 1xint32, 1xstring ]
 ```
 
 With `-v`, the header also prints file size, compression level, row codec,
-file codec and row count (row count is omitted when no footer is present).
+file codec and row count. Without a footer (stream mode, interrupted) the file is walked
+once to count its rows.
 
 ---
 
@@ -582,7 +583,8 @@ bcsvValidate --list                                          # List profiles
 
 The structure check fails for a file that is not complete: a packet-mode file
 without a valid footer (cut off, or its writer was never closed), or a stream-mode
-file that ends inside a row. The rows it holds are still counted and readable;
+file that ends inside a row. `--compare` and `--profile` fail for a file that ends inside a
+row or packet. The rows it holds are still counted and readable;
 `"error"` in the JSON output says what is missing. See `bcsvRepair`.
 
 ---
@@ -591,7 +593,7 @@ file that ends inside a row. The rows it holds are still counted and readable;
 
 Recover data from BCSV files where the writer was interrupted before completing the write (crash, power loss, killed process). Supports all five file codecs and all three row codecs.
 
-**Packet-mode** files (packet, packet_lz4, packet_lz4_batch): walks the packet chain at the exact offsets its framing gives, keeps every complete packet, salvages the complete rows of a cut `packet`/`packet_lz4` packet, and writes a footer. It is the same walk `ReaderDirectAccess` uses to rebuild a missing footer (`open(path, rebuild_footer=True)`, Python `Reader.count_rows()`), so after a repair the footer's row count, the rows the sequential reader delivers and the `--dry-run` count are the same number. The last complete packet is always decompressed and checksummed; `--deep` does the same for every batch packet (`packet`/`packet_lz4` packets are always checksummed). A file without any complete packet gets an empty footer, as if its writer had closed with zero rows.
+**Packet-mode** files (packet, packet_lz4, packet_lz4_batch): walks the packet chain at the exact offsets its framing gives, keeps every complete packet, salvages the complete rows of a cut `packet`/`packet_lz4` packet, and writes a footer. It is the same walk `ReaderDirectAccess` uses to index a file without a footer (Python `Reader.count_rows()`), so after a repair the footer's row count, the rows the sequential reader delivers and the `--dry-run` count are the same number. The last complete packet is always decompressed and checksummed; `--deep` does the same for every batch packet (`packet`/`packet_lz4` packets are always checksummed). A file without any complete packet gets an empty footer, as if its writer had closed with zero rows.
 
 **Stream-mode** files (stream, stream_lz4): walks row-by-row using per-row XXH32 checksums, truncates at the last valid row.
 
@@ -630,7 +632,7 @@ bcsvRepair -i broken.bcsv --in-place --backup            # Replace the damaged e
 ### Notes
 
 - The `packet_lz4_batch` codec (the default) wraps entire packets in a single LZ4 block; if the block is cut, zero rows can be recovered from that packet. `packet`/`packet_lz4` recover the complete rows of a cut packet. A packet whose checksum fails is discarded together with everything after it.
-- A writer ended by a crash or `SIGKILL` leaves no footer and a cut last packet. Without a repair, the sequential reader delivers the rows of the complete packets and then fails at the cut one, and `ReaderDirectAccess` with `rebuild_footer=True` indexes the complete packets. Repair the file to give it a footer, so that random access, the bulk readers (`read_to_arrow`, `read_columns`, `read_dataframe`) and other tools read it without an error.
+- A writer ended by a crash or `SIGKILL` leaves no footer and a cut last packet. No repair is needed to read it: every reader and tool delivers its complete rows without an error (the tools print one line on stderr). A repair gives it a footer: it then opens without a walk through the file, and `bcsvValidate` accepts it.
 - Files repaired by bcsvRepair 1.5.24 or older can carry a footer one batch packet short; repair them again. Direct access refuses a packet that disagrees with the footer (`footer inconsistent with the packets`) instead of serving wrong rows.
 - Use `--dry-run --json` in CI pipelines to detect interrupted writes.
 - `rows_discarded` and `recovery_pct` in JSON output say how many rows the repair drops and what share it keeps. With a valid footer they are measured against the footer's row count. Without one they are `null` ("unknown" in the text output) when data follows that cannot be read, because nobody can tell how many rows it held. A row cut by the end of the file never was complete and does not count.

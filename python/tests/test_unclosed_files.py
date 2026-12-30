@@ -173,17 +173,10 @@ def test_rebuild_and_count_rows_terminate(batch_file, tmp_path, where):
                   f"print(da.row_count())") == str(expected)
     assert capped(f"r=pybcsv.Reader(); r.open({path!r}); print(r.count_rows())") == str(expected)
 
-    # The sequential Reader delivers the rows of the complete packets, and
-    # raises at a cut packet.
+    # The sequential Reader delivers the same rows and no error.
     r = pybcsv.Reader()
     r.open(path)
-    got = []
-    try:
-        for row in r:
-            got.append(row[0])
-    except RuntimeError:
-        assert where == 'inside_payload'
-    check_rows(got, expected)
+    check_rows([row[0] for row in r], expected)
 
 
 # ── 2. bcsvRepair: footer rows == sequential rows == dry-run rows ────────────
@@ -278,17 +271,15 @@ def test_bulk_readers_on_stream_file(tmp_path, level):
         check_rows(values, N_ROWS)
 
 
-def test_bulk_readers_on_cut_file_raise(batch_file, tmp_path):
-    pytest.importorskip('pyarrow')
-    # Like the sequential Reader: a cut packet is an error, not a short result.
+def test_bulk_readers_on_cut_file(batch_file, tmp_path):
+    # An interrupted file is no error: the rows of the complete packets.
     index, _, _ = read_footer(batch_file)
     path = cut(batch_file, tmp_path / 'cut.bcsv', (index[2][0] + index[3][0]) // 2)
-    for read in (lambda: pybcsv.read_to_arrow(path), lambda: pybcsv.read_columns(path),
-                 lambda: pybcsv.read_to_arrow(path, chunk_size=1000)):
-        with pytest.raises(RuntimeError):
-            read()
+    for name, values in _bulk_reads(path).items():
+        assert len(values) == index[2][1], name
+        check_rows(values, index[2][1])
     da = pybcsv.ReaderDirectAccess()
-    da.open(path, rebuild_footer=True)
+    da.open(path)
     got = []
     for b in pybcsv.iter_arrow_batches(da, batch_size=1000, columns=['i']):
         got.extend(b['i'].to_pylist())

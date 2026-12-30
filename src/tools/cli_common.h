@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <cstdlib>   // mkstemp (POSIX), std::stod
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -522,6 +523,24 @@ struct IndexRangeCursor {
         return idx > set.ranges.back().second;
     }
 };
+
+// ── Interrupted files ─────────────────────────────────────────────
+
+/// Whether the file has a valid footer. Files without one can be read all the
+/// same, but their rows have to be counted by walking the file.
+inline bool hasFooter(const std::string& path) {
+    std::ifstream is(path, std::ios::binary);
+    return is && bcsv::FileFooter().read(is);
+}
+
+/// One line on stderr if the writer of a file was interrupted. That is not an
+/// error; the exit code stays 0. Stream-mode files never have a footer.
+inline void noteIfInterrupted(const std::string& path, bcsv::FileFlags flags) {
+    if ((flags & bcsv::FileFlags::STREAM_MODE) == bcsv::FileFlags::NONE && !hasFooter(path)) {
+        std::cerr << "Note: " << path << " has no valid footer (interrupted recording?); "
+                     "rows may be missing at its end\n";
+    }
+}
 
 // ── JSON string escaping ──────────────────────────────────────────
 

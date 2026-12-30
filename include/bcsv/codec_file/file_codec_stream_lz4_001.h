@@ -149,6 +149,7 @@ public:
         uint32_t expectedHash = 0;
         is.read(reinterpret_cast<char*>(&expectedHash), sizeof(expectedHash));
         if (!is || is.gcount() != static_cast<std::streamsize>(sizeof(expectedHash))) {
+            if (is.eof()) return EOF_SENTINEL;   // the file ends inside this row
             throw std::runtime_error("FileCodecStreamLZ4001::readRow: failed to read row checksum");
         }
         uint32_t actualHash = Checksum::compute32(read_buffer_.data(), static_cast<size_t>(rowLen));

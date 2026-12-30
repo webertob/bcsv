@@ -134,7 +134,9 @@ public:
         // This avoids races when the caller reads from the stream between
         // open() and the first decodeNextRow() (e.g. ReaderDirectAccess
         // reading the file footer).  [LIB-4]
+        entering_packet_ = true;
         packet_open_ = readAndDecompressPacket(*is_ptr_, *read_current_);
+        entering_packet_ = false;
     }
 
     // ── Write lifecycle ─────────────────────────────────────────────────
@@ -338,6 +340,13 @@ public:
 
     bool packetBoundaryCrossed() const noexcept {
         return packet_boundary_crossed_;
+    }
+
+    /// After an exception of setupRead() or readRow(): offset of the packet that
+    /// could not be read, or -1 if the failure is inside a packet whose checksum
+    /// is right. In the first case the BG thread is idle.
+    std::streamoff failedPacketOffset() const {
+        return entering_packet_ ? std::streamoff(packet_pos_) : std::streamoff(-1);
     }
 
     /// Wait until the BG thread has finished reading ahead. Then the stream belongs
@@ -689,7 +698,8 @@ private:
     /// Returns false if the footer (or EOF) is reached instead of a packet.
     bool readAndDecompressPacket(std::istream& is, ByteBuffer& dst) {
         // 1. Read PacketHeader.
-        std::streampos pos = is.tellg();
+        const std::streampos pos = is.tellg();
+        packet_pos_ = pos;
         PacketHeader header;
         bool ok = header.read(is);
 
@@ -853,6 +863,7 @@ private:
                 packet_open_ = false;
                 return EOF_SENTINEL;
             }
+            entering_packet_ = true;       // stays set if this throws
             if (bg_thread_.joinable()) {
                 // BG thread running — wait for pre-read to finish.
                 waitForBgIdle();
@@ -862,6 +873,7 @@ private:
                 // Decompress next packet synchronously.  [LIB-4]
                 bg_has_next_packet_ = readAndDecompressPacket(*is_ptr_, *read_next_);
             }
+            entering_packet_ = false;
 
             if (!bg_has_next_packet_) {
                 packet_open_ = false;
@@ -944,6 +956,7 @@ private:
     // Variables written by BG thread BEFORE setting bg_task_=IDLE (under
     // mutex + cv_.notify) and read by main AFTER waitForBgIdle():
     //   bg_has_next_packet_ — whether read_next_ contains valid data
+    //   packet_pos_         — where the packet read last starts
     //   packet_index_       — BG appends entries; main reads after join()
     //   compressed_buf_     — BG writes here; main never reads it directly
     //
@@ -983,6 +996,9 @@ private:
     LZ4BlockDecompressor decompressor_;   ///< Used by BG thread (and once synchronously in setupRead).
     ByteBuffer compressed_read_buf_;      ///< Used by BG thread (and once synchronously in setupRead).
     bool bg_has_next_packet_{false};       ///< BG→main via sync protocol: true if read_next_ is valid.
+
+    std::streampos packet_pos_{-1};        ///< BG→main via sync protocol: where the packet read last starts.
+    bool entering_packet_{false};          ///< Main-thread only: set while waiting for a packet, and after that failed.
 
     // Stream pointers — set by main in setup*(), used by BG during tasks.
     // Safe: setup completes before BG is signaled; no concurrent access.

@@ -147,6 +147,8 @@ int main(int argc, char* argv[]) {
             return 1;
         }
 
+        bcsv_cli::noteIfInterrupted(cfg.input_file, reader.fileFlags());
+
         const auto& src_layout = reader.layout();
 
         if (cfg.verbose) {

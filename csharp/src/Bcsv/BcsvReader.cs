@@ -48,7 +48,8 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
 
     /// <summary>
     /// Opens a file. Throws BcsvException on failure.
-    /// A stream-mode file is read once to count its rows.
+    /// A file without a footer (stream mode, or its writer never reached Close())
+    /// is read once to count its complete rows; that is no error.
     /// </summary>
     public void Open(string filename)
     {
