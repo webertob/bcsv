@@ -749,15 +749,18 @@ TEST_F(FileConvert, ZerosAtTheEnd) {
                 while (present < good.size() && present < bytes.size() && good[present] == 0) ++present;
                 const auto complete = static_cast<size_t>(std::count_if(ends.begin(), ends.end(), [&](uint64_t end) { return end <= present; }));
                 const uint64_t lastEnd = complete == 0 ? headerSize : ends[complete - 1];
+                // A packet ends with a marker: zero bytes in its place are damage, unless they are repeats.
+                const bool noMarker = rowFramed && row != RowCodecId::ZOH001 && complete > 0 && length == lastEnd;
                 ConvertReport report;
                 const std::string error = errorOf([&] { report = convertFile(in_, out_, {.row_codec = length % 2 == 0 ? "" : "delta", .overwrite = true}); });
                 if (!error.empty()) {
                     ++refused;
                     EXPECT_NE(error.find("is damaged after row"), std::string::npos) << error;
-                    EXPECT_NE(length, lastEnd) << "padding is not damage";
+                    EXPECT_TRUE(noMarker || length != lastEnd) << "padding is not damage";
                     return;
                 }
                 ++converted;
+                EXPECT_FALSE(noMarker) << "zero bytes in place of the end marker";
                 if (!rowFramed && complete < 70 && length > lastEnd) {
                     EXPECT_GT(ends[complete] , length + zeros) << "a wrong checksum was not noticed";
                 }

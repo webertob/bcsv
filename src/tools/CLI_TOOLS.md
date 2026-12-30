@@ -10,6 +10,7 @@ All tools are built from `src/tools/` and output to `<build-dir>/bin/` (for the
 |------|---------|-------|--------|
 | **csv2bcsv** | Convert CSV to BCSV | CSV | BCSV |
 | **bcsv2csv** | Convert BCSV to CSV | BCSV | CSV |
+| **bcsvConvert** | Other codecs or metadata, format 1.6 or 1.5 | BCSV | BCSV |
 | **bcsvHeader** | Display file schema | BCSV | Text |
 | **bcsvHead** | Display first N rows | BCSV | CSV |
 | **bcsvTail** | Display last N rows | BCSV | CSV |
@@ -53,6 +54,7 @@ bcsvHeader data.bcsv                    # Inspect schema
 bcsvHead data.bcsv -n 5                 # Preview first rows
 bcsvTail data.bcsv -n 5                 # Preview last rows
 bcsv2csv data.bcsv output.csv           # Convert back to CSV
+bcsvConvert --to 1.5 data.bcsv old.bcsv  # For programs of bcsv 1.5
 bcsvSampler -c 'X[0][0] > 100' data.bcsv filtered.bcsv  # Filter rows
 bcsvGenerator -p sensor_noisy -n 100000 -o sensor.bcsv   # Generate test data
 bcsvValidate -i data.bcsv                              # Validate structure
@@ -102,6 +104,7 @@ build/ninja-release/bin/csv2bcsv data.csv data.bcsv
 |------|-------------|
 | `csv2bcsv.cpp` | CSV → BCSV converter |
 | `bcsv2csv.cpp` | BCSV → CSV converter |
+| `bcsvConvert.cpp` | Format and codec conversion, a shell around `convertFile()` |
 | `bcsvHead.cpp` | First-N-rows display |
 | `bcsvTail.cpp` | Last-N-rows display |
 | `bcsvHeader.cpp` | Schema display |
@@ -113,7 +116,7 @@ build/ninja-release/bin/csv2bcsv data.csv data.bcsv
 | `bcsvCast.cpp` | Column type cast: scan / narrow / static / dynamic |
 | `cli_app.h` | Shared CLI11 layer (version flag, parse handling, codec options) |
 | `cli_common.h` | Shared CLI utilities (codec dispatch, formatting, type/range parsing) |
-| `CMakeLists.txt` | Build definitions for all 11 tools |
+| `CMakeLists.txt` | Build definitions for all 12 tools |
 
 ---
 
@@ -357,6 +360,78 @@ bcsv2csv --slice ::2 data.bcsv       # Every 2nd row (stepping is --slice-only)
 `--rows` conflicts with the legacy `--firstRow/--lastRow/--slice` flags (exit 2).
 Negative `--rows` indices need the row count: direct-access files answer it from
 the footer; files without one (stream mode, interrupted) cost one extra counting pass.
+
+---
+
+## bcsvConvert — Convert Between Formats and Codecs
+
+Write a BCSV file of any readable version again: as a file of 1.6, with other codecs or metadata, or as a file that every
+program of bcsv 1.5 can read. The tool is the command line of `convertFile()`
+([API overview](../../docs/API_OVERVIEW.md), "Converting files").
+
+### Usage
+
+```bash
+bcsvConvert [OPTIONS] INPUT_FILE OUTPUT_FILE
+bcsvConvert [OPTIONS] --in-place INPUT_FILE
+bcsvConvert old.bcsv new.bcsv                                    # A file of 1.2 to 1.5 as 1.6
+bcsvConvert --file-codec packet_zstd_batch --in-place data.bcsv  # Recompress
+bcsvConvert --to 1.5 --drop-metadata new.bcsv for15.bcsv         # Downgrade
+bcsvConvert --metadata operator=me --in-place data.bcsv          # Add metadata
+bcsvConvert --salvage damaged.bcsv rest.bcsv                     # The rows before the damage
+```
+
+### Options
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--to 1.6\|1.5` | Format of the output | `1.6` |
+| `--in-place` | Replace the input by its conversion, via a temporary file; a link stays a link | |
+| `--overwrite` | Replace an existing `OUTPUT_FILE` | |
+| `--row-codec NAME` | `delta`, `delta_sparse`, `zoh`, `flat` | as in the input |
+| `--file-codec NAME` | `packet_lz4_batch`, `packet_zstd_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | as in the input |
+| `--compression-level N` | 1-9 | as in the input; 6 if the input is not compressed or changes between LZ4 and zstd |
+| `--block-size KB` | Packet size | as in the input |
+| `--metadata KEY=VALUE` | Set a text in the header metadata (repeatable) | |
+| `--metadata-json KEY=JSON` | The same for JSON text, stored unchecked | |
+| `--footer-metadata KEY=VALUE`, `--footer-metadata-json KEY=JSON` | The same for the footer | |
+| `--remove-metadata KEY` | Remove a key from header and footer, before any key is set; a warning if there is none | |
+| `--drop-metadata` | With `--to 1.5`: leave out all metadata | refused |
+| `--widen-floats` | With `--to 1.5`: store `float16` and `float8` columns as `float`, which is exact | refused |
+| `--salvage` | Damaged input: convert the rows before the first damage. Not with `--in-place` | refused |
+| `--json` | Report as JSON on stdout | |
+
+`--to 1.5` turns `delta_sparse` into `delta` and `packet_zstd_batch` into `packet_lz4_batch`.
+A key is in the header or in the footer, not in both; `--remove-metadata k --metadata k=v` moves it.
+
+### Report
+
+On stdout: the number of rows, whether the data was copied or the rows were encoded again, and one line for everything
+that differs from the input, for example `row codec: delta_sparse -> delta`, `metadata left out: operator` or, for an
+interrupted input, that its footer is missing. With `--json`:
+
+```json
+{
+  "input": "new.bcsv",
+  "output": "for15.bcsv",
+  "rows": 1000,
+  "packets_copied": true,
+  "changes": ["file version: 1.6.0 -> 1.5.0"]
+}
+```
+
+An interrupted recording (no footer, a cut last packet or row) is converted without any option; all complete rows are kept.
+A damaged file is refused without `--salvage`, and a damaged file header always. The output is read back and compared
+before it gets its name. After an error, or if the process is killed, the input is as it was; a killed process can leave
+temporary files beside the output.
+
+### Exit Codes
+
+| Code | Meaning |
+|------|---------|
+| 0 | Converted |
+| 1 | Not converted: refused, damaged input, or an error while reading or writing |
+| 2 | Argument error |
 
 ---
 

@@ -617,7 +617,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
             result.rows_recovered_partial = salvage.rows;
             result.warnings.push_back(
                 "Packet " + std::to_string(tail_idx) + " ("
-                + (content_end <= salvage.end ? "zero bytes where a row should start" : tail.error)
+                + (content_end <= salvage.end ? "zero bytes where a row should start, the last row may be wrong" : tail.error)
                 + "): " + std::to_string(salvage.rows) + " rows recovered (partial recovery)");
             if (salvage.repeats_at_end >= ZERO_TAIL_WARNING_ROWS) {
                 result.warnings.push_back(zeroTailWarning(salvage.repeats_at_end));

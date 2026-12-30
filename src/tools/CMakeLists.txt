@@ -12,6 +12,7 @@
 # Converters:
 #   csv2bcsv      - Convert CSV files to BCSV format
 #   bcsv2csv      - Convert BCSV files to CSV format
+#   bcsvConvert   - Convert BCSV files between format versions and codecs
 #
 # Inspection:
 #   bcsvHead      - Display first N rows in CSV format
@@ -81,7 +82,11 @@ target_include_directories(bcsvCompare PRIVATE ${CMAKE_SOURCE_DIR}/src/shared)
 add_executable(bcsvCast bcsvCast.cpp)
 target_link_libraries(bcsvCast PRIVATE bcsv cli11)
 
+# Format conversion (1.x to 1.6, and down to 1.5)
+add_executable(bcsvConvert bcsvConvert.cpp)
+target_link_libraries(bcsvConvert PRIVATE bcsv cli11)
+
 # Set output directory for all tools
-set_target_properties(csv2bcsv bcsv2csv bcsvHead bcsvTail bcsvHeader bcsvSampler bcsvGenerator bcsvValidate bcsvRepair bcsvCompare bcsvCast PROPERTIES
+set_target_properties(csv2bcsv bcsv2csv bcsvHead bcsvTail bcsvHeader bcsvSampler bcsvGenerator bcsvValidate bcsvRepair bcsvCompare bcsvCast bcsvConvert PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )

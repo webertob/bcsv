@@ -263,7 +263,7 @@ struct RowWalk {
     uint64_t end            = 0;       ///< offset just past the last of them
     uint64_t repeats_at_end = 0;       ///< how many of the last ones are zero-order-hold repeats
     uint64_t largest_record = 0;       ///< bytes of the largest one, with its length
-    bool     intact         = false;   ///< the file simply ends in this packet, or in zero bytes behind the last row; else it is damaged
+    bool     intact         = false;   ///< the file simply ends in this packet; else it is damaged
 };
 
 /**
@@ -308,10 +308,13 @@ RowWalk walkCutPacket(std::istream& is, const FileHeader& header, const LayoutTy
             const auto end = static_cast<uint64_t>(std::streamoff(is.tellg()));
             const bool repeat = bytes.data() == ZOH_REPEAT_SENTINEL.data();
             if (repeat && !no_data && !(zoh && walk.rows > 0)) {
-                walk.intact = ends && detail::onlyZerosFollow(is, walk.end);
+                walk.intact = false;   // zero bytes where the packet should go on or end
                 return walk;
             }
-            if (!repeat && !zoh && end > content_end && end < file_size) return walk;
+            if (!repeat && !zoh && end > content_end && end < file_size) {
+                walk.intact = false;   // the row is among zero bytes, and they go on: no end marker
+                return walk;
+            }
             if (!repeat && decode) row_codec.deserialize(bytes, row);
             ++walk.rows;
             walk.repeats_at_end = repeat ? walk.repeats_at_end + 1 : 0;

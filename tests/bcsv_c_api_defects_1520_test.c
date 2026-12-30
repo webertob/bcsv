@@ -130,6 +130,9 @@ static const ColSpec kCols[] = {
     { "f32", BCSV_TYPE_FLOAT  },
     { "f64", BCSV_TYPE_DOUBLE },
     { "s",   BCSV_TYPE_STRING },
+    { "f16", BCSV_TYPE_FLOAT16 },
+    { "fa",  BCSV_TYPE_FLOAT8_E4M3 },
+    { "fb",  BCSV_TYPE_FLOAT8_E5M2 },
 };
 static const int NUM_COLS = (int)(sizeof(kCols) / sizeof(kCols[0]));
 
@@ -149,17 +152,21 @@ static void set_column(bcsv_row_t row, int col) {
         case BCSV_TYPE_INT64:  bcsv_row_set_int64(row, col, kI64);         break;
         case BCSV_TYPE_FLOAT:  bcsv_row_set_float(row, col, 3.5f);         break;
         case BCSV_TYPE_DOUBLE: bcsv_row_set_double(row, col, 1.0e300);     break;
+        case BCSV_TYPE_FLOAT16:     bcsv_row_set_float16(row, col, 0.25f); break;
+        case BCSV_TYPE_FLOAT8_E4M3: bcsv_row_set_float8(row, col, 3.25f);  break;
+        case BCSV_TYPE_FLOAT8_E5M2: bcsv_row_set_float8(row, col, -1.5f);  break;
         default:               bcsv_row_set_string(row, col, "hello");     break;
     }
 }
 
 /* Columns whose entire stored domain converts to double exactly: bool, all
- * ints up to 32 bit, float, double. u64/i64 exceed 2^53 → rejected loudly. */
+ * ints up to 32 bit, small floats, float, double. u64/i64 exceed 2^53 → rejected loudly. */
 static int widens_to_double(bcsv_type_t t) {
     switch (t) {
         case BCSV_TYPE_BOOL:   case BCSV_TYPE_UINT8:  case BCSV_TYPE_UINT16:
         case BCSV_TYPE_UINT32: case BCSV_TYPE_INT8:   case BCSV_TYPE_INT16:
         case BCSV_TYPE_INT32:  case BCSV_TYPE_FLOAT:  case BCSV_TYPE_DOUBLE:
+        case BCSV_TYPE_FLOAT16: case BCSV_TYPE_FLOAT8_E4M3: case BCSV_TYPE_FLOAT8_E5M2:
             return 1;
         default:
             return 0;
@@ -176,6 +183,9 @@ static double expected_as_double(bcsv_type_t t) {
         case BCSV_TYPE_INT32:  return -2000000000.0;
         case BCSV_TYPE_FLOAT:  return 3.5;
         case BCSV_TYPE_DOUBLE: return 1.0e300;
+        case BCSV_TYPE_FLOAT16:     return 0.25;
+        case BCSV_TYPE_FLOAT8_E4M3: return 3.25;
+        case BCSV_TYPE_FLOAT8_E5M2: return -1.5;
         default:               return 0.0;
     }
 }
@@ -243,6 +253,16 @@ static int check_get(bcsv_row_t row, int want, int col) {
             return exact ? (s && strcmp(s, "hello") == 0 && !err[0])
                          : (s == NULL && err[0] != '\0');
         }
+        case BCSV_TYPE_FLOAT16: {
+            float v = bcsv_row_get_float16(row, col); err = bcsv_last_error();
+            return exact ? (v == 0.25f && !err[0]) : (v == 0.0f && err[0] != '\0');
+        }
+        case BCSV_TYPE_FLOAT8_E4M3: case BCSV_TYPE_FLOAT8_E5M2: {   /* one getter for both types */
+            const bcsv_type_t type = kCols[col].type;
+            float v = bcsv_row_get_float8(row, col); err = bcsv_last_error();
+            return type == BCSV_TYPE_FLOAT8_E4M3 || type == BCSV_TYPE_FLOAT8_E5M2
+                 ? (v == (float)expected_as_double(type) && !err[0]) : (v == 0.0f && err[0] != '\0');
+        }
         default:
             return 0;
     }
@@ -268,7 +288,7 @@ static void test_getter_matrix(void) {
             }
         }
     }
-    TEST_ASSERT(fails == 0, "all 144 getter/type combinations follow the contract");
+    TEST_ASSERT(fails == 0, "all getter/type combinations follow the contract");
 
     /* The consumer's exact case: float poses + uint32 indices via GetDouble. */
     bcsv_clear_last_error();
@@ -410,6 +430,7 @@ static void test_shutdown_bulk(void) {
     bcsv_reader_t rd = bcsv_reader_create();
     (void)bcsv_reader_open(rd, tmpname("bulk1"));
     bcsv_row_t orphan = bcsv_row_create(layout);
+    bcsv_metadata_t metadata = bcsv_metadata_create();
 
     bcsv_clear_last_error();
     bcsv_shutdown();
@@ -446,6 +467,9 @@ static void test_shutdown_bulk(void) {
     TEST_ASSERT(bcsv_last_error()[0] != '\0', "post-shutdown reader close: logged no-op");
     bcsv_reader_destroy(rd);
     bcsv_row_destroy(orphan);
+    bcsv_clear_last_error();
+    bcsv_metadata_destroy(metadata);
+    TEST_ASSERT(bcsv_last_error()[0] != '\0', "post-shutdown metadata destroy: logged no-op");
     bcsv_layout_destroy(layout);
 
     bcsv_clear_last_error();

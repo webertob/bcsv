@@ -182,6 +182,31 @@ bcsv_writer_destroy(writer);
 bcsv_layout_destroy(layout);
 ```
 
+Metadata and conversion (1.6):
+
+```c
+bcsv_metadata_t metadata = bcsv_metadata_create();
+bcsv_metadata_set_int64(metadata, "run", 3, 42);
+bcsv_metadata_set_data(metadata, "bcsv.col.1.unit", 15, BCSV_META_STRING, "m/s", 3);
+bcsv_writer_set_metadata(writer, metadata);              // before bcsv_writer_open(); copies
+bcsv_metadata_destroy(metadata);
+
+metadata = bcsv_reader_copy_metadata(reader);            // the user's pairs of header and footer
+for (size_t i = 0; i < bcsv_metadata_count(metadata); ++i) {
+    int64_t number;
+    if (bcsv_metadata_type(metadata, i) == BCSV_META_INT64 && bcsv_metadata_get_int64(metadata, i, &number)) {
+        printf("%s = %lld\n", bcsv_metadata_key(metadata, i, NULL), (long long)number);
+    }
+}
+bcsv_metadata_destroy(metadata);
+
+bcsv_convert_options_t options = { sizeof(options) };    // all others zero: defaults
+bcsv_convert_report_t  report  = { sizeof(report) };
+options.target = BCSV_FORMAT_1_5;                        // readable by every program of bcsv 1.5
+if (!bcsv_convert_file("data.bcsv", "for_1_5.bcsv", &options, &report)) fprintf(stderr, "%s\n", bcsv_last_error());
+for (size_t i = 0; i < report.change_count; ++i) puts(report.changes[i]);
+```
+
 ### When to Use
 
 - ✅ C projects without C++ support
@@ -193,6 +218,12 @@ bcsv_layout_destroy(layout);
 ### Additional Features
 
 - **Version API**: `bcsv_version()` returns the library version string (unified with file format version since v1.5.0).
+- **Metadata** (1.6, see [above](#metadata-16)): fill a `bcsv_metadata_t` and give it to `bcsv_writer_set_metadata()` before open or
+  `bcsv_writer_set_footer_metadata()` before close. `bcsv_reader_copy_metadata()`, `…_copy_header_metadata()` and
+  `…_copy_footer_metadata()` return a copy. The caller frees every `bcsv_metadata_t` with `bcsv_metadata_destroy()`.
+  `bcsv_reader_has_footer()`, `bcsv_reader_creation_time()` and `bcsv_writer_set_creation_time()` belong to it.
+- **Converting files** (1.6, see [above](#converting-files-16)): `bcsv_convert_file(in, out, &options, &report)`. Zero-initialise both
+  structs and set their `struct_size`; both can be NULL.
 - **Writer settings**: `bcsv_writer_open()` clamps out-of-range values instead of rejecting them: `compress` to 0–9 (negative: 9), `block_size_kb` to 64–1048576.
 - **Writer codecs**: `bcsv_writer_create(layout)` (flat), `bcsv_writer_create_zoh(layout)` (zero-order hold), `bcsv_writer_create_delta(layout)` (delta + VLE encoding). Since 1.6 `bcsv_writer_create_ex(layout, name)` takes the codec by name: `"flat"`, `"zoh"`, `"delta"` or `"delta_sparse"`.
 - **Extended reader**: `bcsv_reader_open_ex(reader, filename, rebuild_footer)` with `true` also opens a file with a damaged footer or packet, with the packets before the damage (a file whose writer never reached close() needs no rebuild); `bcsv_reader_read(reader, index)` provides random-access by row index. A `NO_FILE_INDEX` file needs no rebuild to open: the first `bcsv_reader_read()` builds the index from the packets, and fails with `Cannot build the packet index: ...` if they disagree with the footer's row count.
@@ -659,28 +690,9 @@ Notes on the current gaps:
 - **Parquet conversion and null policies** are Python-only
   (`parquet2bcsv` / `bcsv2parquet`). Files they produce are ordinary BCSV and are
   readable from every binding.
-- **File-level metadata** rides in a `<file>.bcsv.meta.json` companion, written by
-  Python and readable from Python (`read_metadata_json`) and C#/Unity
-  (`BcsvMetadata.ReadCompanion`). C and C++ have no reader for it. The companion
-  records a SHA-256 of the BCSV file as its identity check; verifying it costs a
-  full read of that file, so `ReadCompanion(path, expectedRows, verifyDigest:
-  false)` keeps only the cheap `bcsv_bytes` / `bcsv_rows` pre-checks for callers
-  who open a large recording through random access. Verify once at ingest, skip
-  it per open. **Both readers return only the document's `key_value_metadata`
-  object**, which is copied verbatim out of the source Parquet footer; the
-  document level around it (`metadata_json_version`, `source_path`,
-  `source_sha256`, `bcsv_sha256`, `bcsv_bytes`, `bcsv_rows`) is consumed by the
-  binding check and is not exposed. The two levels share one namespace, so the
-  same key can appear at both and mean different things — at the document level
-  `source_sha256` is the digest of the *Parquet input*, while a pipeline whose
-  earlier stage stamped `source_sha256` into that Parquet's footer leaves a
-  second, different digest under that name inside `key_value_metadata`. Parse
-  the JSON directly when you need the document level. All of this is a stopgap:
-  the format gains an in-format metadata section in 1.6.0, and the transitional
-  companion APIs (`BcsvMetadata`/`ReadCompanion`, `pybcsv.read_metadata_json`)
-  are retired in that same release with a migration path from `.meta.json` — see
-  item E12 in `ToDo.md` and `DevelopmentTask_1.6.0.md` F1. Do not build long-lived
-  code against the companion.
+- **Metadata of Parquet files** is stored in the BCSV file and readable from every binding with
+  metadata access. The `.meta.json` files of pybcsv 1.5 are imported once with `bcsv-import-companion`, see
+  [python/README.md](../python/README.md).
 
 ---
 

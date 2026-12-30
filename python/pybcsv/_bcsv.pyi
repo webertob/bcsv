@@ -2,7 +2,8 @@
 
 from collections.abc import Sequence
 import enum
-from typing import overload
+import os
+from typing import Any, overload
 
 DEFAULT_COMPRESSION_LEVEL: int
 """Default compression level used by every writer entry point."""
@@ -154,7 +155,14 @@ class Writer:
         compression_level: int = 6,
         block_size_kb: int = 8192,
         flags: FileFlags = FileFlags.BATCH_COMPRESS,
+        *,
+        metadata: dict[str, Any] | None = None,
+        column_metadata: dict[str | int, dict[str, Any]] | None = None,
+        metadata_from: Reader | ReaderDirectAccess | None = None,
+        metadata_columns: list[str | int | None] | None = None,
+        creation_time: int | None = None,
     ) -> bool: ...
+    def set_footer_metadata(self, metadata: dict[str, Any]) -> None: ...
     def write_row(self, arg: list, /) -> None: ...
     def write_rows(self, arg: list, /) -> None:
         """Write multiple rows efficiently with batching"""
@@ -186,6 +194,19 @@ class Reader:
     def row_pos(self) -> int: ...
     def version_string(self) -> str: ...
     def creation_time(self) -> int: ...
+    def has_footer(self) -> bool: ...
+    def metadata(self) -> dict[str, Any]:
+        """The user's pairs of header and footer"""
+
+    def header_metadata(self) -> dict[str, Any]:
+        """All pairs of the header, the reserved "bcsv." keys included"""
+
+    def footer_metadata(self) -> dict[str, Any]:
+        """All pairs of the footer, the reserved "bcsv." keys included"""
+
+    def column_metadata(self) -> dict[str, dict[str, Any]]:
+        """Column attributes as {column name: {attribute: value}}"""
+
     def count_rows(self) -> int:
         """Count the total number of rows in the file"""
 
@@ -244,6 +265,7 @@ class CsvReader:
     def delimiter(self) -> str: ...
     def decimal_separator(self) -> str: ...
     def error_msg(self) -> str: ...
+    def parse_error_count(self) -> int: ...
     def read_row(self) -> object: ...
     def read_all(self) -> list: ...
     def __enter__(self) -> CsvReader: ...
@@ -263,6 +285,19 @@ class ReaderDirectAccess:
     def compression_level(self) -> int: ...
     def version_string(self) -> str: ...
     def creation_time(self) -> int: ...
+    def has_footer(self) -> bool: ...
+    def metadata(self) -> dict[str, Any]:
+        """The user's pairs of header and footer"""
+
+    def header_metadata(self) -> dict[str, Any]:
+        """All pairs of the header, the reserved "bcsv." keys included"""
+
+    def footer_metadata(self) -> dict[str, Any]:
+        """All pairs of the footer, the reserved "bcsv." keys included"""
+
+    def column_metadata(self) -> dict[str, dict[str, Any]]:
+        """Column attributes as {column name: {attribute: value}}"""
+
     def __enter__(self) -> ReaderDirectAccess: ...
     def __exit__(self, *args) -> None: ...
     def __len__(self) -> int: ...
@@ -342,15 +377,22 @@ def write_columns(
     row_codec: str = "delta",
     compression_level: int = 6,
     flags: FileFlags = FileFlags.BATCH_COMPRESS,
+    *,
+    metadata: dict[str, Any] | None = None,
 ) -> None:
     """Write a dict of numpy arrays/lists to a BCSV file"""
 
 def read_to_arrow(
-    filename: str, columns: list | None = None, chunk_size: int = 0
+    filename: str,
+    columns: list | None = None,
+    chunk_size: int = 0,
+    *,
+    dictionary: bool = False,
 ) -> object:
     """
     Read a BCSV file into a pyarrow.Table via Arrow C Data Interface (zero-copy).
     Set chunk_size > 0 for chunked reading (returns Table from multiple batches).
+    dictionary=True returns string columns dictionary-encoded.
     """
 
 def write_from_arrow(
@@ -360,9 +402,32 @@ def write_from_arrow(
     compression_level: int = 6,
     flags: FileFlags = FileFlags.BATCH_COMPRESS,
     null_policy: str | None = None,
+    *,
+    metadata: dict[str, Any] | None = None,
 ) -> None:
     """
     Write a pyarrow Table/RecordBatch to a BCSV file.
     null_policy: 'reject', 'nan' or 'zero' as in parquet_to_bcsv(). None: nulls are refused in
     integer and bool columns, and written as NaN and "" in float and string columns.
+    """
+
+def convert_file(
+    src: str | os.PathLike,
+    dst: str | os.PathLike,
+    *,
+    to: str = "1.6",
+    row_codec: str | None = None,
+    file_codec: str | None = None,
+    compression_level: int | None = None,
+    block_size_kb: int | None = None,
+    metadata: dict[str, Any] | None = None,
+    footer_metadata: dict[str, Any] | None = None,
+    drop_metadata: bool = False,
+    widen_small_floats: bool = False,
+    salvage: bool = False,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """
+    Write a BCSV file of any readable version again, as a file of 1.6 or, with to="1.5", as one that
+    every program of bcsv 1.5 can read. Returns {'rows', 'packets_copied', 'changes'}.
     """

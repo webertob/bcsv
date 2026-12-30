@@ -71,9 +71,11 @@ while (reader.readNext()) {
 has no footer and may end inside a packet or row. It opens like any other file, and
 `readNext()` returns false behind the last complete row, with an empty `getErrorMsg()`;
 `ReaderDirectAccess` counts and indexes the same rows with one walk through the file.
-Zero bytes behind the last complete packet or row, as a power loss can leave them, are
-such an end too. *Damage* is an error: a packet, row or footer that is all there but does
-not match its checksum or is malformed, and an incomplete one with valid data behind it.
+Zero bytes behind the last complete packet (in stream mode: row), as a power loss can
+leave them, are such an end too. *Damage* is an error: a packet, row or footer that is all
+there but does not match its checksum or is malformed, an incomplete one with valid data
+behind it, and zero bytes where the end marker of a packet should be. (Zero-order-hold
+files cannot tell the last from repeated rows.)
 Whether a file is complete is a separate question: `bcsvValidate` answers it.
 
 `readNext()` throws on damaged data. Rows are coded against the rows before them, so

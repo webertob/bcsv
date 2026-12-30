@@ -605,6 +605,132 @@ internal static partial class NativeMethods
     internal static extern bool bcsv_writer_write_columns(nint writer, IntPtr[] bufs,
         nuint numCols, nuint numRows);
 
+    // ── Metadata, convert (1.6) ────────────────────────────────────────
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern nint bcsv_metadata_create();
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void bcsv_metadata_destroy(nint metadata);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern nuint bcsv_metadata_count(nint metadata);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr bcsv_metadata_key(nint metadata, nuint index, out nuint len);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern BcsvMetaType bcsv_metadata_type(nint metadata, nuint index);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool bcsv_metadata_get_bool(nint metadata, nuint index,
+        [MarshalAs(UnmanagedType.U1)] out bool value);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool bcsv_metadata_get_int64(nint metadata, nuint index, out long value);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool bcsv_metadata_get_uint64(nint metadata, nuint index, out ulong value);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool bcsv_metadata_get_double(nint metadata, nuint index, out double value);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr bcsv_metadata_get_data(nint metadata, nuint index, out nuint len);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool bcsv_metadata_set_null(nint metadata, byte[] key, nuint keyLen);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool bcsv_metadata_set_bool(nint metadata, byte[] key, nuint keyLen,
+        [MarshalAs(UnmanagedType.U1)] bool value);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool bcsv_metadata_set_int64(nint metadata, byte[] key, nuint keyLen, long value);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool bcsv_metadata_set_uint64(nint metadata, byte[] key, nuint keyLen, ulong value);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool bcsv_metadata_set_double(nint metadata, byte[] key, nuint keyLen, double value);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool bcsv_metadata_set_data(nint metadata, byte[] key, nuint keyLen,
+        BcsvMetaType type, byte[] data, nuint len);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool bcsv_metadata_select_columns(nint metadata, nuint[] sources, nuint count);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool bcsv_reader_has_footer(nint reader);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern ulong bcsv_reader_creation_time(nint reader);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern nint bcsv_reader_copy_metadata(nint reader);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern nint bcsv_reader_copy_header_metadata(nint reader);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern nint bcsv_reader_copy_footer_metadata(nint reader);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool bcsv_writer_set_metadata(nint writer, nint metadata);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool bcsv_writer_set_footer_metadata(nint writer, nint metadata);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool bcsv_writer_set_creation_time(nint writer, ulong epochSeconds);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern nuint bcsv_csv_reader_parse_error_count(nint reader);
+
+    // bcsv_convert_options_t and bcsv_convert_report_t; a C bool is one byte.
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct ConvertOptions
+    {
+        public nuint struct_size;
+        public IntPtr row_codec, file_codec;
+        public nint header_metadata, footer_metadata;
+        public BcsvFormat target;
+        public int compression_level, block_size_kb;
+        public byte drop_metadata, widen_small_floats, salvage, overwrite;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct ConvertReport
+    {
+        public nuint struct_size;
+        public ulong rows;
+        public IntPtr changes;
+        public nuint change_count;
+        public byte packets_copied;
+    }
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool bcsv_convert_file(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string inFilename,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string outFilename,
+        ref ConvertOptions options, ref ConvertReport report);
+
     // ── Helpers ────────────────────────────────────────────────────────
     internal static string PtrToStringUtf8(IntPtr ptr)
     {

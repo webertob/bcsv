@@ -136,6 +136,48 @@ while (sampler.Next())
 }
 ```
 
+## Metadata and Converting Files (1.6)
+
+A file carries typed key/value pairs in its header (set before `Open`, survives a crash)
+and in its footer (set any time before `Close`).
+
+```csharp
+var header = new BcsvMetadata { ["operator"] = "anna" };
+header.SetColumn(0, "unit", "s");
+
+writer.SetMetadata(header);
+writer.Open("data.bcsv");
+// ... rows ...
+writer.SetFooterMetadata(new BcsvMetadata { ["passed"] = true });
+writer.Close();
+
+reader.Open("data.bcsv");
+var all = reader.Metadata;                       // both, without the reserved "bcsv." keys
+reader.HeaderMetadata.TryGetColumn(0, "unit", out string unit);
+bool complete = reader.HasFooter;                // false: interrupted or stream-mode file
+long written = reader.CreationTime;              // seconds since 1970, 0 = unknown
+```
+
+`writer.CopyMetadata(otherReader, columns)` takes over the header metadata of another file.
+`BcsvFile.Convert` writes a file again with other codecs or metadata, or for programs of bcsv 1.5:
+
+```csharp
+var report = BcsvFile.Convert("data.bcsv", "old.bcsv", new BcsvConvertOptions
+{
+    Target = BcsvFormat.V1_5,
+    DropMetadata = true,          // 1.5 has none: without this the call fails
+    WidenSmallFloats = true,      // Float16/Float8 columns become Float
+});
+foreach (var change in report.Changes) Console.WriteLine(change);
+```
+
+An interrupted recording is converted like any other, and `Changes` says that data may be missing.
+A damaged file is refused unless `Salvage` is set.
+
+**Read-only rows.** The rows of `BcsvReader`, `BcsvCsvReader` and `BcsvSampler` cannot be changed:
+their setters and `Clear()` throw `InvalidOperationException`. A reader reuses the cells that did not
+change, so a value set there would reappear in later rows. Set values on `writer.Row`.
+
 ## Errors and closing files
 
 Failures throw `BcsvException` with the native library's reason. `TryOpen` returns
@@ -210,7 +252,8 @@ csvWriter.WriteRow();
 | `BcsvCsvReader` | Read CSV files through the BCSV row API |
 | `BcsvCsvWriter` | Write CSV files through the BCSV row API |
 | `BcsvColumns` | Columnar bulk read/write with pinned arrays (`WriteColumns`/`ReadColumns` → `ColumnData`) |
-| `BcsvMetadata` | Transitional `.meta.json` companion reader (replaced/retired with 1.6.0 in-format metadata) |
+| `BcsvMetadata` | Typed key/value metadata of header and footer, column attributes (`BcsvJson` for JSON values) |
+| `BcsvFile` | `Convert`: other codecs or metadata, downgrade to 1.5 (`BcsvConvertOptions` → `BcsvConvertReport`) |
 
 ## Supported Platforms
 
@@ -230,7 +273,7 @@ csvWriter.WriteRow();
 
 ## Maintaining the bindings
 
-`csharp/src/Bcsv/` and `unity/Runtime/Scripts/` are the same code twice. Fourteen files
+`csharp/src/Bcsv/` and `unity/Runtime/Scripts/` are the same code twice. Fifteen files
 share a name and, modulo the namespace form, a body.
 
 They cannot be merged into one physical source. The NuGet package publishes

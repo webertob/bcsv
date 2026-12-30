@@ -289,13 +289,13 @@ namespace bcsv {
         throw;
     }
 
-    /// A row of length 0 where no repeat is possible: true (and the end) if nothing
-    /// but zero bytes follows, which a power loss can leave behind the last row.
+    /// A row of length 0 where no repeat is possible: true (and the end) in a stream if nothing
+    /// but zero bytes follows, which a power loss can leave behind the last row. A packet ends
+    /// with a marker: zero bytes in its place are damage.
     template<LayoutConcept LayoutType>
     bool Reader<LayoutType>::endsInZeros() {
-        const FileCodecId codec = file_codec_.codecId();
-        if (codec == FileCodecId::PACKET_LZ4_BATCH_001 || codec == FileCodecId::PACKET_ZSTD_BATCH_001) {
-            return false;   // the checksum of the packet is right, so this was written
+        if (!file_header_.hasFlag(FileFlags::STREAM_MODE)) {
+            return false;
         }
         const std::streampos position = stream_.tellg();
         const bool end = position != std::streampos(-1) &&

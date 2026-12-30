@@ -712,8 +712,9 @@ TEST_P(InterruptedFileTest, CutAnywhere) {
 }
 
 // After a power loss a file can end with bytes that were never written. Zero bytes
-// behind the last complete packet or row are the end of the data. A packet or row
-// that is filled up with them is all there and wrong: an error.
+// behind the last complete packet, or row of a stream, are the end of the data. A
+// packet or row that is filled up with them is all there and wrong: an error. So are
+// zero bytes in place of a packet's end marker, unless a zero byte repeats a row (ZoH).
 TEST_P(InterruptedFileTest, ZeroBytesAtTheEnd) {
     std::vector<uint64_t> all = cuts();
     all.insert(all.end(), {row_end_[rows_ / 3], row_end_.back(), packets_end_});
@@ -742,7 +743,9 @@ TEST_P(InterruptedFileTest, ZeroBytesAtTheEnd) {
             }
         } catch (const std::exception&) { threw = true; }
         ASSERT_GE(n, complete);
-        if (at_row || at_packet) {
+        if (at_row && !at_packet && !isStream() && !zoh) {
+            ASSERT_TRUE(threw) << "no end marker";
+        } else if (at_row || at_packet) {
             ASSERT_FALSE(threw);
             // Zero bytes behind a row are repeats in a zero-order-hold file.
             if (!zoh || (at_packet && !isStream())) { ASSERT_EQ(n, complete); }
@@ -759,6 +762,12 @@ TEST_P(InterruptedFileTest, ZeroBytesAtTheEnd) {
     }
     EXPECT_GT(quiet, 0u);
     EXPECT_GT(errors, 0u);
+    if (!isStream() && !isBatch() && !zoh) {   // from inside the last row on
+        put(data_.substr(0, row_end_.back() - 2) + std::string(70000, '\0'));
+        Reader<Layout> r;
+        ASSERT_TRUE(r.open(cut_)) << r.getErrorMsg();
+        EXPECT_THROW(while (r.readNext()) {}, std::runtime_error);
+    }
 }
 
 // The last packet or row is all there but wrong. That is damage, whatever follows:

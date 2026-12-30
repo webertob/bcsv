@@ -3,6 +3,7 @@
 from typing import Any, Dict, Optional
 
 from . import tools as tools
+from .companion import import_companion as import_companion
 from ._bcsv import (
     ColumnType as ColumnType,
     ColumnDefinition as ColumnDefinition,
@@ -21,6 +22,7 @@ from ._bcsv import (
     write_columns as write_columns,
     read_to_arrow as read_to_arrow,
     write_from_arrow as write_from_arrow,
+    convert_file as convert_file,
     type_to_string as type_to_string,
     DEFAULT_COMPRESSION_LEVEL as DEFAULT_COMPRESSION_LEVEL,
     DEFAULT_PACKET_SIZE_KB as DEFAULT_PACKET_SIZE_KB,
@@ -36,6 +38,9 @@ from ._bcsv import (
     FLOAT as FLOAT,
     DOUBLE as DOUBLE,
     STRING as STRING,
+    FLOAT16 as FLOAT16,
+    FLOAT8_E4M3 as FLOAT8_E4M3,
+    FLOAT8_E5M2 as FLOAT8_E5M2,
 )
 
 __version__: str
@@ -51,6 +56,7 @@ def write_dataframe(
     type_hints: Optional[Dict[str, ColumnType]] = None,
     strict: bool = False,
     nan_policy: str = "preserve",
+    metadata: Optional[Dict[str, Any]] = None,
 ) -> None: ...
 def read_dataframe(
     filename: str,
@@ -78,9 +84,8 @@ def parquet_to_bcsv(
     benchmark: bool = False,
     json_output: bool = False,
     null_policy: str = "reject",
-    metadata2json: bool = True,
     source_hash: bool = True,
-    bcsv_hash: bool = True,
+    metadata: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]: ...
 def bcsv_to_parquet(
     input_path: str,
@@ -95,14 +100,9 @@ def bcsv_to_parquet(
     verbose: bool = False,
     benchmark: bool = False,
     json_output: bool = False,
-    json2metadata: bool = True,
-    metadata: Optional[Dict[str, str]] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+    restore_nulls: bool = False,
 ) -> Dict[str, Any]: ...
-def metadata_json_path(bcsv_path: str) -> str: ...
-def read_metadata_json(
-    bcsv_path: str,
-    expected_rows: Optional[int] = None,
-) -> Optional[Dict[str, str]]: ...
 def read_polars(
     filename: str,
     columns: object = None,
@@ -113,6 +113,7 @@ def write_polars(
     filename: str,
     row_codec: str = "delta",
     compression_level: int = 6,
+    metadata: Optional[Dict[str, Any]] = None,
 ) -> None: ...
 def iter_arrow_batches(
     reader: ReaderDirectAccess,
