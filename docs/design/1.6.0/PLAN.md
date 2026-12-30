@@ -92,6 +92,11 @@ the footer is missing and data may be missing. `convertFile()` and `bcsvRepair` 
 damage inside the data and for explicit validation (`bcsvValidate`), which is opt-in. Every package that reads files tests this by
 cutting files at many positions.
 
+### Nothing about the hosts in committed files
+
+The repository is public. No CPU model, host name, address or home path goes into a committed file or commit message; write
+"the development host" or "the ARM64 host".
+
 ### Line budget
 
 Net production lines (added minus removed, without tests, docs, comment-only changes and vendored
