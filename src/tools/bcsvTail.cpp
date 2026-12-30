@@ -74,9 +74,8 @@ static size_t tailDirectAccess(const Config& config) {
     const size_t start = (total > config.num_rows) ? total - config.num_rows : 0;
     size_t rows_printed = 0;
     for (size_t i = start; i < total; ++i) {
-        if (!reader.read(i)) {
-            std::cerr << "Warning: Failed to read row " << i << std::endl;
-            continue;
+        if (!reader.read(i)) {   // a damaged packet
+            throw std::runtime_error("Failed to read row " + std::to_string(i) + ": " + reader.getErrorMsg());
         }
         emitRow(csv_writer, reader.row());
         rows_printed++;

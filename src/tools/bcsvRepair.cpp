@@ -502,6 +502,10 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
                 || firstRowIsFlat(cfg.input_file, file_header, layout)
             ? bcsv::detail::contentEnd(content, from) : result.file_size_original;
     };
+    // Whether nothing but zero bytes follows from `end` on, which that rule does not take for padding.
+    auto zerosMayBeRows = [&](uint64_t end, uint64_t content_end) {
+        return content_end > end && bcsv::detail::onlyZerosFollow(content, end);
+    };
     // So many zero bytes at the end were not written by a writer: the last bytes of a file are a checksum.
     auto isZeroFilled = [&](uint64_t content_end) {
         return result.file_size_original - content_end >= sizeof(uint64_t);
@@ -525,7 +529,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
             // cut, and a damaged header leaves no row at all.
             const uint64_t content_end = contentEnd(cut_offset);
             const bool nothing_lost = content_end == cut_offset
-                || (walk.rows > 0 && (!walk.damaged || (isZeroFilled(content_end) && !bcsv::detail::streamRowFollows(
+                || (walk.rows > 0 && ((!walk.damaged && !zerosMayBeRows(cut_offset, content_end)) || (isZeroFilled(content_end) && !bcsv::detail::streamRowFollows(
                         content, cut_offset + 1, isCompressed ? bcsv::MAX_COMPRESSED_ROW_LENGTH : bcsv::MAX_ROW_LENGTH))));
             if (!nothing_lost) result.rows_discarded.reset();
         }
@@ -599,6 +603,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
             total_rows += salvage.rows;
             // A damaged length can make any row look cut, with whole rows behind it: only
             // a remainder of the size of a row is taken for a row that never was complete.
+            if (zerosMayBeRows(salvage.end, content_end)) salvage.intact = false;
             only_a_cut_row_is_left = (salvage.intact || isZeroFilled(content_end))
                 && content_end <= salvage.end + 2 * salvage.largest_record;
             result.rows_recovered_partial = salvage.rows;

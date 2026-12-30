@@ -214,6 +214,12 @@ int main(int argc, char* argv[]) {
             throw std::runtime_error("Input file does not exist: " + config.input_file);
         }
 
+        // Opening the output would truncate the file that is being read.
+        if (std::error_code ec;
+            std::filesystem::equivalent(config.input_file, config.output_file, ec)) {
+            throw std::runtime_error("Output file is the input file: " + config.output_file);
+        }
+
         auto input_file_size = std::filesystem::file_size(config.input_file);
         auto bench_start = std::chrono::steady_clock::now();
 

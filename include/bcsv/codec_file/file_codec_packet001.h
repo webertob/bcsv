@@ -41,6 +41,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <ostream>
 #include <istream>
 #include <span>
@@ -286,22 +287,24 @@ public:
         ByteBuffer          row;
         uint64_t            pos = payloadStart;
         scan.end = pos;
+        const auto cut = [&](const char* error) {
+            scan.only_size_wrong = wholeDespiteALength(is, payloadStart);
+            scan.truncated = !scan.only_size_wrong;
+            scan.error = scan.truncated ? error : "row length or packet terminator damaged";
+            return scan;
+        };
         while (true) {
             uint64_t rowLen = 0;
             try {
                 pos += vleDecode<uint64_t, true>(is, rowLen, &hash);
             } catch (const std::exception&) {
-                scan.truncated = true;
-                scan.error = "packet truncated (row length)";
-                return scan;
+                return cut("packet truncated (row length)");
             }
             if (rowLen == PCKT_TERMINATOR) {
                 uint64_t expected = 0;
                 is.read(reinterpret_cast<char*>(&expected), sizeof(expected));
                 if (is.gcount() != static_cast<std::streamsize>(sizeof(expected))) {
-                    scan.truncated = true;
-                    scan.error = "packet truncated (checksum)";
-                    return scan;
+                    return cut("packet truncated (checksum)");
                 }
                 if (hash.finalize() != expected) {
                     scan.error = "packet checksum mismatch";
@@ -320,10 +323,7 @@ public:
                 row.resize(static_cast<size_t>(rowLen));
                 is.read(reinterpret_cast<char*>(row.data()), static_cast<std::streamsize>(rowLen));
                 if (is.gcount() != static_cast<std::streamsize>(rowLen)) {
-                    scan.only_size_wrong = wholeDespiteItsTerminator(is, payloadStart);
-                    scan.truncated = !scan.only_size_wrong;
-                    scan.error = scan.truncated ? "packet truncated (row data)" : "packet terminator damaged";
-                    return scan;
+                    return cut("packet truncated (row data)");
                 }
                 hash.update(row);
                 pos += rowLen;
@@ -411,14 +411,15 @@ protected:
         return true;
     }
 
-    /// Whether a packet that seems to be cut is all there, and only its terminator is wrong: it was
-    /// taken for the length of a row.
-    static bool wholeDespiteItsTerminator(std::istream& is, uint64_t payloadStart) {
+    /// Whether a packet that seems to be cut is all there: its terminator is in the right place, so the
+    /// length of a row is wrong, or it has the right checksum if only the terminator is wrong.
+    static bool wholeDespiteALength(std::istream& is, uint64_t payloadStart) {
         return detail::wholeDespiteItsSize(is, payloadStart, UINT32_MAX, [](std::span<const std::byte> data) {
             uint64_t terminator = 0;
             const size_t size = vleEncode<uint64_t, true>(PCKT_TERMINATOR, &terminator, sizeof(terminator));
             if (data.size() < size + sizeof(uint64_t)) return false;
             const size_t rows = data.size() - size - sizeof(uint64_t);
+            if (std::memcmp(data.data() + rows, &terminator, size) == 0) return true;
             Checksum::Streaming hash;
             hash.update(data.first(rows));
             hash.update(&terminator, size);
@@ -433,7 +434,7 @@ protected:
         const bool end = detail::fileEndsInPacket(is, packet,
                                                   packet_first_row_,
                                                   static_cast<uint64_t>(std::streamoff(first_packet_pos_)))
-                         && !wholeDespiteItsTerminator(is, packet + sizeof(PacketHeader));
+                         && !wholeDespiteALength(is, packet + sizeof(PacketHeader));
         is.setstate(std::ios::eofbit);
         if (end) packet_open_ = false;
         return end;

@@ -13,18 +13,15 @@ The owner's rule (`PLAN.md`), for every reader and tool, in every language:
 
 `include/bcsv/codec_file/file_end.h` decides this, once, where reading stops: `fileEndsInPacket()`, `fileEndsInRow()` and `packetsEndAt()`.
 The file codecs call it, `ReaderDirectAccess`, `scanStreamRows()`, `convertFile()` and `bcsvRepair` as well. `walkCutPacket()` in `packet_scan.h` reads
-the rows of a cut packet for the last three. In 1.6 the rules also cover footers with metadata, and the last unit of a file whose size is damaged, if its checksum shows that it is all there
-(`wholeDespiteItsSize()`: rows of stream files, packets of the batch codecs, end markers).
+the rows of a cut packet for the last three. In 1.6 the rules also cover footers with metadata, and a last row or packet that is all there but has a wrong size, which looks
+like a cut one: `wholeDespiteItsSize()` finds its checksum, or its end marker, at the end of the file.
 
 What the format does not let anyone detect, in a file without a footer:
 
-- In the last `packet` or `packet_lz4` packet, a wrong row length that points behind the end of the file, with nothing valid behind it, looks like a cut row.
-- The rows of a cut `packet` or `packet_lz4` packet have no checksum yet, so changed values in them are delivered. That includes a row that zero bytes have filled up.
+- In a `packet` or `packet_lz4` packet that was not finished, a wrong row length that points behind the end of the file looks like a cut row.
+- The rows of a cut `packet` or `packet_lz4` packet have no checksum yet, so changed values in them are delivered. That includes a row that zero bytes have filled up, or that has taken the place of a wrong end marker in front of zero bytes.
 - Zero bytes behind a row of a zero-order-hold file are repeats of that row.
 - A changed byte in a footer that is itself cut, unless its structure or the checksum of its metadata is wrong.
-
-`convertFile()` took an end marker 12 bytes in front of the end for the sign of a complete packet. A value of -1 there is the same, so it refused intact interrupted recordings. It
-does not look for the marker any more.
 
 `Reader.count_rows()` and `bcsv_to_parquet()` of pybcsv and `BcsvPlayer` in Unity no longer take the packets before the damage for the whole file: they fail.
 

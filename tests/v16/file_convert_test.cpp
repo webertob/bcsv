@@ -807,17 +807,6 @@ TEST_F(FileConvert, DamageAtTheEndOfAFileWithoutFooter) {
             }
             const Bytes good = truncate(readFile(in_), end);
             const size_t before = isStream(file) ? 69 : 64;
-            // In a packet without a checksum of its own rows, a wrong length of a row near the end looks like a cut
-            // or zero-filled row. Nothing in the format tells the difference.
-            std::vector<size_t> undetectable;
-            if (file == FileCodecId::PACKET_001 || file == FileCodecId::PACKET_LZ4_001) {
-                for (size_t r = before; r < 70; ++r) {
-                    const size_t at = r == before ? begin + sizeof(PacketHeader) : ends[r - 1];
-                    uint64_t length = 0;
-                    const size_t size = vleDecode<uint64_t, true>(length, good.data() + at, good.size() - at);
-                    for (size_t i = 0; i < size; ++i) undetectable.push_back(at + i);
-                }
-            }
             for (const size_t zeros : {0, 1, 9, 700}) {
                 for (size_t offset = begin; offset < end; ++offset) {
                     for (const size_t bit : {(offset + zeros) % 8}) {
@@ -827,7 +816,6 @@ TEST_F(FileConvert, DamageAtTheEndOfAFileWithoutFooter) {
                         writeFile(in_, bytes);
                         fs::remove(out_);
                         const std::string error = errorOf([&] { convertFile(in_, out_, {.row_codec = "flat"}); });
-                        if (error.empty() && std::ranges::count(undetectable, offset) > 0) continue;
                         if (error.empty()) {   // some bits of a block do not change what it decompresses to
                             ASSERT_TRUE(file == FileCodecId::PACKET_LZ4_BATCH_001 || file == FileCodecId::PACKET_ZSTD_BATCH_001);
                             ASSERT_EQ(rowsOf(out_), rows);
@@ -841,44 +829,6 @@ TEST_F(FileConvert, DamageAtTheEndOfAFileWithoutFooter) {
                 }
             }
         }
-    }
-}
-
-/// Values of -1 look like the end marker of a packet. At the same distance from the end they are no sign of a
-/// complete packet: an interrupted recording is converted all the same.
-TEST_F(FileConvert, CutBehindARowThatLooksLikeAnEndMarker) {
-    const Layout layout({{"b", ColumnType::INT32}, {"c", ColumnType::INT64}});
-    for (const int level : {0, 1}) {
-        {
-            WriterFlat<Layout> writer(layout);
-            ASSERT_TRUE(writer.open(in_, true, static_cast<size_t>(level), 64, FileFlags::NONE)) << writer.getErrorMsg();
-            for (int64_t i = 0; i < 50; ++i) {
-                writer.row().set(0, int32_t{-1});
-                writer.row().set(1, i);
-                writer.writeRow();
-            }
-        }
-        const Bytes good = readFile(in_);
-        const size_t begin = Facts(in_).header.headerSize() + sizeof(PacketHeader);
-        for (size_t length = begin; length < good.size() - 80; ++length) {
-            for (const size_t zeros : {0, 600}) {
-                if (zeros > 0 && level == 0 && (length - begin) % 13 != 0) continue;   // fills up a row
-                if (zeros > 0 && level == 1) continue;
-                SCOPED_TRACE(std::to_string(length) + " + " + std::to_string(zeros));
-                Bytes bytes = truncate(good, length);
-                bytes.resize(length + zeros);
-                writeFile(in_, bytes);
-                const ConvertReport report = convertFile(in_, out_, {.overwrite = true});
-                if (level == 0) ASSERT_EQ(report.rows, (length - begin) / 13);
-                Reader<Layout> reader;
-                ASSERT_TRUE(reader.open(in_)) << reader.getErrorMsg();
-                uint64_t rows = 0;
-                ASSERT_NO_THROW(while (reader.readNext()) ++rows);
-                ASSERT_EQ(rows, report.rows);
-            }
-        }
-        fs::remove(in_);
-        fs::remove(out_);
     }
 }
 

@@ -458,8 +458,8 @@ recording, and converted without an option, if it has no footer and simply ends:
 fit into the file. Everything else is damage and refused without `salvage`: a wrong checksum, also of the last packet or row and with zero bytes behind it; a complete footer that is not valid; more data behind the spot.
 
 - The complete rows of a cut row-framed packet are kept, as the readers do; the copy adds the end marker and the checksum. A cut batch packet has no readable rows. Without any complete row the output has none.
-- A damaged size can make the last packet or row look cut. It is damage if a right checksum is found at the end of the file nevertheless, or if a valid packet or row follows. In the last
-  packet of a row-framed file, a damaged row length that points behind the end of the file cannot be told from a cut row. An end marker in the right place proves nothing: a value of -1 has the same bytes.
+- A damaged size can make the last packet or row look cut. It is damage if a right checksum, or in a row-framed packet the end marker, is found at the end of the file nevertheless, or if a valid packet or row follows. In a
+  row-framed packet that has no end marker yet, a damaged row length cannot be told from a cut row.
 - In a row-framed packet with zero bytes at the end, a row whose last bytes are part of them is left out, because the zeros may have replaced its end, unless it ends exactly with the file. In ZOH001 zero bytes are repeats
   of the row before and are kept; from 512 on `changes` has a hint.
 - A damaged file header (its checksum fails) is always refused: `salvage` is for rows. The output for 1.5 has no header checksum.
