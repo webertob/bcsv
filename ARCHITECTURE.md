@@ -301,10 +301,10 @@ in-memory data storage.
 The file codec determines how rows are encoded on disk:
 
 ```
-Writer ──── RowCodec template parameter ──▶ RowCodecDelta002 (default), Flat001 or ZoH001
+Writer ──── RowCodec template parameter ──▶ RowCodecDelta002 (default), Flat001, ZoH001 or Delta003
             (compile-time)                    (Writer knows what it writes)
 
-Reader ──── RowCodecDispatch ──▶ RowCodecFlat001  or  RowCodecZoH001  or  RowCodecDelta002
+Reader ──── RowCodecDispatch ──▶ RowCodecFlat001, RowCodecZoH001, RowCodecDelta002 or RowCodecDelta003
             (runtime)            (file flags determine codec; type-erased heap context + function pointers)
 ```
 
@@ -315,6 +315,7 @@ Reader ──── RowCodecDispatch ──▶ RowCodecFlat001  or  RowCodecZoH0
 | `RowCodecFlat001<Layout>` | `codec_row/row_codec_flat001.h/.hpp` | Dense flat encoding | Wire metadata + per-column offsets |
 | `RowCodecZoH001<Layout>` | `codec_row/row_codec_zoh001.h/.hpp` | Zero-Order-Hold delta | Composes `RowCodecFlat001` for first-row; internal `wire_bits_` for change header |
 | `RowCodecDelta002<Layout>` | `codec_row/row_codec_delta002.h/.hpp` | Delta + VLE encoding | Type-grouped loops, combined header codes, per-column gradient/prev state |
+| `RowCodecDelta003<Layout>` | `codec_row/row_codec_delta003.h/.hpp` | As Delta002, idle columns cost nothing | Lists of active and idle columns, per-column gradient/prev state |
 | `RowCodecDispatch<Layout>` | `codec_row/row_codec_dispatch.h` | Runtime dispatch | Type-erased heap context + function pointers (not a union) |
 
 Each codec provides:
@@ -340,6 +341,7 @@ Invariants:
 - `RowCodecFlat001`: stateless between rows — `reset()` is a no-op.
 - `RowCodecZoH001`: `reset()` clears `prev_buffer_`, sets `is_first_row_`, marks all columns changed.
 - `RowCodecDelta002`: `reset()` clears prev/gradient buffers and resets row counter.
+- `RowCodecDelta003`: `reset()` marks the next row as a key row, which codes all columns and makes them idle.
 
 `setup()` also acquires a `LayoutGuard` (RAII, defined in `layout_guard.h`)
 that increments a reference counter on `Layout::Data`.  While any guard is
@@ -373,6 +375,7 @@ predictor learns the target after the first row.
 - `WriterFlat<Layout>` → `Writer<Layout, RowCodecFlat001<Layout>>` (flat encoding)
 - `WriterZoH<Layout>` → `Writer<Layout, RowCodecZoH001<Layout>>` (ZoH encoding)
 - `WriterDelta<Layout>` → `Writer<Layout, RowCodecDelta002<Layout>>` (same as default)
+- `WriterDeltaSparse<Layout>` → `Writer<Layout, RowCodecDelta003<Layout>>`
 - `Writer::open()` defaults to flags `BATCH_COMPRESS | DELTA_ENCODING`; the
   writer strips the row-codec bits (`ROW_CODEC_FLAGS_MASK`) from
   caller flags and sets them from its compile-time codec (`RowCodecFileFlags`),
@@ -389,6 +392,7 @@ and the tables in `VERSIONING.md` § Codec Registry.
 - `Flat001` — dense flat encoding, version 001
 - `ZoH001` — zero-order-hold, version 001
 - `Delta002` — delta + VLE encoding with type-grouped loops
+- `Delta003` — as Delta002, without cost for idle columns
 - Future formats follow the same pattern.
 
 #### Row ↔ Codec Access Pattern
@@ -412,7 +416,7 @@ include/bcsv/           C++20 headers (generated version_generated.h lives in bu
   row.h / row.hpp        Row, RowStatic — in-memory storage
   row_visitors.h         Row visitor concepts (ConstRowVisitor, MutableRowVisitor)
   reader_concept.h, writer_concept.h  Reader/Writer concepts
-  writer.h / writer.hpp  Writer (default Delta002), WriterFlat, WriterZoH, WriterDelta
+  writer.h / writer.hpp  Writer (default Delta002) and the aliases WriterFlat, WriterZoH, WriterDelta, WriterDeltaSparse
   reader.h / reader.hpp  Reader, ReaderDirectAccess
   section.h              Framed byte block with checksum and optional LZ4 (schema, metadata)
   metadata.h / .hpp      Metadata: typed key/value pairs, column attributes
@@ -423,7 +427,7 @@ include/bcsv/           C++20 headers (generated version_generated.h lives in bu
   legacy_1x.h            Header of files of release 1.2; refuses those of 1.0 and 1.1
   packet_header.h        PacketHeader (16-byte struct)
   file_footer.h          FileFooter (24-byte ConstSection + PacketIndex)
-  codec_row/             Row codec headers/implementations: flat001, zoh001, delta002, dispatch
+  codec_row/             Row codec headers/implementations: flat001, zoh001, delta002, delta003, dispatch
   codec_file/            File codec headers: concept, dispatch, stream/packet/LZ4/batch, packet_scan.h
   sampler/               Sampler API (compiler, parser, tokenizer, VM, window)
   lz4_stream.hpp         LZ4CompressionStream, LZ4DecompressionStream (non-movable)

@@ -217,6 +217,28 @@ namespace BCSV.Tests
             }
         }
 
+        [Test]
+        public void DeltaSparseRoundTrip()
+        {
+            string path = TmpFile("delta_sparse.bcsv");
+            using (var layout = TwoColumns())
+            {
+                using (var writer = new BcsvWriter(layout, "delta_sparse"))
+                {
+                    writer.Open(path);
+                    WriteRows(writer, 50);
+                }
+                Assert.Throws<ArgumentException>(() => new BcsvWriter(layout, "Delta"));
+            }
+            using (var reader = new BcsvReader())
+            {
+                reader.Open(path);
+                Assert.AreEqual(FileFlags.BatchCompress | FileFlags.DeltaSparse, reader.FileFlags);
+                Assert.IsTrue(reader.Read(41));
+                Assert.AreEqual(41, reader.Row.GetInt32(0));
+            }
+        }
+
         // ── A file that cannot be finished ──────────────────────────────
 
         [Test]

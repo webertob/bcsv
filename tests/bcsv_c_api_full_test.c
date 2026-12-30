@@ -1428,7 +1428,7 @@ static void test_cross_format(void) {
  *   1. bcsv_writer_create is documented as the flat writer and tagged its
  *      handle Type::Flat, but constructed bcsv::Writer<Layout> — which takes
  *      the DEFAULT template argument, RowCodecDelta002. So every caller asking
- *      for flat got delta, including both C# bindings, which route "flat" here.
+ *      for flat got delta, including both C# bindings, which routed "flat" there.
  *      Nothing reported it: the file was valid, its header honestly said delta,
  *      and only comparing the header against the request would have shown it.
  *
@@ -1437,18 +1437,18 @@ static void test_cross_format(void) {
  *      argument, so the only way to check was to close the file and reopen it.
  *      bcsv_writer_file_flags answers it directly.
  *
- * The assertion that matters is that the three constructors produce three
- * DIFFERENT codecs, and that each writer agrees with the reader about which.
+ * The assertion that matters is that each constructor gives the codec it names,
+ * and that each writer agrees with the reader about which.
  * ---------------------------------------------------------------------- */
 static void test_row_codec_selection_and_flags(void) {
     TEST_START("Row Codec Selection and File Flags");
 
-    /* ZERO_ORDER_HOLD=1, BATCH_COMPRESS=8, DELTA_ENCODING=16 */
-    const int expect[3] = { 8, 1 | 8, 8 | 16 };
-    const char* names[3] = { "flat", "zoh", "delta" };
-    int reported[3];
+    /* ZERO_ORDER_HOLD=1, BATCH_COMPRESS=8, DELTA_ENCODING=16, DELTA_SPARSE=64 */
+    const char* names[4] = { "flat", "zoh", "delta", "delta_sparse" };
+    const int expect[4] = { 8, 1 | 8, 8 | 16, 8 | 64 };
 
-    for (int i = 0; i < 3; i++) {
+    /* 0 to 3: by name, 4 to 6: the constructors of the first three codecs */
+    for (int i = 0; i < 7; i++) {
         char path[256];
         char name[64];
         snprintf(name, sizeof(name), "test_codec_flags_%d.bcsv", i);
@@ -1457,8 +1457,9 @@ static void test_row_codec_selection_and_flags(void) {
         bcsv_layout_t layout = bcsv_layout_create();
         bcsv_layout_add_column(layout, 0, "v", BCSV_TYPE_INT32);
 
-        bcsv_writer_t writer = (i == 0) ? bcsv_writer_create(layout)
-                             : (i == 1) ? bcsv_writer_create_zoh(layout)
+        bcsv_writer_t writer = (i < 4)  ? bcsv_writer_create_ex(layout, names[i])
+                             : (i == 4) ? bcsv_writer_create(layout)
+                             : (i == 5) ? bcsv_writer_create_zoh(layout)
                                         : bcsv_writer_create_delta(layout);
         TEST_ASSERT(writer != NULL, "writer created");
 
@@ -1472,30 +1473,35 @@ static void test_row_codec_selection_and_flags(void) {
             bcsv_writer_next(writer);
         }
 
-        reported[i] = bcsv_writer_file_flags(writer);
+        int reported = bcsv_writer_file_flags(writer);
         bcsv_writer_close(writer);
 
-        TEST_ASSERT_EQ_INT(reported[i], expect[i],
+        TEST_ASSERT_EQ_INT(reported, expect[i % 4],
                            "writer reports the codec it was constructed with");
 
         bcsv_reader_t reader = bcsv_reader_create();
         TEST_ASSERT(bcsv_reader_open(reader, path), "reader opened");
-        TEST_ASSERT_EQ_INT(bcsv_reader_file_flags(reader), reported[i],
+        TEST_ASSERT_EQ_INT(bcsv_reader_file_flags(reader), reported,
                            "reader and writer agree on the header flags");
+        int rows = 0;
+        while (bcsv_reader_next(reader) && bcsv_row_get_int32(bcsv_reader_row(reader), 0) == rows) rows++;
+        TEST_ASSERT_EQ_INT(rows, 64, "all rows read back");
         bcsv_reader_close(reader);
         bcsv_reader_destroy(reader);
 
         bcsv_writer_destroy(writer);
         bcsv_layout_destroy(layout);
         remove(path);
-        printf("  %-5s -> flags %d\n", names[i], reported[i]);
+        printf("  %-12s -> flags %d\n", names[i % 4], reported);
     }
 
-    /* The point of the whole test: three constructors, three codecs. Before
-     * 1.5.17 flat and delta were the same writer and this would have failed. */
-    TEST_ASSERT(reported[0] != reported[2], "flat is not delta");
-    TEST_ASSERT(reported[1] != reported[2], "zoh is not delta");
-    TEST_ASSERT(reported[0] != reported[1], "flat is not zoh");
+    bcsv_layout_t layout = bcsv_layout_create();
+    const char* unknown[4] = { "Delta", "delta_spars", "", NULL };
+    for (int i = 0; i < 4; i++) {
+        TEST_ASSERT(bcsv_writer_create_ex(layout, unknown[i]) == NULL, "an unknown name is refused");
+        TEST_ASSERT(strstr(bcsv_last_error(), i < 3 ? "Unknown row codec" : "row_codec") != NULL, "the error says why");
+    }
+    bcsv_layout_destroy(layout);
 }
 
 #ifdef BCSV_HAS_ZSTD

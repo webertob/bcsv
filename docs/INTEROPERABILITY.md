@@ -239,7 +239,7 @@ All numeric types are **bit-compatible** across languages:
 
 The binary format is **bit-exact** for every IEEE-754 pattern: `NaN`
 (including payload bits), `±Inf`, signed zero (`-0.0`), and subnormals
-round-trip unchanged through all row codecs (flat, ZoH, delta) on both the
+round-trip unchanged through all row codecs on both the
 flexible and static APIs. ZoH/Delta change detection compares bit patterns,
 so repeated NaNs compress via ZoH hold, and `-0.0` vs `+0.0` counts as a
 change (the sign bit is never lost).

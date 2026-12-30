@@ -351,7 +351,7 @@ class TestValidateIncomplete:
             assert complete_rows == []
 
     @pytest.mark.parametrize("file_codec", ["stream", "stream_lz4"])
-    @pytest.mark.parametrize("row_codec", ["flat", "zoh", "delta"])
+    @pytest.mark.parametrize("row_codec", ["flat", "zoh", "delta", "delta_sparse"])
     @pytest.mark.parametrize("rows", [1, 3000])
     def test_healthy_stream_file_passes(self, tools, tmp_path, file_codec, row_codec, rows):
         """Stream files never have a footer: that alone is no damage."""

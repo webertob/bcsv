@@ -83,7 +83,7 @@ class TestColumnarIO(unittest.TestCase):
 
     def test_write_columns_with_codecs(self):
         """Test write_columns with different row codecs."""
-        for codec in ["flat", "zoh", "delta"]:
+        for codec in ["flat", "zoh", "delta", "delta_sparse"]:
             path = _tmp()
             try:
                 columns = {

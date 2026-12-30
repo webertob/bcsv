@@ -67,7 +67,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-enum class RowKind { Flat, ZoH, Delta };
+enum class RowKind { Flat, ZoH, Delta, DeltaSparse };
 
 struct CodecCase {
     const char* name;
@@ -128,6 +128,7 @@ void writeFile(const std::string& path, const CodecCase& cc) {
         case RowKind::Flat:  writeRows<WriterFlat<Layout>>(path, cc, FileFlags::NONE); break;
         case RowKind::ZoH:   writeRows<WriterZoH<Layout>>(path, cc, FileFlags::ZERO_ORDER_HOLD); break;
         case RowKind::Delta: writeRows<WriterDelta<Layout>>(path, cc, FileFlags::DELTA_ENCODING); break;
+        case RowKind::DeltaSparse: writeRows<WriterDeltaSparse<Layout>>(path, cc, FileFlags::DELTA_SPARSE); break;
     }
 }
 
@@ -487,6 +488,7 @@ const CodecCase kCodecCases[] = {
     CodecCase{"Packet_Flat",      RowKind::Flat,  0, FileFlags::NONE},
     CodecCase{"Packet_ZoH",       RowKind::ZoH,   0, FileFlags::NONE},
     CodecCase{"Packet_Delta",     RowKind::Delta, 0, FileFlags::NONE},
+    CodecCase{"Packet_DeltaSparse", RowKind::DeltaSparse, 0, FileFlags::NONE},
     CodecCase{"PacketLZ4_Flat",   RowKind::Flat,  1, FileFlags::NONE},
     CodecCase{"PacketLZ4_ZoH",    RowKind::ZoH,   1, FileFlags::NONE},
     CodecCase{"PacketLZ4_Delta",  RowKind::Delta, 6, FileFlags::NONE},
@@ -494,6 +496,7 @@ const CodecCase kCodecCases[] = {
     CodecCase{"Batch_Flat",       RowKind::Flat,  1, FileFlags::BATCH_COMPRESS},
     CodecCase{"Batch_ZoH",        RowKind::ZoH,   1, FileFlags::BATCH_COMPRESS},
     CodecCase{"Batch_Delta",      RowKind::Delta, 6, FileFlags::BATCH_COMPRESS},
+    CodecCase{"Batch_DeltaSparse", RowKind::DeltaSparse, 6, FileFlags::BATCH_COMPRESS},
 #endif
 #ifdef BCSV_HAS_ZSTD
     CodecCase{"Zstd_Flat",        RowKind::Flat,  1, FileFlags::BATCH_COMPRESS | FileFlags::ZSTD_COMPRESS},

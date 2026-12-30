@@ -117,6 +117,9 @@ TEST_F(FlushAsyncTest, SameBytesDeltaBatchLevel1) {
 TEST_F(FlushAsyncTest, SameBytesDeltaBatchLevel6) {
     expectSameBytes<bcsv::RowCodecDelta002<bcsv::Layout>>(dir_, 6, FileFlags::BATCH_COMPRESS);
 }
+TEST_F(FlushAsyncTest, SameBytesDeltaSparseBatch) {
+    expectSameBytes<bcsv::RowCodecDelta003<bcsv::Layout>>(dir_, 1, FileFlags::BATCH_COMPRESS);
+}
 TEST_F(FlushAsyncTest, SameBytesZoHBatch) {
     expectSameBytes<bcsv::RowCodecZoH001<bcsv::Layout>>(dir_, 1, FileFlags::BATCH_COMPRESS);
 }

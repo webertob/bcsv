@@ -12,7 +12,7 @@ Fast, compact time-series storage with streaming row-by-row I/O, columnar bulk a
 - **CSV Interop** — read/write plain CSV files through the same row API (`BcsvCsvReader`/`BcsvCsvWriter`)
 - **Typed Accessors** — `GetInt32()`, `GetDouble()`, `GetString()`, generic `Get<T>()`, vectorized `GetDoubles()`, etc. Wrong-typed reads throw `BcsvException` (no silent zeros since 1.5.20); `GetDouble()` widens the exactly-representable types (ADR-0006).
 - **LZ4 Compression** — transparent compression, levels 0–9 (default 6; 6–9 use LZ4HC on the default batch codec); zstd with `FileFlags.ZstdCompress`
-- **Row codecs** — Delta002 default, plus flat and Zero-Order Hold (`"flat"`, `"zoh"`, `"delta"`)
+- **Row codecs** — `"delta"` (default), `"delta_sparse"` for many columns that rarely change, `"zoh"` (zero-order hold), `"flat"`
 - **xxHash64 Checksums** — data integrity verification
 - **Crash Recovery** — recoverable streaming format with per-packet checksums
 - **Cross-platform** — Windows x64/ARM64, Linux x64/ARM64, macOS x64/ARM64

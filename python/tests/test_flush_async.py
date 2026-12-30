@@ -48,7 +48,7 @@ def masked(path):
 
 
 @pytest.mark.parametrize("level", [1, 6])
-@pytest.mark.parametrize("codec", ["delta", "zoh", "flat"])
+@pytest.mark.parametrize("codec", ["delta", "delta_sparse", "zoh", "flat"])
 def test_same_bytes_as_blocking_flush(tmp_path, codec, level):
     write(tmp_path / "wait.bcsv", True, codec, level)
     write(tmp_path / "nowait.bcsv", False, codec, level)

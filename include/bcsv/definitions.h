@@ -222,7 +222,7 @@ namespace bcsv {
 
         /// Defined, but this library has no code for them yet. Whoever adds it removes the flag here.
         inline constexpr FileFlags UNIMPLEMENTED_FILE_FLAGS =
-            FileFlags::SCHEMA_SECTION | FileFlags::DELTA_SPARSE | FileFlags::HEADER_METADATA;
+            FileFlags::SCHEMA_SECTION | FileFlags::HEADER_METADATA;
 
         /// The flags of files up to 1.5. Writers up to 1.5.26 also stored any other
         /// bit the caller passed, so readers ignore the rest in those files.
