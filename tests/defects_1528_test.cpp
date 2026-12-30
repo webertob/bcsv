@@ -17,9 +17,30 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <span>
+#include <stdexcept>
 #include <string>
 
 #include "test_temp_utils.h"
+
+namespace {
+/// Delta rows, but the second one has length 0.
+struct EmptySecondRow {
+    bcsv::RowCodecDelta002<bcsv::Layout> codec;
+    int rows = 0;
+    void setup(const bcsv::Layout& layout) { codec.setup(layout); }
+    void reset() noexcept { codec.reset(); rows = 0; }
+    std::span<std::byte> serialize(const bcsv::Row& row, bcsv::ByteBuffer& buffer) {
+        if (rows++ != 1) return codec.serialize(row, buffer);
+        buffer.resize(0);
+        return {buffer.data(), 0};
+    }
+};
+} // namespace
+
+template<> struct bcsv::RowCodecFileFlags<EmptySecondRow> {
+    static constexpr FileFlags value = FileFlags::DELTA_ENCODING;
+};
 
 namespace {
 
@@ -137,6 +158,33 @@ TEST_F(Defects1528Test, VoidColumnBehindData) {
     { SCOPED_TRACE("flat");  check(WriterFlat<Layout>(layout)); }
     { SCOPED_TRACE("zoh");   check(WriterZoH<Layout>(layout)); }
     { SCOPED_TRACE("delta"); check(WriterDelta<Layout>(layout)); }
+}
+
+// A repeat needs the zero-order-hold flag. Direct access returned the row before.
+TEST_F(Defects1528Test, RepeatWithoutTheFlagIsRefusedByDirectAccess) {
+    const std::string path = file("repeat.bcsv");
+    Layout layout;
+    layout.addColumn({"a", ColumnType::INT32});
+    Writer<Layout, EmptySecondRow> writer(layout);
+    ASSERT_TRUE(writer.open(path, true, 0, 64, FileFlags::NONE)) << writer.getErrorMsg();
+    for (int i = 0; i < 3; ++i) {
+        writer.row().set(0, i * 10 + 7);
+        writer.writeRow();
+    }
+    writer.close();
+
+    ReaderDirectAccess<Layout> reader;
+    ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+    ASSERT_TRUE(reader.read(0));
+    EXPECT_EQ(reader.row().get<int32_t>(0), 7);
+    for (size_t row : {1u, 2u}) {   // the row behind it cannot be decoded either
+        EXPECT_FALSE(reader.read(row));
+        EXPECT_NE(reader.getErrorMsg().find("repeat row"), std::string::npos) << reader.getErrorMsg();
+    }
+    Reader<Layout> sequential;
+    ASSERT_TRUE(sequential.open(path));
+    ASSERT_TRUE(sequential.readNext());
+    EXPECT_THROW(sequential.readNext(), std::runtime_error);
 }
 
 // As a double it rounds to INT64_MIN, and was stored without a parse error.

@@ -38,6 +38,8 @@ the API stays compatible.
 - **Writer:** an `open()` that is refused (column names too long, a codec this
   build lacks) leaves an existing file as it is, creates neither file nor
   directory, and can be repeated.
+- **`ReaderDirectAccess::read()`** refuses a row of length 0 in a file that is not
+  zero-order-hold, as `readNext()` does (it returned the row before).
 - **Rows without data:** files whose columns are all VOID can be read, and
   `ReaderDirectAccess::read()` works on files without columns. No undefined
   behaviour for layouts without columns.

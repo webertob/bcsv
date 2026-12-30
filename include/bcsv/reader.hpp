@@ -676,8 +676,11 @@ namespace bcsv {
         for (size_t r = decodeFrom; r <= rowInPacket; ++r) {
             const auto& rawRow = cached_rows_[r];
             if (rawRow.empty()) {
-                if (r == 0 && detail::dataColumnCount(Base::layout()) > 0) {
-                    Base::err_msg_ = "Error: ZoH repeat on first row of packet";
+                const bool zoh = Base::file_header_.hasFlag(FileFlags::ZERO_ORDER_HOLD);
+                if ((r == 0 || !zoh) && detail::dataColumnCount(Base::layout()) > 0) {
+                    Base::err_msg_ = zoh
+                        ? "Error: ZoH repeat on first row of packet"
+                        : "Error: ZERO_ORDER_HOLD flag not set, but repeat row encountered";
                     return false;
                 }
                 // row_ retains previous values (ZoH hold)
