@@ -502,6 +502,128 @@ static void test_poison_api(void) {
     bcsv_layout_destroy(layout);
 }
 
+/* ── Files of a newer version (1.5.27): the bindings show this message ────── */
+
+static void test_newer_file_refused(void) {
+    TEST_START("Newer file refused with its version (C#, Unity and Python show this text)");
+    bcsv_layout_t layout = bcsv_layout_create();
+    bcsv_layout_add_column(layout, 0, "a", BCSV_TYPE_INT32);
+    bcsv_writer_t w = bcsv_writer_create(layout);
+    TEST_ASSERT(bcsv_writer_open(w, tmpname("newer"), true, 1, 64, BCSV_FLAG_BATCH_COMPRESS), "file written");
+    bcsv_writer_close(w);
+    bcsv_writer_destroy(w);
+    bcsv_layout_destroy(layout);
+
+    FILE* f = fopen(tmpname("newer"), "r+b");
+    TEST_ASSERT(f != NULL, "file opened for patching");
+    if (!f) return;
+    fseek(f, 3, SEEK_SET);  fputc('1', f);       /* magic BCS1 */
+    fseek(f, 13, SEEK_SET); fputc(6, f);         /* 1.6 */
+    fseek(f, 18, SEEK_SET); fputc(0xFF, f);      /* column count: not that of 1.5 */
+    fclose(f);
+
+    bcsv_reader_t rd = bcsv_reader_create();
+    TEST_ASSERT(!bcsv_reader_open(rd, tmpname("newer")), "open refused");
+    TEST_ASSERT(strstr(bcsv_last_error(), "Incompatible file version: 1.6") != NULL, "message names the version");
+    TEST_ASSERT(strstr(bcsv_last_error(), "upgrade bcsv") != NULL, "message says what to do");
+    TEST_ASSERT(!bcsv_reader_open_ex(rd, tmpname("newer"), true), "open_ex with rebuild refused");
+    TEST_ASSERT(strstr(bcsv_last_error(), "Incompatible file version: 1.6") != NULL, "same message");
+    TEST_ASSERT(!bcsv_reader_is_open(rd), "reader stays closed");
+    bcsv_reader_destroy(rd);
+    bcsv_clear_last_error();
+}
+
+/* ── Going on after a damaged row (1.5.27) ───────────────────────────────── */
+
+static void test_next_after_damaged_row(void) {
+    TEST_START("No rows and no clean end after a damaged row, every file codec");
+    static const struct { const char* name; int level; int flags; } kCodecs[] = {
+        {"dmg_stream",     0, BCSV_FLAG_STREAM_MODE},
+        {"dmg_stream_lz4", 1, BCSV_FLAG_STREAM_MODE},
+        {"dmg_packet",     0, BCSV_FLAG_NONE},
+        {"dmg_packet_lz4", 1, BCSV_FLAG_NONE},
+        {"dmg_batch",      1, BCSV_FLAG_BATCH_COMPRESS},
+    };
+    for (size_t c = 0; c < sizeof(kCodecs) / sizeof(kCodecs[0]); ++c) {
+        bcsv_layout_t layout = bcsv_layout_create();
+        bcsv_layout_add_column(layout, 0, "a", BCSV_TYPE_INT64);
+        bcsv_writer_t w = bcsv_writer_create_delta(layout);
+        TEST_ASSERT(bcsv_writer_open(w, tmpname(kCodecs[c].name), true, kCodecs[c].level, 64,
+                                     (bcsv_file_flags_t)kCodecs[c].flags), kCodecs[c].name);
+        const bool stream = (kCodecs[c].flags & BCSV_FLAG_STREAM_MODE) != 0;
+        const int rows = 100;
+        static int64_t column[200];
+        void* bufs[1] = {column};
+        for (int64_t i = 0; i < rows; ++i) {
+            if (i == rows / 2) bcsv_writer_flush(w);   /* batch: the damage is in the second packet */
+            bcsv_row_set_int64(bcsv_writer_row(w), 0, i * i * 1000003);
+            bcsv_writer_next(w);
+        }
+        bcsv_writer_close(w);
+        bcsv_writer_destroy(w);
+        bcsv_layout_destroy(layout);
+
+        /* The intact file first: next() after read() is not the end of the data. */
+        bcsv_reader_t ok = bcsv_reader_create();
+        TEST_ASSERT(bcsv_reader_open_ex(ok, tmpname(kCodecs[c].name), stream), "intact file opens");
+        if (!stream) {
+            bcsv_sampler_t s = bcsv_sampler_create(ok);
+            TEST_ASSERT(bcsv_reader_read(ok, 0), "read by index");
+            TEST_ASSERT(!bcsv_reader_next(ok), "next() after read() delivers nothing");
+            TEST_ASSERT(strstr(bcsv_last_error(), "after read(index)") != NULL, "and says why");
+            bcsv_clear_last_error();
+            TEST_ASSERT(!bcsv_sampler_next(s), "nor does the sampler");
+            TEST_ASSERT(strstr(bcsv_last_error(), "after read(index)") != NULL, "which says why");
+            TEST_ASSERT(strstr(bcsv_sampler_error_msg(s), "after read(index)") != NULL, "also in its own message");
+            bcsv_sampler_destroy(s);
+            bcsv_clear_last_error();
+            TEST_ASSERT(bcsv_reader_read_columns(ok, bufs, 1, 10) == 0, "nor does a columnar read");
+            TEST_ASSERT(strstr(bcsv_last_error(), "after read(index)") != NULL, "which says why");
+        } else {
+            while (bcsv_reader_next(ok)) {}
+            TEST_ASSERT(bcsv_last_error()[0] == '\0', "clean end");
+        }
+        bcsv_reader_destroy(ok);
+
+        FILE* f = fopen(tmpname(kCodecs[c].name), "r+b");
+        TEST_ASSERT(f != NULL, "file opened for damaging");
+        if (!f) return;
+        fseek(f, 0, SEEK_END);
+        const long at = ftell(f) * 7 / 10;
+        fseek(f, at, SEEK_SET);
+        const int byte = fgetc(f);
+        fseek(f, at, SEEK_SET);
+        fputc(byte ^ 0x55, f);
+        fclose(f);
+
+        bcsv_reader_t rd = bcsv_reader_create();
+        TEST_ASSERT(bcsv_reader_open_ex(rd, tmpname(kCodecs[c].name), stream), "opens");
+        /* The packet codecs without batch verify a packet at its end: they may
+         * deliver all its rows before they report the damage. */
+        while (bcsv_reader_next(rd)) {}
+        TEST_ASSERT(bcsv_last_error()[0] != '\0', "the damage is reported");
+        int delivered = 0, clean = 0;
+        for (int i = 0; i < 200; ++i) {
+            if (bcsv_reader_next(rd)) ++delivered;
+            else if (bcsv_last_error()[0] == '\0') ++clean;
+        }
+        TEST_ASSERT(delivered == 0, "no rows after the damage");
+        TEST_ASSERT(clean == 0, "no clean end after the damage");
+        bcsv_reader_close(rd);
+        TEST_ASSERT(bcsv_reader_open_ex(rd, tmpname(kCodecs[c].name), stream), "opens again");
+        clean = 0;
+        size_t columnar = 0;
+        for (int i = 0; i < 200; ++i) {
+            const size_t got = bcsv_reader_read_columns(rd, bufs, 1, 7);
+            if (bcsv_last_error()[0] == '\0') { columnar += got; if (got < 7) ++clean; }
+        }
+        TEST_ASSERT(columnar <= (size_t)rows, "columnar read ends");
+        TEST_ASSERT(clean == 0, "no clean end of a columnar read either");
+        bcsv_reader_destroy(rd);
+        bcsv_clear_last_error();
+    }
+}
+
 /* ── Exit-status children: the consumer's tripwire (POSIX) ────────────────── */
 /* The Unity consumer's abort happened while the *process* tore the library
  * down at exit. These children re-exec this binary in one of the modes below
@@ -685,6 +807,8 @@ int main(int argc, char** argv) {
     test_idempotent_destroy();
     test_shutdown_bulk();
     test_poison_api();
+    test_newer_file_refused();
+    test_next_after_damaged_row();
 #ifndef _WIN32
     test_exit_status_children();
     test_child_files_readable();

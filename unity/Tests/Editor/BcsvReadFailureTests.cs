@@ -103,6 +103,21 @@ namespace BCSV.Tests
         }
 
         [Test]
+        public void ReadNextAfterRandomAccessIsNotTheEndOfTheData()
+        {
+            using (var reader = new BcsvReader())
+            {
+                reader.Open(Recording());
+                Assert.IsTrue(reader.ReadNext());
+                Assert.IsTrue(reader.Read(Rows / 2));
+                var ex = Assert.Throws<BcsvException>(() => reader.ReadNext());
+                StringAssert.Contains("read(index)", ex.Message);
+                Assert.IsTrue(reader.Read(7));
+                Assert.AreEqual(7, reader.Row.GetInt32(0));
+            }
+        }
+
+        [Test]
         public void ForeachAndSamplerThrowOnADamagedPacket()
         {
             string path = DamagedRecording();

@@ -95,7 +95,10 @@ namespace bcsv {
         SamplerCompileResult setSelection(std::string_view expr);
         const std::string& getSelection() const { return sel_expr_; }
 
-        void setMode(SamplerMode mode) { mode_ = mode; }
+        void setMode(SamplerMode mode) {
+            mode_ = mode;
+            if (window_) window_->setMode(toBoundaryMode());   // of an expression that is already set
+        }
         SamplerMode getMode() const { return mode_; }
 
         void setErrorPolicy(SamplerErrorPolicy policy) {
@@ -111,7 +114,13 @@ namespace bcsv {
         // ── Iteration ───────────────────────────────────────────────
 
         bool next();
-        const Row& row() const { return output_row_ ? *output_row_ : reader_.row(); }
+        /// The projected row, or without a selection the source row X[0]. With a
+        /// lookahead the reader is already further on.
+        const Row& row() const {
+            if (output_row_) return *output_row_;
+            return window_ ? window_->current() : reader_.row();
+        }
+        /// 1-based position of X[0] in the source.
         size_t sourceRowPos() const { return source_row_pos_; }
 
         // ── Bulk ────────────────────────────────────────────────────

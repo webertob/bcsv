@@ -50,7 +50,8 @@ if (!reader.open("data.bcsv")) {
 if (!reader.open("data.bcsv")) {
     // Possible errors:
     // - "Invalid magic number in BCSV header. Expected: 0x..., Got: 0x..."
-    // - "Error: Incompatible file version: X.Y (Expected: A.B)"
+    // - "Error: Incompatible file version: X.Y (Expected: A.B or earlier). The file was written by ..."
+    //   (checked first: nothing else of such a file is looked at)
     // - "Column type mismatch at index N..."
     // - "Error: Failed to read file header"
     std::cerr << reader.getErrorMsg() << "\n";
@@ -62,6 +63,16 @@ while (reader.readNext()) {
 }
 // readNext() returns false - this is normal, not an error condition
 ```
+
+`readNext()` throws on damaged data. Rows are coded against the rows before them, so
+a program that goes on after the exception gets an exception for every further row
+until the next packet starts, never a wrong value; if the data ends first, `readNext()`
+returns false with an error message. In stream mode there are no packets:
+the rest of the file is lost, except with the flat row codec at compression level 0,
+where each row stands alone. `ReaderDirectAccess::read(index)` recovers by itself.
+
+`readNext()` cannot continue after `read(index)` has loaded a packet (both use one
+stream): it returns false with an error message. Open the file again, or read on by index.
 
 ### 2. Writer Error Handling ✅
 
@@ -93,6 +104,9 @@ try {
     std::cerr << ex.what() << "\n";
 }
 ```
+
+After `writeRow()` failed on a row, `isPoisoned()` is true and further rows are refused
+until `flush()` starts a new packet. Stream-mode files have no packets: close the writer.
 
 > **Error message storage (both Reader & Writer):** `std::string errMsg_` accessed via `getErrorMsg()`. Populated on all error paths. Stderr output controlled by `DEBUG_OUTPUTS`.
 
@@ -178,6 +192,7 @@ and errors travel through a thread-local channel:
   channel. The end of the file clears it, and the reader's own message, so a
   loop that ends with an empty `bcsv_last_error()` has read everything.
   `bcsv_sampler_next` clears both on every row and at the end of the data.
+  `false` with an error text is never the end of the data.
 - **`bcsv_writer_close` returns nothing but can fail**: it writes the last packet
   and the footer. Check `bcsv_last_error()` after it (empty: the file is
   complete), before any other call. The C# and Unity `BcsvWriter.Close()` do that

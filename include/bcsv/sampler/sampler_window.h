@@ -72,12 +72,16 @@ namespace bcsv {
             ++total_pushed_;
         }
 
+        /// Change the boundary handling; the rows in the window stay.
+        void setMode(BoundaryMode mode) { mode_ = mode; }
+
         /// Is the window full enough to evaluate the current row?
         /// During the filling phase, we need at least (lookbehind + 1 + lookahead)
         /// rows before the first evaluation can happen.
         bool ready() const {
             if (mode_ == BoundaryMode::EXPAND) {
-                return count_ >= 1;  // EXPAND mode always has something to clamp to
+                // The current row must exist; its neighbours can be clamped.
+                return total_pushed_ + drain_step_ > lookahead_;
             }
             return count_ >= capacity_;
         }

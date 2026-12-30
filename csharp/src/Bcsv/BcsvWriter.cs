@@ -34,12 +34,16 @@ public sealed class BcsvWriter : IDisposable
                     $"Unknown row codec: '{rowCodec}'. Use \"delta\", \"zoh\", or \"flat\".",
                     nameof(rowCodec)),
         };
+        GC.KeepAlive(layout);   // a finalizer would destroy it under the call
         if (_handle == 0)
             throw new BcsvException("Failed to create writer");
-        _row = new BcsvRow(NativeMethods.bcsv_writer_row(_handle));
+        _row = new BcsvRow(NativeMethods.bcsv_writer_row(_handle), Lease);
     }
 
     ~BcsvWriter() => Dispose(false);
+
+    private NativeLease _lease;   // taken on the first loan of a row or layout
+    internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open() : _lease;
 
     public void Dispose()
     {
@@ -55,6 +59,7 @@ public sealed class BcsvWriter : IDisposable
         // refuses a second destroy, but the managed side must not attempt it.
         // (int overload: available on every runtime, unlike nint.)
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _lease.Close();   // before the memory it vouches for is gone
         var handle = _handle;
         _handle = 0;
         _layout = null;          // borrowed from the handle that dies here
@@ -217,7 +222,7 @@ public sealed class BcsvWriter : IDisposable
         {
             // A disposed writer has no layout to borrow; never keep that answer.
             if (_layout == null && _handle != 0)
-                _layout = new BcsvLayout(NativeMethods.bcsv_writer_layout(_handle), ownsHandle: false);
+                _layout = new BcsvLayout(NativeMethods.bcsv_writer_layout(_handle), ownsHandle: false, this, Lease);
             return _layout ?? new BcsvLayout(0, ownsHandle: false);
         }
     }

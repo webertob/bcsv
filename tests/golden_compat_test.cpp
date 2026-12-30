@@ -262,8 +262,10 @@ TEST_P(GoldenTools, RepairAndValidateCrashedFile) {
     const fs::path repaired = dir / "repaired.bcsv";
 
     const golden::Reading expected = parseReading(reference().at(relativeName()));
-    // the damaged file itself: valid as far as it goes, unless reading it throws
-    EXPECT_EQ(runTool(BCSV_GOLDEN_VALIDATE, "-i " + quoted(file())), expected.seq_error ? 2 : 0);
+    // the damaged file itself: unreadable if reading it throws; else a packet file is
+    // incomplete without its footer, while the stream files were cut after a whole row
+    const int exitCode = expected.seq_error ? 2 : c.isStream() ? 0 : 1;
+    EXPECT_EQ(runTool(BCSV_GOLDEN_VALIDATE, "-i " + quoted(file())), exitCode);
 
     ASSERT_EQ(runTool(BCSV_GOLDEN_REPAIR, "-i " + quoted(file()) + " -o " + quoted(repaired)), 0);
     ASSERT_TRUE(fs::exists(repaired));

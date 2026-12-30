@@ -19,11 +19,15 @@ namespace BCSV
         {
             _handle = NativeMethods.bcsv_csv_reader_create(layout.Handle,
                 (byte)delimiter, (byte)decimalSep);
+            GC.KeepAlive(layout);   // a finalizer would destroy it under the call
             if (_handle == 0)
                 throw new BcsvException("Failed to create CSV reader");
         }
 
         ~BcsvCsvReader() => Dispose(false);
+
+        private NativeLease _lease;   // taken on the first loan of a row or layout
+        internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open() : _lease;
 
         public void Dispose()
         {
@@ -35,6 +39,7 @@ namespace BCSV
         {
             // One-shot claim; see BcsvWriter.Dispose() for why.
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            _lease.Close();   // before the memory it vouches for is gone
             var handle = _handle;
             _handle = 0;
             if (handle != 0)
@@ -63,7 +68,7 @@ namespace BCSV
                 return reason;
             }
             _readFailure = null;
-            _row = new BcsvRow(NativeMethods.bcsv_csv_reader_row(_handle));
+            _row = new BcsvRow(NativeMethods.bcsv_csv_reader_row(_handle), Lease);
             return null;
         }
 

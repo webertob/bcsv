@@ -155,10 +155,13 @@ and `BcsvCsvReader` throw `BcsvException` with the native error text when a row 
 packet cannot be read. What you copied out of earlier rows stays valid. Sequential
 reading of that file is then over: further calls throw the same error until
 `Close()` or the next successful open. `Read(index)` still returns `false` on failure, and still reaches
-the rows of intact packets.
+the rows of intact packets. `ReadNext()` cannot continue after `Read(index)` and throws:
+use one of the two per open file.
 
-A file whose writer was killed may end inside a packet or row; opened with
-`rebuildFooter: true`, it then throws after the last complete row.
+A file whose writer was killed can end anywhere. With `FileFlags.BatchCompress` (the
+default), opened with `rebuildFooter: true`, it throws after the last complete packet.
+In the other modes such a file can also just end; `bcsvValidate` tells whether a file
+is complete.
 
 `BcsvCsvReader` does not throw for a line with the wrong number of cells (it is
 skipped) or a cell that does not parse (it gets the default value).

@@ -29,6 +29,9 @@ namespace BCSV
 
         ~BcsvReader() => Dispose(false);
 
+        private NativeLease _lease;   // taken on the first loan of a row or layout
+        internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open() : _lease;
+
         public void Dispose()
         {
             Dispose(true);
@@ -39,6 +42,7 @@ namespace BCSV
         {
             // One-shot claim; see BcsvWriter.Dispose() for why.
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            _lease.Close();   // before the memory it vouches for is gone
             var handle = _handle;
             _handle = 0;
             _layout = null;          // borrowed from the handle that dies here
@@ -86,10 +90,10 @@ namespace BCSV
             }
             _error = null;
             _readFailure = null;
-            _row = new BcsvRow(NativeMethods.bcsv_reader_row(_handle));
+            _row = new BcsvRow(NativeMethods.bcsv_reader_row(_handle), Lease);
             // Now, not on first use: the native library hands the layout out only
             // while the file is open, and Layout stays readable after Close().
-            _layout = new BcsvLayout(NativeMethods.bcsv_reader_layout(_handle), ownsHandle: false);
+            _layout = new BcsvLayout(NativeMethods.bcsv_reader_layout(_handle), ownsHandle: false, this, Lease);
             return true;
         }
 
@@ -130,8 +134,8 @@ namespace BCSV
             return false;
         }
 
-        // After a failed row the native position is undefined: the next native call may
-        // report the end of the data, or hand out rows that are wrong. So none is made.
+        // Rows are missing after a failed one. The native reader would go on with the next
+        // packet; here one failure ends the reading, also for a sampler and after a failed open.
         internal void ThrowIfReadFailed()
         {
             if (_readFailure != null) throw ReadFailed(_readFailure);
@@ -194,6 +198,8 @@ namespace BCSV
                 throw new ArgumentOutOfRangeException(nameof(maxRows), maxRows, "Must be positive");
 
             ThrowIfReadFailed();
+            // A closed reader has no rows; an error text would belong to an older call.
+            if (_handle != 0 && !IsOpen) return null;
             ColumnData result;
             try
             {

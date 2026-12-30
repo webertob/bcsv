@@ -192,11 +192,10 @@ TEST_F(FileHeaderTest, VersionCompatibility_RejectsNewerMajor) {
     std::istringstream iss(data, std::ios::binary);
     Layout read_layout;
     FileHeader reader_hdr;
-    reader_hdr.readFromBinary(iss, read_layout);
+    EXPECT_THROW(reader_hdr.readFromBinary(iss, read_layout), std::runtime_error);
+    EXPECT_EQ(iss.tellg(), 24);   // nothing behind the fixed header was read
 
     EXPECT_EQ(reader_hdr.versionMajor(), 2);
-    // The reader's version check logic rejects mismatched major:
-    EXPECT_NE(reader_hdr.versionMajor(), static_cast<uint8_t>(version::MAJOR));
 }
 
 TEST_F(FileHeaderTest, VersionCompatibility_RejectsNewerMinor) {
@@ -215,9 +214,10 @@ TEST_F(FileHeaderTest, VersionCompatibility_RejectsNewerMinor) {
     std::istringstream iss(data, std::ios::binary);
     Layout read_layout;
     FileHeader reader_hdr;
-    reader_hdr.readFromBinary(iss, read_layout);
+    EXPECT_THROW(reader_hdr.readFromBinary(iss, read_layout), std::runtime_error);
+    EXPECT_EQ(iss.tellg(), 24);   // nothing behind the fixed header was read
 
-    // Reader should see minor > current
+    // The version stays readable for a message
     EXPECT_GT(reader_hdr.versionMinor(), static_cast<uint8_t>(version::MINOR));
 }
 

@@ -348,9 +348,10 @@ Row codec options: `"flat"`, `"zoh"` (zero-order hold), `"delta"` (default).
 ```python
 reader = pybcsv.Reader()
 reader.open(filename: str)              # raises RuntimeError on failure
-reader.read_next() -> bool              # advance to next row
+reader.read_next() -> bool              # advance to next row; False only at the end of the data
 reader.read_row() -> list | None        # read+advance, None at EOF
 reader.read_all() -> list[list]         # read remaining rows
+                                        # every read raises RuntimeError on damaged data
 reader.close()
 reader.is_open() -> bool
 reader.layout() -> Layout
@@ -601,6 +602,22 @@ python/
   the backward-compatible `strict=True`) raises `ValueError` if any column
   contains NaN/None. Parquet nulls are a separate concept handled by
   `parquet_to_bcsv(null_policy=...)` (`reject` default, `nan`, `zero`).
+  `write_from_arrow()`, `write_polars()` and `Writer.write_batch()` refuse nulls
+  in integer and bool columns; in float columns they become NaN, in string
+  columns the empty string.
+
+- **Integer and bool columns store a value exactly or raise.** Every writer
+  refuses a value the column cannot hold (300 or 3.9 in INT8, -1 in UINT8, 2 in
+  BOOL); 3.0 in an integer column and 0/1 in BOOL are fine. Float columns round
+  to their precision; a finite value beyond the FLOAT range is refused.
+
+- **`from_csv()` and text.** A STRING column, hinted or found to be text, holds
+  the text of the file: "NA", "null" and "007" stay as they are. In numeric
+  columns pandas decides what is missing. This applies to a regular file and
+  calls that pass `read_csv()` at most `sep`, `delimiter`, `quotechar`,
+  `encoding`, `encoding_errors` or `compression`. With any other option (`dtype`,
+  `na_values`, `engine`, `parse_dates`, ...) the columns are written as pandas
+  returns them: "NA" in a text column becomes an empty string.
 
 ## Compatibility
 

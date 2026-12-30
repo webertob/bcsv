@@ -27,9 +27,12 @@
 #include <gtest/gtest.h>
 #include <bcsv/bcsv.h>
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+#include <sstream>
 #include <string>
 #include <vector>
 #include "test_temp_utils.h"
@@ -273,6 +276,84 @@ TEST_F(BatchCodecRecoveryTest, DiskFullIsReported) {
     EXPECT_TRUE(failureReported) << "disk-full write completed 'successfully'";
 }
 #endif  // __linux__
+
+/// Accepts everything, except while `fail` is set.
+struct FlakyBuffer : std::stringbuf {
+    std::atomic<bool> fail{false};
+    std::streamsize xsputn(const char* s, std::streamsize n) override {
+        return fail ? 0 : std::stringbuf::xsputn(s, n);
+    }
+};
+
+// A packet the background thread could not write is missing in the file, even if
+// the cause has passed (memory, a full disk that was cleaned up). 1.5.26 threw
+// once, then accepted all further rows, and close() reported success.
+TEST_F(BatchCodecRecoveryTest, FailedPacketIsReportedUntilTheEnd) {
+    bcsv::FileHeader header(1, 1);
+    header.setFlags(bcsv::FileFlags::BATCH_COMPRESS);
+    header.setPacketSize(bcsv::MIN_PACKET_SIZE);
+    const std::vector<std::byte> row(1000, std::byte{7});
+    for (int next : {0, 1, 2, 3}) {   // the call that follows the first exception
+        SCOPED_TRACE(next);
+        FlakyBuffer buffer;
+        std::ostream os(&buffer);
+        bcsv::FileCodecPacketLZ4Batch001 codec;
+        codec.setupWrite(os, header);
+        uint64_t rows = 0;
+        const auto write = [&] { codec.beginWrite(os, rows); codec.writeRow(os, row); ++rows; };
+        write();
+        buffer.fail = true;
+        EXPECT_THROW(codec.flushPacket(os, rows), std::runtime_error);
+        buffer.fail = false;
+        os.clear();   // the background thread is idle now
+        if (next == 0) {
+            // Rows are accepted until the packet is full, not one longer.
+            EXPECT_THROW({ for (int i = 0; i < 200; ++i) write(); }, std::runtime_error);
+            EXPECT_THROW(write(), std::runtime_error);
+        } else if (next == 1) {
+            EXPECT_THROW(codec.flushPacket(os, rows), std::runtime_error);
+            write();
+            EXPECT_THROW(codec.flushPacket(os, rows), std::runtime_error);
+        } else if (next == 2) {
+            EXPECT_THROW(codec.flushPacketAsync(os, rows), std::runtime_error);
+        }
+        EXPECT_THROW(codec.finalize(os, rows), std::runtime_error);
+        codec.setupWrite(os, header);   // a new file starts clean
+        write();
+        EXPECT_NO_THROW(codec.finalize(os, 1));
+    }
+}
+
+// Out of memory between the length of a row and its data: 1.5.26 left the length
+// in the packet, and the reader failed there and lost the rows after it.
+TEST_F(BatchCodecRecoveryTest, FailedAllocationLeavesNoHalfRow) {
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    GTEST_SKIP() << "the sanitizer's malloc() ends the process instead";
+#elif defined(__has_feature)
+#  if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+    GTEST_SKIP() << "the sanitizer's malloc() ends the process instead";
+#  endif
+#endif
+    if (sizeof(size_t) < 8) GTEST_SKIP() << "needs a size that no allocation can satisfy";
+    const std::byte data[3] = {std::byte{1}, std::byte{2}, std::byte{3}};
+    const volatile size_t impossible = std::numeric_limits<size_t>::max() / 16;
+
+    bcsv::FileHeader header(1, 1);
+    header.setFlags(bcsv::FileFlags::BATCH_COMPRESS);
+    std::stringstream file(std::ios::in | std::ios::out | std::ios::binary);
+    {
+        bcsv::FileCodecPacketLZ4Batch001 codec;
+        codec.setupWrite(file, header);
+        codec.writeRow(file, data);
+        EXPECT_THROW(codec.writeRow(file, {data, impossible}), std::exception);
+        codec.writeRow(file, data);
+        codec.finalize(file, 2);
+    }
+    bcsv::FileCodecPacketLZ4Batch001 codec;
+    codec.setupRead(file, header);
+    for (int i = 0; i < 2; ++i) EXPECT_EQ(codec.readRow(file).size(), 3u);
+    EXPECT_EQ(codec.readRow(file).data(), bcsv::EOF_SENTINEL.data());
+}
 
 }  // namespace
 

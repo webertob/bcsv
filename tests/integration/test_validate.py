@@ -306,3 +306,73 @@ class TestValidatePipeline:
         run_tool(tools["bcsv2csv"], bcsv, csv)
         r = run_tool(tools["bcsvValidate"], "-i", bcsv, "--compare", csv)
         assert "PASSED" in (r.stdout + r.stderr)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Incomplete files
+# ═══════════════════════════════════════════════════════════════════════
+
+class TestValidateIncomplete:
+    """A file that was cut off is not valid, wherever the cut is.
+
+    The reader delivers what is there and may end without an error; up to 1.5.26
+    the structure check then passed with exit code 0.
+    """
+
+    @pytest.mark.parametrize("codec", ["packet", "packet_lz4", "packet_lz4_batch",
+                                       "stream", "stream_lz4"])
+    def test_every_cut_is_reported(self, tools, tmp_path, codec):
+        import json
+        path = tmp_path / "full.bcsv"
+        csv = tmp_path / "full.csv"
+        csv.write_text("time,value,label\n" + "".join(f"{i * i}.5,{i * 7},n{i}\n" for i in range(12)))
+        run_tool(tools["csv2bcsv"], "--file-codec", codec, csv, path)
+        assert run_tool(tools["bcsvValidate"], "-i", path).returncode == 0
+        data = path.read_bytes()
+        cut = tmp_path / "cut.bcsv"
+        complete_rows = []
+        for size in range(len(data) - 150, len(data)):
+            cut.write_bytes(data[:size])
+            r = run_tool(tools["bcsvValidate"], "-i", cut, "--json", check=False)
+            if r.returncode == 0:
+                complete_rows.append(json.loads(r.stdout)["row_count"])
+            elif r.returncode == 1:
+                report = json.loads(r.stdout)
+                assert report["valid"] is False
+                assert report["error"]
+            else:
+                assert r.returncode == 2 and "Error:" in r.stderr
+        if codec.startswith("stream"):
+            # A stream file has no end mark: cut exactly between two rows it is
+            # a complete file with fewer rows. Each such cut has its own count.
+            assert 0 < len(complete_rows) < 12
+            assert complete_rows == sorted(set(complete_rows))
+        else:
+            assert complete_rows == []
+
+    @pytest.mark.parametrize("file_codec", ["stream", "stream_lz4"])
+    @pytest.mark.parametrize("row_codec", ["flat", "zoh", "delta"])
+    @pytest.mark.parametrize("rows", [1, 3000])
+    def test_healthy_stream_file_passes(self, tools, tmp_path, file_codec, row_codec, rows):
+        """Stream files never have a footer: that alone is no damage."""
+        path = tmp_path / "stream.bcsv"
+        run_tool(tools["bcsvGenerator"], "-p", "event_log", "-n", str(rows), "-o", path, "-f",
+                 "--file-codec", file_codec, "--row-codec", row_codec)
+        for extra in ([], ["--deep"], ["--json"]):
+            r = run_tool(tools["bcsvValidate"], "-i", path, *extra, check=False)
+            assert r.returncode == 0, r.stdout + r.stderr
+            assert str(rows) in r.stdout + r.stderr
+
+    def test_text_output(self, tools, tmp_path):
+        path = tmp_path / "cut.bcsv"
+        run_tool(tools["bcsvGenerator"], "-p", "sensor_noisy", "-n", "100",
+                 "--file-codec", "packet", "-o", path, "-f")
+        data = path.read_bytes()
+        path.write_bytes(data[:data.rindex(b"BIDX")])
+        r = run_tool(tools["bcsvValidate"], "-i", path, check=False)
+        assert r.returncode == 1
+        assert "Row count:       100" in r.stderr
+        assert "no valid file footer" in r.stderr
+        assert "Result: FAILED" in r.stderr
+        run_tool(tools["bcsvRepair"], "-i", path, "--in-place")
+        assert run_tool(tools["bcsvValidate"], "-i", path).returncode == 0

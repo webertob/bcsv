@@ -633,6 +633,36 @@ static void test_reader_open_ex(void) {
     bcsv_layout_destroy(layout);
 }
 
+/* ── Plain open of a stream-mode file ────────────────────────────────
+ * Stream files have no footer by design; up to 1.5.26 bcsv_reader_open()
+ * refused them and only open_ex(..., true) read them. */
+static void test_reader_open_stream_file(void) {
+    TEST_START("Reader open on a stream-mode file");
+
+    bcsv_layout_t layout = create_test_layout();
+    bcsv_writer_t writer = bcsv_writer_create(layout);
+    char filepath[256];
+    make_path(filepath, sizeof(filepath), "test_open_stream.bcsv");
+    TEST_ASSERT(bcsv_writer_open(writer, filepath, true, 1, 64, BCSV_FLAG_STREAM_MODE), "write a stream file");
+    for (int i = 0; i < 3; ++i) {
+        fill_test_row(bcsv_writer_row(writer), i);
+        bcsv_writer_next(writer);
+    }
+    bcsv_writer_close(writer);
+
+    bcsv_reader_t reader = bcsv_reader_create();
+    TEST_ASSERT(bcsv_reader_open(reader, filepath), "open succeeds");
+    TEST_ASSERT_EQ_INT((int)bcsv_reader_count_rows(reader), 3, "row count = 3");
+    int rows = 0;
+    while (bcsv_reader_next(reader)) ++rows;
+    TEST_ASSERT_EQ_INT(rows, 3, "sequential read delivers every row");
+    bcsv_reader_close(reader);
+
+    bcsv_reader_destroy(reader);
+    bcsv_writer_destroy(writer);
+    bcsv_layout_destroy(layout);
+}
+
 /* ── Reader open_ex on a file whose writer never reached close() ─────
  * 1.5.24: the footer rebuild never returned (and grew without bound) on a
  * file without a footer. Now it indexes the complete packets, which are
@@ -2018,6 +2048,7 @@ int main(void) {
 
     /* Reader open_ex */
     test_reader_open_ex();
+    test_reader_open_stream_file();
     test_reader_open_ex_unclosed();
 
     /* CSV */

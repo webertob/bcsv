@@ -222,6 +222,23 @@ public class BcsvReadFailureTests : IDisposable
         Assert.Throws<BcsvException>(() => reader.ReadNext());
     }
 
+    [Fact]
+    public void ReadNext_AfterRandomAccess_IsNotTheEndOfTheData()
+    {
+        using var reader = new BcsvReader();
+        reader.Open(Recording());
+        Assert.True(reader.ReadNext());
+        Assert.True(reader.Read(Rows / 2));
+        var ex = Assert.Throws<BcsvException>(() => reader.ReadNext());
+        Assert.Contains("read(index)", ex.Message);
+        Assert.True(reader.Read(7));
+        AssertRow(reader.Row, 7);
+
+        reader.Close();
+        reader.Open(Recording());
+        Assert.Equal(Rows, reader.Count());
+    }
+
     // ── BcsvSampler ─────────────────────────────────────────────────────
 
     [Theory]
