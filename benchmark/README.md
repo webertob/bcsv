@@ -4,6 +4,7 @@ How to run the benchmarks, what the numbers mean and when two of them may be com
 
 | Question | Tool |
 |----------|------|
+| Does the working tree pass the release gates? | [`gates.py`](#release-gates-gatespy) |
 | Did a library change make BCSV faster or slower? | [`compare_versions.py`](#comparing-library-versions) |
 | How fast is the working tree, per mode and profile? | [`run.py wip`](#measuring-one-version-runpy) |
 | How does BCSV compare with Parquet? | `run.py wip --external=parquet` |
@@ -113,6 +114,40 @@ Compiling takes 2 to 5 minutes per version, up to `-j` (default 4) at a time, an
 options of the second example, and about 30 s with `--storage=all` (Ryzen 9 5900X). Results go
 to `benchmark/results/<hostname>/compare_versions/<time>/` (`comparison.md`, `versions.json`) or
 `--out`. The exit code is 1 when any measurement failed.
+
+`--program=bench_gate_workloads` measures the gate workloads instead of the dataset profiles, and
+`--cxxflags` adds compiler flags for every version (e.g. another code alignment).
+
+## Release gates (`gates.py`)
+
+```bash
+python3 benchmark/gates.py --build-only   # compile first (minutes)
+python3 benchmark/gates.py                # B1, B3, B4 on an otherwise idle machine
+python3 benchmark/gates.py --gates=B3     # sizes only, no timing
+```
+
+`--build-only` fills the build cache, so that the second call only measures. On the development
+host the calls go through `tmp/run-limited.sh` (`docs/design/1.6.0/PLAN.md` §2): `build` for the
+first, `bench` for the measurement.
+
+It runs `compare_versions.py` with a frozen 1.5.26 tree as baseline (`--baseline`, default
+`tmp/wt/baseline` of the main checkout, only read) and judges the result:
+
+| Gate | Passes when |
+|------|------|
+| **B1** time | per mode, the median over the 15 profiles is at most 1% above the baseline beyond the control. A profile above +5% beyond its control is measured again with code alignments of 16, 32 and 64 bytes; the average counts and must not exceed that limit. |
+| **B3** size | no file is larger: 15 profiles and the two new workloads, time-series and volatile data, and header-only files of 1 to 65,535 columns. |
+| **B4** open time | `Reader::open()` with 1 to 65,535 columns takes at most 4 µs + 1% longer than the baseline, beyond the control (1.6 verifies the whole footer in `open()`). The 1 KiB and 16 KiB metadata limits are not measured: the library cannot write metadata yet. |
+
+A control above 1% makes a timing figure INCONCLUSIVE (B4: only if it also moved by more than
+4 µs), and so does a slowdown that is not larger than the *spread*, the range of the delta over
+the repetitions: repeat the run on an idle machine.
+Exit code 0 pass, 1 fail, 2 the measurement did not work, 3 inconclusive. The report is
+`gates.md` in `benchmark/results/<hostname>/gates/<time>/` (or `--out`), next to the raw data.
+
+The additional workloads are in `src/bench_gate_workloads.cpp`: `wide_idle` (950 columns, 50
+changing), `strings_mixed` (40 string columns) and `open_N`. Their times are printed under B1 for
+information and are not part of that gate.
 
 ## Measuring one version (`run.py`)
 
