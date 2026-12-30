@@ -178,6 +178,7 @@ namespace bcsv {
             // on the disk is created or overwritten.
             const FileFlags safeFlags = (flags & ~detail::WRITER_OWNED_FLAGS) | RowCodecFileFlags<CodecType>::value;
             detail::validateFlags(static_cast<uint8_t>(safeCompressionLevel), safeFlags);
+            file_codec_.select(static_cast<uint8_t>(safeCompressionLevel), safeFlags);   // throws if this build lacks it
 
             // Convert to absolute path for consistent handling
             FilePath absolutePath = std::filesystem::absolute(filepath);
@@ -234,7 +235,6 @@ namespace bcsv {
             row_cnt_ = 0;
 
             // Initialize file-level codec (framing, compression, checksums)
-            file_codec_.select(static_cast<uint8_t>(safeCompressionLevel), safeFlags);
             file_codec_.setupWrite(stream_, file_header_);
 
             row_.clear();

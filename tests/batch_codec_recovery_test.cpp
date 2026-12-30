@@ -297,7 +297,7 @@ TEST_F(BatchCodecRecoveryTest, FailedPacketIsReportedUntilTheEnd) {
         SCOPED_TRACE(next);
         FlakyBuffer buffer;
         std::ostream os(&buffer);
-        bcsv::FileCodecPacketLZ4Batch001 codec;
+        bcsv::FileCodecPacketBatch001 codec;
         codec.setupWrite(os, header);
         uint64_t rows = 0;
         const auto write = [&] { codec.beginWrite(os, rows); codec.writeRow(os, row); ++rows; };
@@ -342,14 +342,14 @@ TEST_F(BatchCodecRecoveryTest, FailedAllocationLeavesNoHalfRow) {
     header.setFlags(bcsv::FileFlags::BATCH_COMPRESS);
     std::stringstream file(std::ios::in | std::ios::out | std::ios::binary);
     {
-        bcsv::FileCodecPacketLZ4Batch001 codec;
+        bcsv::FileCodecPacketBatch001 codec;
         codec.setupWrite(file, header);
         codec.writeRow(file, data);
         EXPECT_THROW(codec.writeRow(file, {data, impossible}), std::exception);
         codec.writeRow(file, data);
         codec.finalize(file, 2);
     }
-    bcsv::FileCodecPacketLZ4Batch001 codec;
+    bcsv::FileCodecPacketBatch001 codec;
     codec.setupRead(file, header);
     for (int i = 0; i < 2; ++i) EXPECT_EQ(codec.readRow(file).size(), 3u);
     EXPECT_EQ(codec.readRow(file).data(), bcsv::EOF_SENTINEL.data());

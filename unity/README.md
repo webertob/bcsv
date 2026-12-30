@@ -338,7 +338,7 @@ string gameDataPath = Path.Combine(Application.streamingAssetsPath, "levels.bcsv
 
 ## Compression
 
-BCSV supports LZ4 compression controlled via the `compression` parameter when
+BCSV supports LZ4 (default) and zstd compression controlled via the `compression` parameter when
 opening a writer (default **6**, `BcsvDefaults.CompressionLevel`; valid range
 **0–9**, values outside it are clamped):
 
@@ -350,8 +350,10 @@ opening a writer (default **6**, `BcsvDefaults.CompressionLevel`; valid range
   little size gain for substantially more CPU.
 - On the non-batch `packet_lz4`/`stream_lz4` codecs levels 1–9 stay on
   `LZ4_compress_fast`.
+- With `FileFlags.BatchCompress | FileFlags.ZstdCompress` packets are compressed with
+  **zstd** and the level (1–9) is the zstd level: 3 writes fast, 6 gives smaller files.
 - The level is written in the header, but readers only test `level > 0`; any
-  file at any level 0–9 is readable by every 1.5.x reader.
+  level can be read by every program that knows the file's version.
 
 ```csharp
 writer.Open(filePath, overwrite: true, compression: 6);  // default

@@ -13,7 +13,7 @@
  *
  * Tests cover:
  * - Round-trip write/read for all 5 implemented file codecs
- *     (Stream001, StreamLZ4001, Packet001, PacketLZ4001, PacketLZ4Batch001)
+ *     (Stream001, StreamLZ4001, Packet001, PacketLZ4001, PacketBatch001)
  * - Both Flat and ZoH row codecs with each file codec
  * - Multi-packet round-trip (packet codecs with small block size)
  * - Empty file round-trip
@@ -449,7 +449,7 @@ TEST_F(FileCodecTest, RoundTrip_PacketLZ4_Delta_MultiPacket) {
 }
 
 // ============================================================================
-// PacketLZ4Batch001 (async double-buffered batch LZ4)
+// PacketBatch001 with LZ4 (async double-buffered); with zstd: v16/zstd_packets_test.cpp
 // ============================================================================
 
 TEST_F(FileCodecTest, ResolveFileCodecId_BatchCompress) {
@@ -701,6 +701,11 @@ TEST_F(FileCodecTest, FileCodecSupportedInBuildQuery) {
     EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::PACKET_LZ4_BATCH_001));
 #else
     EXPECT_FALSE(fileCodecSupportedInBuild(FileCodecId::PACKET_LZ4_BATCH_001));
+#endif
+#ifdef BCSV_HAS_ZSTD
+    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::PACKET_ZSTD_BATCH_001));
+#else
+    EXPECT_FALSE(fileCodecSupportedInBuild(FileCodecId::PACKET_ZSTD_BATCH_001));
 #endif
 }
 

@@ -42,7 +42,7 @@ std::string errorOf(const std::function<void()>& action) {
 
 /// Every combination against docs/FORMAT.md 2.2, written down in numbers.
 TEST(FileFlagRules, EveryCombination) {
-    constexpr unsigned NOT_IMPLEMENTED_YET = 0x01E0;
+    constexpr unsigned NOT_IMPLEMENTED_YET = 0x0160;
     for (const uint8_t level : {uint8_t{0}, uint8_t{1}, uint8_t{9}}) {
         for (unsigned flags = 0; flags <= 0xFFFF; ++flags) {
             const unsigned rowCodec = flags & 0x0051;
@@ -83,15 +83,12 @@ TEST(FileFlagRules, FlagsSelectTheCodecs) {
     }
 }
 
-TEST(FileFlagRules, UnimplementedCodecsAreRefused) {
+TEST(FileFlagRules, UnimplementedRowCodecIsRefused) {
     const Layout layout({{"x", ColumnType::INT32}});
     RowCodecDispatch<Layout> rowCodec;
     rowCodec.setup(RowCodecId::FLAT001, layout);   // a codec bound before does not stay with the new layout
     EXPECT_NE(errorOf([&] { rowCodec.setup(RowCodecId::DELTA003, layout); }).find("delta_sparse"), std::string::npos);
     EXPECT_FALSE(rowCodec.isSetup());
-    FileCodecDispatch fileCodec;
-    EXPECT_NE(errorOf([&] { fileCodec.setup(FileCodecId::PACKET_ZSTD_BATCH_001); }).find("zstd"), std::string::npos);
-    EXPECT_FALSE(fileCodec.isSetup());
 }
 
 /// One bit after the other: passed to open(), then looked up in the file.

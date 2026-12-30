@@ -97,7 +97,7 @@ manual builds must supply both (see `README.md` § Installation).
 | `vle.hpp` | Variable-Length / Block-Length Encoding — zigzag for signed ints |
 | `checksum.hpp` | `Checksum` / `Checksum::Streaming` — xxHash64/32 wrapper |
 | `lz4_stream.hpp` | Streaming LZ4 compressor/decompressor with ring-buffer dictionary |
-| `lz4_block.hpp` | Stateless LZ4 block compressor/decompressor (batch codec) |
+| `lz4_block.hpp` | Stateless LZ4 block compressor (`BlockCodec`, `section.h`) |
 | `block_codec.hpp` | `BlockCodec` — one block with LZ4 or zstd, chosen at run time |
 | `std_charconv_compat.h` | `std::to_chars`/`from_chars` compatibility helpers |
 | `bcsv_c_api.h` | C API surface — opaque handles, `extern "C"` functions (C99 header) |
@@ -116,7 +116,7 @@ manual builds must supply both (see `README.md` § Installation).
 | `codec_file/file_codec_stream_lz4_001.h` | Stream-LZ4 (streaming LZ4, no packets/footer) |
 | `codec_file/file_codec_packet001.h` | Packet-Raw + footer index |
 | `codec_file/file_codec_packet_lz4_001.h` | Packet-LZ4-Streaming (per-row LZ4) |
-| `codec_file/file_codec_packet_lz4_batch001.h` | Packet-LZ4-Batch (whole-packet async LZ4, default with `BATCH_COMPRESS`) |
+| `codec_file/file_codec_packet_batch001.h` | Packet-Batch (one LZ4 or zstd block per packet, background thread; LZ4 is the default) |
 | `codec_file/packet_scan.h` | `scanPackets()` — complete packets found by walking framing (footer rebuild, bcsvRepair) |
 
 ### Sampler (`include/bcsv/sampler/`)
@@ -147,7 +147,7 @@ Root options (see root `CMakeLists.txt`, `cmake/GetGitVersion.cmake`,
 | `BUILD_TOOLS` | ON | Build the CLI tools |
 | `BUILD_TESTS` | ON | Build the GTest suite + C API tests + CTest integration |
 | `BUILD_BENCHMARKS` | ON | Add `benchmark/` (benchmarks pull Google Benchmark/FetchContent at configure time) |
-| `BCSV_ENABLE_BATCH_CODEC` | ON | Batch-LZ4 file codec (requires threading) |
+| `BCSV_ENABLE_BATCH_CODEC` | ON | Batch file codec (requires threading) |
 | `BCSV_ENABLE_ZSTD` | ON | zstd for the batch codec, which it needs; OFF for embedded builds |
 | `BCSV_WERROR` | ON | Treat compiler warnings as errors |
 | `BCSV_STRICT_VERSION` | OFF | Fail configure if `VERSION.txt` cannot be verified against git tags |

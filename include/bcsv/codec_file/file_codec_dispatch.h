@@ -34,8 +34,9 @@
 #include "file_codec_packet001.h"
 #include "file_codec_packet_lz4_001.h"
 #ifdef BCSV_HAS_BATCH_CODEC
-#include "file_codec_packet_lz4_batch001.h"
+#include "file_codec_packet_batch001.h"
 #endif
+#include "../block_codec.hpp"
 #include "../definitions.h"
 #include "../byte_buffer.h"
 
@@ -48,6 +49,26 @@
 #include <utility>
 
 namespace bcsv {
+
+namespace detail {
+    /// Why this build has no codec @p id (see the CMake options); nullptr if it has.
+    inline constexpr const char* missingFileCodec(FileCodecId id) noexcept {
+#ifndef BCSV_HAS_BATCH_CODEC
+        if (id == FileCodecId::PACKET_LZ4_BATCH_001)
+            return "PACKET_LZ4_BATCH_001 requires BCSV_HAS_BATCH_CODEC (CMake: BCSV_ENABLE_BATCH_CODEC=ON)";
+#endif
+#if !defined(BCSV_HAS_BATCH_CODEC) || !defined(BCSV_HAS_ZSTD)
+        if (id == FileCodecId::PACKET_ZSTD_BATCH_001) return NO_ZSTD_IN_BUILD;
+#endif
+        (void)id;
+        return nullptr;
+    }
+}
+
+/// True if this build can read and write files of codec @p id.
+inline constexpr bool fileCodecSupportedInBuild(FileCodecId id) noexcept {
+    return detail::missingFileCodec(id) == nullptr;
+}
 
 class FileCodecDispatch {
 public:
@@ -92,9 +113,10 @@ public:
 
     // ── Setup ───────────────────────────────────────────────────────────
 
-    /// Select and construct a concrete file codec by ID.
+    /// Select and construct a concrete file codec by ID. Throws if this build does not have it.
     void setup(FileCodecId id) {
         destroy();
+        if (const char* reason = detail::missingFileCodec(id)) throw std::logic_error(reason);
         codec_id_ = id;
 
         switch (id) {
@@ -111,16 +133,11 @@ public:
                 constructCodec<FileCodecPacketLZ4001>();
                 break;
             case FileCodecId::PACKET_LZ4_BATCH_001:
+            case FileCodecId::PACKET_ZSTD_BATCH_001:   // the header flag tells the codec
 #ifdef BCSV_HAS_BATCH_CODEC
-                constructCodec<FileCodecPacketLZ4Batch001>();
-#else
-                throw std::logic_error(
-                    "FileCodecDispatch::setup: PACKET_LZ4_BATCH_001 requires "
-                    "BCSV_HAS_BATCH_CODEC (CMake: BCSV_ENABLE_BATCH_CODEC=ON)");
+                constructCodec<FileCodecPacketBatch001>();
 #endif
                 break;
-            case FileCodecId::PACKET_ZSTD_BATCH_001:
-                throw std::logic_error("File codec PACKET_ZSTD_BATCH_001 (packet_zstd_batch) is not implemented yet");
         }
         if (!ctx_) throw std::logic_error("FileCodecDispatch::setup: unsupported FileCodecId");
     }

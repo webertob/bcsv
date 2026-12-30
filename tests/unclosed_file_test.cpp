@@ -495,6 +495,11 @@ const CodecCase kCodecCases[] = {
     CodecCase{"Batch_ZoH",        RowKind::ZoH,   1, FileFlags::BATCH_COMPRESS},
     CodecCase{"Batch_Delta",      RowKind::Delta, 6, FileFlags::BATCH_COMPRESS},
 #endif
+#ifdef BCSV_HAS_ZSTD
+    CodecCase{"Zstd_Flat",        RowKind::Flat,  1, FileFlags::BATCH_COMPRESS | FileFlags::ZSTD_COMPRESS},
+    CodecCase{"Zstd_ZoH",         RowKind::ZoH,   1, FileFlags::BATCH_COMPRESS | FileFlags::ZSTD_COMPRESS},
+    CodecCase{"Zstd_Delta",       RowKind::Delta, 6, FileFlags::BATCH_COMPRESS | FileFlags::ZSTD_COMPRESS},
+#endif
 };
 
 INSTANTIATE_TEST_SUITE_P(PacketCodecs, UnclosedFileTest, ::testing::ValuesIn(kCodecCases), caseName);

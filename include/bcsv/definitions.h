@@ -143,12 +143,14 @@ namespace bcsv {
     constexpr size_t MAX_PACKET_SIZE         = 1024 * 1024 * 1024;              // 1GB maximum packet size
 
     /**
-     * @brief Default LZ4 compression level for Writer::open().
+     * @brief Default compression level for Writer::open().
      *
-     * "Level" is not a smooth 1-9 dial — it selects between two different LZ4
+     * With ZSTD_COMPRESS it is the zstd level: 3 writes fast, 6 gives smaller files.
+     *
+     * With LZ4, "level" is not a smooth 1-9 dial — it selects between two different LZ4
      * compressors, and which one depends on the file codec:
      *
-     *   FileCodecPacketLZ4Batch001 (the default codec, whole-packet blocks)
+     *   FileCodecPacketBatch001 (the default codec, whole-packet blocks)
      *     levels 1-5 : LZ4_compress_fast, acceleration = 10 - level
      *     levels 6-9 : LZ4HC,             hc level     = level + 3
      *
@@ -161,7 +163,7 @@ namespace bcsv {
      * ratio is; 7-9 cost significantly more CPU for well under 1% further gain.
      *
      * Compression level does not affect the wire format — LZ4HC emits ordinary
-     * LZ4 blocks, and LZ4BlockDecompressor reads both without being told which.
+     * LZ4 blocks, and the decompressor reads both without being told which.
      * Only `level > 0` is meaningful to a reader (see resolveFileCodecId).
      */
     constexpr size_t DEFAULT_COMPRESSION_LEVEL = 6;
@@ -220,7 +222,7 @@ namespace bcsv {
 
         /// Defined, but this library has no code for them yet. Whoever adds it removes the flag here.
         inline constexpr FileFlags UNIMPLEMENTED_FILE_FLAGS =
-            FileFlags::SCHEMA_SECTION | FileFlags::DELTA_SPARSE | FileFlags::ZSTD_COMPRESS | FileFlags::HEADER_METADATA;
+            FileFlags::SCHEMA_SECTION | FileFlags::DELTA_SPARSE | FileFlags::HEADER_METADATA;
 
         /// The flags of files up to 1.5. Writers up to 1.5.26 also stored any other
         /// bit the caller passed, so readers ignore the rest in those files.
@@ -281,7 +283,7 @@ namespace bcsv {
         STREAM_LZ4_001,         ///< Stream-LZ4: no packets, streaming LZ4 compression, per-row XXH32 checksums
         PACKET_001,             ///< Packet-Raw: packet framing + checksums, no compression
         PACKET_LZ4_001,         ///< Packet-LZ4-Streaming: packet framing + streaming LZ4
-        PACKET_LZ4_BATCH_001,   ///< Packet-LZ4-Batch: packet framing + batch LZ4, async double-buffered I/O
+        PACKET_LZ4_BATCH_001,   ///< Packet-LZ4-Batch: one LZ4 block per packet, async double-buffered I/O
         PACKET_ZSTD_BATCH_001,  ///< Packet-Zstd-Batch: as PACKET_LZ4_BATCH_001, compressed with zstd
     };
 

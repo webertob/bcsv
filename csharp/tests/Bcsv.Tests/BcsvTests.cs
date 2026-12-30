@@ -853,13 +853,35 @@ public class BcsvTests : IDisposable
         layout.AddColumn("x", ColumnType.Int32);
         Assert.Throws<BcsvException>(() => layout.SetColumnType(0, ColumnType.Float16));
         Assert.Equal(ColumnType.Int32, layout.ColumnType(0));
-        layout.SetColumnType(0, ColumnType.Int64);
-        using var writer = new BcsvWriter(layout);
+    }
+
+    [Fact]
+    public void Zstd_RoundTrip()
+    {
         var path = TmpFile("zstd.bcsv");
-        var ex = Assert.Throws<BcsvException>(
-            () => writer.Open(path, flags: FileFlags.BatchCompress | FileFlags.ZstdCompress));
-        Assert.Contains("does not implement", ex.Message);
-        Assert.False(File.Exists(path));
+        const FileFlags zstd = FileFlags.BatchCompress | FileFlags.ZstdCompress;
+        using var layout = new BcsvLayout();
+        layout.AddColumn("x", ColumnType.Int32);
+        using (var writer = new BcsvWriter(layout))
+        {
+            Assert.Throws<BcsvException>(() => writer.Open(path, compression: 0, flags: zstd));
+            Assert.False(File.Exists(path));
+            writer.Open(path, compression: 3, flags: zstd);
+            for (int i = 0; i < 1000; i++)
+            {
+                writer.Row.SetInt32(0, i * 7);
+                writer.WriteRow();
+            }
+        }
+        using var reader = new BcsvReader();
+        reader.Open(path);
+        Assert.Equal(zstd | FileFlags.DeltaEncoding, reader.FileFlags);
+        for (int i = 0; i < 1000; i++)
+        {
+            Assert.True(reader.ReadNext());
+            Assert.Equal(i * 7, reader.Row.GetInt32(0));
+        }
+        Assert.False(reader.ReadNext());
     }
 
     /// <summary>

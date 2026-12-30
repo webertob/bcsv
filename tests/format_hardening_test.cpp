@@ -911,7 +911,7 @@ TEST_F(FormatHardeningTest, BatchTinyFileHugeDeclaredSizesRejected) {
         EXPECT_NE(reader.getErrorMsg().find("exceeds file size"), std::string::npos)
             << reader.getErrorMsg();
     }
-    // uncompressed_size far beyond LZ4's expansion bound from compressed_size.
+    // uncompressed_size far beyond the expansion bound of compressed_size.
     {
         fs::path p = writePatched("bomb_expansion.bcsv", 4u * 1024 * 1024, 4);
         ASSERT_FALSE(p.empty());

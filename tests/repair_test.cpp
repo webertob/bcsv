@@ -885,6 +885,9 @@ TEST_F(RepairTest, DamageBeforeReadablePackets) {
 #ifdef BCSV_HAS_BATCH_CODEC
         {"packet_lz4_batch", 1, FileFlags::BATCH_COMPRESS},
 #endif
+#ifdef BCSV_HAS_ZSTD
+        {"packet_zstd_batch", 1, FileFlags::BATCH_COMPRESS | FileFlags::ZSTD_COMPRESS},
+#endif
     };
     for (const auto& c : cases) {
         SCOPED_TRACE(c.name);
@@ -907,6 +910,9 @@ TEST_F(RepairTest, DamageBeforeReadablePackets) {
         EXPECT_FALSE(jsonContains(dry.stdout_text, "recovery_pct", "100")) << dry.stdout_text;
         EXPECT_TRUE(jsonContains(dry.stdout_text, "packets_discarded",
                                  std::to_string(index.size() - 1) + ",")) << dry.stdout_text;
+        if (c.flags != FileFlags::NONE) {   // one block: the damage shows when it is decompressed
+            EXPECT_NE(dry.stdout_text.find(": packet "), std::string::npos) << dry.stdout_text;
+        }
         EXPECT_NE(dry.stdout_text.find("can still be read by index"), std::string::npos)
             << dry.stdout_text;
 

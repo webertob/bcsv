@@ -14,7 +14,7 @@
  * @brief Compresses and decompresses one block with LZ4 or zstd, chosen at run time.
  *
  * zstd is optional: without BCSV_HAS_ZSTD (CMake: BCSV_ENABLE_ZSTD=OFF) every
- * attempt to use it throws.
+ * attempt to use it throws NO_ZSTD_IN_BUILD.
  */
 
 #include "byte_buffer.h"
@@ -37,6 +37,9 @@ namespace bcsv {
 
 enum class BlockAlgorithm : uint8_t { LZ4, ZSTD };
 
+inline constexpr const char* NO_ZSTD_IN_BUILD =
+    "zstd packets are not supported by this build (BCSV_ENABLE_ZSTD=OFF)";
+
 class BlockCodec {
 public:
     /// Prepares compress(). `level` is the BCSV compression level 1-9; for zstd it is the zstd level.
@@ -49,13 +52,13 @@ public:
             if (!zstd_) zstd_.reset(ZSTD_createCCtx());
             if (!zstd_) throw std::bad_alloc();
 #else
-            throwNoZstd();
+            throw std::runtime_error(NO_ZSTD_IN_BUILD);
 #endif
         }
         algorithm_ = algorithm;
     }
 
-    /// Appends the compressed block to `out`. Needs init().
+    /// Appends the compressed block to `out`. Needs init(). `raw` must not be empty: LZ4 has no block for that.
     void compress(std::span<const std::byte> raw, ByteBuffer& out) {
         if (algorithm_ == BlockAlgorithm::LZ4) {
             lz4_.compress(raw, out);
@@ -73,7 +76,8 @@ public:
 #endif
     }
 
-    /// Fills `raw` exactly; throws if `stored` is damaged or holds another number of bytes.
+    /// Fills `raw` exactly. Throws std::runtime_error if `stored` is damaged or holds another number
+    /// of bytes, std::bad_alloc if there is no memory for zstd to work in.
     static void decompress(BlockAlgorithm algorithm, std::span<const std::byte> stored,
                            std::span<std::byte> raw) {
         if (algorithm == BlockAlgorithm::LZ4) {
@@ -89,13 +93,15 @@ public:
 #ifdef BCSV_HAS_ZSTD
         // Exactly one frame that states its size. Decompressing it in one call into a
         // buffer of that size allocates nothing for the window the frame asks for.
+        const std::unique_ptr<ZSTD_DCtx, FreeZstd> context(ZSTD_createDCtx());
+        if (!context) throw std::bad_alloc();
         if (ZSTD_getFrameContentSize(stored.data(), stored.size()) != raw.size() ||
             ZSTD_findFrameCompressedSize(stored.data(), stored.size()) != stored.size() ||
-            ZSTD_decompress(raw.data(), raw.size(), stored.data(), stored.size()) != raw.size()) {
+            ZSTD_decompressDCtx(context.get(), raw.data(), raw.size(), stored.data(), stored.size()) != raw.size()) {
             throw std::runtime_error("zstd block is damaged");
         }
 #else
-        throwNoZstd();
+        throw std::runtime_error(NO_ZSTD_IN_BUILD);
 #endif
     }
 
@@ -110,14 +116,10 @@ private:
 #ifdef BCSV_HAS_ZSTD
     struct FreeZstd {
         void operator()(ZSTD_CCtx* context) const noexcept { ZSTD_freeCCtx(context); }
+        void operator()(ZSTD_DCtx* context) const noexcept { ZSTD_freeDCtx(context); }
     };
     std::unique_ptr<ZSTD_CCtx, FreeZstd> zstd_;
     int zstd_level_{0};
-#else
-    [[noreturn]] static void throwNoZstd() {
-        throw std::runtime_error(
-            "file uses zstd packets, but this build has no zstd support (BCSV_ENABLE_ZSTD)");
-    }
 #endif
     LZ4BlockCompressor lz4_;
     BlockAlgorithm     algorithm_{BlockAlgorithm::LZ4};

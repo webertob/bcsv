@@ -87,18 +87,20 @@ class TestCsv2Bcsv:
         assert csv_rows(out) == CANON_ROWS
 
     @pytest.mark.parametrize("fcodec", [
-        "stream", "stream_lz4", "packet", "packet_lz4", "packet_lz4_batch",
+        "stream", "stream_lz4", "packet", "packet_lz4", "packet_lz4_batch", "packet_zstd_batch",
     ])
     def test_file_codec_roundtrip(self, tools, canon_csv, tmp_path, fcodec):
         bcsv = tmp_path / f"fc_{fcodec}.bcsv"
         out = tmp_path / f"rt_{fcodec}.csv"
         run_tool(tools["csv2bcsv"], "--file-codec", fcodec, "-f", canon_csv["csv"], bcsv)
+        # The codec really used, not only a file with the right values.
+        assert f"File codec: {fcodec}\n" in run_tool(tools["bcsvHeader"], "-v", bcsv).stdout
         run_tool(tools["bcsv2csv"], bcsv, "-o", out)
         assert csv_rows(out) == CANON_ROWS
 
     @pytest.mark.parametrize("rcodec", ["flat", "zoh", "delta"])
     @pytest.mark.parametrize("fcodec", [
-        "stream", "stream_lz4", "packet", "packet_lz4", "packet_lz4_batch",
+        "stream", "stream_lz4", "packet", "packet_lz4", "packet_lz4_batch", "packet_zstd_batch",
     ])
     def test_codec_matrix_parity(self, tools, canon_csv, tmp_path, rcodec, fcodec):
         bcsv = tmp_path / f"matrix_{rcodec}_{fcodec}.bcsv"

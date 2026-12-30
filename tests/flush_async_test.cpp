@@ -190,7 +190,7 @@ TEST_F(FlushAsyncTest, BackgroundWriteFailureIsReported) {
         w.flush();
     } catch (const std::exception& e) {
         threw = true;
-        EXPECT_NE(std::string(e.what()).find("FileCodecPacketLZ4Batch001"), std::string::npos) << e.what();
+        EXPECT_NE(std::string(e.what()).find("FileCodecPacketBatch001"), std::string::npos) << e.what();
     }
     EXPECT_TRUE(threw) << "a failed background write went unreported";
     try { w.close(); } catch (const std::exception&) {}

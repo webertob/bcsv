@@ -50,7 +50,7 @@
 #include "codec_file/file_codec_packet001.h"    // Packet-raw file codec
 #include "codec_file/file_codec_packet_lz4_001.h" // Packet-LZ4 file codec
 #ifdef BCSV_HAS_BATCH_CODEC
-#include "codec_file/file_codec_packet_lz4_batch001.h" // Batch-LZ4 async file codec
+#include "codec_file/file_codec_packet_batch001.h" // Batch async file codec, LZ4 or zstd
 #endif
 #include "codec_file/file_codec_dispatch.h"     // FileCodec runtime dispatch
 #include "row_visitors.h"  // Row visitor pattern concepts and helpers
