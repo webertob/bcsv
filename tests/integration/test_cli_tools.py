@@ -433,6 +433,17 @@ class TestBcsvGenerator:
     def test_help_exits_zero(self, tools):
         run_tool(tools["bcsvGenerator"], "--help")
 
+    @pytest.mark.parametrize("tool", ["bcsvGenerator", "bcsvSampler"])
+    def test_writer_open_error_is_reported(self, tools, canon_csv, tmp_path, tool):
+        out = tmp_path / "bad.bcsv"
+        args = (["-o", out, "-n", "10"] if tool == "bcsvGenerator"
+                else ["-c", "true", canon_csv["bcsv"], out])
+        r = run_tool(tools[tool], *args, "--file-codec", "packet_zstd_batch",
+                     "--compression-level", "0", check=False)
+        assert r.returncode != 0
+        assert "File is not open" not in r.stderr
+        assert "zstd" in r.stderr.lower()
+
     def test_overwrite_protection(self, tools, tmp_path):
         out = tmp_path / "prot.bcsv"
         run_tool(tools["bcsvGenerator"], "-o", out, "-f", "-n", "10")

@@ -67,7 +67,7 @@ Changed files:
 | `writer.h/.hpp` | Metadata and creation-time setters; passes the footer section to `finalize()`; `visitWriter(layout, rowCodec, fn)`, moved from `withWriter()` in `cli_common.h` |
 | `codec_file/file_codec_*.h`, `file_codec_dispatch.h` | `finalize(os, rows, footerSection = {})`; `isFooterMagic()` |
 | `codec_file/file_codec_packet_lz4_batch001.h` → `file_codec_packet_batch001.h` | Uses `BlockCodec`, also in the static `scanPacket()`; the old class name stays as an alias |
-| `codec_file/packet_scan.h` | Passes the block algorithm to `scanPacket()`; `fileCodecSupportedInBuild()` covers zstd |
+| `codec_file/packet_scan.h` | Passes the block algorithm to `scanPacket()`; `detail::missingFileCodec()` covers zstd |
 | `codec_row/row_codec_dispatch.h` | One `bind<Codec>()` replaces the hand-written functions per codec |
 | `csv_reader.hpp`, `csv_writer.hpp` | Use `csv_cell.h`; format small floats |
 | C API, `bindings.cpp`, C#, Unity; tools | Sections 7 and 8 |

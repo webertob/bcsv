@@ -692,20 +692,21 @@ TEST_F(FileCodecTest, StreamLZ4_ChecksumCorruption_Throws) {
 // Build capability query + optional-codec scan error
 // ============================================================================
 
-TEST_F(FileCodecTest, FileCodecSupportedInBuildQuery) {
-    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::STREAM_001));
-    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::STREAM_LZ4_001));
-    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::PACKET_001));
-    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::PACKET_LZ4_001));
+TEST_F(FileCodecTest, MissingFileCodecQuery) {
+    const auto supported = [](FileCodecId id) { return detail::missingFileCodec(id) == nullptr; };
+    EXPECT_TRUE(supported(FileCodecId::STREAM_001));
+    EXPECT_TRUE(supported(FileCodecId::STREAM_LZ4_001));
+    EXPECT_TRUE(supported(FileCodecId::PACKET_001));
+    EXPECT_TRUE(supported(FileCodecId::PACKET_LZ4_001));
 #ifdef BCSV_HAS_BATCH_CODEC
-    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::PACKET_LZ4_BATCH_001));
+    EXPECT_TRUE(supported(FileCodecId::PACKET_LZ4_BATCH_001));
 #else
-    EXPECT_FALSE(fileCodecSupportedInBuild(FileCodecId::PACKET_LZ4_BATCH_001));
+    EXPECT_FALSE(supported(FileCodecId::PACKET_LZ4_BATCH_001));
 #endif
 #ifdef BCSV_HAS_ZSTD
-    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::PACKET_ZSTD_BATCH_001));
+    EXPECT_TRUE(supported(FileCodecId::PACKET_ZSTD_BATCH_001));
 #else
-    EXPECT_FALSE(fileCodecSupportedInBuild(FileCodecId::PACKET_ZSTD_BATCH_001));
+    EXPECT_FALSE(supported(FileCodecId::PACKET_ZSTD_BATCH_001));
 #endif
 }
 

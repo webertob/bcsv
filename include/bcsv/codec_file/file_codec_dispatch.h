@@ -65,11 +65,6 @@ namespace detail {
     }
 }
 
-/// True if this build can read and write files of codec @p id.
-inline constexpr bool fileCodecSupportedInBuild(FileCodecId id) noexcept {
-    return detail::missingFileCodec(id) == nullptr;
-}
-
 class FileCodecDispatch {
 public:
     // ── Function pointer types ──────────────────────────────────────────

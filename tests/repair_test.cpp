@@ -11,7 +11,7 @@
  * @file repair_test.cpp
  * @brief Comprehensive tests for bcsvRepair tool
  *
- * Tests cover all 5 file codecs x 3 row codecs with realistic parameters:
+ * Tests cover the file codecs x 3 row codecs with realistic parameters:
  *   - 72-column schema (6 per type: bool, int/uint 8/16/32/64, float, double, string)
  *   - 8 MB packet size (library default = 8192 KB)
  *   - Enough rows to fill 3+ valid packets, plus 1-2 damaged
