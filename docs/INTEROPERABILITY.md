@@ -266,29 +266,16 @@ Caveats at the boundaries:
   row; `"nan"` fills **float** columns (float16/32/64, i.e. C++ `float` and
   `double`) with NaN and still aborts on every other type; `"zero"` fills every
   column with the BCSV default (`0` / `False` / `""`), which is what an unset
-  BCSV cell already holds. Both filling policies lose information: `"nan"` only
-  where a column also holds genuine NaNs (the two collapse and
-  `bcsv_to_parquet` cannot separate them), `"zero"` unconditionally — a filled
-  zero is indistinguishable from a measured zero.
-- Parquet **file-level key/value metadata** has no home in the BCSV header, so
-  the transcoders carry it in a `<output>.meta.json` companion file — written by
-  `parquet_to_bcsv(metadata2json=True)`, read back by
-  `bcsv_to_parquet(json2metadata=True)`, both on by default and both optional,
-  and readable from C#/Unity via `BcsvMetadata.ReadCompanion`. The document
-  records the BCSV file's SHA-256 and is refused if it does not match, so
-  provenance cannot attach to data it does not describe. Both readers hand back
-  only the `key_value_metadata` object — the Parquet footer pairs — and not the
-  document level that surrounds it (`source_path`, `source_sha256`,
-  `bcsv_sha256`, `bcsv_bytes`, `bcsv_rows`, `metadata_json_version`). The two
-  levels share a namespace: `source_sha256` at the document level is the digest
-  of the Parquet *input*, so a chain that already recorded a `source_sha256` in
-  the Parquet footer ends up with two different digests under one name at two
-  levels, describing two different links. Parse the JSON yourself for the
-  document level. An in-format channel is planned for 1.6.0; the transitional
-  companion APIs (`BcsvMetadata`/`ReadCompanion`, `pybcsv.read_metadata_json`)
-  are retired in that same release with a migration path from `.meta.json`
-  (see `DevelopmentTask_1.6.0.md` F1). Do not build long-lived code against the
-  companion.
+  BCSV cell already holds. A filled zero is indistinguishable from a measured
+  zero. For `"nan"` the file records how many nulls were filled per column, and
+  `bcsv_to_parquet(restore_nulls=True)` turns them back into nulls if the column
+  holds no other NaN; otherwise it raises and names the column.
+- Parquet **file-level key/value metadata** is stored in the header of the BCSV
+  file and restored by `bcsv_to_parquet`, byte for byte. Every binding reads it as
+  metadata of the file. The reserved keys `bcsv.provenance.*` say which file the
+  data comes from and are not exported to Parquet. Files that pybcsv 1.5 wrote
+  with a `.meta.json` next to them: see "Importing `.meta.json` files of 1.5" in
+  [python/README.md](../python/README.md).
 - BCSV has **no null type**: `NaN` is a value, not a missing-data marker.
 
 ### String Types
@@ -516,19 +503,14 @@ layout.add_column("player_name", ColumnType.STRING)
 
 ### 5. Document Units and Ranges
 
-Add metadata in an application sidecar or comments (until 1.6 in-format
-metadata lands; distinct from the transitional BCSV `.bcsv.meta.json` companion):
+Store them in the file:
 
 ```python
-# Write metadata file
-metadata = {
-    "timestamp": "Unix seconds since epoch",
-    "temperature": "Celsius, typical range -40 to 85",
-    "humidity": "Percentage, 0-100",
-    "sensor_id": "Format: SENSOR_XX where XX is 01-99"
-}
-with open("sensor_data.meta.json", "w") as f:
-    json.dump(metadata, f)
+writer.open("sensor_data.bcsv",
+            metadata={"sensor_id": "Format: SENSOR_XX where XX is 01-99"},
+            column_metadata={"timestamp": {"unit": "s", "description": "Unix time"},
+                             "temperature": {"unit": "°C", "description": "typically -40 to 85"},
+                             "humidity": {"unit": "%"}})
 ```
 
 ---

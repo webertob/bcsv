@@ -28,6 +28,7 @@ except ImportError:
 
 # Bundled CLI tools (csv2bcsv, bcsv2csv, ...) — see pybcsv.tools.run()/path()
 from . import tools
+from .companion import import_companion
 
 # Try to import pandas utilities if pandas is available
 try:
@@ -80,9 +81,7 @@ except ImportError:
 
 # Try to import Parquet utilities if pyarrow is available
 try:
-    from .parquet_utils import (
-        parquet_to_bcsv, bcsv_to_parquet, metadata_json_path, read_metadata_json
-    )
+    from .parquet_utils import parquet_to_bcsv, bcsv_to_parquet
 
     _PARQUET_AVAILABLE = True
 except ImportError:
@@ -97,18 +96,6 @@ except ImportError:
     def bcsv_to_parquet(*args, **kwargs):
         raise ImportError(
             "pyarrow is required for Parquet conversion. "
-            "Install with: pip install pybcsv[arrow]"
-        )
-
-    def metadata_json_path(*args, **kwargs):
-        raise ImportError(
-            "pyarrow is required for Parquet metadata helpers. "
-            "Install with: pip install pybcsv[arrow]"
-        )
-
-    def read_metadata_json(*args, **kwargs):
-        raise ImportError(
-            "pyarrow is required for Parquet metadata helpers. "
             "Install with: pip install pybcsv[arrow]"
         )
 
@@ -161,8 +148,7 @@ __all__ = [
     # Parquet interop
     "parquet_to_bcsv",
     "bcsv_to_parquet",
-    "metadata_json_path",
-    "read_metadata_json",
+    "import_companion",
     # Polars interop
     "read_polars",
     "write_polars",

@@ -383,11 +383,16 @@ def write_columns(
     """Write a dict of numpy arrays/lists to a BCSV file"""
 
 def read_to_arrow(
-    filename: str, columns: list | None = None, chunk_size: int = 0
+    filename: str,
+    columns: list | None = None,
+    chunk_size: int = 0,
+    *,
+    dictionary: bool = False,
 ) -> object:
     """
     Read a BCSV file into a pyarrow.Table via Arrow C Data Interface (zero-copy).
     Set chunk_size > 0 for chunked reading (returns Table from multiple batches).
+    dictionary=True returns string columns dictionary-encoded.
     """
 
 def write_from_arrow(

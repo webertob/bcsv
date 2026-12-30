@@ -3,6 +3,7 @@
 from typing import Any, Dict, Optional
 
 from . import tools as tools
+from .companion import import_companion as import_companion
 from ._bcsv import (
     ColumnType as ColumnType,
     ColumnDefinition as ColumnDefinition,
@@ -83,9 +84,8 @@ def parquet_to_bcsv(
     benchmark: bool = False,
     json_output: bool = False,
     null_policy: str = "reject",
-    metadata2json: bool = True,
     source_hash: bool = True,
-    bcsv_hash: bool = True,
+    metadata: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]: ...
 def bcsv_to_parquet(
     input_path: str,
@@ -100,14 +100,9 @@ def bcsv_to_parquet(
     verbose: bool = False,
     benchmark: bool = False,
     json_output: bool = False,
-    json2metadata: bool = True,
-    metadata: Optional[Dict[str, str]] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+    restore_nulls: bool = False,
 ) -> Dict[str, Any]: ...
-def metadata_json_path(bcsv_path: str) -> str: ...
-def read_metadata_json(
-    bcsv_path: str,
-    expected_rows: Optional[int] = None,
-) -> Optional[Dict[str, str]]: ...
 def read_polars(
     filename: str,
     columns: object = None,

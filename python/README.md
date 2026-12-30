@@ -188,10 +188,8 @@ parquet2bcsv input.parquet -o output.bcsv
 #   --file-codec {packet_lz4_batch,...}   file codec (default: packet_lz4_batch; packet_zstd_batch is smaller)
 #   --chunk-size N                        rows per streamed batch (default: 512000)
 #   --null-policy {reject,nan,zero}       Parquet nulls (default: reject)
-#   --no-metadata2json                    skip <output>.meta.json
-#   --no-source-hash                      omit the source Parquet's SHA-256
-#   --no-bcsv-hash                        omit the output BCSV's SHA-256 (weakens the
-#                                         companion's binding to a heuristic)
+#   --no-metadata                         do not store the key/value metadata of the source
+#   --no-source-hash                      do not record the source's SHA-256 (saves reading it twice)
 #   -f/--force                            overwrite an existing output
 
 # BCSV → Parquet
@@ -200,7 +198,8 @@ bcsv2parquet input.bcsv -o output.parquet
 #   --slice 10:100          Python-style row slice
 #   --unflatten (default)   reconstruct nested structs from dotted/bracketed names
 #   --no-unflatten          keep flat columns (names like 'a.b', 'vals[0]')
-#   --no-json2metadata      ignore <input>.meta.json instead of restoring it
+#   --no-metadata           do not write the metadata to the Parquet file
+#   --restore-nulls         NaN back to null where '--null-policy nan' filled them; checked, see below
 #   --parquet-compression {none,snappy,gzip,zstd,lz4}
 ```
 
@@ -223,45 +222,27 @@ columns using dotted (`location.lat`) and bracketed (`vals[0]`) names;
   `zero` fills every type with the BCSV default — what an unset cell already
   holds — and is the only policy that can carry integer, bool or string nulls.
 
-  Both filling policies lose information, differently. `nan` only loses it when
-  the column *also* holds genuine NaNs, in which case the two collapse and
-  `bcsv2parquet` cannot separate them. `zero` is unconditionally lossy: a filled
-  zero is indistinguishable from a measured zero, so nothing downstream can tell
-  the sample was missing. Choose it only when a consumer genuinely treats
-  `0`/`False`/`""` as absent.
-- **File-level metadata** (`--no-metadata2json` / `--no-json2metadata`): BCSV's
-  header has no key/value section, so `parquet2bcsv` writes the source's Parquet
-  key/value metadata to `<output>.meta.json` (`metadata2json=True` by default)
-  and `bcsv2parquet` restores it into the output footer
-  (`json2metadata=True` by default). pyarrow's internal `ARROW:schema` key is
-  excluded. The file is optional in both directions: suppress its generation
-  with `--no-metadata2json`, and `bcsv2parquet` works fine without one — the
-  output simply carries no key/value metadata.
+  `zero` is lossy: a filled zero is indistinguishable from a measured zero. Choose
+  it only when a consumer genuinely treats `0`/`False`/`""` as absent.
 
-  It records the BCSV file's SHA-256 and refuses to be applied to a file whose
-  digest does not match, so a document left over from an earlier conversion to
-  the same output name cannot stamp unrelated data with someone else's
-  provenance. `--no-bcsv-hash` skips that read pass, but then the binding rests
-  on byte size and row count alone — a heuristic two recordings of the same
-  shape can both satisfy, not an identity check.
+  A null in a struct or fixed-size list is a null of each column made from it.
+- **Restoring nulls** (`--restore-nulls`, `restore_nulls=True`): `parquet2bcsv` records
+  which columns were nullable and how many nulls it filled. `bcsv2parquet` turns NaN back
+  into null in these columns, but only if the policy was `nan` and each column still
+  holds exactly that many NaNs. Otherwise a NaN may have been measured, and it raises and
+  names the column; leave that column out with `--columns`, or keep the NaNs. The count is in the footer,
+  so files of `stream` codecs and interrupted files are refused if they hold NaNs.
+- **File-level metadata**: `parquet2bcsv` stores the key/value pairs of the Parquet
+  file in the header of the BCSV file, and `bcsv2parquet` writes them back unchanged.
+  pyarrow's own keys `ARROW:schema` and `pandas` are left out. A source with a key that starts
+  with `bcsv.` or is not UTF-8 is refused; `metadata=` or `--no-metadata` replaces its pairs.
+  Parquet metadata has no types: numbers, `bool`, `None` and JSON values that were set in a BCSV
+  file become JSON text there. Column attributes such as units are not exported.
+- **Provenance:** `reader.header_metadata()` shows where a converted file comes from:
+  `bcsv.provenance.source_path` (file name), `.source_sha256`, `.converter`, `.null_policy`.
 
-  `read_metadata_json` and `BcsvMetadata.ReadCompanion` return only the
-  document's `key_value_metadata` object — the Parquet footer pairs, verbatim.
-  The document level around it (`metadata_json_version`, `source_path`,
-  `source_sha256`, `bcsv_sha256`, `bcsv_bytes`, `bcsv_rows`) describes the
-  conversion itself and is not returned; parse the JSON if you need it. Mind
-  that the two levels share one namespace: `source_sha256` at the document level
-  is the digest of the **Parquet input**, while a pipeline that stamped its own
-  `source_sha256` into the Parquet footer leaves a different digest under the
-  same name inside `key_value_metadata`. Same name, two levels, two different
-  links of the chain — `source_path`, `bcsv_sha256`, `bcsv_bytes`, `bcsv_rows`
-  and `metadata_json_version` behave the same way.
-
-  1.6.0 replaces this transitional companion with in-format typed metadata in all
-  bindings. Per `DevelopmentTask_1.6.0.md` F1, `read_metadata_json` /
-  `BcsvMetadata.ReadCompanion` / `MiniJson` are retired in that same release
-  with a migration path from legacy `.meta.json` files (see item E12 in
-  `ToDo.md`). Do not build long-lived code against the companion.
+  pybcsv 1.5 kept all this in `<output>.meta.json`; see
+  [below](#importing-metajson-files-of-15) for these files.
 - **Random access:** the `packet*` file codecs write a footer index, so
   `ReaderDirectAccess` / `BcsvReader.Read(index)` work on the output. The
   `stream` and `stream_lz4` codecs write no packets and no footer — the result
@@ -468,6 +449,26 @@ pybcsv.convert_file(src, dst, *, to="1.6", row_codec=None, file_codec=None,
 - The output must be another file than the input. An existing one is refused without `overwrite`. After an error
   there is no output.
 
+### Importing `.meta.json` files of 1.5
+
+pybcsv 1.5 wrote the metadata of a converted Parquet file to `<file>.bcsv.meta.json`. 1.6 does not read
+this file any more; `bcsv_to_parquet()` warns if it finds one that was not imported. Move it into the BCSV file once:
+
+```bash
+bcsv-import-companion recordings/*.bcsv        # or *.bcsv.meta.json
+```
+
+```python
+pybcsv.import_companion("data.bcsv")           # returns the report of convert_file()
+```
+
+- The file becomes a file of version 1.6: **programs of 1.5 cannot read it any more**. Rows, codecs and creation time stay.
+- The `.meta.json` must describe the file: size, SHA-256 and number of rows are checked, and nothing is changed if one differs.
+  If it was written with `bcsv_hash=False`, there is no SHA-256 to check.
+- `key_value_metadata` becomes the metadata of the file, `source_path` and `source_sha256` become `bcsv.provenance.*`.
+- The new file replaces the old one after it was verified. The `.meta.json` stays; delete it when you no longer need it.
+- The command goes on after an error and then ends with exit code 1.
+
 ### Files whose writer never reached close()
 
 A writer ended by a crash or `SIGKILL` leaves no footer, and usually a cut last
@@ -626,6 +627,10 @@ pybcsv.read_dataframe(filename, columns=None,
 #   optimize_dtypes=False: int64/float64 as pandas infers from Python values,
 #     instead of the width of the BCSV column types.
 
+# Arrow (requires pyarrow)
+pybcsv.read_to_arrow(filename, columns=None, chunk_size=0, *, dictionary=False)   # -> pa.Table
+#   dictionary=True: string columns as Arrow dictionary arrays (1.6). Saves memory if values repeat.
+
 # CSV conversion (requires pandas)
 pybcsv.from_csv(csv_file, bcsv_file, compression_level=6, type_hints=None)
 pybcsv.to_csv(bcsv_file, csv_file)
@@ -663,14 +668,15 @@ python/
 │   ├── bindings.cpp          # C++ nanobind bindings
 │   ├── pandas_utils.py       # Pandas/CSV integration (write_dataframe/read_dataframe, from_csv/to_csv)
 │   ├── polars_utils.py       # Polars integration (read_polars/write_polars)
-│   ├── parquet_utils.py      # Parquet ↔ BCSV converters + companion metadata
+│   ├── parquet_utils.py      # Parquet ↔ BCSV converters
+│   ├── companion.py          # Import of .meta.json files of 1.5
 │   └── tools.py              # Bundled CLI tool discovery/run helpers
 ├── examples/
 │   ├── basic_usage.py        # Core BCSV operations
 │   ├── pandas_integration.py # DataFrame examples
 │   ├── advanced_usage.py     # DirectAccess, Sampler, CSV, columnar I/O
 │   └── performance_benchmark.py
-├── tests/                    # 25 test modules + conftest.py (pytest)
+├── tests/                    # 29 test modules + conftest.py (pytest)
 ├── benchmarks/               # Python benchmark runner
 ├── CMakeLists.txt            # scikit-build-core CMake build + optional CLI tools
 ├── sync_headers.py           # Syncs ../include and CLI sources for sdist builds
