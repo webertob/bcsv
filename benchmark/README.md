@@ -116,7 +116,8 @@ to `benchmark/results/<hostname>/compare_versions/<time>/` (`comparison.md`, `ve
 `--out`. The exit code is 1 when any measurement failed.
 
 `--program=bench_gate_workloads` measures the gate workloads instead of the dataset profiles, and
-`--cxxflags` adds compiler flags for every version (e.g. another code alignment).
+`--cxxflags` adds compiler flags for every version (e.g. another code alignment). GCC builds always use
+`--param inline-unit-growth=1000` (see `GCC_FLAGS`).
 
 ## Release gates (`gates.py`)
 

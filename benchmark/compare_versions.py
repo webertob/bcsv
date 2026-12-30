@@ -54,6 +54,9 @@ ROOT = project_root()
 CXX = os.environ.get("CXX", "g++")
 CC = os.environ.get("CC", "gcc")
 FLAGS = ["-O3", "-DNDEBUG"]
+# The harness is one large translation unit. Past GCC's default inlining budget, any new function
+# can change how unrelated code is inlined, and so shift results that the library did not touch.
+GCC_FLAGS = ["--param", "inline-unit-growth=1000"]
 CONTROL = "control"
 
 
@@ -123,6 +126,11 @@ def build_lz4(cache: Path, compiler: str) -> list[Path]:
     return objects
 
 
+def build_flags(compiler: str, cxxflags: tuple[str, ...]) -> list[str]:
+    """compiler: first line of `$CXX --version`."""
+    return [*FLAGS, *([] if "clang" in compiler else GCC_FLAGS), *cxxflags]
+
+
 def build(version: Version, cache: Path, compiler: str, lz4: list[Path],
           program: str = "bench_macro_datasets", cxxflags: tuple[str, ...] = ()) -> None:
     """Compile a harness program against the version's headers, unless already done."""
@@ -132,7 +140,7 @@ def build(version: Version, cache: Path, compiler: str, lz4: list[Path],
         re.match(r"(\d+)\.(\d+)\.(\d+)", (version.tree / "VERSION.txt").read_text(encoding="utf-8"))
     if number is None:
         raise RuntimeError(f"{version.name}: no version number in VERSION.txt")
-    flags = [*FLAGS, *cxxflags]
+    flags = build_flags(compiler, cxxflags)
     out = cache / "bin" / content_hash([include / "bcsv", *harness], f"{compiler} {flags} {number[0]}")
     version.binary = out / program
     if version.binary.exists():
@@ -304,7 +312,7 @@ def main() -> int:
     payloads, failures = measure(versions, profiles, args, cpus)
 
     host = {k: v for k, v in platform_info().items() if k != "hostname"}
-    header = [f"{host['cpu_model']}, {compiler}, `{' '.join([*FLAGS, *cxxflags])}`, CPUs {', '.join(map(str, cpus)) or 'not pinned'}.",
+    header = [f"{host['cpu_model']}, {compiler}, `{' '.join(build_flags(compiler, cxxflags))}`, CPUs {', '.join(map(str, cpus)) or 'not pinned'}.",
               f"{len(profiles)} profiles × {args.rows:,} rows ({args.data}), {args.repetitions} interleaved repetitions, "
               f"fastest of {args.iterations} passes each; {(time.time() - started) / 60:.1f} minutes."]
     text = report(versions, payloads, failures, header)
@@ -313,7 +321,7 @@ def main() -> int:
                                            "compare_versions" / f"{datetime.now():%Y%m%d_%H%M%S}")
     out.mkdir(parents=True, exist_ok=True)
     write_json(out / "versions.json", {
-        "host": host, "compiler": compiler, "flags": [*FLAGS, *cxxflags], "pin_cpus": cpus,
+        "host": host, "compiler": compiler, "flags": build_flags(compiler, cxxflags), "pin_cpus": cpus,
         "options": {k: v for k, v in vars(args).items() if k not in ("out", "build_cache", "jobs")},
         "harness": git_state(ROOT), "versions": {v.name: v.source for v in versions},
         "failures": failures, "payloads": payloads,
