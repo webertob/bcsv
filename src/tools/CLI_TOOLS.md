@@ -548,7 +548,7 @@ Validate BCSV files in three modes: structure inspection, pattern validation aga
 
 ```bash
 bcsvValidate -i data.bcsv                                   # Structure check
-bcsvValidate -i data.bcsv --deep                             # Parse every row
+bcsvValidate -i data.bcsv --deep                             # Also check the packet index
 bcsvValidate -i data.bcsv -p sensor_noisy -n 10000           # Pattern validation
 bcsvValidate -i a.bcsv --compare b.bcsv                      # File comparison
 bcsvValidate -i a.bcsv --compare b.csv --tolerance 1e-6      # With float tolerance
@@ -567,7 +567,7 @@ bcsvValidate --list                                          # List profiles
 | `--compare FILE` | Second file for comparison (BCSV or CSV) | |
 | `--tolerance TOL` | Float/double comparison tolerance | `0.0` |
 | `--max-errors N` | Maximum mismatches to report | `10` |
-| `--deep` | Parse every row during structure check | |
+| `--deep` | Also read every row by index (every row is read once without it) | |
 | `--json` | Machine-readable JSON output | |
 | `--list` | List available profiles and exit | |
 | `-v, --verbose` | Verbose output | |

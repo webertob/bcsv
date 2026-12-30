@@ -4,7 +4,10 @@ Port of tests/test_cli_tools.sh — CSV round-trip, codec variants, head/tail,
 header display, generator, pipeline, and edge cases.
 """
 import csv
+import json
+import os
 import re
+import struct
 import pytest
 from pathlib import Path
 from helpers import (
@@ -1298,3 +1301,109 @@ class TestCsvDiskFull:
                                stderr=subprocess.PIPE, text=True)
         assert r.returncode == 1
         assert "I/O failure" in r.stderr
+
+
+def damage_spots(data, stream):
+    """Where to flip a bit: in packets and their checksums, or in rows."""
+    if stream:
+        return {"middle row": len(data) // 2, "last row": len(data) - 2}
+    footer = len(data) - struct.unpack_from("<I", data, len(data) - 20)[0]
+    offsets = [struct.unpack_from("<Q", data, i)[0] for i in range(footer + 4, len(data) - 24, 16)]
+    assert len(offsets) > 3
+    middle = len(offsets) // 2
+    return {
+        "first packet": offsets[0] + 40,
+        "middle packet": (offsets[middle] + offsets[middle + 1]) // 2,
+        "middle packet header": offsets[middle] + 1,
+        "middle packet checksum": offsets[middle + 1] - 1,
+        "last packet checksum": footer - 1,
+        "footer checksum": len(data) - 1,
+    }
+
+
+@pytest.mark.parametrize("row_codec", ["flat", "delta"])
+@pytest.mark.parametrize("file_codec", ["packet", "packet_lz4", "packet_lz4_batch", "stream", "stream_lz4"])
+def test_damage_is_an_error_in_every_reading_tool(tools, tmp_path, row_codec, file_codec):
+    """Up to 1.5.27 bcsvTail only warned, bcsvValidate passed a damaged packet, bcsvCompare
+    did not check the last packet of the second file, and bcsvSampler left an output behind."""
+    good, bad, out = tmp_path / "good.bcsv", tmp_path / "bad.bcsv", tmp_path / "out.bcsv"
+    run_tool(tools["bcsvGenerator"], "-o", good, "-n", "20000", "--block-size", "64",
+             "--row-codec", row_codec, "--file-codec", file_codec)
+
+    def commands(path):
+        return {
+            "bcsv2csv": [path, "-"],
+            "bcsvHead": ["-n", "1000000", path],
+            "bcsvTail": ["-n", "1000000", path],
+            "bcsvCompare": [good, path],
+            "bcsvCompare ": [path, good],
+            "bcsvValidate": ["-i", path],
+            "bcsvValidate ": ["-i", good, "--compare", path],
+            "bcsvSampler": ["-c", "true", path, out],
+            "bcsvCast": ["--optimize", path, out],
+        }
+
+    for tool, args in commands(good).items():   # what fails below is the damage, not the command
+        out.unlink(missing_ok=True)
+        r = run_tool(tools[tool.strip()], *args, check=False)
+        assert r.returncode == 0, (tool, r.stderr)
+    data = good.read_bytes()
+    for where, position in damage_spots(data, file_codec.startswith("stream")).items():
+        damaged = bytearray(data)
+        damaged[position] ^= 0x10
+        bad.write_bytes(damaged)
+        for tool, args in commands(bad).items():
+            out.unlink(missing_ok=True)
+            r = run_tool(tools[tool.strip()], *args, check=False)
+            assert r.returncode != 0, (where, tool)
+            assert "error" in r.stderr.lower() or "failed" in r.stderr.lower(), (where, tool, r.stderr)
+            assert not out.exists(), (where, tool)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_mode_of_new_and_replaced_files(tools, tmp_path):
+    """csv2bcsv and bcsvCast made their files private (0600) up to 1.5.27."""
+    csv_path = tmp_path / "m.csv"
+    csv_path.write_text("a\n1\n300\n")
+    plain = tmp_path / "plain"
+    plain.touch()                       # what the umask of this process gives
+    out, cast = tmp_path / "m.bcsv", tmp_path / "cast.bcsv"
+    run_tool(tools["csv2bcsv"], csv_path, out)
+    run_tool(tools["bcsvCast"], "--optimize", out, cast)
+    assert out.stat().st_mode == cast.stat().st_mode == plain.stat().st_mode
+    out.chmod(0o640)
+    run_tool(tools["bcsvCast"], "--static", "0=int64", "--in-place", out)
+    assert out.stat().st_mode & 0o777 == 0o640
+    run_tool(tools["csv2bcsv"], "-f", csv_path, out)
+    assert out.stat().st_mode & 0o777 == 0o640
+
+
+@pytest.mark.parametrize("tool,args", [("bcsvSampler", ["-c", "true", "-f"]), ("bcsv2csv", [])])
+def test_output_must_not_be_the_input(tools, tmp_path, tool, args):
+    """Up to 1.5.27 the input was truncated while it was read."""
+    path = tmp_path / "in.bcsv"
+    run_tool(tools["bcsvGenerator"], "-o", path, "-n", "20000", "--block-size", "64")
+    before = path.read_bytes()
+    for output in (path, f"{tmp_path}/./in.bcsv"):
+        r = run_tool(tools[tool], *args, path, output, check=False)
+        assert r.returncode == 1 and "input file" in r.stderr, r.stderr
+        assert path.read_bytes() == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="not allowed in a file name")
+def test_json_output_with_control_characters(tools, tmp_path):
+    """They have to be escaped in JSON; so do quotes."""
+    name = 'a\x01\x1f"b'
+    csv_path, path = tmp_path / f"{name}.csv", tmp_path / f"{name}.bcsv"
+    csv_path.write_text("x\x02y\n1\n2\n")
+
+    def blob(r):
+        return json.loads(next(line for line in r.stderr.splitlines() if line.startswith("{")))
+
+    r = run_tool(tools["csv2bcsv"], "--benchmark", "--json", csv_path, path)
+    assert blob(r)["output_file"] == str(path)
+    r = run_tool(tools["bcsv2csv"], "--benchmark", "--json", path, tmp_path / "out.csv")
+    assert blob(r)["input_file"] == str(path)
+    info = json.loads(run_tool(tools["bcsvValidate"], "-i", path, "--json").stdout)
+    assert (info["file"], info["columns"][0]["name"]) == (str(path), "x\x02y")
+    assert json.loads(run_tool(tools["bcsvRepair"], "-i", path, "--dry-run", "--json").stdout)["input"] == str(path)

@@ -182,7 +182,15 @@ private:
                 case '\n': out += "\\n";  break;
                 case '\r': out += "\\r";  break;
                 case '\t': out += "\\t";  break;
-                default:   out += c;      break;
+                default:
+                    if (static_cast<unsigned char>(c) < 0x20) {   // not allowed as it is
+                        out += "\\u00";
+                        out += "01"[c >> 4];
+                        out += "0123456789abcdef"[c & 15];
+                    } else {
+                        out += c;
+                    }
+                    break;
             }
         }
         return out;

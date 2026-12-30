@@ -49,6 +49,15 @@ the API stays compatible.
   last packet if zeros had replaced its end marker or checksum, and could keep a row
   that cannot be decoded, and the zeros behind it as rows; the repaired file then
   raised an error when it was read.
+- **Tools, damaged files:** `bcsvValidate` passed a damaged packet in a file with a
+  footer; it now reads every row, also without `--deep`, and so takes longer.
+  `bcsvTail` only warned about rows that it could not read and exited with 0.
+  `bcsvCompare` called files identical if the last packet checksum of the second one
+  was wrong. `bcsvSampler` left an output behind that looked complete.
+- **`bcsvSampler -f`, `bcsv2csv`** refuse to write over their input; they destroyed it.
+- **`csv2bcsv`, `bcsvCast`:** files get the usual permissions, and a file that is
+  replaced keeps its own. They were readable by their owner only (mode 0600).
+- **`--json`** output is valid JSON also for names with control characters.
 - **Sampler (C++, C, Python, C#, Unity):** setting an expression on a `Sampler`
   that has delivered rows discards the current row. It could go on returning the
   row, or the columns, of the previous selection. `sourceRowPos()` is 0 and

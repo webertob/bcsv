@@ -61,7 +61,7 @@ struct Config {
 
     // General
     bool   verbose       = false;
-    bool   deep          = false;             // decompress and parse every row
+    bool   deep          = false;             // also read every row by index
     bool   list_profiles = false;
 };
 
@@ -206,8 +206,15 @@ static int validateStructure(const Config& cfg) {
 
     if (has_footer) {
         row_count = da_reader.rowCount();
+        // Every row is read: a damaged packet must not pass. It throws.
+        size_t rows_read = 0;
+        while (da_reader.readNext()) ++rows_read;
+        if (rows_read != row_count) {
+            std::cerr << "Error: the footer states " << row_count << " rows, the file has " << rows_read << "\n";
+            row_walk_ok = false;
+        }
         if (cfg.deep) {
-            // Verify by reading every row
+            // Verify the index by reading every row through it
             for (size_t r = 0; r < row_count; ++r) {
                 if (!da_reader.read(r)) {
                     std::cerr << "Error: Failed to read row " << r << "\n";
@@ -632,7 +639,7 @@ int main(int argc, char* argv[]) {
     app.add_option("--max-errors", cfg.max_errors, "Max mismatches to report")
         ->check(CLI::PositiveNumber)
         ->capture_default_str();
-    app.add_flag("--deep", cfg.deep, "Parse every row during structure check");
+    app.add_flag("--deep", cfg.deep, "Also read every row by index during the structure check");
     app.add_flag("--json", cfg.json, "Machine-readable JSON output to stdout");
     app.add_flag("-v,--verbose", cfg.verbose, "Verbose progress output");
 
