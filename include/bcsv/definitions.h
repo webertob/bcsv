@@ -29,6 +29,8 @@
 // build tree at <build>/include/bcsv/version_generated.h.
 #include <bcsv/version_generated.h>
 
+#include "small_float.h"
+
 // Force-inline macro for hot-path accessors (get/set/ref/visit).
 // Without this, GCC's inlining heuristic may arbitrarily chose which
 // template instantiations to inline, causing inconsistent benchmark
@@ -94,6 +96,8 @@ namespace bcsv {
             return std::bit_cast<uint32_t>(a) == std::bit_cast<uint32_t>(b);
         } else if constexpr (std::is_same_v<T, double>) {
             return std::bit_cast<uint64_t>(a) == std::bit_cast<uint64_t>(b);
+        } else if constexpr (detail::is_small_float_v<T>) {
+            return a.bits() == b.bits();
         } else {
             return a == b;
         }
@@ -309,7 +313,7 @@ namespace bcsv {
     }
 
     /** Column data type enumeration (stored as uint8_t in file) 
-     * The order up to STRING matches the ValueType variant and may not change.
+     * The order matches the ValueType variant and may not change.
      */
     enum class ColumnType : uint8_t {
         BOOL,
@@ -344,7 +348,10 @@ namespace bcsv {
                                     int64_t, 
                                     float, 
                                     double, 
-                                    std::string>;
+                                    std::string,
+                                    float16,
+                                    float8_e4m3,
+                                    float8_e5m2>;
 
     // Helper template for static_assert
     template<typename T>
@@ -366,6 +373,9 @@ namespace bcsv {
         else if constexpr (std::is_same_v<T, double>)   return ColumnType::DOUBLE;
         else if constexpr (std::is_same_v<T, std::string>)   return ColumnType::STRING;
         else if constexpr (std::is_same_v<T, std::string_view>) return ColumnType::STRING;
+        else if constexpr (std::is_same_v<T, float16>)     return ColumnType::FLOAT16;
+        else if constexpr (std::is_same_v<T, float8_e4m3>) return ColumnType::FLOAT8_E4M3;
+        else if constexpr (std::is_same_v<T, float8_e5m2>) return ColumnType::FLOAT8_E5M2;
         else static_assert(ALWAYS_FALSE<T>, "Unsupported type");
     };
 
@@ -385,6 +395,9 @@ namespace bcsv {
             case ColumnType::FLOAT:  return fn.template operator()<float>();
             case ColumnType::DOUBLE: return fn.template operator()<double>();
             case ColumnType::STRING: return fn.template operator()<std::string>();
+            case ColumnType::FLOAT16:     return fn.template operator()<float16>();
+            case ColumnType::FLOAT8_E4M3: return fn.template operator()<float8_e4m3>();
+            case ColumnType::FLOAT8_E5M2: return fn.template operator()<float8_e5m2>();
             default: throw std::runtime_error("Unknown column type");
         }
     }
@@ -399,8 +412,8 @@ namespace bcsv {
     inline constexpr size_t sizeOf(ColumnType type) {
         switch (type) {
             case ColumnType::BOOL:
-            case ColumnType::UINT8:  case ColumnType::INT8: return 1;
-            case ColumnType::UINT16: case ColumnType::INT16: return 2;
+            case ColumnType::UINT8:  case ColumnType::INT8: case ColumnType::FLOAT8_E4M3: case ColumnType::FLOAT8_E5M2: return 1;
+            case ColumnType::UINT16: case ColumnType::INT16: case ColumnType::FLOAT16: return 2;
             case ColumnType::UINT32: case ColumnType::INT32: case ColumnType::FLOAT:  return 4;
             case ColumnType::UINT64: case ColumnType::INT64: case ColumnType::DOUBLE: return 8;
             case ColumnType::STRING: return sizeof(std::string);
@@ -442,10 +455,8 @@ namespace bcsv {
 
         /// Throws std::runtime_error unless the column can have this type, in a layout or in a file with this magic.
         inline void requireKnownType(ColumnType type, size_t column, uint32_t magic = BCSV_MAGIC_1_6) {
-            if (type <= ColumnType::STRING || type == ColumnType::VOID) return;
-            if (type <= ColumnType::FLOAT8_E5M2 && magic == BCSV_MAGIC_1_6)
-                throw std::runtime_error("Column type " + std::string(toString(type)) + " at column index " + std::to_string(column) +
-                                         " is not implemented yet in this version of bcsv");
+            const ColumnType last = magic == BCSV_MAGIC_1_6 ? ColumnType::FLOAT8_E5M2 : ColumnType::STRING;
+            if (type <= last || type == ColumnType::VOID) return;
             throw std::runtime_error("Invalid column type (" + std::to_string(static_cast<unsigned>(type)) +
                                      ") at column index " + std::to_string(column));
         }

@@ -21,8 +21,8 @@
  * Access to typed values uses reinterpret_cast<T*>(&data_[offset]) in get<T>(),
  * ref<T>(), visitConst(), and visit(). This is well-defined for the following reasons:
  *
- * 1. All scalar column types (int8..uint64, float, double) are implicit-lifetime
- *    types (trivially constructible and destructible). Under C++20 P0593R6
+ * 1. All scalar column types (int8..uint64, float, double, SmallFloat) are
+ *    implicit-lifetime types (trivially copyable and destructible). Under C++20 P0593R6
  *    ("Implicit creation of objects for low-level object manipulation"),
  *    operations that write into byte-type storage — such as std::memcpy (used
  *    by the row codecs during deserialization and by set<T>()) and std::memset
@@ -41,8 +41,8 @@
  *    objects whose lifetime has already been started by a prior write.
  *
  * 5. clear() uses std::memset(..., 0, ...) which implicitly creates
- *    zero-valued objects of implicit-lifetime types (all arithmetic types
- *    have a valid zero representation).
+ *    zero-valued objects of implicit-lifetime types (for all of
+ *    them the value 0 is all bits 0).
  *
  * References:
  *   - P0593R6: https://wg21.link/P0593R6
@@ -70,6 +70,10 @@
 namespace bcsv {
 
     namespace detail {
+        /// Can a cell of type To take a value of type From? Numbers convert as with static_cast.
+        template<typename To, typename From>
+        inline constexpr bool is_storable_v = (is_number_v<To> && is_number_v<From>) || std::is_assignable_v<To&, const From&>;
+
         [[noreturn]] inline void throwStringTooLong(size_t got) {
             throw std::length_error("String exceeds MAX_STRING_LENGTH ("
                 + std::to_string(MAX_STRING_LENGTH) + " bytes): got "
@@ -290,7 +294,7 @@ namespace bcsv {
     template<typename T>
     inline void Row::get(size_t index, std::span<T> &dst) const
     {
-        static_assert(std::is_arithmetic_v<T>, "vectorized get() supports arithmetic types only");
+        static_assert(detail::is_primitive_v<T>, "vectorized get() supports numbers and bool only");
         constexpr ColumnType targetType = toColumnType<T>();
 
         const size_t columnCount = layout_.columnCount();
@@ -329,11 +333,11 @@ namespace bcsv {
         visitConst(index, [&dst, &success](size_t, const auto& value) {
             using SrcType = std::decay_t<decltype(value)>;
             
-            if constexpr (std::is_assignable_v<T&, SrcType>) {
-                if constexpr (std::is_arithmetic_v<T> && std::is_arithmetic_v<SrcType>) {
-                    dst = static_cast<T>(value);
-                    success = true;
-                } else if constexpr (!std::is_arithmetic_v<SrcType>) {
+            if constexpr (detail::is_number_v<T> && detail::is_number_v<SrcType>) {
+                dst = static_cast<T>(value);
+                success = true;
+            } else if constexpr (std::is_assignable_v<T&, SrcType>) {
+                if constexpr (!detail::is_number_v<SrcType>) {
                     dst = value;
                     success = true;
                 }
@@ -445,7 +449,7 @@ namespace bcsv {
     template<typename T>
     inline void Row::set(size_t index, std::span<const T> values)
     {
-        static_assert(std::is_arithmetic_v<T>, "Only primitive arithmetic types are supported for vectorized set");
+        static_assert(detail::is_primitive_v<T>, "vectorized set() supports numbers and bool only");
 
         if constexpr (RANGE_CHECKING) {
             const size_t columnCount = layout_.columnCount();
@@ -849,7 +853,7 @@ namespace bcsv {
         static_assert(StartIndex + Extent <= COLUMN_COUNT, "RowStatic: Access range exceeds column count");
 
         [&]<size_t... I>(std::index_sequence<I...>) {
-            static_assert((std::is_assignable_v<T&, const column_type<StartIndex + I>&> && ...), 
+            static_assert((detail::is_storable_v<T, column_type<StartIndex + I>> && ...), 
                 "RowStatic::get(span): Column types are not assignable to destination span type");
         }(std::make_index_sequence<Extent>{});
 
@@ -952,8 +956,8 @@ namespace bcsv {
             visitConst(index, [&](size_t, const auto& value) {
                 using SrcType = std::decay_t<decltype(value)>;
                 
-                if constexpr (std::is_assignable_v<T&, const SrcType&>) {
-                    if constexpr (std::is_arithmetic_v<T> && std::is_arithmetic_v<SrcType>) {
+                if constexpr (detail::is_storable_v<T, SrcType>) {
+                    if constexpr (detail::is_number_v<T> && detail::is_number_v<SrcType>) {
                         dst = static_cast<T>(value);
                     } else {
                         dst = value;
@@ -1020,7 +1024,7 @@ namespace bcsv {
         }
 
         else {
-                static_assert(std::is_assignable_v<column_type<Index>&, const T&>, "Column type cannot be assigned from the provided value");
+                static_assert(detail::is_storable_v<column_type<Index>, T>, "Column type cannot be assigned from the provided value");
                 std::get<Index>(data_) = static_cast<column_type<Index>>(value);
         }
     } 
@@ -1032,15 +1036,15 @@ namespace bcsv {
             using ColType = std::decay_t<decltype(colValue)>;
             using DecayedT = std::decay_t<T>;
             
-            if constexpr (std::is_assignable_v<ColType&, const DecayedT&> || 
+            if constexpr (detail::is_storable_v<ColType, DecayedT> || 
                           std::is_same_v<DecayedT, std::span<char>> ||
                           std::is_same_v<DecayedT, std::span<const char>>) {
                 if constexpr (std::is_same_v<ColType, std::string> &&
                               std::is_convertible_v<const DecayedT&, std::string_view>) {
                     detail::assignString(colValue, value);
-                } else if constexpr (std::is_arithmetic_v<ColType> && std::is_arithmetic_v<DecayedT>) {
+                } else if constexpr (detail::is_number_v<ColType> && detail::is_number_v<DecayedT>) {
                     colValue = static_cast<ColType>(value);
-                } else if constexpr (!std::is_arithmetic_v<DecayedT> || std::is_arithmetic_v<ColType>) {
+                } else if constexpr (!detail::is_number_v<DecayedT>) {
                     colValue = value;
                 } else {
                     throw std::runtime_error("RowStatic::set: Type mismatch or unsupported conversion");
@@ -1196,9 +1200,13 @@ namespace bcsv {
         /// Write a numeric value using std::to_chars for locale-independent output.
         template<typename T>
         void writeNumeric(std::ostream& os, const T& value) {
-            std::array<char, 24> buf;
-            auto [ptr, ec] = compat::to_chars(buf.data(), buf.data() + buf.size(), value);
-            os.write(buf.data(), ptr - buf.data());
+            if constexpr (is_small_float_v<T>) {
+                writeNumeric(os, static_cast<float>(value));
+            } else {
+                std::array<char, 24> buf;
+                auto [ptr, ec] = compat::to_chars(buf.data(), buf.data() + buf.size(), value);
+                os.write(buf.data(), ptr - buf.data());
+            }
         }
 
     } // namespace detail

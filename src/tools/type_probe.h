@@ -228,6 +228,9 @@ struct ColumnProbeState {
         optimal_type = deriveFromFloat(
             f_bool_alive, f_ladder_alive, f_float_roundtrip,
             int_min, int_max, int_all_positive, original_type);
+        // The values of a small float can need an integer that is larger than itself.
+        if (bcsv::sizeOf(optimal_type) > bcsv::sizeOf(original_type))
+            optimal_type = original_type;
     }
 
     void visitString(const std::string& s) {
@@ -347,7 +350,8 @@ template<typename T, typename Src>
 inline bool floatHolds(Src v, double tol) {
     if constexpr (std::is_integral_v<Src>) {
         (void)tol;                                         // integer casts must be exact
-        return magFitsMantissa(absMag(v), std::numeric_limits<T>::digits);
+        if constexpr (std::is_floating_point_v<T>) return magFitsMantissa(absMag(v), std::numeric_limits<T>::digits);
+        else                                       return static_cast<double>(static_cast<T>(v)) == static_cast<double>(v);
     } else {
         const double d      = static_cast<double>(v);
         const double stored = static_cast<double>(static_cast<T>(d));
@@ -408,15 +412,15 @@ inline T satToInt(Src v, uint64_t& clamped) {
         return std::numeric_limits<T>::max();
 }
 
-inline std::string numToString(float v) {
-    char buf[64];
-    auto r = bcsv::compat::to_chars(buf, buf + sizeof(buf), v);
-    return std::string(buf, r.ptr);
-}
-inline std::string numToString(double v) {
-    char buf[64];
-    auto r = bcsv::compat::to_chars(buf, buf + sizeof(buf), v);
-    return std::string(buf, r.ptr);
+template<typename T>
+inline std::string numToString(T v) {
+    if constexpr (bcsv::detail::is_small_float_v<T>) {
+        return numToString(static_cast<float>(v));
+    } else {
+        char buf[64];
+        auto r = bcsv::compat::to_chars(buf, buf + sizeof(buf), v);
+        return std::string(buf, r.ptr);
+    }
 }
 
 // double → integer/bool target, saturating. BOOL is handled first (NaN→true, per

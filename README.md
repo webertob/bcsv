@@ -347,7 +347,8 @@ bcsv/
 
 ### Data Types
 
-Supports 12 types: `BOOL`, `UINT8/16/32/64`, `INT8/16/32/64`, `FLOAT`, `DOUBLE`, `STRING`
+Supports 15 types: `BOOL`, `UINT8/16/32/64`, `INT8/16/32/64`, `FLOAT`, `DOUBLE`, `STRING` and, since 1.6, the small floats
+`FLOAT16`, `FLOAT8_E4M3`, `FLOAT8_E5M2` ([how each language handles them](docs/API_OVERVIEW.md#small-floats-since-16))
 
 All types are stored in **little-endian** format with **IEEE 754** for floating point. See [docs/INTEROPERABILITY.md](docs/INTEROPERABILITY.md#type-compatibility).
 

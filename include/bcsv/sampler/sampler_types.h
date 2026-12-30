@@ -46,7 +46,7 @@ namespace bcsv {
         return visitColumnType(ct, []<typename T>() {
             if constexpr (std::is_same_v<T, bool>)             return ExprType::BOOL;
             else if constexpr (std::is_same_v<T, std::string>) return ExprType::STRING;
-            else if constexpr (std::is_floating_point_v<T>)    return ExprType::FLOAT;
+            else if constexpr (detail::is_float_v<T>)          return ExprType::FLOAT;
             else if constexpr (std::is_signed_v<T>)            return ExprType::INT;
             else                                               return ExprType::UINT;
         });

@@ -187,12 +187,47 @@ namespace BCSV.Tests
         }
 
         [Test]
-        public void WhatIsNotImplementedYetIsRefused()
+        public void SmallFloatsRoundTrip()
+        {
+            string path = TmpFile("small_floats.bcsv");
+            using (var layout = new BcsvLayout())
+            {
+                layout.AddColumn("h", ColumnType.Float16)
+                      .AddColumn("a", ColumnType.Float8E4M3)
+                      .AddColumn("b", ColumnType.Float8E5M2);
+                using (var writer = new BcsvWriter(layout))
+                {
+                    writer.Open(path);
+                    writer.Row.SetFloat16(0, 0.1f);
+                    writer.Row.SetFloat8(1, 1e6f);
+                    writer.Row.SetFloat8(2, -0.25f);
+                    writer.WriteRow();
+                }
+            }
+            using (var reader = new BcsvReader())
+            {
+                reader.Open(path);
+                Assert.IsTrue(reader.ReadNext());
+                Assert.AreEqual(0.0999755859375f, reader.Row.GetFloat16(0));
+                Assert.IsTrue(float.IsNaN(reader.Row.GetFloat8(1)));
+                Assert.AreEqual(-0.25f, reader.Row.GetFloat8(2));
+                Assert.AreEqual(-0.25, reader.Row.GetDouble(2));
+                Assert.Throws<BcsvException>(() => reader.Row.GetFloat8(0));
+            }
+            using (var data = BcsvColumns.ReadColumns(path))
+            {
+                Assert.AreEqual(new ushort[] { 0x2E66 }, data.GetColumn<ushort>(0));
+                Assert.AreEqual(new byte[] { 0x7F }, data.GetColumn<byte>(1));
+            }
+        }
+
+        [Test]
+        public void UnknownColumnTypeIsRefused()
         {
             using (var layout = TwoColumns())
             {
-                Assert.Throws<BcsvException>(() => layout.AddColumn("half", ColumnType.Float16));
-                Assert.Throws<BcsvException>(() => layout.SetColumnType(0, ColumnType.Float8E4M3));
+                Assert.Throws<BcsvException>(() => layout.AddColumn("x", (ColumnType)15));
+                Assert.Throws<BcsvException>(() => layout.SetColumnType(0, (ColumnType)15));
                 Assert.AreEqual(2, layout.ColumnCount);
             }
         }

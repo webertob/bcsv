@@ -813,7 +813,7 @@ Quote it (shells expand unquoted `{ }`). Two mutually exclusive forms:
 - **Map** — `'0=int32,price=uint64,7:8=float,-1=bool'` (index, `i:j` range, or column **name** `=` type; negative-from-end indices allowed; a subset of columns; numeric-looking names must be addressed by index).
 - **List** — `'int32,uint64,bool,...'` (one type per column, covering **every** column).
 
-Type names: `bool int8 int16 int32 int64 uint8 uint16 uint32 uint64 float double string`, plus aliases `i8..i64`, `ui8..ui64`/`u8..u64`, `b`, `ch`/`char`/`byte` (→uint8), `f`/`f32`, `d`/`f64`, `str`/`s`, `int`=int32, `long`=int64, `short`, `ushort`, `uint`=uint32, `ulong`.
+Type names: `bool int8 int16 int32 int64 uint8 uint16 uint32 uint64 float double string float16 float8_e4m3 float8_e5m2`, plus aliases `i8..i64`, `ui8..ui64`/`u8..u64`, `b`, `ch`/`char`/`byte` (→uint8), `f`/`f32`, `d`/`f64`, `f16`/`half`, `str`/`s`, `int`=int32, `long`=int64, `short`, `ushort`, `uint`=uint32, `ulong`.
 
 ### Options
 

@@ -54,7 +54,7 @@ namespace bcsv {
         } else if constexpr (std::is_same_v<T, std::string>) {
             const std::string& s = row.get<std::string>(col);
             push(SamplerValue::makeString(static_cast<uint16_t>(bc.string_pool.size() + internString(s))));
-        } else if constexpr (std::is_floating_point_v<T>) {
+        } else if constexpr (detail::is_float_v<T>) {
             push(SamplerValue::makeFloat(static_cast<double>(row.get<T>(col))));
         } else if constexpr (std::is_signed_v<T>) {
             push(SamplerValue::makeInt(row.get<T>(col)));
@@ -68,7 +68,7 @@ namespace bcsv {
         visitColumnType(row.layout().columnType(col), [&]<typename T>() {
             if constexpr (std::is_same_v<T, bool>)                row.set(col, value.b);
             else if constexpr (std::is_same_v<T, std::string>)    row.set(col, getString(value.string_idx, bc));
-            else if constexpr (std::is_floating_point_v<T>)       row.set(col, static_cast<T>(value.f));
+            else if constexpr (detail::is_float_v<T>)             row.set(col, static_cast<T>(value.f));
             else if constexpr (std::is_signed_v<T>)               row.set(col, static_cast<T>(value.i));
             else                                                  row.set(col, static_cast<T>(value.u));
         });
@@ -109,6 +109,7 @@ namespace bcsv {
             &&L_LOAD_INT8,      &&L_LOAD_INT16,     &&L_LOAD_INT32,
             &&L_LOAD_INT64,
             &&L_LOAD_FLOAT,     &&L_LOAD_DOUBLE,    &&L_LOAD_STRING,
+            &&L_LOAD_FLOAT16,   &&L_LOAD_FLOAT8_E4M3, &&L_LOAD_FLOAT8_E5M2,
             &&L_CONST_BOOL,     &&L_CONST_INT,      &&L_CONST_UINT,
             &&L_CONST_FLOAT,    &&L_CONST_STRING,
             &&L_ADD_INT,        &&L_ADD_FLOAT,
@@ -150,6 +151,9 @@ namespace bcsv {
         L_LOAD_FLOAT:  ip = load<float>(ip, rows, bc);       VM_DISPATCH();
         L_LOAD_DOUBLE: ip = load<double>(ip, rows, bc);      VM_DISPATCH();
         L_LOAD_STRING: ip = load<std::string>(ip, rows, bc); VM_DISPATCH();
+        L_LOAD_FLOAT16:     ip = load<float16>(ip, rows, bc);     VM_DISPATCH();
+        L_LOAD_FLOAT8_E4M3: ip = load<float8_e4m3>(ip, rows, bc); VM_DISPATCH();
+        L_LOAD_FLOAT8_E5M2: ip = load<float8_e5m2>(ip, rows, bc); VM_DISPATCH();
 
         // ── Constants ───────────────────────────────────────────────
         L_CONST_BOOL:
@@ -389,6 +393,9 @@ namespace bcsv {
             case SamplerOpcode::LOAD_FLOAT:  ip = load<float>(ip, rows, bc);       break;
             case SamplerOpcode::LOAD_DOUBLE: ip = load<double>(ip, rows, bc);      break;
             case SamplerOpcode::LOAD_STRING: ip = load<std::string>(ip, rows, bc); break;
+            case SamplerOpcode::LOAD_FLOAT16:     ip = load<float16>(ip, rows, bc);     break;
+            case SamplerOpcode::LOAD_FLOAT8_E4M3: ip = load<float8_e4m3>(ip, rows, bc); break;
+            case SamplerOpcode::LOAD_FLOAT8_E5M2: ip = load<float8_e5m2>(ip, rows, bc); break;
 
             // ── Constants ───────────────────────────────────────────
             case SamplerOpcode::CONST_BOOL:

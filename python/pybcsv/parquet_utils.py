@@ -25,7 +25,7 @@ import pybcsv
 # Type-mapping notes
 # ------------------
 # Parquet types without a 1:1 BCSV equivalent are widened or collapsed:
-#   • float16 / bfloat16  ->  BCSV FLOAT  (widened to IEEE 754 binary32)
+#   • bfloat16  ->  BCSV FLOAT  (widened to IEEE 754 binary32)
 #   • string / large_string  ->  BCSV STRING  (BCSV has no length distinction)
 
 
@@ -39,6 +39,7 @@ _FLAT_ARROW_TYPES = {
     pa.uint16(),
     pa.uint32(),
     pa.uint64(),
+    pa.float16(),
     pa.float32(),
     pa.float64(),
     pa.string(),
@@ -55,18 +56,15 @@ _ARROW_TO_BCSV = {
     pa.uint16(): pybcsv.ColumnType.UINT16,
     pa.uint32(): pybcsv.ColumnType.UINT32,
     pa.uint64(): pybcsv.ColumnType.UINT64,
+    pa.float16(): pybcsv.ColumnType.FLOAT16,
     pa.float32(): pybcsv.ColumnType.FLOAT,
     pa.float64(): pybcsv.ColumnType.DOUBLE,
     pa.string(): pybcsv.ColumnType.STRING,
     pa.large_string(): pybcsv.ColumnType.STRING,
 }
 
-_FP16_TYPES = {pa.float16()}
-try:
-    _FP16_TYPES.add(pa.bfloat16())
-except AttributeError:
-    # bfloat16 not available in this PyArrow build
-    pass
+# Empty where this PyArrow build has no bfloat16.
+_WIDENED_TYPES = {pa.bfloat16()} if hasattr(pa, "bfloat16") else set()
 
 # Maps BCSV types to Arrow for the unflatten path (BCSV -> Parquet).
 # BCSV STRING maps to Arrow string (not large_string) — the common case.
@@ -80,6 +78,9 @@ _BCSV_TO_ARROW = {
     pybcsv.ColumnType.UINT16: pa.uint16(),
     pybcsv.ColumnType.UINT32: pa.uint32(),
     pybcsv.ColumnType.UINT64: pa.uint64(),
+    pybcsv.ColumnType.FLOAT16: pa.float16(),
+    pybcsv.ColumnType.FLOAT8_E4M3: pa.float32(),   # Arrow has no 8-bit float
+    pybcsv.ColumnType.FLOAT8_E5M2: pa.float32(),
     pybcsv.ColumnType.FLOAT: pa.float32(),
     pybcsv.ColumnType.DOUBLE: pa.float64(),
     pybcsv.ColumnType.STRING: pa.string(),
@@ -112,7 +113,7 @@ def _collect_reserved_names(schema: pa.Schema) -> Set[str]:
     """Collect top-level flat column names that reserve dot-notation paths."""
     reserved: Set[str] = set()
     for field in schema:
-        if field.type in _FLAT_ARROW_TYPES or field.type in _FP16_TYPES:
+        if field.type in _FLAT_ARROW_TYPES or field.type in _WIDENED_TYPES:
             reserved.add(field.name)
     return reserved
 
@@ -160,8 +161,8 @@ def _flatten_node(
     _check_underscore_name(field.name)
     name = f"{path}.{field.name}" if path else field.name
 
-    if field.type in _FLAT_ARROW_TYPES or field.type in _FP16_TYPES:
-        actual_type = pa.float32() if field.type in _FP16_TYPES else field.type
+    if field.type in _FLAT_ARROW_TYPES or field.type in _WIDENED_TYPES:
+        actual_type = pa.float32() if field.type in _WIDENED_TYPES else field.type
         if name in reserved:
             c, d = _resolve_collision(name, actual_type, path, field.name, reserved)
             return [(c, d)]
@@ -194,10 +195,10 @@ def _flatten_node(
                     result.extend(_flatten_node(child, bracket, reserved, depth + 1))
             return result
 
-        if value_type not in _FLAT_ARROW_TYPES and value_type not in _FP16_TYPES:
+        if value_type not in _FLAT_ARROW_TYPES and value_type not in _WIDENED_TYPES:
             raise _unsupported_type_error(name, field.type)
 
-        widened_type = pa.float32() if value_type in _FP16_TYPES else value_type
+        widened_type = pa.float32() if value_type in _WIDENED_TYPES else value_type
         items = [(f"{name}[{i}]", widened_type) for i in range(list_size)]
         for n, _ in items:
             reserved.add(n)
@@ -220,9 +221,9 @@ def flatten_parquet_schema(schema: pa.Schema) -> List[Tuple[str, pa.DataType]]:
     reserved = _collect_reserved_names(schema)
     result: List[Tuple[str, pa.DataType]] = []
     for field in schema:
-        if field.type in _FLAT_ARROW_TYPES or field.type in _FP16_TYPES:
+        if field.type in _FLAT_ARROW_TYPES or field.type in _WIDENED_TYPES:
             _check_underscore_name(field.name)
-            actual_type = pa.float32() if field.type in _FP16_TYPES else field.type
+            actual_type = pa.float32() if field.type in _WIDENED_TYPES else field.type
             result.append((field.name, actual_type))
         else:
             _check_underscore_name(field.name)
@@ -685,7 +686,7 @@ def _flat_schema_to_bcsv_layout(
             raise ValueError(
                 f"Cannot map Parquet type '{arrow_type}' to BCSV for column "
                 f"'{name}'. Supported leaf types: bool, int8/16/32/64, "
-                "uint8/16/32/64, float32/64, string, large_string."
+                "uint8/16/32/64, float16/32/64, string, large_string."
             )
         layout.add_column(name, btype)
     return layout
@@ -754,9 +755,7 @@ def _check_nulls(batch: pa.RecordBatch, row_offset: int) -> None:
 
 NULL_POLICIES = ("reject", "nan", "zero")
 
-# Float types whose nulls "nan" may fill.  float16 is here because
-# flatten_parquet_schema widens it to BCSV FLOAT (see the type-mapping note at
-# the top of this module); the fill happens before that widening.
+# Float types whose nulls "nan" may fill.
 _FLOAT_ARROW_TYPES = (pa.float16(), pa.float32(), pa.float64())
 
 

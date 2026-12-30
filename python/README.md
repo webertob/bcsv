@@ -6,7 +6,7 @@ High-performance Python bindings for the [BCSV](https://github.com/webertob/bcsv
 
 - **High Performance**: Binary format with optional LZ4 or zstd compression and delta encoding
 - **Pandas Integration**: Columnar DataFrame read/write via numpy zero-copy
-- **Type Safety**: Preserves column types and data integrity (10 numeric types + strings)
+- **Type Safety**: Preserves column types and data integrity (bool, integers, floats from 8 to 64 bit, strings)
 - **Cross-platform**: Linux (x86_64, ARM64), macOS (x86_64, ARM64), Windows (AMD64, ARM64)
 - **Context Managers**: All readers/writers support `with` statements
 - **Streaming I/O**: Row-by-row read/write, never loads entire file into memory
@@ -266,8 +266,8 @@ columns using dotted (`location.lat`) and bracketed (`vals[0]`) names;
   `ReaderDirectAccess` / `BcsvReader.Read(index)` work on the output. The
   `stream` and `stream_lz4` codecs write no packets and no footer — the result
   is **sequential-only** and `parquet2bcsv` warns when you ask for one.
-- **Type widening:** `float16`/`bfloat16` widen to `float32`; `large_string`
-  maps to `string`.
+- **Types:** `float16` stays `FLOAT16`; `bfloat16` widens to `float32`; `large_string`
+  maps to `string`. `FLOAT8_*` columns become `float32`, because Parquet has no 8-bit float.
 - **Unsupported types** (variable-length lists, maps, timestamps, decimals,
   dictionaries) are rejected with a clear error.
 - **Column names ending in `_`** are rejected (the unflatten escape protocol

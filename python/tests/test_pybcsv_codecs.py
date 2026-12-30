@@ -123,13 +123,6 @@ class TestFileFlags(unittest.TestCase):
             "DELTA_ENCODING": 16, "SCHEMA_SECTION": 32, "DELTA_SPARSE": 64,
             "ZSTD_COMPRESS": 128, "HEADER_METADATA": 256})
 
-    def test_what_is_not_implemented_yet_is_refused(self):
-        layout = pybcsv.Layout()
-        for column_type in (pybcsv.ColumnType.FLOAT16, pybcsv.ColumnType.FLOAT8_E4M3,
-                            pybcsv.ColumnType.FLOAT8_E5M2):
-            with self.assertRaisesRegex(RuntimeError, "not implemented"):
-                layout.add_column("x", column_type)
-
     def test_zstd(self):
         flags = pybcsv.FileFlags.BATCH_COMPRESS | pybcsv.FileFlags.ZSTD_COMPRESS
         path = _tmp()

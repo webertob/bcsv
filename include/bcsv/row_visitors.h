@@ -96,6 +96,8 @@
 #include <string>
 #include <type_traits>
 
+#include "small_float.h"
+
 namespace bcsv {
 
 // ============================================================================
@@ -286,7 +288,7 @@ struct stats_visitor {
     
     void operator()(size_t, const auto& value) {
         using T = std::decay_t<decltype(value)>;
-        if constexpr (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+        if constexpr (detail::is_number_v<T> && !std::is_same_v<T, bool>) {
             double d = static_cast<double>(value);
             min = std::min(min, d);
             max = std::max(max, d);

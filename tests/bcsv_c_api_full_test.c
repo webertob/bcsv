@@ -222,6 +222,83 @@ static void test_row_all_types(void) {
 }
 
 /* ── Row: Vectorized arrays for all numeric types ──────────────────── */
+/* Cells are read and written as float; columns and the visitor have the raw bits. */
+static void append_bits(size_t col, bcsv_type_t type, const void* value, void* text) {
+    const unsigned bits = type == BCSV_TYPE_FLOAT16 ? *(const uint16_t*)value : *(const uint8_t*)value;
+    char* end = (char*)text + strlen((const char*)text);
+    snprintf(end, 16, "%d:%d:%04X ", (int)col, (int)type, bits);
+}
+
+static void test_small_floats(void) {
+    TEST_START("Small Floats");
+
+    bcsv_layout_t layout = bcsv_layout_create();
+    bcsv_layout_add_column(layout, 0, "h", BCSV_TYPE_FLOAT16);
+    bcsv_layout_add_column(layout, 1, "a", BCSV_TYPE_FLOAT8_E4M3);
+    bcsv_layout_add_column(layout, 2, "b", BCSV_TYPE_FLOAT8_E5M2);
+    bcsv_layout_add_column(layout, 3, "f", BCSV_TYPE_FLOAT);
+    TEST_ASSERT_EQ_INT(bcsv_layout_column_count(layout), 4, "small float columns are added");
+    TEST_ASSERT_EQ_INT(bcsv_layout_row_data_size(layout), 8, "row data size");
+
+    bcsv_row_t row = bcsv_row_create(layout);
+    bcsv_row_set_float16(row, 0, 1.0f / 3);
+    bcsv_row_set_float8(row, 1, 1e6f);
+    bcsv_row_set_float8(row, 2, 1e6f);
+    TEST_ASSERT(bcsv_row_get_float16(row, 0) == 0.333251953125f, "float16 is rounded");
+    TEST_ASSERT(isnan(bcsv_row_get_float8(row, 1)), "too large for E4M3: NaN");
+    TEST_ASSERT(isinf(bcsv_row_get_float8(row, 2)), "too large for E5M2: infinity");
+    bcsv_row_set_float8(row, 1, 3.25f);
+    bcsv_row_set_float8(row, 2, -0.25f);
+    TEST_ASSERT_EQ_STR(bcsv_last_error(), "", "no error");
+    TEST_ASSERT(bcsv_row_get_double(row, 0) == 0.333251953125 && bcsv_row_get_double(row, 1) == 3.25 &&
+                bcsv_row_get_double(row, 2) == -0.25, "get_double widens small floats");
+    float out = 7;
+    TEST_ASSERT(bcsv_row_try_get_float16(row, 0, &out) && out == 0.333251953125f, "try_get_float16");
+    TEST_ASSERT(bcsv_row_try_get_float8(row, 1, &out) && out == 3.25f, "try_get_float8 E4M3");
+    TEST_ASSERT(bcsv_row_try_get_float8(row, 2, &out) && out == -0.25f, "try_get_float8 E5M2");
+
+    /* Every other type and every bad index is an error */
+    const int not_float16[] = {1, 3, 4, -1}, not_float8[] = {0, 3, 4, -1};
+    for (int i = 0; i < 4; ++i) {
+        TEST_ASSERT(!bcsv_row_try_get_float16(row, not_float16[i], &out) && out == -0.25f, "try_get_float16 refuses");
+        TEST_ASSERT(!bcsv_row_try_get_float8(row, not_float8[i], &out) && out == -0.25f, "try_get_float8 refuses");
+        bcsv_row_set_float16(row, not_float16[i], 1.0f);
+        TEST_ASSERT(strlen(bcsv_last_error()) > 0, "set_float16 refuses");
+        bcsv_row_set_float8(row, not_float8[i], 1.0f);
+        TEST_ASSERT(strlen(bcsv_last_error()) > 0, "set_float8 refuses");
+    }
+    TEST_ASSERT(!bcsv_row_try_get_float(row, 0, &out), "try_get_float stays strict");
+
+    char visited[64] = "";
+    bcsv_row_visit_const(row, 0, 3, append_bits, visited);
+    TEST_ASSERT_EQ_STR(visited, "0:12:3555 1:13:0045 2:14:00B4 ", "visitor gets the raw bits");
+
+    char path[768];
+    make_path(path, sizeof(path), "small_floats.bcsv");
+    const uint16_t half[2] = {0x3C00, 0x7E01};
+    const uint8_t  e4m3[2] = {0x7F, 0x01}, e5m2[2] = {0xFC, 0x7D};
+    const float    f[2]    = {1, 2};
+    const void*    in[4]   = {half, e4m3, e5m2, f};
+    bcsv_writer_t writer = bcsv_writer_create(layout);
+    TEST_ASSERT(bcsv_writer_open(writer, path, true, 1, 64, BCSV_FLAG_NONE), "open for writing");
+    TEST_ASSERT(bcsv_writer_write_columns(writer, in, 4, 2), "write columns");
+    bcsv_writer_close(writer);
+    bcsv_writer_destroy(writer);
+
+    uint16_t half_out[2] = {0};
+    uint8_t  e4m3_out[2] = {0}, e5m2_out[2] = {0};
+    float    f_out[2]    = {0};
+    void*    buffers[4]  = {half_out, e4m3_out, e5m2_out, f_out};
+    bcsv_reader_t reader = bcsv_reader_create();
+    TEST_ASSERT(bcsv_reader_open(reader, path), "open for reading");
+    TEST_ASSERT_EQ_INT(bcsv_reader_read_columns(reader, buffers, 4, 2), 2, "read columns");
+    TEST_ASSERT(memcmp(half, half_out, sizeof(half)) == 0 && memcmp(e4m3, e4m3_out, sizeof(e4m3)) == 0 &&
+                memcmp(e5m2, e5m2_out, sizeof(e5m2)) == 0, "columns keep every bit");
+    bcsv_reader_destroy(reader);
+    bcsv_row_destroy(row);
+    bcsv_layout_destroy(layout);
+}
+
 static void test_row_vectorized_all_types(void) {
     TEST_START("Row Vectorized Arrays All Types");
 
@@ -2056,6 +2133,7 @@ int main(void) {
 
     /* Row: all types */
     test_row_all_types();
+    test_small_floats();
     test_row_vectorized_all_types();
     test_row_string_edge_cases();
 

@@ -95,7 +95,8 @@ namespace bcsv_compare {
     }
 
     inline bool isFloat(bcsv::ColumnType t) noexcept {
-        return t == bcsv::ColumnType::FLOAT || t == bcsv::ColumnType::DOUBLE;
+        return t == bcsv::ColumnType::FLOAT || t == bcsv::ColumnType::DOUBLE || t == bcsv::ColumnType::FLOAT16 ||
+               t == bcsv::ColumnType::FLOAT8_E4M3 || t == bcsv::ColumnType::FLOAT8_E5M2;
     }
 
     // ── integer extraction helper ───────────────────────────────────
@@ -156,7 +157,7 @@ namespace bcsv_compare {
     // ── cell comparison ─────────────────────────────────────────────
 
     /// NaN semantics differ across comparison paths:
-    ///   - Same-type FLOAT/DOUBLE: NaN == NaN is considered equal.
+    ///   - Two floating-point types: NaN == NaN is considered equal.
     ///   - Cross-type (INT vs FLOAT/DOUBLE, STRING vs numeric): NaN is always
     ///     a mismatch.  This is intentional — comparing an integer to NaN
     ///     cannot yield "equal" in any useful sense.
@@ -167,15 +168,15 @@ namespace bcsv_compare {
         if (ct == bcsv::ColumnType::VOID)
             return true;
         return bcsv::visitColumnType(ct, [&]<typename T>() {
-            const auto& a = rowA.get<T>(col);
-            const auto& b = rowB.get<T>(col);
-            if constexpr (std::is_floating_point_v<T>) {
+            if constexpr (bcsv::detail::is_float_v<T>) {
+                const auto a = static_cast<double>(rowA.get<T>(col));
+                const auto b = static_cast<double>(rowB.get<T>(col));
                 if (std::isnan(a))
                     return std::isnan(b);
-                if (tolerance > 0.0)
-                    return std::fabs(static_cast<double>(a) - static_cast<double>(b)) <= tolerance;
+                return tolerance > 0.0 ? std::fabs(a - b) <= tolerance : a == b;
+            } else {
+                return rowA.get<T>(col) == rowB.get<T>(col);
             }
-            return a == b;
         });
     }
 

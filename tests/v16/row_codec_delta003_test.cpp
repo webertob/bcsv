@@ -47,8 +47,8 @@ std::string bitsOf(const RowT& row) {
     std::string bits;
     row.visitConst([&](size_t, const auto& value) {
         using T = std::decay_t<decltype(value)>;
-        if constexpr (std::is_arithmetic_v<T>) bits.append(reinterpret_cast<const char*>(&value), sizeof(T));
-        else bits.append(std::to_string(value.size())).append(":").append(value);
+        if constexpr (std::is_same_v<T, std::string>) bits.append(std::to_string(value.size())).append(":").append(value);
+        else bits.append(reinterpret_cast<const char*>(&value), sizeof(T));
     });
     return bits;
 }
@@ -210,8 +210,10 @@ public:
                     case 2:  cell = std::numeric_limits<T>::min(); break;
                     default: cell = static_cast<T>(static_cast<std::make_unsigned_t<T>>(cell) + 3u); break;
                 }
-            } else {
+            } else if constexpr (std::is_same_v<T, bool>) {
                 cell = random_() % 2 == 0;
+            } else {
+                cell = T::fromBits(static_cast<decltype(cell.bits())>(random_() % 3 == 0 ? random_() : cell.bits() + 1u));
             }
         });
         return row_;
@@ -228,7 +230,7 @@ TEST(CodecDelta003, RandomRowsEqualDelta002) {
         SCOPED_TRACE("seed " + std::to_string(seed));
         std::mt19937 random(seed);
         std::vector<ColumnType> types(1 + random() % (seed % 10 == 0 ? 400 : 40));
-        for (ColumnType& type : types) type = static_cast<ColumnType>(random() % 12);
+        for (ColumnType& type : types) type = static_cast<ColumnType>(random() % std::variant_size_v<ValueType>);
         const Layout layout = makeLayout(types);
 
         Coder<Layout>                   coder(layout);

@@ -85,10 +85,10 @@ bytes:
   exactly `T`'s, via the template `row_cell_strict<T>` — the comparison is
   against the compile-time constant `toColumnType<T>()`, zero dispatch.
 - **One documented exception: `bcsv_row_get_double` widens losslessly** over
-  BOOL, INT8…INT32, UINT8…UINT32, FLOAT, DOUBLE — each converts to `double`
-  exactly. INT64/UINT64 (inexact above 2⁵³) and STRING stay errors.
+  BOOL, INT8…INT32, UINT8…UINT32, FLOAT, DOUBLE (since 1.6 also FLOAT16 and
+  FLOAT8) — each converts to `double` exactly. INT64/UINT64 (inexact above 2⁵³) and STRING stay errors.
   Implemented as an inlined DOUBLE compare (the by-type majority) falling
-  through to a noinline eight-arm switch over the dense enum — a measured
+  through to a noinline switch over the dense enum — a measured
   single-function form kept the getter out of the caller's inline budget and
   cost 4x on DOUBLE columns. No polymorphic reads: the per-call cost is the
   same one enum comparison as the strict path.

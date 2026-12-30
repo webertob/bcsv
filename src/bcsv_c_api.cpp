@@ -341,9 +341,25 @@ inline const char* row_cell_string(const bcsv::Row* r, int col, const char* fn) 
     return r->get<std::string>(idx).c_str();
 }
 
+/// Calls fn.template operator()<T>() with the C++ type of a FLOAT8 column.
+template<typename Fn>
+auto with_float8_type(const bcsv::Row* r, int col, const char* fn_name, Fn&& fn) {
+    if (!row_index_ok(r, col)) [[unlikely]] row_index_error(fn_name, col);
+    const auto idx = static_cast<size_t>(col);
+    switch (r->layout().columnType(idx)) {
+        case bcsv::ColumnType::FLOAT8_E4M3: return fn.template operator()<bcsv::float8_e4m3>();
+        case bcsv::ColumnType::FLOAT8_E5M2: return fn.template operator()<bcsv::float8_e5m2>();
+        default: row_type_error(fn_name, r, idx, "float8_e4m3 or float8_e5m2");
+    }
+}
+
+float row_cell_float8(const bcsv::Row* r, int col, const char* fn) {
+    return with_float8_type(r, col, fn, [&]<typename T>() { return static_cast<float>(r->get<T>(static_cast<size_t>(col))); });
+}
+
 /**
  * Lossless widening read for bcsv_row_get_double (ADR-0006): BOOL, integers
- * up to 32 bit and FLOAT convert to double exactly; INT64/UINT64 (> 2^53 is
+ * up to 32 bit, FLOAT and the small floats convert to double exactly; INT64/UINT64 (> 2^53 is
  * inexact) and STRING stay strict type errors, as before this change.
  * The DOUBLE hit — the by-type majority — is an inline compare + load; the
  * widening arms live in this noinline cold function so the exported getter
@@ -356,7 +372,7 @@ inline const char* row_cell_string(const bcsv::Row* r, int col, const char* fn) 
 BCSV_NOINLINE double row_cell_widen(const bcsv::Row* r, size_t idx, const char* fn) {
     return bcsv::visitColumnType(r->layout().columnType(idx), [&]<typename T>() -> double {
         if constexpr (std::is_same_v<T, std::string> || std::is_same_v<T, int64_t> || std::is_same_v<T, uint64_t>)
-            row_type_error(fn, r, idx, "double (lossless-widened set: bool/int8..int32/uint8..uint32/float)");
+            row_type_error(fn, r, idx, "double (lossless-widened set: bool/int8..int32/uint8..uint32/float16/float8/float)");
         else
             return static_cast<double>(r->get<T>(idx));
     });
@@ -1386,6 +1402,13 @@ const char* bcsv_row_get_string(const_bcsv_row_t row, int col) {
     BCSV_ROW_GET(static_cast<const char*>(nullptr), row_cell_string(static_cast<const bcsv::Row*>(row), col, __func__))
 }
 
+float bcsv_row_get_float16(const_bcsv_row_t row, int col) {
+    BCSV_ROW_GET(0.0f, static_cast<float>(row_cell_value<bcsv::float16>(static_cast<const bcsv::Row*>(row), col, __func__)))
+}
+float bcsv_row_get_float8(const_bcsv_row_t row, int col) {
+    BCSV_ROW_GET(0.0f, row_cell_float8(static_cast<const bcsv::Row*>(row), col, __func__))
+}
+
 // Checked twins of the getters above: report success/failure directly (bool
 // return + out parameter) instead of a fallback value plus the thread-local
 // error channel. Each twin applies exactly the type rule of its plain getter:
@@ -1452,6 +1475,12 @@ bool bcsv_row_try_get_double(const_bcsv_row_t row, int col, double* out) {
 bool bcsv_row_try_get_string(const_bcsv_row_t row, int col, const char** out) {
     BCSV_ROW_TRY_GET(*out = row_cell_string(static_cast<const bcsv::Row*>(row), col, __func__))
 }
+bool bcsv_row_try_get_float16(const_bcsv_row_t row, int col, float* out) {
+    BCSV_ROW_TRY_GET(*out = static_cast<float>(row_cell_value<bcsv::float16>(static_cast<const bcsv::Row*>(row), col, __func__)))
+}
+bool bcsv_row_try_get_float8(const_bcsv_row_t row, int col, float* out) {
+    BCSV_ROW_TRY_GET(*out = row_cell_float8(static_cast<const bcsv::Row*>(row), col, __func__))
+}
 
 void bcsv_row_set_bool(bcsv_row_t row, int col, bool value) {
     BCSV_ROW_SET(row_set_checked<bool>(static_cast<bcsv::Row*>(row), col, value, __func__))
@@ -1490,6 +1519,13 @@ void bcsv_row_set_string(bcsv_row_t row, int col, const char* value) {
     if (null_handle(__func__, row)) return;
     if (!value) [[unlikely]] { set_last_error_text(__func__, "value is NULL"); return; }
     BCSV_ROW_SET(row_set_string_checked(static_cast<bcsv::Row*>(row), col, value, __func__))
+}
+void bcsv_row_set_float16(bcsv_row_t row, int col, float value) {
+    BCSV_ROW_SET(row_set_checked(static_cast<bcsv::Row*>(row), col, bcsv::float16(value), __func__))
+}
+void bcsv_row_set_float8(bcsv_row_t row, int col, float value) {
+    auto* r = static_cast<bcsv::Row*>(row);
+    BCSV_ROW_SET(with_float8_type(r, col, __func__, [&]<typename T>() { r->set(static_cast<size_t>(col), T(value)); }))
 }
 
 // Vectorized get functions

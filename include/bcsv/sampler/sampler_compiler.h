@@ -32,7 +32,8 @@ namespace bcsv {
         LOAD_UINT8,  LOAD_UINT16, LOAD_UINT32, LOAD_UINT64,
         LOAD_INT8,   LOAD_INT16,  LOAD_INT32,  LOAD_INT64,
         LOAD_FLOAT,  LOAD_DOUBLE, LOAD_STRING,
-        LAST_LOAD = LOAD_STRING,
+        LOAD_FLOAT16, LOAD_FLOAT8_E4M3, LOAD_FLOAT8_E5M2,
+        LAST_LOAD = LOAD_FLOAT8_E5M2,
 
         // Constants
         CONST_BOOL,  CONST_INT,   CONST_UINT,  CONST_FLOAT, CONST_STRING,
@@ -665,6 +666,9 @@ namespace bcsv {
                 case SamplerOpcode::LOAD_FLOAT:    return "LOAD_FLOAT";
                 case SamplerOpcode::LOAD_DOUBLE:   return "LOAD_DOUBLE";
                 case SamplerOpcode::LOAD_STRING:   return "LOAD_STRING";
+                case SamplerOpcode::LOAD_FLOAT16:     return "LOAD_FLOAT16";
+                case SamplerOpcode::LOAD_FLOAT8_E4M3: return "LOAD_FLOAT8_E4M3";
+                case SamplerOpcode::LOAD_FLOAT8_E5M2: return "LOAD_FLOAT8_E5M2";
                 case SamplerOpcode::CONST_BOOL:    return "CONST_BOOL";
                 case SamplerOpcode::CONST_INT:     return "CONST_INT";
                 case SamplerOpcode::CONST_UINT:    return "CONST_UINT";

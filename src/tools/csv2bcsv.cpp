@@ -416,19 +416,21 @@ static bool acceptMisfit(bcsv::CellStatus status, bcsv::ColumnType t, std::strin
         ++plan.unparseable;
         return plan.forced;
     }
-    const bool is_float = t == bcsv::ColumnType::FLOAT;
+    const bool is_float = bcsv::visitColumnType(t, []<typename T>() { return bcsv::detail::is_float_v<T>; });
     if (status == bcsv::CellStatus::OUT_OF_RANGE || (is_float && tol > 0.0)) {
         CellValue v;
         bcsv_cli::classifyCell(bcsv::detail::cellContent(raw_cell), decimal_sep, scratch, v);
         bool within = false;
         if (is_float) {
-            const float f = static_cast<float>(v.d);
-            const double error = std::fabs(static_cast<double>(f) - v.d);
-            within = error != 0.0 && error <= tol;   // 0: v.d itself is rounded
-            if (status == bcsv::CellStatus::OUT_OF_RANGE)
-                row.set(out_col, f);
-        } else if (t == bcsv::ColumnType::DOUBLE) {
-            row.set(out_col, v.d);
+            bcsv::visitColumnType(t, [&]<typename T>() {
+                if constexpr (bcsv::detail::is_float_v<T>) {
+                    const T stored(v.d);
+                    const double error = std::fabs(static_cast<double>(stored) - v.d);
+                    within = error != 0.0 && error <= tol;   // 0: v.d itself is rounded
+                    if (status == bcsv::CellStatus::OUT_OF_RANGE)
+                        row.set(out_col, stored);
+                }
+            });
         } else {
             uint64_t clamped = 0;
             std::visit([&](const auto& x) { row.set(out_col, x); },

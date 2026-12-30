@@ -120,6 +120,13 @@ namespace bcsv {
                 }
                 out = static_cast<T>(d);
                 return CellStatus::OK;
+            } else if constexpr (is_small_float_v<T>) {
+                out = static_cast<T>(d);
+                const double stored = static_cast<double>(out);
+                if (stored == d || std::isnan(d)) return CellStatus::OK;
+                if (std::isfinite(stored) && stored != 0.0) return CellStatus::INEXACT;
+                out = T{};
+                return CellStatus::OUT_OF_RANGE;
             } else {
                 out = static_cast<T>(d);
                 if (static_cast<double>(out) == d || std::isnan(d)) {
