@@ -79,7 +79,7 @@ public:
             const auto& a = actual.get<T>(colIdx);
             match = e == a || (e != e && a != a);   // NaN equals NaN
             if constexpr (!std::is_integral_v<T> && !std::is_same_v<T, std::string>) {
-                if (float_tol_ > 0.0)
+                if (!match && float_tol_ > 0.0)
                     match = equalWithin(static_cast<double>(e), static_cast<double>(a), float_tol_);
             }
         });

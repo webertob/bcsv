@@ -44,7 +44,7 @@ int main(int argc, char* argv[]) {
         "Output Format:\n"
         "  Summary line, type histogram, then a table of index (0-based),\n"
         "  name, and type. With -v, also file size, compression level,\n"
-        "  row/file codecs and row count (when a footer is present).\n\n"
+        "  row/file codecs and row count.\n\n"
         "Examples:\n"
         "  bcsvHeader data.bcsv\n"
         "  bcsvHeader -v data.bcsv");
@@ -58,19 +58,19 @@ int main(int argc, char* argv[]) {
             return 1;
         }
 
-        // Try ReaderDirectAccess first to get row count
+        // The row count is shown with -v only; without a footer it takes a walk
+        // through the file.
         bcsv::ReaderDirectAccess<bcsv::Layout> reader;
-        bool has_row_count = reader.open(config.input_file);
+        bool has_row_count = config.verbose && reader.open(config.input_file);
 
         if (!has_row_count) {
-            // Fall back to plain Reader (footer may be missing)
             bcsv::Reader<bcsv::Layout> plain_reader;
             if (!plain_reader.open(config.input_file)) {
                 std::cerr << "Error: Cannot open BCSV file: " << config.input_file << "\n"
                           << "  " << plain_reader.getErrorMsg() << std::endl;
                 return 1;
             }
-            // We only need the layout; close immediately
+            bcsv_cli::noteIfInterrupted(config.input_file, plain_reader);
             const auto& layout = plain_reader.layout();
             const size_t column_count = layout.columnCount();
 
@@ -84,7 +84,7 @@ int main(int argc, char* argv[]) {
                     plain_reader.fileFlags(), plain_reader.compressionLevel());
                 std::cout << "Row codec: " << codecs.row_codec << std::endl;
                 std::cout << "File codec: " << codecs.file_codec << std::endl;
-                std::cout << "Row count: (unavailable – no file footer)" << std::endl;
+                std::cout << "Row count: (unavailable – the file is damaged)" << std::endl;
             }
             std::cout << std::endl;
             bcsv_cli::printLayoutSummary("Layout", layout, std::cout);
@@ -92,6 +92,7 @@ int main(int argc, char* argv[]) {
             return 0;
         }
 
+        bcsv_cli::noteIfInterrupted(config.input_file, reader);
         const auto& layout = reader.layout();
         const size_t column_count = layout.columnCount();
 

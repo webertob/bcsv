@@ -241,19 +241,11 @@ class TestErrorHandlingEdgeCases(unittest.TestCase):
         truncated_fp = self._tmp()
         with open(truncated_fp, 'wb') as f:
             f.write(valid_content[:len(valid_content) // 2])
+        # An interrupted recording is no error (see test_interrupted_files.py).
         reader = pybcsv.Reader()
-        try:
-            opened = reader.open(truncated_fp)
-        except RuntimeError:
-            return  # Batch codec detects corruption during open
-        if opened:
-            try:
-                data = reader.read_all()
-                self.assertIsInstance(data, list)
-            except (RuntimeError, ValueError):
-                pass  # Corrupt/truncated tail may surface during read.
-            finally:
-                reader.close()
+        self.assertTrue(reader.open(truncated_fp))
+        self.assertIsInstance(reader.read_all(), list)
+        reader.close()
 
     def test_row_length_mismatch_extended(self):
         filepath = self._tmp()

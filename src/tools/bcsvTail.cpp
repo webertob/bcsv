@@ -48,10 +48,18 @@ static void emitRow(bcsv::CsvWriter<bcsv::Layout>& csv_writer,
 // Fast path using ReaderDirectAccess – reads only the required rows
 static size_t tailDirectAccess(const Config& config) {
     bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+    {
+        bcsv::Reader<bcsv::Layout> header;
+        if (!header.open(config.input_file)
+            || (header.fileFlags() & bcsv::FileFlags::STREAM_MODE) != bcsv::FileFlags::NONE) {
+            return SIZE_MAX;   // no packets to index – signal caller to fall back
+        }
+    }
     if (!reader.open(config.input_file)) {
-        // Footer missing or corrupt – signal caller to fall back
+        // Footer corrupt or packets damaged – signal caller to fall back
         return SIZE_MAX;
     }
+    bcsv_cli::noteIfInterrupted(config.input_file, reader);
 
     const auto& layout = reader.layout();
     const size_t total = reader.rowCount();
@@ -88,6 +96,7 @@ static size_t tailSequential(const Config& config) {
         return SIZE_MAX;
     }
 
+    bcsv_cli::noteIfInterrupted(config.input_file, reader);
     const auto& layout = reader.layout();
 
     if (config.verbose) {

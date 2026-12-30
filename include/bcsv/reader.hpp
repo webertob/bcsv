@@ -33,6 +33,7 @@
 #include <iostream>
 #include <sstream>
 #include <span>
+#include <utility>
 
 namespace bcsv {
 
@@ -156,11 +157,18 @@ namespace bcsv {
             // Initialize file-level codec (framing, decompression, checksums)
             // setupRead also opens the first packet for packet-based codecs.
             file_codec_.select(compressionLevel(), file_header_.getFlags());
-            file_codec_.setupRead(stream_, file_header_);
-
             row_pos_ = 0;
+            damaged_at_ = -1;
             row_failed_ = false;
             position_moved_ = false;
+            try {
+                file_codec_.setupRead(stream_, file_header_);
+            } catch (const std::bad_alloc&) {
+                throw;
+            } catch (...) {
+                // An interrupted file whose first packet is incomplete has no rows.
+                if (!interruptedHere()) throw;
+            }
 
         } catch (const std::exception& ex) {
             err_msg_ = ex.what();
@@ -214,6 +222,9 @@ namespace bcsv {
      * packets; only their flat uncompressed rows stand alone, each with its
      * own checksum, and are read on.
      *
+     * In an interrupted file the rows simply end where it cannot be read any
+     * further, see interruptedHere().
+     *
      * ReaderDirectAccess::read() uses the same stream and row. Once it has
      * loaded a packet, the sequential position is gone and readNext() returns
      * false with an error message.
@@ -253,15 +264,18 @@ namespace bcsv {
         // Check for ZoH repeat sentinel — reuse previous row
         if (rowRawData.data() == ZOH_REPEAT_SENTINEL.data()) {
             if (!file_header_.hasFlag(FileFlags::ZERO_ORDER_HOLD) && detail::dataColumnCount(row_.layout()) > 0) {
+                failure_ = Failure::ZERO_ROW;
                 throw std::runtime_error("Error: ZERO_ORDER_HOLD flag not set, but repeat row encountered");
             }
             if (row_pos_ == 0 && detail::dataColumnCount(row_.layout()) > 0) {
+                failure_ = Failure::ZERO_ROW;
                 throw std::runtime_error("Error: Cannot repeat previous row, no previous row data available");
             }
             // Packets are independent: the first row of one cannot repeat a row
             // of the packet before it.
             if (file_codec_.packetBoundaryCrossed()) {
                 if (detail::dataColumnCount(row_.layout()) > 0) {
+                    failure_ = Failure::ZERO_ROW;
                     throw std::runtime_error("Error: Cannot repeat previous row on the first row of a packet");
                 }
                 row_codec_.reset();
@@ -276,12 +290,79 @@ namespace bcsv {
         }
 
         // Deserialize row via row codec (Item 11)
-        row_codec_.deserialize(rowRawData, row_);
+        try {
+            row_codec_.deserialize(rowRawData, row_);
+        } catch (...) {
+            failure_ = Failure::DECODING;
+            throw;
+        }
         row_pos_++;
-        return true;        
+        return true;
     } catch (...) {
-        row_failed_ = true;
-        throw;
+        return endOrRethrow();
+    }
+
+    /// In a catch block of readNext(): false if this is where an interrupted file
+    /// ends, else the error is thrown on.
+    template<LayoutConcept LayoutType>
+    bool Reader<LayoutType>::endOrRethrow() {
+        const Failure failure = std::exchange(failure_, Failure::READING);
+        bool end = false;
+        try {
+            throw;
+        } catch (const std::bad_alloc&) {
+            // says nothing about the file
+        } catch (...) {
+            // Only the rows of packet and packet_lz4 arrive unchecked; a row with
+            // a valid checksum that cannot be decoded is not an interrupted one.
+            const FileCodecId codec = file_codec_.codecId();
+            const bool unchecked = codec == FileCodecId::PACKET_001 || codec == FileCodecId::PACKET_LZ4_001;
+            end = (failure != Failure::DECODING || unchecked) && interruptedHere(failure == Failure::ZERO_ROW);
+        }
+        if (!end) {
+            row_failed_ = true;
+            throw;
+        }
+        stream_.setstate(std::ios::eofbit);   // and so ends every further call
+        setEndMessage();
+        return false;
+    }
+
+    /// After a failed read: whether the file was interrupted here, which is no
+    /// error. That is the case if the file has no valid footer and nothing valid
+    /// follows, so that no further row could be read anyway. Otherwise the data is
+    /// damaged. A failed device (badbit) is not the end of a file either.
+    ///
+    /// Stream files never have a footer. One that ends exactly behind a row is as
+    /// complete as it can be, so a wrong checksum there is damage - unless the
+    /// checksum is zero bytes, which were never written.
+    template<LayoutConcept LayoutType>
+    bool Reader<LayoutType>::interruptedHere(bool zeroRow) {
+        if (has_footer_) return false;
+        const bool stream_mode = file_header_.hasFlag(FileFlags::STREAM_MODE);
+        const std::streamoff packet = stream_mode ? -1 : file_codec_.failedPacketOffset();
+        if (!stream_mode && (packet < 0 || packet == damaged_at_)) {
+            return false;   // the batch codec may be using the stream now
+        }
+        if (stream_.bad()) return false;
+
+        const auto state = stream_.rdstate();
+        stream_.clear();
+        const std::streampos position = stream_.tellg();
+        const uint64_t from = static_cast<uint64_t>(stream_mode ? std::streamoff(position) : packet + 1);
+        bool damaged = position == std::streampos(-1) || detail::validDataFollows(stream_, file_header_, from, row_pos_);
+        if (!damaged && stream_mode && !zeroRow && (state & std::ios::eofbit) == 0) {
+            uint32_t checksum = 0;
+            stream_.clear();
+            stream_.seekg(-static_cast<std::streamoff>(sizeof(checksum)), std::ios::end);
+            stream_.read(reinterpret_cast<char*>(&checksum), sizeof(checksum));
+            damaged = stream_.good() && checksum != 0 && stream_.tellg() == position;
+        }
+        if (damaged) damaged_at_ = packet;
+        stream_.clear();
+        stream_.seekg(position);
+        stream_.setstate(state);
+        return !damaged;
     }
 
     /// After a failed row, with the next one just read: go on if it can be decoded, else throw.
@@ -314,6 +395,7 @@ namespace bcsv {
         Base::close();
         da_row_codec_.destroy();
         cached_rows_.clear();
+        cut_packet_idx_ = SIZE_MAX;
         cached_packet_idx_ = SIZE_MAX;
         cached_first_row_ = 0;
         cached_row_count_ = 0;
@@ -336,19 +418,30 @@ namespace bcsv {
         if (Base::hasFooter() && !(rebuildFooter && file_footer_.needsIndexRebuild())) {
             return true;
         }
-        if (!rebuildFooter) {
-            Base::err_msg_ = "Error: FileFooter missing or invalid (use rebuildFooter=true to reconstruct)";
-        } else {
-            const std::streampos originalPos = Base::stream_.tellg();
-            try {
+        // The batch codec may already be reading ahead in its own thread.
+        Base::file_codec_.waitForStream();
+        Base::stream_.clear();   // the end of the file may have been reached already
+        const std::streampos originalPos = Base::stream_.tellg();
+        try {
+            // No footer at all is normal: an interrupted file, or stream mode.
+            const bool footerMissing = !Base::hasFooter() && !detail::endsLikeFooter(Base::stream_);
+            bool ok = footerMissing && indexInterruptedFile();
+            if (!ok && rebuildFooter) {
                 buildFileFooter();
+                ok = true;
+            }
+            if (ok) {
                 // Back to where readNext() expects the stream; the scan may have left eof/fail set.
                 Base::stream_.clear();
                 Base::stream_.seekg(originalPos);
                 return true;
-            } catch (const std::exception& ex) {
-                Base::err_msg_ = std::string("Error: Exception rebuilding FileFooter: ") + ex.what();
             }
+            Base::err_msg_ = footerMissing
+                ? "Error: FileFooter missing, and the packets are damaged after row " + std::to_string(file_footer_.rowCount())
+                  + " (use rebuildFooter=true to read the packets before)"
+                : std::string("Error: FileFooter missing or invalid (use rebuildFooter=true to reconstruct)");
+        } catch (const std::exception& ex) {
+            Base::err_msg_ = std::string("Error: Exception rebuilding FileFooter: ") + ex.what();
         }
         if constexpr (DEBUG_OUTPUTS) {
             std::cerr << Base::err_msg_ << "\n";
@@ -521,14 +614,15 @@ namespace bcsv {
             }
         }
 
-        // The packet must end here. Synchronous packet codecs verify the
+        // The packet must end here - unless the file ends inside it, then it has
+        // neither terminator nor checksum. Synchronous packet codecs verify the
         // checksum only when the terminator is consumed, which the
         // row-count-bounded loop above never does; finishPacketRead()
         // consumes terminator + checksum (batch: checks the terminator) and
         // STOPS — it never touches the next packet, so corruption there
         // cannot make this (valid) packet unreadable. Throws if the packet
         // holds more rows than the index says, or its checksum mismatches.
-        try {
+        if (packetIdx != cut_packet_idx_) try {
             Base::file_codec_.finishPacketRead(Base::stream_);
         } catch (const std::exception& ex) {
             cached_rows_.clear();
@@ -640,6 +734,85 @@ namespace bcsv {
         Base::row_pos_ = index;
         da_row_pos_ = index;
         return true;
+    }
+
+    /**
+     * @brief Index a file that has no footer: rowCount() and read() then know the
+     *        rows that readNext() delivers.
+     *
+     * That is the complete packets, and the complete rows of a packet that the
+     * end of the file cuts (none in a cut batch packet, which is one block).
+     * @return false if the file is damaged rather than interrupted: valid packets
+     *         follow behind the last one that can be indexed. The index then ends
+     *         before the damage. Stream files are never refused.
+     */
+    template<LayoutConcept LayoutType>
+    bool ReaderDirectAccess<LayoutType>::indexInterruptedFile() {
+        if (Base::file_header_.hasFlag(FileFlags::STREAM_MODE)) {
+            buildFileFooter();
+            return true;
+        }
+        const uint64_t firstPacket = Base::file_header_.headerSize();
+        PacketScanReport report = scanPackets(Base::stream_, Base::file_header_, firstPacket,
+                                              /*verifyAll=*/false);
+        if (!report.error.empty()) {
+            throw std::runtime_error(report.error);
+        }
+
+        bool damaged = false;
+        uint64_t cutRows = 0;
+        if (report.has_tail) {
+            damaged = detail::validDataFollows(Base::stream_, Base::file_header_, report.tail_offset + 1, report.rows);
+            if (!damaged) cutRows = countCutPacketRows(report.tail_offset);
+        } else {
+            uint32_t magic = 0;
+            Base::stream_.clear();
+            Base::stream_.seekg(static_cast<std::streamoff>(report.end));
+            Base::stream_.read(reinterpret_cast<char*>(&magic), sizeof(magic));
+            // The packets are complete if a footer starts here, whatever is left of it.
+            damaged = !detail::isFooterMagic(magic) &&
+                      detail::validDataFollows(Base::stream_, Base::file_header_, report.end, report.rows);
+        }
+        if (cutRows > 0) {
+            cut_packet_idx_ = report.index.size();
+            report.index.emplace_back(report.tail_offset, report.rows);
+        }
+        file_footer_.setIndex(std::move(report.index), report.rows + cutRows);
+        return !damaged;
+    }
+
+    /// Rows that readNext() delivers from an incomplete packet, by reading it the
+    /// same way with codecs of its own.
+    template<LayoutConcept LayoutType>
+    uint64_t ReaderDirectAccess<LayoutType>::countCutPacketRows(uint64_t packetOffset) {
+        const bool hasData = detail::dataColumnCount(Base::layout()) > 0;
+        const bool zoh = Base::file_header_.hasFlag(FileFlags::ZERO_ORDER_HOLD);
+        FileCodecDispatch codec;
+        codec.select(Base::compressionLevel(), Base::fileFlags());
+        RowType row(Base::layout());
+        da_row_codec_.reset();
+        uint64_t rows = 0;
+        try {
+            Base::stream_.clear();
+            Base::stream_.seekg(static_cast<std::streamoff>(packetOffset));
+            codec.setupRead(Base::stream_, Base::file_header_);
+            while (true) {
+                const auto raw = codec.readRow(Base::stream_);
+                if (raw.data() == EOF_SENTINEL.data()) break;
+                if (raw.data() != ZOH_REPEAT_SENTINEL.data()) {
+                    da_row_codec_.deserialize(raw, row);
+                } else if (hasData && (!zoh || rows == 0)) {
+                    break;
+                }
+                ++rows;
+            }
+        } catch (const std::bad_alloc&) {
+            throw;
+        } catch (const std::exception&) {
+            // the first row that is not complete
+        }
+        da_row_codec_.reset();
+        return rows;
     }
 
     /**

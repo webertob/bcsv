@@ -742,8 +742,9 @@ static void test_reader_open_stream_file(void) {
 
 /* ── Reader open_ex on a file whose writer never reached close() ─────
  * 1.5.24: the footer rebuild never returned (and grew without bound) on a
- * file without a footer. Now it indexes the complete packets, which are
- * exactly the rows the sequential reader delivers before the cut packet. */
+ * file without a footer. Up to 1.5.27 bcsv_reader_open() refused such a file, and
+ * bcsv_reader_next() reported an error at the cut packet. An interrupted file is
+ * normal: it opens, delivers its complete rows and ends without an error. */
 static void test_reader_open_ex_unclosed(void) {
     TEST_START("Reader open_ex on an unclosed (cut) file");
 
@@ -777,8 +778,11 @@ static void test_reader_open_ex_unclosed(void) {
     free(buf);
 
     bcsv_reader_t reader = bcsv_reader_create();
-    ok = bcsv_reader_open_ex(reader, filepath, false);
-    TEST_ASSERT(!ok, "open_ex without rebuild refuses a file without footer");
+    ok = bcsv_reader_open(reader, filepath);
+    TEST_ASSERT(ok, "open accepts a file without footer");
+    TEST_ASSERT(bcsv_last_error()[0] == '\0', "and reports no error");
+    const size_t opened_rows = bcsv_reader_count_rows(reader);
+    bcsv_reader_close(reader);
 
 #ifndef _WIN32
     alarm(60);   /* a regression must end the test, not hang it */
@@ -789,16 +793,15 @@ static void test_reader_open_ex_unclosed(void) {
 #endif
     TEST_ASSERT(ok, "open_ex with rebuild_footer=true returns");
     size_t indexed = bcsv_reader_count_rows(reader);
+    TEST_ASSERT(indexed == opened_rows, "open and open_ex count the same rows");
     TEST_ASSERT(indexed > 0 && indexed < (size_t)num_rows, "rebuilt index holds the complete packets");
     TEST_ASSERT(bcsv_reader_read(reader, indexed - 1), "last indexed row readable");
     TEST_ASSERT_EQ_INT(bcsv_row_get_int32(bcsv_reader_row(reader), 0), (int)indexed - 1, "last indexed row is right");
     TEST_ASSERT(!bcsv_reader_read(reader, indexed), "row past the index refused");
     bcsv_reader_close(reader);
 
-    /* Read sequentially, the same file delivers exactly those rows, then
-     * stops at the cut packet. (The C reader needs a footer to open, so the
-     * rebuild is asked for here too.) */
-    ok = bcsv_reader_open_ex(reader, filepath, true);
+    /* Read sequentially, the same file delivers exactly those rows. */
+    ok = bcsv_reader_open(reader, filepath);
     TEST_ASSERT(ok, "sequential open");
     size_t seq = 0;
     while (bcsv_reader_next(reader)) {
@@ -806,6 +809,7 @@ static void test_reader_open_ex_unclosed(void) {
         ++seq;
     }
     TEST_ASSERT_EQ_INT((int)seq, (int)indexed, "sequential rows == rebuilt row count");
+    TEST_ASSERT(bcsv_last_error()[0] == '\0', "the end of an interrupted file is no error");
     bcsv_reader_close(reader);
 
     bcsv_reader_destroy(reader);

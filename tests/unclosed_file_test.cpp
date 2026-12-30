@@ -24,22 +24,25 @@
  * at many points: exactly at a packet boundary, inside a packet header, inside
  * a payload, at the last byte of a packet, at the footer start (no footer),
  * inside the footer and not at all. Asserted for each cut:
- *   - the footer rebuild terminates within a bound and indexes exactly the rows
- *     of the complete packets, and direct access reads them correctly;
- *   - the sequential Reader delivers at least those rows, all correct;
+ *   - the footer rebuild terminates within a bound and indexes the complete rows,
+ *     and direct access reads them correctly;
+ *   - the sequential Reader delivers the same rows, all correct, and no error;
  *   - bcsvRepair (-o, --in-place, --dry-run): footer rows == rows the
  *     sequential reader delivers from the result == dry-run rows.
  */
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -109,10 +112,10 @@ Layout makeLayout() {
 }
 
 template<typename WriterT>
-void writeRows(const std::string& path, const CodecCase& cc, FileFlags extra) {
+void writeRows(const std::string& path, const CodecCase& cc, FileFlags extra, size_t rows) {
     WriterT w(makeLayout());
     ASSERT_TRUE(w.open(path, true, cc.level, PACKET_KB, cc.flags | extra)) << w.getErrorMsg();
-    for (size_t i = 0; i < ROWS; ++i) {
+    for (size_t i = 0; i < rows; ++i) {
         w.row().set(0, valueT(i));
         w.row().set(1, valueX(i));
         w.row().set(2, valueS(i));
@@ -123,12 +126,12 @@ void writeRows(const std::string& path, const CodecCase& cc, FileFlags extra) {
     w.close();
 }
 
-void writeFile(const std::string& path, const CodecCase& cc) {
+void writeFile(const std::string& path, const CodecCase& cc, size_t rows = ROWS) {
     switch (cc.row) {
-        case RowKind::Flat:  writeRows<WriterFlat<Layout>>(path, cc, FileFlags::NONE); break;
-        case RowKind::ZoH:   writeRows<WriterZoH<Layout>>(path, cc, FileFlags::ZERO_ORDER_HOLD); break;
-        case RowKind::Delta: writeRows<WriterDelta<Layout>>(path, cc, FileFlags::DELTA_ENCODING); break;
-        case RowKind::DeltaSparse: writeRows<WriterDeltaSparse<Layout>>(path, cc, FileFlags::DELTA_SPARSE); break;
+        case RowKind::Flat:  writeRows<WriterFlat<Layout>>(path, cc, FileFlags::NONE, rows); break;
+        case RowKind::ZoH:   writeRows<WriterZoH<Layout>>(path, cc, FileFlags::ZERO_ORDER_HOLD, rows); break;
+        case RowKind::Delta: writeRows<WriterDelta<Layout>>(path, cc, FileFlags::DELTA_ENCODING, rows); break;
+        case RowKind::DeltaSparse: writeRows<WriterDeltaSparse<Layout>>(path, cc, FileFlags::DELTA_SPARSE, rows); break;
     }
 }
 
@@ -238,9 +241,10 @@ uint64_t jsonRowsRecovered(const std::string& json) {
 }
 
 uint64_t footerRows(const std::string& path, bool* ok) {
-    ReaderDirectAccess<Layout> da;
-    *ok = da.open(path);   // no rebuild: the footer must be there and valid
-    return *ok ? da.rowCount() : 0;
+    std::ifstream is(path, std::ios::binary);
+    FileFooter footer;
+    *ok = footer.read(is);
+    return *ok ? footer.rowCount() : 0;
 }
 
 } // namespace
@@ -309,7 +313,7 @@ protected:
     uint64_t footerStart_ = 0;
 };
 
-TEST_P(UnclosedFileTest, RebuildIndexesTheCompletePackets) {
+TEST_P(UnclosedFileTest, RebuildIndexesTheCompleteRows) {
     const std::string cut = (dir_ / "cut.bcsv").string();
     for (const auto& c : cuts()) {
         SCOPED_TRACE("cut " + c.where + " (" + std::to_string(c.bytes) + " bytes)");
@@ -320,26 +324,14 @@ TEST_P(UnclosedFileTest, RebuildIndexesTheCompletePackets) {
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - t0).count();
         EXPECT_LT(ms, 5000) << "rebuild of a " << c.bytes << "-byte file";
-        if (!rb.opened && isBatch() && c.completeRows == 0) {
-            // The batch codec decodes the first packet when the file is
-            // opened: with that packet cut, open() fails - a clear error, the
-            // same one the sequential Reader gives.
-            EXPECT_FALSE(rb.err.empty());
-            Reader<Layout> seq;
-            EXPECT_FALSE(seq.open(cut));
-            continue;
-        }
         ASSERT_TRUE(rb.opened) << rb.err;
-        EXPECT_EQ(rb.rows, c.completeRows);
+        EXPECT_GE(rb.rows, c.completeRows);
 
-        if (c.bytes < fileSize_) {
-            // No valid footer: a plain open refuses and leaves nothing open,
-            // so the retry with a rebuild works (1.5.24: "already open").
-            ReaderDirectAccess<Layout> retry;
-            EXPECT_FALSE(retry.open(cut));
-            EXPECT_FALSE(retry.isOpen());
-            EXPECT_TRUE(retry.open(cut, true)) << retry.getErrorMsg();
-        }
+        // A plain open does the same: a missing footer is no error (since 1.5.28).
+        ReaderDirectAccess<Layout> plain;
+        ASSERT_TRUE(plain.open(cut)) << plain.getErrorMsg();
+        EXPECT_TRUE(plain.getErrorMsg().empty()) << plain.getErrorMsg();
+        EXPECT_EQ(plain.rowCount(), rb.rows);
 
         // Direct access serves exactly those rows, correctly.
         ReaderDirectAccess<Layout> da;
@@ -350,13 +342,14 @@ TEST_P(UnclosedFileTest, RebuildIndexesTheCompletePackets) {
         }
         EXPECT_FALSE(da.read(da.rowCount()));
 
-        // The sequential Reader delivers at least the rows of the complete
-        // packets (row-framed codecs also deliver the complete rows of a cut
-        // packet before they fail; a cut batch packet delivers nothing).
-        bool threw = false;
+        // The sequential Reader delivers the same rows and ends without an
+        // error: the complete packets, and with the row-framed codecs also the
+        // complete rows of a cut packet.
+        bool threw = true;
         const size_t seq = sequentialRows(cut, &threw);
         ASSERT_NE(seq, SIZE_MAX) << "the sequential reader returned a wrong value";
-        EXPECT_GE(seq, c.completeRows);
+        EXPECT_FALSE(threw);
+        EXPECT_EQ(seq, rb.rows);
         if (isBatch()) {
             EXPECT_EQ(seq, c.completeRows);
         }
@@ -532,3 +525,311 @@ TEST(UnclosedStreamFileTest, RebuildEndsWithoutPackets) {
     }
     fs::remove_all(dir);
 }
+
+// ── Interrupted files are read without an error (1.5.28) ────────────────────
+//
+// Up to 1.5.27 readNext() threw where the file ends inside a packet, open()
+// failed if that is the first one, and ReaderDirectAccess::open() failed without
+// a footer. The complete rows are taken from the framing here, not from a reader.
+
+class InterruptedFileTest : public ::testing::TestWithParam<CodecCase> {
+protected:
+    void SetUp() override {
+        const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
+        std::string name = std::string(info->test_suite_name()) + "_" + info->name();
+        for (auto& ch : name) if (ch == '/') ch = '_';
+        dir_  = bcsv_test::unique_temp_dir(name);
+        full_ = (dir_ / "full.bcsv").string();
+        cut_  = (dir_ / "cut.bcsv").string();
+        // At least three packets. The last row differs from the one before it, so
+        // it is no zero-order-hold repeat.
+        const bool lz4 = GetParam().level > 0 && !isBatch() && !isStream();
+        rows_ = GetParam().row != RowKind::Flat ? 9001 : lz4 ? 13000 : 4000;
+        writeFile(full_, GetParam(), rows_);
+        std::ifstream is(full_, std::ios::binary);
+        data_.assign(std::istreambuf_iterator<char>(is), {});
+        std::istringstream header(data_);
+        FileHeader stored;
+        Layout layout;
+        stored.readFromBinary(header, layout);
+        header_ = stored.headerSize();
+        findRows();
+    }
+    void TearDown() override { fs::remove_all(dir_); }
+
+    bool isStream() const { return (GetParam().flags & FileFlags::STREAM_MODE) != FileFlags::NONE; }
+    bool isBatch() const { return (GetParam().flags & FileFlags::BATCH_COMPRESS) != FileFlags::NONE; }
+
+    /// Fills row_end_: where each row is complete. In a batch file that is the end
+    /// of its packet.
+    void findRows() {
+        packets_end_ = data_.size();
+        if (!isStream()) {
+            std::istringstream is(data_);
+            FileFooter footer;
+            ASSERT_TRUE(footer.read(is));
+            index_ = footer.packetIndex();
+            ASSERT_GE(index_.size(), 3u);
+            packets_end_ = data_.size() - footer.encodedSize();
+        }
+        if (isBatch()) {
+            for (size_t k = 0; k < index_.size(); ++k) {
+                row_end_.resize(k + 1 < index_.size() ? index_[k + 1].first_row : rows_, packetEnd(k));
+            }
+            return;
+        }
+        size_t pos = header_;
+        size_t packet = 0;
+        while (pos < packets_end_) {
+            if (packet < index_.size() && pos == index_[packet].byte_offset) {
+                pos += sizeof(PacketHeader);
+                ++packet;
+            }
+            uint64_t length = 0;
+            pos += vleDecode<uint64_t, true>(length, data_.data() + pos, data_.size() - pos);
+            if (!isStream() && length == PCKT_TERMINATOR) { pos += sizeof(uint64_t); continue; }
+            if (length > 0) pos += length + (isStream() ? sizeof(uint32_t) : 0);
+            row_end_.push_back(pos);
+        }
+        ASSERT_EQ(row_end_.size(), rows_);
+    }
+
+    uint64_t packetEnd(size_t k) const {
+        return k + 1 < index_.size() ? index_[k + 1].byte_offset : packets_end_;
+    }
+
+    size_t completeRows(uint64_t bytes) const {
+        return static_cast<size_t>(std::upper_bound(row_end_.begin(), row_end_.end(), bytes) - row_end_.begin());
+    }
+
+    /// Positions to cut at, from the largest: every byte around packet starts and
+    /// the footer, and others in between.
+    std::vector<uint64_t> cuts() const {
+        std::vector<uint64_t> c;
+        for (uint64_t b = header_; b < data_.size(); b += data_.size() / 60 + 7) c.push_back(b);
+        std::vector<uint64_t> spots{header_, packets_end_, row_end_[rows_ / 2]};
+        if (!index_.empty()) spots.push_back(index_[1].byte_offset);
+        for (uint64_t spot : spots) {
+            for (uint64_t b = spot < header_ + 12 ? header_ : spot - 12; b < std::min<uint64_t>(spot + 45, data_.size()); ++b) {
+                c.push_back(b);
+            }
+        }
+        for (uint64_t b = packets_end_; b < data_.size(); b += 5) c.push_back(b);
+        std::sort(c.begin(), c.end(), std::greater<>());
+        c.erase(std::unique(c.begin(), c.end()), c.end());
+        return c;
+    }
+
+    void put(const std::string& bytes) const {
+        std::ofstream os(cut_, std::ios::binary | std::ios::trunc);
+        os.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        ASSERT_TRUE(os.good());
+    }
+
+    /// Sequential and indexed reading of cut_ succeed and deliver the same rows,
+    /// which is returned. The first `verified` of them must hold the right values.
+    size_t readAll(size_t verified) const {
+        Reader<Layout> r;
+        EXPECT_TRUE(r.open(cut_)) << r.getErrorMsg();
+        if (!r.isOpen()) return SIZE_MAX;
+        size_t n = 0;
+        try {
+            for (; r.readNext(); ++n) {
+                if (n < verified && !rowMatches(r.row(), n)) {
+                    ADD_FAILURE() << "wrong value in row " << n;
+                    return SIZE_MAX;
+                }
+            }
+            EXPECT_FALSE(r.readNext());      // and it stays the end
+        } catch (const std::exception& ex) {
+            ADD_FAILURE() << "readNext() threw after " << n << " rows: " << ex.what();
+            return SIZE_MAX;
+        }
+        EXPECT_TRUE(r.getErrorMsg().empty()) << r.getErrorMsg();
+
+        for (bool rebuild : {false, true}) {
+            ReaderDirectAccess<Layout> da;
+            EXPECT_TRUE(da.open(cut_, rebuild)) << da.getErrorMsg();
+            EXPECT_TRUE(da.getErrorMsg().empty()) << da.getErrorMsg();
+            EXPECT_EQ(da.rowCount(), n);
+            size_t seq = 0;
+            EXPECT_NO_THROW(while (da.readNext()) ++seq);
+            EXPECT_EQ(seq, n);
+            if (isStream() || rebuild) continue;
+            for (size_t i = da.rowCount(); i-- > 0;) {   // backwards, the last packet first
+                if (i % 131 != 0 && i + 3 < da.rowCount()) continue;
+                if (!da.read(i) || (i < verified && !rowMatches(da.row(), i))) {
+                    ADD_FAILURE() << "read(" << i << "): " << da.getErrorMsg();
+                    break;
+                }
+            }
+        }
+        return n;
+    }
+
+    /// readNext() throws, after at least `before` rows.
+    void expectDamage(size_t before) const {
+        Reader<Layout> r;
+        size_t n = 0;
+        bool threw = false;
+        if (r.open(cut_)) {
+            try { while (r.readNext()) ++n; } catch (const std::exception&) { threw = true; }
+        } else {
+            threw = !r.getErrorMsg().empty();
+        }
+        EXPECT_TRUE(threw) << "damage was not reported, " << n << " rows";
+        EXPECT_GE(n, before);
+        // The checksum of a packet/packet_lz4 packet comes behind its rows.
+        if (isStream() || isBatch()) {
+            EXPECT_LT(n, rows_);
+        }
+    }
+
+    fs::path     dir_;
+    std::string  full_, cut_, data_;
+    uint64_t     header_ = 0, packets_end_ = 0;
+    size_t       rows_ = 0;
+    PacketIndex  index_;
+    std::vector<uint64_t> row_end_;
+};
+
+TEST_P(InterruptedFileTest, CutAnywhere) {
+    fs::copy_file(full_, cut_);
+    for (uint64_t bytes : cuts()) {
+        SCOPED_TRACE("cut at " + std::to_string(bytes) + " of " + std::to_string(data_.size()));
+        fs::resize_file(cut_, bytes);
+        const size_t complete = completeRows(bytes);
+        ASSERT_EQ(readAll(complete), complete);
+    }
+}
+
+// After a power loss a file can end with bytes that were never written.
+TEST_P(InterruptedFileTest, ZeroBytesAtTheEnd) {
+    const std::vector<uint64_t> all = cuts();
+    for (size_t k = 0; k < all.size(); k += 5) {
+        const uint64_t bytes = all[k];
+        SCOPED_TRACE("zero bytes from " + std::to_string(bytes));
+        put(data_.substr(0, bytes) + std::string(5000, '\0'));
+        const size_t complete = completeRows(bytes);
+        const size_t n = readAll(complete);
+        ASSERT_NE(n, SIZE_MAX);
+        ASSERT_GE(n, complete);
+        // A zero is a repeated row in a zero-order-hold file. packet and packet_lz4
+        // rows have no checksum of their own: one that is cut may pass for complete.
+        if (GetParam().row != RowKind::ZoH || isBatch()) {
+            ASSERT_LE(n, complete + (isStream() || isBatch() ? 0 : 1));
+        }
+    }
+}
+
+TEST_P(InterruptedFileTest, NothingValidBehindTheFailure) {
+    const uint64_t last = isStream() ? row_end_[rows_ - 2] : index_.back().byte_offset;
+    std::string bytes = data_.substr(0, packets_end_);
+    // The last packet or row is wrong, and no footer says that it was finished.
+    bytes[(last + packets_end_) / 2] ^= 0x55;
+    put(bytes);
+    const size_t before = completeRows(last);
+    if (isStream()) {
+        // It ends exactly behind a row, as a complete stream file does.
+        expectDamage(before);
+        put(bytes.substr(0, bytes.size() - 4) + std::string(4, '\0'));   // checksum never written
+    }
+    const size_t n = readAll(before);
+    ASSERT_NE(n, SIZE_MAX);
+    EXPECT_GE(n, before);
+    // Bytes that are no packet or row
+    put(data_.substr(0, last) + std::string(300, '\x7f'));
+    EXPECT_EQ(readAll(before), before);
+}
+
+TEST_P(InterruptedFileTest, DamageIsStillAnError) {
+    const size_t middle = isStream() ? rows_ / 2 : static_cast<size_t>(index_[1].first_row);
+    const uint64_t from = isStream() ? row_end_[middle - 1] : index_[1].byte_offset;
+    const uint64_t to   = isStream() ? row_end_[middle + 2] : index_[2].byte_offset;
+    std::string bytes = data_;
+    bytes[(from + to) / 2] ^= 0x55;
+
+    // A closed file (stream files are never closed with a footer)
+    put(bytes);
+    expectDamage(middle);
+    // An interrupted one: valid data follows the damage
+    put(bytes.substr(0, packets_end_ - 3));
+    expectDamage(middle);
+    if (isStream()) return;
+
+    ReaderDirectAccess<Layout> da;
+    if (!isBatch()) {   // an open does not read all of a batch file
+        EXPECT_FALSE(da.open(cut_));
+        EXPECT_NE(da.getErrorMsg().find("damaged after row"), std::string::npos) << da.getErrorMsg();
+        ASSERT_TRUE(da.open(cut_, true)) << da.getErrorMsg();
+        EXPECT_EQ(da.rowCount(), middle);
+        da.close();
+    }
+
+    // The last packet: a footer behind it proves that it was finished, also if
+    // only its start is left.
+    bytes = data_;
+    bytes[(index_.back().byte_offset + packets_end_) / 2] ^= 0x55;
+    for (size_t size : {data_.size(), static_cast<size_t>(packets_end_ + 24)}) {
+        put(bytes.substr(0, size));
+        expectDamage(static_cast<size_t>(index_.back().first_row));
+    }
+
+    // A damaged footer
+    bytes = data_;
+    bytes[bytes.size() - 3] ^= 0x55;
+    put(bytes);
+    EXPECT_FALSE(da.open(cut_));
+    ASSERT_TRUE(da.open(cut_, true)) << da.getErrorMsg();
+    EXPECT_EQ(da.rowCount(), rows_);
+}
+
+TEST_P(InterruptedFileTest, Tools) {
+#ifdef _WIN32
+    const std::string exe = ".exe";
+#else
+    const std::string exe;
+#endif
+    const fs::path bin = executableDir();
+    uint64_t bytes = packets_end_ * 7 / 10;
+    while (std::binary_search(row_end_.begin(), row_end_.end(), bytes)) ++bytes;   // inside a row
+    put(data_.substr(0, bytes));
+    const size_t complete = completeRows(bytes);
+    const std::string in  = "\"" + cut_ + "\"";
+    const std::string out = "\"" + (dir_ / "out").string() + "\"";
+    const std::string last = std::to_string(valueT(complete - 1)) + ",";
+
+    auto run = [&](const std::string& tool, const std::string& args) {
+        const ToolRun r = runTool(bin / (tool + exe), args);
+        EXPECT_EQ(r.exit_code, 0) << tool << " " << args << "\n" << r.out;
+        return r.out;
+    };
+    auto lines = [](const std::string& text) { return static_cast<size_t>(std::count(text.begin(), text.end(), '\n')); };
+
+    EXPECT_EQ(lines(run("bcsvHead", "-n 100000 " + in)), complete + 1);
+    const std::string tail = run("bcsvTail", "-n 1 --no-header " + in);
+    EXPECT_EQ(tail.substr(0, last.size()), last);
+    EXPECT_EQ(lines(run("bcsv2csv", in + " -")), complete + 1);
+    EXPECT_NE(run("bcsvHeader", "-v " + in).find("Row count: " + std::to_string(complete)), std::string::npos);
+    run("bcsvCompare", in + " " + in);
+    run("bcsvCast", "--scan " + in);
+    run("bcsvSampler", "-c \"X[0][0] >= 0\" " + in + " " + out);
+    EXPECT_EQ(sequentialRows((dir_ / "out").string()), complete);
+
+    // The validation reports what reading does not.
+    for (const std::string& args : {in, "-i " + in + " --compare " + in}) {
+        EXPECT_EQ(runTool(bin / ("bcsvValidate" + exe), args).exit_code, 1) << args;
+    }
+}
+
+const CodecCase kStreamCases[] = {
+    CodecCase{"Stream_Flat",      RowKind::Flat,  0, FileFlags::STREAM_MODE},
+    CodecCase{"Stream_ZoH",       RowKind::ZoH,   0, FileFlags::STREAM_MODE},
+    CodecCase{"Stream_Delta",     RowKind::Delta, 0, FileFlags::STREAM_MODE},
+    CodecCase{"Stream_DeltaSparse", RowKind::DeltaSparse, 0, FileFlags::STREAM_MODE},
+    CodecCase{"StreamLZ4_Flat",   RowKind::Flat,  1, FileFlags::STREAM_MODE},
+    CodecCase{"StreamLZ4_ZoH",    RowKind::ZoH,   1, FileFlags::STREAM_MODE},
+    CodecCase{"StreamLZ4_Delta",  RowKind::Delta, 1, FileFlags::STREAM_MODE},
+};
+INSTANTIATE_TEST_SUITE_P(PacketCodecs, InterruptedFileTest, ::testing::ValuesIn(kCodecCases), caseName);
+INSTANTIATE_TEST_SUITE_P(StreamCodecs, InterruptedFileTest, ::testing::ValuesIn(kStreamCases), caseName);

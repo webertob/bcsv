@@ -628,10 +628,15 @@ public class BcsvTests : IDisposable
         Assert.Equal(labels, data.GetStringColumn(1));
     }
 
-    // A file cut inside a packet (writer never closed): an error, as from the
-    // sequential reader - not a silently empty or short result.
-    [Fact]
-    public void Columnar_CutFileThrows()
+    // A file cut inside a packet (its writer never closed it) is read like any
+    // other, up to its last complete row. Up to 1.5.27: BcsvException.
+    [Theory]
+    [InlineData(FileFlags.BatchCompress, 1)]
+    [InlineData(FileFlags.None, 1)]
+    [InlineData(FileFlags.None, 0)]
+    [InlineData(FileFlags.StreamMode, 1)]
+    [InlineData(FileFlags.StreamMode, 0)]
+    public void InterruptedFile_IsReadWithoutError(FileFlags flags, int compression)
     {
         var path = TmpFile("columnar_cut.bcsv");
         using var layout = new BcsvLayout();
@@ -641,11 +646,27 @@ public class BcsvTests : IDisposable
         var hs = new ulong[numRows];
         for (int i = 0; i < numRows; i++) { ids[i] = i; hs[i] = unchecked((ulong)i * 0x9E3779B97F4A7C15UL); }
         BcsvColumns.WriteColumns(path, layout,
-            new Dictionary<int, Array> { { 0, ids }, { 1, hs } }, numRows, rowCodec: "flat");
+            new Dictionary<int, Array> { { 0, ids }, { 1, hs } }, numRows, rowCodec: "flat", compression: compression, flags: flags);
         var bytes = File.ReadAllBytes(path);
-        File.WriteAllBytes(path, bytes[..(bytes.Length * 2 / 3)]);
+        foreach (int permille in new[] { 20, 300, 667, 970 })
+        {
+            File.WriteAllBytes(path, bytes[..(int)((long)bytes.Length * permille / 1000)]);
 
-        Assert.Throws<BcsvException>(() => BcsvColumns.ReadColumns(path));
+            using var reader = new BcsvReader();
+            Assert.True(reader.TryOpen(path), reader.ErrorMessage);
+            int count = 0;
+            while (reader.ReadNext()) Assert.Equal(count++, reader.Row.GetInt64(0));
+            Assert.Equal("", reader.ErrorMessage);
+            Assert.Equal(count, reader.RowCount);
+            // The batch file is a single packet, one compressed block: cut, it has no rows.
+            if (flags == FileFlags.BatchCompress) Assert.Equal(0, count);
+            else Assert.InRange(count, 1, numRows - 1);
+            reader.Close();
+
+            using var data = BcsvColumns.ReadColumns(path);
+            Assert.Equal(ids[..count], data.GetColumn<long>(0));
+            Assert.Equal(hs[..count], data.GetColumn<ulong>(1));
+        }
     }
 
     [Fact]

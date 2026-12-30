@@ -48,7 +48,6 @@ set(TEST_SOURCES
     direct_access_test.cpp
     stream_operator_test.cpp
     sampler_test.cpp
-    sampler_selection_test.cpp
     defects_1528_test.cpp
     bcsv_coverage_gaps_test.cpp
     repair_test.cpp

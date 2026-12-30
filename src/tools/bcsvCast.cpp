@@ -174,6 +174,7 @@ static std::vector<ColumnProbeState> scanFile(
                                  " (" + reader.getErrorMsg() + ")");
     }
 
+    bcsv_cli::noteIfInterrupted(input_path, reader);
     const auto& layout   = reader.layout();
     size_t      num_cols = layout.columnCount();
 
@@ -769,6 +770,7 @@ int main(int argc, char* argv[]) {
                     plan[i].original  = layout.columnType(i);
                     plan[i].requested = requested[i];
                 }
+                bcsv_cli::noteIfInterrupted(config.input_file, reader);
                 flags       = reader.fileHeader().getFlags();
                 comp        = reader.fileHeader().getCompressionLevel();
                 packet_size = reader.fileHeader().getPacketSize();

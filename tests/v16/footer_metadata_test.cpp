@@ -201,7 +201,8 @@ TEST(FooterMetadata, FilesWithoutFooter) {
 // ── Damage ──────────────────────────────────────────────────────────────────
 
 /// Sequential reading works, everything that needs the footer says that there is none.
-void expectNoFooter(const fs::path& file, int rows, bool cleanEnd = true) {
+/// `interrupted`: nothing at the end of the file looks like one, so direct access counts the rows itself.
+void expectNoFooter(const fs::path& file, int rows, bool cleanEnd = true, bool interrupted = false) {
     Reader<Layout> reader;
     ASSERT_TRUE(reader.open(file)) << reader.getErrorMsg();
     ASSERT_FALSE(reader.hasFooter());
@@ -216,9 +217,19 @@ void expectNoFooter(const fs::path& file, int rows, bool cleanEnd = true) {
     }
 
     ReaderDirectAccess<Layout> direct;
-    ASSERT_FALSE(direct.open(file));
-    ASSERT_EQ(direct.getErrorMsg(), "Error: FileFooter missing or invalid (use rebuildFooter=true to reconstruct)");
-    ASSERT_FALSE(direct.isOpen());
+    if (interrupted) {
+        ASSERT_TRUE(direct.open(file)) << direct.getErrorMsg();
+        ASSERT_FALSE(direct.hasFooter());
+        ASSERT_EQ(direct.rowCount(), static_cast<size_t>(rows));
+        if (rows > 0) {
+            ASSERT_TRUE(direct.read(static_cast<size_t>(rows) - 1)) << direct.getErrorMsg();
+        }
+        direct.close();
+    } else {
+        ASSERT_FALSE(direct.open(file));
+        ASSERT_EQ(direct.getErrorMsg(), "Error: FileFooter missing or invalid (use rebuildFooter=true to reconstruct)");
+        ASSERT_FALSE(direct.isOpen());
+    }
     ASSERT_TRUE(direct.open(file, true)) << direct.getErrorMsg();
     ASSERT_FALSE(direct.hasFooter());
     ASSERT_EQ(direct.rowCount(), static_cast<size_t>(rows));
@@ -237,11 +248,39 @@ TEST(FooterDamage, EveryFlippedBitAndEveryCut) {
                 SCOPED_TRACE(std::to_string(at - start) + " bit " + std::to_string(bit));
                 writeFile(file, flipBit(good, at, bit));
                 // Without its first magic the footer is damage behind the last packet.
-                ASSERT_NO_FATAL_FAILURE(expectNoFooter(file, 3, /*cleanEnd=*/at >= start + 4));
+                // Without the magic of its trailer it looks like one that was not written completely.
+                const size_t trailer = good.size() - sizeof(FileFooter::ConstSection);
+                ASSERT_NO_FATAL_FAILURE(expectNoFooter(file, 3, /*cleanEnd=*/at >= start + 4,
+                                                       /*interrupted=*/at >= trailer && at < trailer + 4));
             }
             SCOPED_TRACE("cut at " + std::to_string(at - start));
             writeFile(file, truncate(good, at));
-            ASSERT_NO_FATAL_FAILURE(expectNoFooter(file, 3));
+            ASSERT_NO_FATAL_FAILURE(expectNoFooter(file, 3, true, /*interrupted=*/true));
+        }
+    }
+}
+
+/// The start of a footer proves that the packets before it were finished: what cannot be read there is
+/// damaged. Without it the recording was interrupted, which is no error.
+TEST(FooterDamage, StartOfAFooterBehindADamagedPacket) {
+    const ScopedTempDir dir("footer_start");
+    const fs::path file = dir.path() / "a.bcsv";
+    for (const Metadata& metadata : {Metadata(), rowsOk(2500)}) {
+        for (const FileFlags flags : {FileFlags::NONE, detail::DEFAULT_WRITE_FLAGS}) {
+            ASSERT_NO_FATAL_FAILURE(writeFileWithRows(file, 2500, metadata, flags));
+            const Bytes good = readFile(file);
+            const FileFooter footer = footerOf(file);
+            const size_t start = good.size() - footer.encodedSize();
+            const Bytes damaged = flipBit(good, footer.packetIndex().back().byte_offset + 40, 3);
+            for (const size_t kept : {size_t{0}, size_t{20}, footer.encodedSize()}) {
+                SCOPED_TRACE(std::to_string(metadata.size()) + " pairs, " + std::to_string(kept) + " bytes of the footer");
+                writeFile(file, truncate(damaged, start + kept));
+                Reader<Layout> reader;
+                ASSERT_TRUE(reader.open(file)) << reader.getErrorMsg();
+                const auto readAll = [&] { while (reader.readNext()) {} };
+                if (kept > 0) EXPECT_THROW(readAll(), std::runtime_error);
+                else          EXPECT_NO_THROW(readAll());
+            }
         }
     }
 }
@@ -529,7 +568,9 @@ TEST_F(Repair, ADamagedPacketDoesNotCostTheFooterMetadata) {
     const uint64_t last = footerOf(file_).packetIndex()[2].byte_offset;
     const Bytes damaged = flipBit(readFile(file_), last + 40, 3);
     writeFile(file_, damaged);
-    EXPECT_EQ(run("--in-place"), 0) << report_;
+    EXPECT_EQ(run("--in-place"), 1) << report_;   // the footer counts 500 rows more
+    EXPECT_EQ(readFile(file_), damaged);
+    EXPECT_EQ(run("--in-place --backup"), 0) << report_;
     expectReadable(file_, 2000, rowsOk(2500));
 
     // The footer is damaged as well: its metadata has its own checksum.
@@ -784,7 +825,7 @@ TEST(Validate, CreationTimesOfAnySize) {
     const fs::path file = dir.path() / "a.bcsv", text = dir.path() / "output.txt";
     const std::pair<uint64_t, std::string> cases[] = {
         {0, "(not set)"}, {1, "1970-01-01 00:00:01 UTC"}, {9300000000, "2264-09-14 21:20:00 UTC"},
-        {253402300799, "9999-12-31 23:59:59 UTC"}, {253402300800, "253402300800 (out of range)"},
+        {10413792000, "2300-01-01 00:00:00 UTC"}, {253402300799, "9999-12-31 23:59:59 UTC"}, {253402300800, "253402300800 (out of range)"},
         {UINT64_MAX, "18446744073709551615 (out of range)"}};
     for (const auto& [time, expected] : cases) {
         Writer<Layout> writer(Layout({{"x", ColumnType::INT32}}));

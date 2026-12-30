@@ -1388,8 +1388,10 @@ TEST_F(RepairTest, UnknownOrTotalLossInPlaceNeedsABackup) {
         for (int i = 0; i < 100; ++i) writer.writeRow();
         writer.close();
         if (flags == FileFlags::NONE) openLastPacket(path);
-        flipBit(path, 16, 0);
-        expectRefusedInPlace(path);
+        flipBit(path, 16, 0);   // the header checksum of 1.6 finds this
+        const std::string before = readBytes(path);
+        EXPECT_EQ(runRepair({"-i", path, "--in-place"}).exit_code, 1);
+        EXPECT_TRUE(readBytes(path) == before);
     }
     // A damaged last packet of a closed file: the footer says how many rows it has.
     auto path = testFile("last.bcsv");
