@@ -17,6 +17,7 @@ except ImportError:
     from _bcsv import DEFAULT_COMPRESSION_LEVEL
 
 import polars as pl
+import pyarrow  # noqa: F401 -- both functions need it; without it, __init__ installs stubs
 
 
 def read_polars(filename: str, columns=None, chunk_size: int = 0):
@@ -47,5 +48,5 @@ def write_polars(df, filename: str, row_codec: str = "delta",
     """
     filename = os.fspath(filename)
     table = df.to_arrow()
-    _write_from_arrow(filename, table, row_codec=row_codec,
+    _write_from_arrow(table, filename, row_codec=row_codec,
                       compression_level=compression_level)
