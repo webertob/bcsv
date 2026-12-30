@@ -170,11 +170,11 @@ public sealed class BcsvWriter : IDisposable
     public bool IsOpen => NativeMethods.bcsv_writer_is_open(_handle);
 
     /// <summary>
-    /// True after <see cref="WriteRow"/> or <see cref="Write"/> rejected a row
-    /// for exceeding the maximum row size. While poisoned, every write is
-    /// refused (reported, not ignored); <see cref="Flush"/> resynchronises at
-    /// the next packet boundary and clears the poison. Pre-1.5.20, a poisoned
-    /// batch-compressed writer stayed write-refused forever.
+    /// True after <see cref="WriteRow"/> or <see cref="Write"/> failed on a row
+    /// (for example one over the maximum row size). While poisoned, every write is
+    /// refused (reported, not ignored). With a packet file codec (the default)
+    /// <see cref="Flush"/> starts a new packet and clears the poison; stream files
+    /// stay poisoned until closed.
     /// </summary>
     public bool IsPoisoned => NativeMethods.bcsv_writer_is_poisoned(_handle);
 

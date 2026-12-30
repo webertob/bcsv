@@ -61,7 +61,7 @@ namespace bcsv {
 
     inline void FileHeader::requireReadable() const {
         refuseShortHeader();
-        const bool newerFormat = const_section_.magic == BCSV_MAGIC_1_6;
+        const bool newerFormat = const_section_.magic == detail::BCSV_MAGIC_1_6;
         if (!newerFormat && !isValidMagic()) {
             throw std::runtime_error("Invalid magic number in BCSV header. Expected: 0x" + 
                                      std::to_string(BCSV_MAGIC) + ", Got: 0x" + std::to_string(const_section_.magic));

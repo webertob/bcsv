@@ -80,7 +80,11 @@ public sealed class BcsvSampler : IDisposable, IEnumerable<BcsvRow>
         set => NativeMethods.bcsv_sampler_set_mode(_handle, value);
     }
 
-    /// <summary>Advance to next matching row. Returns false when done.</summary>
+    /// <summary>
+    /// Advance to next matching row. Returns false when done, and also on a read
+    /// error (a damaged file). This wrapper has no accessor for the message, so
+    /// <c>foreach</c> over a damaged file ends early without an exception.
+    /// </summary>
     public bool Next()
     {
         ThrowIfReaderDisposed();

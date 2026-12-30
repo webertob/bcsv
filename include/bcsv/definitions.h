@@ -115,7 +115,9 @@ namespace bcsv {
     // Constants for the binary file format
     // uint32 constants store magic as little-endian integers; char arrays hold the on-disk byte order.
     constexpr uint32_t BCSV_MAGIC = 0x56534342;         // LE bytes: "BCSV"
-    constexpr uint32_t BCSV_MAGIC_1_6 = 0x31534342;     // LE bytes: "BCS1" - files of bcsv 1.6 and later; known here only to refuse them by version
+    namespace detail {
+        constexpr uint32_t BCSV_MAGIC_1_6 = 0x31534342; // LE bytes: "BCS1" - files of bcsv 1.6 and later; known here only to refuse them by version
+    }
     // NOTE: PCKT_MAGIC on-disk bytes read "PKCT" (K/C transposed vs the intended "PCKT").
     // Kept as-is to avoid invalidating all existing files; correct in the next breaking change.
     constexpr uint32_t PCKT_MAGIC = 0x54434B50;         // LE bytes: "PKCT"
@@ -194,10 +196,12 @@ namespace bcsv {
     inline constexpr FileFlags ROW_CODEC_FLAGS_MASK =
         FileFlags::ZERO_ORDER_HOLD | FileFlags::DELTA_ENCODING;
 
-    /// All flags of the enum above.  Writer drops any other bit, so a new flag
-    /// must be added here too (tests/version_gate_test.cpp checks that).
-    inline constexpr FileFlags DEFINED_FILE_FLAGS =
-        ROW_CODEC_FLAGS_MASK | FileFlags::NO_FILE_INDEX | FileFlags::STREAM_MODE | FileFlags::BATCH_COMPRESS;
+    namespace detail {
+        /// All flags of the enum above.  Writer drops any other bit, so a new flag
+        /// must be added here too (tests/version_gate_test.cpp checks that).
+        inline constexpr FileFlags DEFINED_FILE_FLAGS =
+            ROW_CODEC_FLAGS_MASK | FileFlags::NO_FILE_INDEX | FileFlags::STREAM_MODE | FileFlags::BATCH_COMPRESS;
+    }
 
     /**
      * @brief Identifies the row-level codec used for serialization/deserialization.

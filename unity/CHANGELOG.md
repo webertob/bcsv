@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   followed by `ReadNext()` reports an error instead of a silent end; a sampler
   with a look-ahead expression delivers the current row; newer file formats are
   refused with a message that names their version.
+- Native library: stream-mode files open (they failed with "FileFooter missing
+  or invalid"). Such a file is read once at open to count its rows.
 
 ## [1.5.26] - 2026-12-29
 

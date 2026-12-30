@@ -67,7 +67,11 @@ namespace bcsv {
         
         bool                    isOpen() const              { return stream_.is_open(); }
         bool                    open(const FilePath& filepath);
-        bool                    readNext();                 // false at the end of the file (no error message); false with an error message right after a failed row, or after ReaderDirectAccess::read(); false when not open; throws on damaged data, and then for every row until the next packet starts
+        /// False at the end of the file (no error message); false with an error
+        /// message right after a failed row, or after ReaderDirectAccess::read();
+        /// false when not open. Throws on damaged data, and then for every row
+        /// until the next packet starts.
+        bool                    readNext();
         const RowType&          row() const                 { return row_; }
         size_t                  rowPos() const              { return row_pos_; } // sequential: rows consumed (1 after first row); direct: 0-based index of last read()
         

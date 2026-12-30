@@ -13,7 +13,7 @@
 | Component | Method | Returns | Error Access |
 |-----------|--------|---------|--------------|
 | **Reader** | `open(filepath)` | `bool` | `getErrorMsg()` |
-| **Reader** | `readNext()` | `bool` | Returns false at EOF (not error) |
+| **Reader** | `readNext()` | `bool` | False at EOF; with a non-empty `getErrorMsg()`, rows are missing |
 | **Writer** | `open(filepath, overwrite)` | `bool` | `getErrorMsg()` |
 | **Writer** | `writeRow()`, `write(row)`, `flush()`, `close()` | `void` | Throw `std::runtime_error` |
 | **Row** | `get<T>(index)` | `T` or throws | Exceptions only |
@@ -57,11 +57,12 @@ if (!reader.open("data.bcsv")) {
     std::cerr << reader.getErrorMsg() << "\n";
 }
 
-// Normal EOF (not an error)
+// End of data
 while (reader.readNext()) {
     // Process rows...
 }
-// readNext() returns false - this is normal, not an error condition
+// readNext() returned false: the end of the file if getErrorMsg() is empty,
+// otherwise rows are missing
 ```
 
 `readNext()` throws on damaged data. Rows are coded against the rows before them, so
