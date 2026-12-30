@@ -12,7 +12,9 @@ Up to 1.5.27 most of the calls below raised RuntimeError and returned nothing.
 Every one must return the same rows: the complete ones, from the first on.
 """
 
+import functools
 import random
+import struct
 import warnings
 
 import pytest
@@ -50,12 +52,13 @@ def recording(request, tmp_path_factory):
         return file_codec, f.read()
 
 
-def by_loop(path):
+def by_loop(path, checked=N_ROWS):
+    """checked: the values of the rows before this one are compared."""
     r = pybcsv.Reader()
     r.open(path)
     n = 0
     while r.read_next():
-        assert r.row_value(0) == n
+        assert n >= checked or r.row_value(0) == n
         n += 1
     assert not r.read_next()
     return n
@@ -185,14 +188,25 @@ def test_parquet_conversion(recording, tmp_path):
     assert pq.read_metadata(out).num_rows == by_loop(path)
 
 
+def first_row_of_packet_at(data, position):
+    """Rows before this one are in packets in front of `position`. Stream files check every row by itself."""
+    if data[-24:-20] != b'EIDX':
+        return N_ROWS
+    footer = data[-int.from_bytes(data[-20:-16], 'little'):]
+    entries = [struct.unpack_from('<QQ', footer, at) for at in range(4, len(footer) - 24, 16)]
+    return max(row for offset, row in entries if offset <= position)
+
+
 def test_damage_is_still_an_error(recording, tmp_path):
     file_codec, data = recording
     bad = bytearray(data)
     bad[len(bad) // 3] ^= 0x55
+    # A packet is verified at its end, so a damaged one may hand out wrong rows before the error.
+    loop = functools.partial(by_loop, checked=first_row_of_packet_at(data, len(bad) // 3))
     path = str(tmp_path / 'bad.bcsv')
     for size in (len(bad), len(bad) - 40):      # closed, and interrupted later on
         with open(path, 'wb') as f:
             f.write(bad[:size])
-        for read in (by_loop, by_columns, by_dataframe, by_arrow):
+        for read in (loop, by_columns, by_dataframe, by_arrow):
             with pytest.raises(RuntimeError):
                 read(path)
