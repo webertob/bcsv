@@ -21,6 +21,7 @@ from ._bcsv import (
     write_columns as write_columns,
     read_to_arrow as read_to_arrow,
     write_from_arrow as write_from_arrow,
+    convert_file as convert_file,
     type_to_string as type_to_string,
     DEFAULT_COMPRESSION_LEVEL as DEFAULT_COMPRESSION_LEVEL,
     DEFAULT_PACKET_SIZE_KB as DEFAULT_PACKET_SIZE_KB,
@@ -36,6 +37,9 @@ from ._bcsv import (
     FLOAT as FLOAT,
     DOUBLE as DOUBLE,
     STRING as STRING,
+    FLOAT16 as FLOAT16,
+    FLOAT8_E4M3 as FLOAT8_E4M3,
+    FLOAT8_E5M2 as FLOAT8_E5M2,
 )
 
 __version__: str
@@ -51,6 +55,7 @@ def write_dataframe(
     type_hints: Optional[Dict[str, ColumnType]] = None,
     strict: bool = False,
     nan_policy: str = "preserve",
+    metadata: Optional[Dict[str, Any]] = None,
 ) -> None: ...
 def read_dataframe(
     filename: str,
@@ -113,6 +118,7 @@ def write_polars(
     filename: str,
     row_codec: str = "delta",
     compression_level: int = 6,
+    metadata: Optional[Dict[str, Any]] = None,
 ) -> None: ...
 def iter_arrow_batches(
     reader: ReaderDirectAccess,

@@ -37,7 +37,8 @@ def read_polars(filename: str, columns=None, chunk_size: int = 0):
 
 
 def write_polars(df, filename: str, row_codec: str = "delta",
-                 compression_level: int = DEFAULT_COMPRESSION_LEVEL):
+                 compression_level: int = DEFAULT_COMPRESSION_LEVEL,
+                 metadata: dict | None = None):
     """Write a Polars DataFrame to a BCSV file via Arrow zero-copy.
 
     Args:
@@ -45,8 +46,9 @@ def write_polars(df, filename: str, row_codec: str = "delta",
         filename: Output BCSV file path (str or pathlib.Path).
         row_codec: Row codec ('delta', 'delta_sparse', 'zoh', or 'flat').
         compression_level: Compression level (0 = none).
+        metadata: Pairs for the file header, as for Writer.open().
     """
     filename = os.fspath(filename)
     table = df.to_arrow()
     _write_from_arrow(table, filename, row_codec=row_codec,
-                      compression_level=compression_level)
+                      compression_level=compression_level, metadata=metadata)

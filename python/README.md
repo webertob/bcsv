@@ -294,6 +294,11 @@ columns using dotted (`location.lat`) and bracketed (`vals[0]`) names;
 | `pybcsv.FLOAT` | 32-bit float |
 | `pybcsv.DOUBLE` | 64-bit float |
 | `pybcsv.STRING` | Variable-length string |
+| `pybcsv.FLOAT16` | 16-bit float (1.6) |
+| `pybcsv.FLOAT8_E4M3` / `pybcsv.FLOAT8_E5M2` | 8-bit floats (1.6) |
+
+Small floats are read as `float`; whole columns as `numpy.float16` and Arrow `halffloat`, FLOAT8 columns as `float32`,
+which is exact. A value that is too large raises.
 
 ## API Reference
 
@@ -323,7 +328,11 @@ layout[i]             # ColumnDefinition at index i
 writer = pybcsv.Writer(layout: Layout, row_codec: str = "delta")
 writer.open(filename: str, overwrite: bool = False,
             compression_level: int = 6, block_size_kb: int = 8192,
-            flags: FileFlags = FileFlags.BATCH_COMPRESS)  # raises RuntimeError on failure
+            flags: FileFlags = FileFlags.BATCH_COMPRESS,   # raises RuntimeError on failure
+            *, metadata=None, column_metadata=None,        # 1.6, see "Metadata"
+            metadata_from=None, metadata_columns=None,
+            creation_time=None)                            # seconds since 1970; 0 = unknown; None = now
+writer.set_footer_metadata(metadata: dict)  # any time before close()
 writer.write_row(values: list)
 writer.write_rows(rows: list[list])     # batch write
 writer.flush(wait: bool = True)  # wait=False (1.5.23): return without waiting for the compression
@@ -363,6 +372,8 @@ reader.file_flags() -> FileFlags
 reader.compression_level() -> int
 reader.version_string() -> str
 reader.creation_time() -> int           # Unix epoch seconds from file header (0 = unknown)
+reader.has_footer() -> bool             # False: stream mode, no close(), or a damaged footer
+reader.metadata() -> dict               # see "Metadata"; also header_metadata(), footer_metadata(), column_metadata()
 reader.count_rows() -> int              # row count from the footer; without one, the rows of the complete packets (stream mode: rows counted)
 
 # Iterator protocol
@@ -393,10 +404,69 @@ da.file_flags() -> FileFlags
 da.compression_level() -> int
 da.version_string() -> str
 da.creation_time() -> int               # Unix epoch seconds from file header (0 = unknown)
+da.has_footer() -> bool                 # and metadata(), header_metadata(), footer_metadata(), column_metadata()
 
 len(da)               # row count
 da[i]                 # read row at index i
 ```
+
+### Metadata (1.6)
+
+Files can hold typed key/value pairs, in the header and in the footer:
+
+```python
+with pybcsv.Writer(layout) as writer:
+    writer.open("data.bcsv",
+                metadata={"test_bench": "B7", "run": 42, "setup": {"gain": [1, 2]}},
+                column_metadata={"speed": {"unit": "m/s"}, 0: {"monotonic": True}})
+    writer.write_row([...])
+    writer.set_footer_metadata({"finished": "limit reached"})   # what is known at the end
+
+with pybcsv.Reader() as reader:
+    reader.open("data.bcsv")
+    reader.metadata()           # {"test_bench": "B7", "run": 42, ..., "finished": "limit reached"}
+    reader.column_metadata()    # {"t": {"monotonic": True}, "speed": {"unit": "m/s"}}
+```
+
+- Values are `None`, `bool`, `int`, `float`, `str`, `bytes`, and `dict` or `list`, which are stored as JSON and
+  returned parsed. NumPy numbers count as the Python ones. A value that would read back as another one raises:
+  an integer beyond 64 bits, a `tuple`, a dict key in a JSON value that is not a `str`, NaN inside a JSON value.
+- **Header metadata** survives a crash. **Footer metadata** is lost with it, and stream files cannot have any.
+  A key can be in one of the two, not in both.
+- `metadata()` leaves out the reserved keys, which start with `bcsv.`; `header_metadata()` and `footer_metadata()`
+  return all. Column attributes are reserved keys: `unit`, `description` (str), `index`, `volatile`, `monotonic`,
+  `ordered`, `source_nullable` (bool) and `nulls_filled` (int). BCSV stores them and does not act on them.
+- To copy the header metadata of another file, pass its open reader as `metadata_from=`; this keeps reserved keys
+  of newer releases. If the columns differ, `metadata_columns=` names the source column of each column of the
+  writer, or `None`: `metadata_columns=["speed", None, 0]`. Pairs in `metadata=` and `column_metadata=` are
+  set on top of the copy.
+- `write_columns()`, `write_dataframe()`, `write_polars()` and `write_from_arrow()` take `metadata=` for the header.
+  Column attributes go in there as `"bcsv.col.<index>.<attribute>"`.
+
+### Converting files (1.6)
+
+```python
+pybcsv.convert_file("old.bcsv", "new.bcsv")                      # any version to 1.6
+report = pybcsv.convert_file("new.bcsv", "for_1_5.bcsv", to="1.5", drop_metadata=True)
+report["changes"]                                                # ['row codec: delta_sparse -> delta', ...]
+
+pybcsv.convert_file(src, dst, *, to="1.6", row_codec=None, file_codec=None,
+                    compression_level=None, block_size_kb=None,  # None: as in the input
+                    metadata=None, footer_metadata=None,         # replace those of the input
+                    drop_metadata=False, widen_small_floats=False,   # only for to="1.5"
+                    salvage=False, overwrite=False) -> {"rows": int, "packets_copied": bool, "changes": list[str]}
+```
+
+- Row codecs: `flat`, `zoh`, `delta`, `delta_sparse`. File codecs: `stream`, `stream_lz4`, `packet`, `packet_lz4`,
+  `packet_lz4_batch`, `packet_zstd_batch`. The values never change.
+- `metadata=` replaces the whole header metadata, column attributes included. To add a pair, pass
+  `{**reader.header_metadata(), "key": value}`.
+- For 1.5, `delta_sparse` becomes `delta` and `packet_zstd_batch` becomes `packet_lz4_batch`. Metadata is refused
+  without `drop_metadata`, FLOAT16 and FLOAT8 columns without `widen_small_floats`.
+- A file of an interrupted recording is converted without any option; `changes` says that the footer is missing.
+  A damaged file raises `RuntimeError`; `salvage=True` converts the rows before the damage.
+- The output must be another file than the input. An existing one is refused without `overwrite`. After an error
+  there is no output.
 
 ### Files whose writer never reached close()
 
@@ -459,6 +529,7 @@ csv_r = pybcsv.CsvReader(layout, delimiter=',', decimal_sep='.')
 csv_r.open(filename, has_header=True)
 for row in csv_r:       # iterator support
     print(row)
+csv_r.parse_error_count()   # cells read as 0 or False, and lines skipped
 csv_r.close()
 ```
 
@@ -519,7 +590,8 @@ pybcsv.FileFlags.NO_FILE_INDEX in flags    # True
 | `ZERO_ORDER_HOLD` | 1 | **no — comes from `row_codec`** |
 | `DELTA_ENCODING` | 16 | **no — comes from `row_codec`** |
 
-The flags that 1.6 adds are in [docs/API_OVERVIEW.md](../docs/API_OVERVIEW.md).
+The flags that 1.6 adds are in [docs/API_OVERVIEW.md](../docs/API_OVERVIEW.md). For zstd pass
+`FileFlags.BATCH_COMPRESS | FileFlags.ZSTD_COMPRESS`.
 
 The row-codec bits describe how the rows were actually encoded, so they are not
 a request: a writer replaces whatever you pass for them with its own codec's
@@ -545,7 +617,8 @@ pybcsv.write_dataframe(df, filename,
                        row_codec="delta",
                        type_hints=None,          # dict[str, ColumnType]
                        strict=False,             # True == nan_policy="raise"
-                       nan_policy="preserve")    # "preserve" | "coerce" | "raise"
+                       nan_policy="preserve",    # "preserve" | "coerce" | "raise"
+                       metadata=None)            # pairs for the file header (1.6)
 pybcsv.read_dataframe(filename, columns=None,
                       optimize_dtypes=True)      # -> pd.DataFrame
 #   columns: names to read, in the order you want them. A name the file does not
@@ -561,7 +634,7 @@ pybcsv.to_csv(bcsv_file, csv_file)
 pybcsv.read_columns(filename) -> dict[str, np.ndarray | list[str]]
 pybcsv.write_columns(filename, columns, col_order, col_types,
                      row_codec="delta", compression_level=6,
-                     flags=FileFlags.BATCH_COMPRESS)
+                     flags=FileFlags.BATCH_COMPRESS, *, metadata=None)
 # Type utilities
 pybcsv.type_to_string(column_type) -> str
 ```
