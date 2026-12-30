@@ -169,6 +169,23 @@ if(BCSV_ENABLE_BATCH_CODEC)
     target_compile_definitions(bcsv INTERFACE BCSV_HAS_BATCH_CODEC=1)
 endif()
 
+# zstd for the batch codec: always the bundled copy (docs/adr/0013). Hidden
+# symbols, because the process may contain another zstd (PyArrow brings one).
+include(CMakeDependentOption)
+cmake_dependent_option(BCSV_ENABLE_ZSTD "Enable zstd in the batch file codec" ON
+    "BCSV_ENABLE_BATCH_CODEC" OFF)
+if(BCSV_ENABLE_ZSTD)
+    add_library(zstd_local STATIC include/zstd-1.6.0/zstd.c)
+    target_compile_definitions(zstd_local PRIVATE ZSTDLIB_VISIBLE= ZSTDERRORLIB_VISIBLE=)
+    set_target_properties(zstd_local PROPERTIES
+        POSITION_INDEPENDENT_CODE ON
+        C_STANDARD 99
+        C_VISIBILITY_PRESET hidden
+    )
+    target_link_libraries(bcsv INTERFACE zstd_local)
+    target_compile_definitions(bcsv INTERFACE BCSV_HAS_ZSTD=1)
+endif()
+
 # Compiler requirements
 target_compile_features(bcsv INTERFACE cxx_std_20)
 
@@ -246,6 +263,9 @@ set(INSTALL_TARGETS bcsv xxhash)
 
 if(NOT USING_SYSTEM_LZ4)
     list(APPEND INSTALL_TARGETS lz4_local)
+endif()
+if(BCSV_ENABLE_ZSTD)
+    list(APPEND INSTALL_TARGETS zstd_local)
 endif()
 
 install(TARGETS ${INSTALL_TARGETS} EXPORT bcsvTargets)
@@ -355,7 +375,7 @@ endif()
 # ============================================================================
 # License & third-party attribution
 # ============================================================================
-# BSD-licensed bundled components (LZ4, xxHash, CLI11) require their copyright
+# BSD-licensed bundled components (LZ4, zstd, xxHash, CLI11) require their copyright
 # notice to be reproduced in binary redistributions; those notices are appended
 # to the LICENSE file. Install it alongside the binaries.
 install(FILES
