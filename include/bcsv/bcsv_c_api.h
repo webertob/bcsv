@@ -53,7 +53,11 @@ typedef enum {
     BCSV_TYPE_INT64  = 8,
     BCSV_TYPE_FLOAT  = 9,
     BCSV_TYPE_DOUBLE = 10,
-    BCSV_TYPE_STRING = 11
+    BCSV_TYPE_STRING = 11,
+    // Since 1.6
+    BCSV_TYPE_FLOAT16     = 12,  // IEEE binary16
+    BCSV_TYPE_FLOAT8_E4M3 = 13,  // OCP 8-bit float without infinity
+    BCSV_TYPE_FLOAT8_E5M2 = 14   // OCP 8-bit float with infinity
 } bcsv_type_t;
 
 // File flags — must match bcsv::FileFlags!
@@ -61,9 +65,14 @@ typedef enum {
     BCSV_FLAG_NONE            = 0,
     BCSV_FLAG_ZOH             = 1 << 0,  // Zero-order hold row codec
     BCSV_FLAG_NO_FILE_INDEX   = 1 << 1,  // No file index (sequential scan only)
-    BCSV_FLAG_STREAM_MODE     = 1 << 2,  // Stream mode (no packets/checksums/footer)
-    BCSV_FLAG_BATCH_COMPRESS  = 1 << 3,  // Batch-compressed LZ4 packets
+    BCSV_FLAG_STREAM_MODE     = 1 << 2,  // Stream mode (no packets, no footer)
+    BCSV_FLAG_BATCH_COMPRESS  = 1 << 3,  // Each packet is one compressed block
     BCSV_FLAG_DELTA_ENCODING  = 1 << 4,  // Delta + VLE row encoding
+    // Since 1.6
+    BCSV_FLAG_SCHEMA_SECTION  = 1 << 5,  // Column names and types are compressed (set by the writer)
+    BCSV_FLAG_DELTA_SPARSE    = 1 << 6,  // Delta row encoding in which idle columns cost nothing
+    BCSV_FLAG_ZSTD_COMPRESS   = 1 << 7,  // With BATCH_COMPRESS: zstd instead of LZ4
+    BCSV_FLAG_HEADER_METADATA = 1 << 8   // The header has metadata (set by the writer)
 } bcsv_file_flags_t;
 
 // Sampler mode — must match bcsv::SamplerMode!
@@ -148,6 +157,7 @@ bcsv_reader_t       bcsv_reader_create  (void);
 void                bcsv_reader_destroy (bcsv_reader_t reader);
 
 void                bcsv_reader_close   (bcsv_reader_t reader);
+// A stream-mode file has no footer: it is read once at open to count its rows.
 bool                bcsv_reader_open    (bcsv_reader_t reader, const char* filename);
 bool                bcsv_reader_open_ex (bcsv_reader_t reader, const char* filename, bool rebuild_footer);  // open with optional footer rebuild
 bool                bcsv_reader_is_open (const_bcsv_reader_t reader);
@@ -159,10 +169,11 @@ const char*         bcsv_reader_filename(const_bcsv_reader_t reader);
 const_bcsv_layout_t bcsv_reader_layout  (const_bcsv_reader_t reader);    // layout of the open file; NULL if not open (incl. after close)
 
 bool                bcsv_reader_next    (bcsv_reader_t reader);          // read next row sequentially, returns true if row available
+                                                                         // false with a bcsv_last_error() text is an error, not the end
 bool                bcsv_reader_read    (bcsv_reader_t reader, size_t index); // random-access read by row index, returns true on success
-const_bcsv_row_t    bcsv_reader_row     (const_bcsv_reader_t reader);    // returns reference to internal row (no copy)
+const_bcsv_row_t    bcsv_reader_row     (const_bcsv_reader_t reader);    // returns reference to internal row (no copy); do not change it: the next row reuses its unchanged cells
 size_t              bcsv_reader_index   (const_bcsv_reader_t reader);    // sequential: rows consumed (1 after first next()); direct read: 0-based index
-size_t              bcsv_reader_count_rows(const_bcsv_reader_t reader);  // total row count from file footer
+size_t              bcsv_reader_count_rows(const_bcsv_reader_t reader);  // total row count: from the footer, or counted for stream-mode files
 
 const char*         bcsv_reader_error_msg       (const_bcsv_reader_t reader);    // per-handle error message
 uint8_t             bcsv_reader_compression_level(const_bcsv_reader_t reader);   // compression level of opened file
@@ -174,6 +185,9 @@ uint8_t             bcsv_reader_compression_level(const_bcsv_reader_t reader);  
 bcsv_writer_t       bcsv_writer_create      (bcsv_layout_t layout);           // flat (no row codec) writer
 bcsv_writer_t       bcsv_writer_create_zoh  (bcsv_layout_t layout);           // zero-order hold writer
 bcsv_writer_t       bcsv_writer_create_delta(bcsv_layout_t layout);           // delta + VLE writer
+// The row codec by name: "flat", "zoh", "delta" as above, or "delta_sparse" (delta, but
+// columns that rarely change cost nothing). NULL for any other name. Since 1.6.
+bcsv_writer_t       bcsv_writer_create_ex   (bcsv_layout_t layout, const char* row_codec);
 void                bcsv_writer_destroy (bcsv_writer_t writer);
 
 void                bcsv_writer_close   (bcsv_writer_t writer);
@@ -190,11 +204,11 @@ void                bcsv_writer_flush_async(bcsv_writer_t writer);
 // (so 0 or a negative value gives the smallest packets, 64 KB).
 bool                bcsv_writer_open    (bcsv_writer_t writer, const char* filename, bool overwrite, int compress, int block_size_kb, bcsv_file_flags_t flags);
 bool                bcsv_writer_is_open (const_bcsv_writer_t writer);
-// True after bcsv_writer_next/bcsv_writer_write rejected a row for exceeding
-// MAX_ROW_LENGTH: the row codec's state is desynced and further writes throw
+// True after bcsv_writer_next/bcsv_writer_write failed on a row, e.g. because it
+// exceeds MAX_ROW_LENGTH: the row codec's state is desynced and further writes throw
 // (reported as errors) until the file is closed. For packet-based file codecs
-// (the batch-LZ4 default) bcsv_writer_flush() resynchronises at an empty
-// packet boundary and clears it; stream codecs stay poisoned until close.
+// (the batch-LZ4 default) bcsv_writer_flush() resynchronises at a packet
+// boundary and clears it; stream codecs stay poisoned until close.
 bool                bcsv_writer_is_poisoned(const_bcsv_writer_t writer);
 #ifdef _WIN32
 const wchar_t*      bcsv_writer_filename(const_bcsv_writer_t writer);
@@ -211,9 +225,9 @@ size_t              bcsv_writer_index   (const_bcsv_writer_t writer);           
 const char*         bcsv_writer_error_msg       (const_bcsv_writer_t writer);    // per-handle error message
 uint8_t             bcsv_writer_compression_level(const_bcsv_writer_t writer);   // compression level
 /* Flags actually written to the header, which are not necessarily the ones
- * passed to bcsv_writer_open: the row-codec bits (ZERO_ORDER_HOLD,
- * DELTA_ENCODING) are replaced from the writer's own codec so the header can
- * never disagree with it. Check here rather than assuming. Since 1.5.17. */
+ * passed to bcsv_writer_open: the row-codec bits (ZOH, DELTA_ENCODING,
+ * DELTA_SPARSE), SCHEMA_SECTION and HEADER_METADATA are set by the writer
+ * so the header can never disagree with what it wrote. Check here rather than assuming. Since 1.5.17. */
 int                 bcsv_writer_file_flags      (const_bcsv_writer_t writer);
 
 // ============================================================================
@@ -382,7 +396,8 @@ const char*         bcsv_sampler_get_selection  (const_bcsv_sampler_t sampler);
 void                bcsv_sampler_set_mode       (bcsv_sampler_t sampler, bcsv_sampler_mode_t mode);
 bcsv_sampler_mode_t bcsv_sampler_get_mode       (const_bcsv_sampler_t sampler);
 
-// Advance to next matching row. Returns true if a row is available.
+// Advance to next matching row. Returns true if a row is available;
+// false with a bcsv_last_error() text is an error, not the end.
 bool                bcsv_sampler_next           (bcsv_sampler_t sampler);
 
 // Current output row (valid after a successful bcsv_sampler_next)
@@ -406,6 +421,8 @@ const char*         bcsv_sampler_error_msg      (const_bcsv_sampler_t sampler);
 // For string columns, the pointer is ignored (strings are stored internally
 // and retrieved via bcsv_reader_column_string).
 // Returns the number of rows actually read (may be less than max_rows at EOF).
+// If it stopped before max_rows for another reason than the end of the data,
+// bcsv_last_error() says why.
 size_t              bcsv_reader_read_columns    (bcsv_reader_t reader, void** bufs,
                                                  size_t num_cols, size_t max_rows);
 

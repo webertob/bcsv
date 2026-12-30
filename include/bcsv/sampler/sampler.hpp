@@ -30,7 +30,7 @@ namespace bcsv {
             result.success = false;
             result.error_msg = parse_result.error_msg;
             result.error_position = parse_result.error_position;
-            has_conditional_ = false;
+            dropExpression(has_conditional_);
             return result;
         }
 
@@ -40,7 +40,7 @@ namespace bcsv {
         if (!resolve_result.success) {
             result.success = false;
             result.error_msg = resolve_result.error_msg;
-            has_conditional_ = false;
+            dropExpression(has_conditional_);
             return result;
         }
 
@@ -55,7 +55,7 @@ namespace bcsv {
         } catch (const std::exception& ex) {
             result.success = false;
             result.error_msg = ex.what();
-            has_conditional_ = false;
+            dropExpression(has_conditional_);
             return result;
         }
         has_conditional_ = true;
@@ -85,7 +85,7 @@ namespace bcsv {
             result.success = false;
             result.error_msg = sel_result.parse_result.error_msg;
             result.error_position = sel_result.parse_result.error_position;
-            has_selection_ = false;
+            dropExpression(has_selection_);
             return result;
         }
 
@@ -97,7 +97,7 @@ namespace bcsv {
         if (!resolve_result.success) {
             result.success = false;
             result.error_msg = resolve_result.error_msg;
-            has_selection_ = false;
+            dropExpression(has_selection_);
             return result;
         }
 
@@ -112,7 +112,7 @@ namespace bcsv {
         } catch (const std::exception& ex) {
             result.success = false;
             result.error_msg = ex.what();
-            has_selection_ = false;
+            dropExpression(has_selection_);
             return result;
         }
         has_selection_ = true;
@@ -131,6 +131,17 @@ namespace bcsv {
         rebuildWindow();
 
         return result;
+    }
+
+    // ── dropExpression ──────────────────────────────────────────────
+
+    template<LayoutConcept LayoutType>
+    void Sampler<LayoutType>::dropExpression(bool& has_expression) {
+        if (!has_expression) return;
+        has_expression = false;
+        if (!has_selection_) output_layout_ = Layout();
+        recalculateOffsets();
+        rebuildWindow();
     }
 
     // ── recalculateOffsets (R3) ─────────────────────────────────────
@@ -239,12 +250,14 @@ namespace bcsv {
         while (true) {
             // Handle draining phase (B3: rows after EOF with lookahead)
             if (draining_) {
-                if (!window_ || !window_->hasDrains()) {
+                // Only EXPAND has rows here: their lookahead is past the end.
+                if (!window_ || mode_ != SamplerMode::EXPAND || !window_->hasDrains()) {
                     eof_ = true;
                     return false;
                 }
                 window_->advanceDrain();
-                if (evalCurrentRow()) return true;
+                source_row_pos_ = reader_.rowPos() - window_->drainsRemaining();
+                if (window_->ready() && evalCurrentRow()) return true;
                 continue;
             }
 
@@ -268,7 +281,7 @@ namespace bcsv {
                 if (!window_->ready()) continue;
             }
 
-            source_row_pos_ = reader_.rowPos();
+            source_row_pos_ = reader_.rowPos() - (window_ ? window_->lookahead() : 0);
 
             if (evalCurrentRow()) return true;
         }
@@ -278,27 +291,24 @@ namespace bcsv {
 
     template<LayoutConcept LayoutType>
     void Sampler<LayoutType>::rebuildWindow() {
-        // Reset draining state
+        // An expression changed: there is no current row until next().
         draining_ = false;
+        source_row_pos_ = 0;
+        window_.reset();
 
         // Only need a window if there are non-zero offsets
-        if (min_offset_ == 0 && max_offset_ == 0) {
-            window_.reset();
-
-            // Need output row for selection unless it's a passthrough
-            if (has_selection_ && !sel_passthrough_ && !output_row_) {
-                output_row_ = std::make_unique<Row>(output_layout_);
-            }
-            return;
+        if (min_offset_ != 0 || max_offset_ != 0) {
+            // We need a dynamic Layout for the window rows
+            Layout src_layout = reader_.layout();
+            window_ = std::make_unique<RowWindow>(
+                src_layout, min_offset_, max_offset_, toBoundaryMode());
         }
 
-        // Create the layout for the window from the reader
-        // We need a dynamic Layout for the window rows
-        Layout src_layout = reader_.layout();
-        window_ = std::make_unique<RowWindow>(
-            src_layout, min_offset_, max_offset_, toBoundaryMode());
-
-        if (has_selection_ && !output_row_) {
+        // The output row is reassigned, never replaced: the C API hands out its
+        // address. A passthrough selection needs one only to copy out of a window.
+        if (output_row_) {
+            *output_row_ = Row(output_layout_);
+        } else if (has_selection_ && (window_ || !sel_passthrough_)) {
             output_row_ = std::make_unique<Row>(output_layout_);
         }
     }

@@ -20,7 +20,13 @@ namespace BCSV
         Int64  = 8,
         Float  = 9,
         Double = 10,
-        String = 11
+        String = 11,
+        /// <summary>IEEE binary16. Since 1.6.</summary>
+        Float16     = 12,
+        /// <summary>OCP 8-bit float without infinity. Since 1.6.</summary>
+        Float8E4M3  = 13,
+        /// <summary>OCP 8-bit float with infinity. Since 1.6.</summary>
+        Float8E5M2  = 14
     }
 
     [System.Flags]
@@ -47,6 +53,18 @@ namespace BCSV
         /// <see cref="BcsvWriter"/> constructor.
         /// </summary>
         DeltaEncoding  = 1 << 4,
+        /// <summary>Column names and types are compressed. <b>Output-only</b>, set by the writer. Since 1.6.</summary>
+        SchemaSection  = 1 << 5,
+        /// <summary>
+        /// Delta row codec in which idle columns cost nothing. <b>Output-only</b>, on the
+        /// same terms as <see cref="ZeroOrderHold"/> — pass <c>"delta_sparse"</c> to the
+        /// <see cref="BcsvWriter"/> constructor. Since 1.6.
+        /// </summary>
+        DeltaSparse    = 1 << 6,
+        /// <summary>With <see cref="BatchCompress"/>: compress with zstd instead of LZ4. Since 1.6.</summary>
+        ZstdCompress   = 1 << 7,
+        /// <summary>The header has metadata. <b>Output-only</b>, set by the writer. Since 1.6.</summary>
+        HeaderMetadata = 1 << 8,
     }
 
     public enum SamplerMode
@@ -209,14 +227,9 @@ namespace BCSV
         internal static extern int bcsv_reader_file_flags(nint reader);
 
         // ── Writer ─────────────────────────────────────────────────────
-        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern nint bcsv_writer_create(nint layout);
-
-        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern nint bcsv_writer_create_zoh(nint layout);
-
-        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern nint bcsv_writer_create_delta(nint layout);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+        internal static extern nint bcsv_writer_create_ex(nint layout,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string rowCodec);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         internal static extern void bcsv_writer_destroy(nint writer);
@@ -642,6 +655,17 @@ namespace BCSV
             return Marshal.PtrToStringUTF8(ptr) ?? string.Empty;
         }
 
+        /// <summary>Filename helper: C API returns wchar_t* on Windows, char* elsewhere.</summary>
+        internal static string PtrToStringAuto(IntPtr ptr)
+        {
+            if (ptr == IntPtr.Zero) return string.Empty;
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+            return Marshal.PtrToStringUni(ptr) ?? string.Empty;
+#else
+            return PtrToStringUtf8(ptr);
+#endif
+        }
+
         internal static void ThrowIfError(string context)
         {
             var errPtr = bcsv_last_error();
@@ -682,31 +706,4 @@ namespace BCSV
         }
     }
 
-    /// <summary>
-    /// Cross-platform filename handling. Windows returns wchar_t*, POSIX returns char*.
-    /// </summary>
-    internal static class FilenameHelper
-    {
-        internal static string GetReaderFilename(nint reader)
-        {
-            IntPtr ptr = NativeMethods.bcsv_reader_filename(reader);
-            if (ptr == IntPtr.Zero) return null;
-#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
-            return Marshal.PtrToStringUni(ptr);
-#else
-            return NativeMethods.PtrToStringUtf8(ptr);
-#endif
-        }
-
-        internal static string GetWriterFilename(nint writer)
-        {
-            IntPtr ptr = NativeMethods.bcsv_writer_filename(writer);
-            if (ptr == IntPtr.Zero) return null;
-#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
-            return Marshal.PtrToStringUni(ptr);
-#else
-            return NativeMethods.PtrToStringUtf8(ptr);
-#endif
-        }
-    }
 }

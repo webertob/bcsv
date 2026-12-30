@@ -119,9 +119,9 @@ def write_dataframe(df,
     Args:
         df: The pandas DataFrame to write
         filename: Output BCSV filename (str or pathlib.Path)
-        compression_level: Compression level (0=no compression, 1-9=LZ4; 6+ selects
+        compression_level: Compression level (0=no compression, 1-9 of the file codec; 6+ selects
             LZ4HC on the default batch codec, default: 6)
-        row_codec: Row codec to use ('flat', 'zoh', or 'delta', default: 'delta')
+        row_codec: Row codec to use ('delta', 'delta_sparse', 'zoh', or 'flat', default: 'delta')
         type_hints: Optional dictionary mapping column names to specific BCSV types
         strict: If True, raise ValueError when any column contains NaN/None
                 values (equivalent to nan_policy="raise"; kept for backward
@@ -189,8 +189,9 @@ def write_dataframe(df,
                 # array (np.ascontiguousarray cannot convert NAType).
                 if (isinstance(col.dtype, pd.api.extensions.ExtensionDtype)
                         or col.dtype == object):
-                    np_dtype = np.float32 if ct == ColumnType.FLOAT else np.float64
-                    col = pd.Series(col.to_numpy(dtype=np_dtype, na_value=np.nan),
+                    # float64 for FLOAT too: write_columns narrows it and
+                    # refuses a value beyond the float32 range.
+                    col = pd.Series(col.to_numpy(dtype=np.float64, na_value=np.nan),
                                     index=col.index)
             else:
                 nan_cols = col.isna().sum()
@@ -384,6 +385,53 @@ def to_csv(bcsv_filename: str, csv_filename: str, **csv_kwargs) -> None:
     df.to_csv(csv_filename, **csv_params)
 
 
+# read_csv() options that only say how the file is cut into cells. With any other
+# option the caller has customised the parsing, and from_csv() leaves it to pandas.
+_CELL_OPTIONS = frozenset(('sep', 'delimiter', 'quotechar', 'encoding', 'encoding_errors', 'compression'))
+
+
+def _restore_texts(df, csv_filename, csv_params, type_hints) -> None:
+    """Give the STRING columns of df the text of the file.
+
+    read_csv() has made "NA" a missing value and "007" a number (in a column hinted
+    as STRING, or in a block of rows of a large file). Which columns are STRING is
+    known only after that read, so their text is read separately; every other
+    column stays as read_csv() returned it.
+    """
+    def is_string(c):
+        if c in type_hints:
+            return type_hints[c] == ColumnType.STRING
+        return _get_bcsv_type_from_pandas_dtype(df[c].dtype) == ColumnType.STRING
+
+    def is_changed(c):
+        return (c in type_hints or df[c].isna().any() or
+                (df[c].dtype == object and pd.api.types.infer_dtype(df[c]) != 'string'))
+
+    def is_rounded(c):      # a missing value made it float64
+        return (type_hints.get(c) in (ColumnType.INT64, ColumnType.UINT64) and
+                df[c].dtype == np.float64 and df[c].abs().max() >= 2**53)
+
+    strings = [c for c in df.columns if is_string(c) and is_changed(c)]
+    wanted = strings + [c for c in df.columns if is_rounded(c)]
+    if not wanted:
+        return
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')     # the first read has given them
+        texts = pd.read_csv(csv_filename, **csv_params, dtype=dict.fromkeys(wanted, str),
+                            keep_default_na=False, na_values=[''])
+    if len(texts) != len(df) or not texts.columns.equals(df.columns):
+        return
+    for c in wanted:
+        if c in strings:
+            df[c] = texts[c].array
+            continue
+        try:
+            df[c] = pd.array([pd.NA if missing else int(t) for t, missing in zip(texts[c], df[c].isna())],
+                             dtype='Int64' if type_hints[c] == ColumnType.INT64 else 'UInt64')
+        except (ValueError, TypeError, OverflowError):
+            pass        # not all plain integers: write_dataframe() decides
+
+
 def from_csv(csv_filename: str, 
             bcsv_filename: str,
             compression_level: int = DEFAULT_COMPRESSION_LEVEL,
@@ -395,10 +443,20 @@ def from_csv(csv_filename: str,
     Args:
         csv_filename: Input CSV file (str or pathlib.Path)
         bcsv_filename: Output BCSV file (str or pathlib.Path)
-        compression_level: Compression level (0=no compression, 1-9=LZ4; 6+ selects
+        compression_level: Compression level (0=no compression, 1-9 of the file codec; 6+ selects
             LZ4HC on the default batch codec, default: 6)
         type_hints: Optional dictionary mapping column names to specific BCSV types
         **csv_kwargs: Additional arguments passed to pandas.read_csv()
+
+    A STRING column (hinted, or found to be text) holds the text of the file:
+    "NA", "null" or "007" stay as they are, and an empty cell is an empty string.
+    In numeric columns pandas decides what is a missing value ("NA", "null", ...).
+
+    This applies to a regular file and as long as csv_kwargs has only ``sep``,
+    ``delimiter``, ``quotechar``, ``encoding``, ``encoding_errors`` and
+    ``compression``. With any other option (``dtype``, ``na_values``, ``engine``,
+    ``parse_dates``, ...) the columns are written as pandas returns them, where
+    "NA" in a text column is missing and becomes an empty string.
     """
     if not PANDAS_AVAILABLE:
         raise ImportError("pandas is not available. Please install pandas to use this function.")
@@ -413,4 +471,6 @@ def from_csv(csv_filename: str,
     csv_params.update(csv_kwargs)
     
     df = pd.read_csv(csv_filename, **csv_params)
+    if _CELL_OPTIONS.issuperset(csv_params) and os.path.isfile(os.path.expanduser(csv_filename)):
+        _restore_texts(df, csv_filename, csv_params, type_hints or {})
     write_dataframe(df, bcsv_filename, compression_level=compression_level, type_hints=type_hints)

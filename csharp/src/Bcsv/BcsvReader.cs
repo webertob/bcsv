@@ -15,6 +15,7 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
     private BcsvLayout? _layout;
     private BcsvRow _row;
     private string? _error;   // why the last failed call failed; null: ask the handle
+    private string? _readFailure;   // why sequential reading ended early; null: it did not
 
     public BcsvReader()
     {
@@ -24,6 +25,9 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
     }
 
     ~BcsvReader() => Dispose(false);
+
+    private NativeLease _lease;   // taken on the first loan of a row or layout
+    internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open() : _lease;
 
     public void Dispose()
     {
@@ -35,6 +39,7 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
     {
         // One-shot claim; see BcsvWriter.Dispose() for why.
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _lease.Close();   // before the memory it vouches for is gone
         var handle = _handle;
         _handle = 0;
         _layout = null;          // borrowed from the handle that dies here
@@ -42,7 +47,10 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
             NativeMethods.bcsv_reader_destroy(handle);
     }
 
-    /// <summary>Opens a file. Throws BcsvException on failure.</summary>
+    /// <summary>
+    /// Opens a file. Throws BcsvException on failure.
+    /// A stream-mode file is read once to count its rows.
+    /// </summary>
     public void Open(string filename)
     {
         if (!TryOpen(filename))
@@ -76,17 +84,24 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
         if (!ok)
         {
             _error = NativeMethods.LastError();
+            // Unless refused because a file is open: reading now fails for this reason.
+            if (!IsOpen) _readFailure = _error;
             return false;
         }
         _error = null;
-        _row = new BcsvRow(NativeMethods.bcsv_reader_row(_handle));
+        _readFailure = null;
+        _row = new BcsvRow(NativeMethods.bcsv_reader_row(_handle), Lease);
         // Now, not on first use: the native library hands the layout out only
         // while the file is open, and Layout stays readable after Close().
-        _layout = new BcsvLayout(NativeMethods.bcsv_reader_layout(_handle), ownsHandle: false);
+        _layout = new BcsvLayout(NativeMethods.bcsv_reader_layout(_handle), ownsHandle: false, this, Lease);
         return true;
     }
 
-    public void Close() => NativeMethods.bcsv_reader_close(_handle);
+    public void Close()
+    {
+        NativeMethods.bcsv_reader_close(_handle);
+        _readFailure = null;
+    }
     public bool IsOpen => NativeMethods.bcsv_reader_is_open(_handle);
 
     public string? Filename
@@ -99,22 +114,45 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
     }
 
     /// <summary>
-    /// Why the last open or read that returned false did so; empty if that was the
-    /// end of the file.
+    /// Why the last open or read that returned false or threw did so; empty if that
+    /// was the end of the file.
     /// </summary>
     public string ErrorMessage =>
         _error ?? NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_reader_error_msg(_handle));
 
     /// <summary>
-    /// Advance to next row. Returns false at the end of the file, and also when the
-    /// next row cannot be read: <see cref="ErrorMessage"/> is empty only at the end.
+    /// Advance to next row. Returns false at the end of the data only.
     /// </summary>
+    /// <exception cref="BcsvException">
+    /// A row or packet cannot be read; the message is the native error text. What was
+    /// copied out of earlier rows stays valid, the content of <see cref="Row"/> does
+    /// not. Sequential reading of this file is over: every further call throws the
+    /// same error until <see cref="Close"/> or the next successful open.
+    /// </exception>
     public bool ReadNext()
     {
+        ThrowIfReadFailed();
         if (NativeMethods.bcsv_reader_next(_handle)) return true;
         // Not from the handle: it does not know about a row that could not be decoded.
-        _error = NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_last_error());
+        var error = NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_last_error());
+        // A closed reader has no rows; the text then belongs to an older call.
+        if (error.Length != 0 && (_handle == 0 || IsOpen)) throw ReadFailed(error);
+        _error = string.Empty;
         return false;
+    }
+
+    // Rows are missing after a failed one. The native reader would go on with the next
+    // packet; here one failure ends the reading, also for a sampler and after a failed open.
+    internal void ThrowIfReadFailed()
+    {
+        if (_readFailure != null) throw ReadFailed(_readFailure);
+    }
+
+    internal BcsvException ReadFailed(string reason)
+    {
+        _readFailure = reason;
+        _error = reason;
+        return new BcsvException(reason);
     }
 
     /// <summary>
@@ -128,7 +166,10 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
         return false;
     }
 
-    /// <summary>Current row (reference — data changes on ReadNext/Read).</summary>
+    /// <summary>
+    /// Current row (reference — data changes on ReadNext/Read). Do not call its setters:
+    /// the next row reuses the cells that did not change.
+    /// </summary>
     public BcsvRow Row => _row;
 
     /// <summary>
@@ -150,12 +191,27 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
     /// Returns a ColumnData with the actual number of rows read.
     /// Returns null at EOF (0 rows available).
     /// </summary>
+    /// <exception cref="BcsvException">
+    /// A row or packet cannot be read. No row of that batch is returned, and
+    /// sequential reading is over as described at <see cref="ReadNext"/>.
+    /// </exception>
     public ColumnData? ReadBatch(int maxRows)
     {
         if (maxRows <= 0)
             throw new ArgumentOutOfRangeException(nameof(maxRows), maxRows, "Must be positive");
 
-        var result = BcsvColumns.ReadColumnsFromHandle(_handle, Layout, maxRows);
+        ThrowIfReadFailed();
+        // A closed reader has no rows; an error text would belong to an older call.
+        if (_handle != 0 && !IsOpen) return null;
+        ColumnData result;
+        try
+        {
+            result = BcsvColumns.ReadColumnsFromHandle(_handle, Layout, maxRows);
+        }
+        catch (BcsvException ex)
+        {
+            throw ReadFailed(ex.Message);
+        }
         if (result.RowCount == 0) { result.Dispose(); return null; }
         return result;
     }

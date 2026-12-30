@@ -206,16 +206,18 @@ int main(int argc, char* argv[]) {
 
         // ── Build FileFlags ─────────────────────────────────────────
         auto codec_settings = bcsv_cli::resolveCodecFlags(
-            cfg.file_codec, cfg.row_codec, cfg.compression_level);
+            cfg.file_codec, cfg.compression_level);
 
         // ── Write via lambda (selects Writer variant) ────────────────
         auto start_time = std::chrono::steady_clock::now();
         size_t rows_out = 0;
 
         auto do_write = [&](auto& writer) {
-            writer.open(cfg.output_file, cfg.overwrite,
-                        codec_settings.comp_level,
-                        cfg.block_size_kb, codec_settings.flags);
+            if (!writer.open(cfg.output_file, cfg.overwrite,
+                             codec_settings.comp_level,
+                             cfg.block_size_kb, codec_settings.flags)) {
+                throw std::runtime_error(writer.getErrorMsg());
+            }
 
             while (sampler.next()) {
                 const auto& src_row = sampler.row();
@@ -240,6 +242,8 @@ int main(int argc, char* argv[]) {
                                end_time - start_time).count();
         if (duration_ms == 0) duration_ms = 1;
 
+        // The sampler has consumed the reader, which counts the rows it has read.
+        const size_t total_source_rows = reader.rowPos();
         reader.close();
 
         // ── Summary ─────────────────────────────────────────────────
@@ -247,12 +251,6 @@ int main(int argc, char* argv[]) {
         auto output_size = std::filesystem::file_size(cfg.output_file);
         double duration_s = duration_ms / 1000.0;
         double rows_per_s = static_cast<double>(rows_out) / duration_s;
-
-        // Count source rows: rows_in only counts rows passing the
-        // sampler.  We need the reader's total.  Since the sampler
-        // consumed the reader fully, sourceRowPos() is the 1-based
-        // count of the last row read.
-        size_t total_source_rows = sampler.sourceRowPos();
 
         std::cerr << "\n=== bcsvSampler Summary ===\n";
 

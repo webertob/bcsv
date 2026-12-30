@@ -7,6 +7,8 @@
 # (its gate refuses to ship any channel unless every packager's tag run
 # concluded success), so the upm branch only ever advances on a fully
 # shipped release — and never from a master push, since those runs are gone.
+# A manual run must be started on a vX.Y.Z tag. On a branch it is skipped:
+# VERSION.txt of a development branch may still name the last release.
 
 name: Update UPM Branch
 
@@ -28,10 +30,13 @@ jobs:
   update-upm:
     name: Update upm branch
     runs-on: ubuntu-latest
-    # Only run if triggered manually, or if the Release Ship hub succeeded
+    # Release tags only, never a release candidate ('-' in its tag). "Determine
+    # version" then requires the tag to be exactly v + VERSION.txt.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
+      (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' &&
+       startsWith(github.ref_name, 'v') && !contains(github.ref_name, '-')) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+       startsWith(github.event.workflow_run.head_branch, 'v') && !contains(github.event.workflow_run.head_branch, '-'))
     timeout-minutes: 15
 
     steps:
@@ -47,39 +52,20 @@ jobs:
 
       - name: Determine version
         id: version
+        env:
+          # The hub's commit and tag, or the tag a manual run was started on.
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          TAG: ${{ github.event.workflow_run.head_branch || github.ref_name }}
         run: |
           # Read VERSION.txt, not the committed unity/package.json. package.json
           # is only patched during packing, so the committed copy lags behind
           # every release - reading it here stamped the upm branch and all its
           # -upm tags 1.5.3 from v1.5.4 onwards.
           VERSION="$(cat VERSION.txt)"
+          python3 scripts/check_versions.py --tag "$TAG"
 
-          # Resolve the exact commit and (on a tag build) tag name for this run.
-          # A workflow_run checkout is the hub's commit; a manual dispatch uses
-          # the ref it was dispatched on (tag or branch).
-          if [[ "${{ github.event_name }}" == "workflow_run" ]]; then
-            HEAD_SHA="${{ github.event.workflow_run.head_sha }}"
-            HEAD_BRANCH="${{ github.event.workflow_run.head_branch || '' }}"
-          else
-            HEAD_SHA="${{ github.sha }}"
-            if [[ "${{ github.ref_type }}" == "tag" ]]; then
-              HEAD_BRANCH="${{ github.ref_name }}"
-            else
-              HEAD_BRANCH=""
-            fi
-          fi
           echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
-          echo "head_branch=$HEAD_BRANCH" >> "$GITHUB_OUTPUT"
-
-          if [[ "$HEAD_BRANCH" == v* ]]; then
-            python3 scripts/check_versions.py --tag "$HEAD_BRANCH"
-            echo "is_tag=true" >> "$GITHUB_OUTPUT"
-            echo "tag=$HEAD_BRANCH" >> "$GITHUB_OUTPUT"
-          else
-            python3 scripts/check_versions.py
-            echo "is_tag=false" >> "$GITHUB_OUTPUT"
-          fi
-
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Version: $VERSION (commit $HEAD_SHA)"
 
@@ -92,35 +78,25 @@ jobs:
         run: |
           set -euo pipefail
           HEAD_SHA="${{ steps.version.outputs.head_sha }}"
-          HEAD_BRANCH="${{ steps.version.outputs.head_branch }}"
-          IS_TAG="${{ steps.version.outputs.is_tag }}"
           TAG="${{ steps.version.outputs.tag }}"
 
           # The native artifacts live on the Unity Package run of the SAME
           # commit as this release. Refuse to fall back to an arbitrary
           # successful run from another commit: that could publish natives
-          # built from a different source tree. Filter by head_sha (and, on a
-          # tag release, require the tag run itself), and fail closed if none.
-          if [[ "$IS_TAG" == "true" ]]; then
-            JQ_FILTER='[.workflow_runs[]
-              | select(.head_sha == "'"$HEAD_SHA"'"
-                       and .head_branch == "'"$TAG"'"
-                       and .event == "push"
-                       and .conclusion == "success")
-              | .id] | sort | last // ""'
-          else
-            JQ_FILTER='[.workflow_runs[]
-              | select(.head_sha == "'"$HEAD_SHA"'"
-                       and (.event == "push" or .event == "workflow_dispatch")
-                       and .conclusion == "success")
-              | .id] | sort | last // ""'
-          fi
+          # built from a different source tree. Take the tag's own run of this
+          # commit, and fail closed if there is none.
+          JQ_FILTER='[.workflow_runs[]
+            | select(.head_sha == "'"$HEAD_SHA"'"
+                     and .head_branch == "'"$TAG"'"
+                     and .event == "push"
+                     and .conclusion == "success")
+            | .id] | sort | last // ""'
 
           RUN_ID=$(gh api \
             "/repos/$GITHUB_REPOSITORY/actions/workflows/unity-package.yml/runs?head_sha=$HEAD_SHA&per_page=100" \
             --jq "$JQ_FILTER")
           if [[ -z "$RUN_ID" || "$RUN_ID" == "null" ]]; then
-            echo "::error::No successful unity-package.yml run for commit $HEAD_SHA${HEAD_BRANCH:+ (ref $HEAD_BRANCH)} - refusing to publish upm from another commit."
+            echo "::error::No successful unity-package.yml run for commit $HEAD_SHA (tag $TAG) - refusing to publish upm from another commit."
             exit 1
           fi
           echo "Using Unity Package run $RUN_ID for commit $HEAD_SHA"
@@ -225,7 +201,6 @@ jobs:
           echo "Updated upm branch with v${{ steps.version.outputs.version }}"
 
       - name: Tag upm branch
-        if: steps.version.outputs.is_tag == 'true'
         run: |
           cd upm-staging
           TAG="${{ steps.version.outputs.tag }}-upm"

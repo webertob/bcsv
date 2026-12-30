@@ -179,10 +179,11 @@ Technical design, requirements, and implementation roadmap
 
 ## File Format Specification
 
-### Wire format 1.5.x (current)
+### Wire format 1.5.x
 
-Unchanged across every 1.5 release (through 1.5.26) — patch releases since 1.5.0
-were format-neutral, so this section is versioned by the format, not by the library.
+Unchanged across every 1.5 release. Files of 1.6 start with the magic `BCS1`
+instead of `BCSV`; everything else that 1.6 adds is in [docs/FORMAT.md](docs/FORMAT.md),
+the reference for writing a decoder.
 
 ```
 ┌─────────────────────────────────────────────────────────┐
@@ -300,10 +301,10 @@ in-memory data storage.
 The file codec determines how rows are encoded on disk:
 
 ```
-Writer ──── RowCodec template parameter ──▶ RowCodecDelta002 (default), Flat001 or ZoH001
+Writer ──── RowCodec template parameter ──▶ RowCodecDelta002 (default), Flat001, ZoH001 or Delta003
             (compile-time)                    (Writer knows what it writes)
 
-Reader ──── RowCodecDispatch ──▶ RowCodecFlat001  or  RowCodecZoH001  or  RowCodecDelta002
+Reader ──── RowCodecDispatch ──▶ RowCodecFlat001, RowCodecZoH001, RowCodecDelta002 or RowCodecDelta003
             (runtime)            (file flags determine codec; type-erased heap context + function pointers)
 ```
 
@@ -314,6 +315,7 @@ Reader ──── RowCodecDispatch ──▶ RowCodecFlat001  or  RowCodecZoH0
 | `RowCodecFlat001<Layout>` | `codec_row/row_codec_flat001.h/.hpp` | Dense flat encoding | Wire metadata + per-column offsets |
 | `RowCodecZoH001<Layout>` | `codec_row/row_codec_zoh001.h/.hpp` | Zero-Order-Hold delta | Composes `RowCodecFlat001` for first-row; internal `wire_bits_` for change header |
 | `RowCodecDelta002<Layout>` | `codec_row/row_codec_delta002.h/.hpp` | Delta + VLE encoding | Type-grouped loops, combined header codes, per-column gradient/prev state |
+| `RowCodecDelta003<Layout>` | `codec_row/row_codec_delta003.h/.hpp` | As Delta002, idle columns cost nothing | Lists of active and idle columns, per-column gradient/prev state |
 | `RowCodecDispatch<Layout>` | `codec_row/row_codec_dispatch.h` | Runtime dispatch | Type-erased heap context + function pointers (not a union) |
 
 Each codec provides:
@@ -339,6 +341,7 @@ Invariants:
 - `RowCodecFlat001`: stateless between rows — `reset()` is a no-op.
 - `RowCodecZoH001`: `reset()` clears `prev_buffer_`, sets `is_first_row_`, marks all columns changed.
 - `RowCodecDelta002`: `reset()` clears prev/gradient buffers and resets row counter.
+- `RowCodecDelta003`: `reset()` marks the next row as a key row, which codes all columns and makes them idle.
 
 `setup()` also acquires a `LayoutGuard` (RAII, defined in `layout_guard.h`)
 that increments a reference counter on `Layout::Data`.  While any guard is
@@ -358,9 +361,8 @@ codec, defaulting to `RowCodecDelta002<Layout>`. The Writer knows what format it
 writes. All serialize calls are direct member function calls, fully inlined.
 
 **Reader** holds `RowCodecDispatch<Layout>` — runtime codec selection via
-function pointers. At `open()` time, `selectCodec(fileMinor, flags, layout)`
-uses the file header's minor version and feature flags to select the correct
-codec via `resolveRowCodecId(fileMinor, flags)`.  The selected codec is
+function pointers. At `open()` time, `selectCodec(flags, layout)` selects the
+codec by the flags of the file header.  The selected codec is
 constructed on the heap via `new`, and function pointers (`serialize_fn_`,
 `deserialize_fn_`, `reset_fn_`, `destroy_fn_`, `clone_fn_`) are wired.
 Subsequent `deserialize()` calls go through a single indirect call — branch
@@ -373,24 +375,16 @@ predictor learns the target after the first row.
 - `WriterFlat<Layout>` → `Writer<Layout, RowCodecFlat001<Layout>>` (flat encoding)
 - `WriterZoH<Layout>` → `Writer<Layout, RowCodecZoH001<Layout>>` (ZoH encoding)
 - `WriterDelta<Layout>` → `Writer<Layout, RowCodecDelta002<Layout>>` (same as default)
+- `WriterDeltaSparse<Layout>` → `Writer<Layout, RowCodecDelta003<Layout>>`
 - `Writer::open()` defaults to flags `BATCH_COMPRESS | DELTA_ENCODING`; the
-  writer strips the row-codec bits (`ZERO_ORDER_HOLD`, `DELTA_ENCODING`) from
+  writer strips the row-codec bits (`ROW_CODEC_FLAGS_MASK`) from
   caller flags and sets them from its compile-time codec (`RowCodecFileFlags`),
   so the header flags always match the encoded rows. The file codec is then
-  selected at runtime from compression level, `STREAM_MODE` and `BATCH_COMPRESS`.
+  selected at runtime from the compression level and the remaining flags.
 
-**Reader** — version-gated runtime selection from file header:
-- `Reader::open()` reads the file header, then calls
-  `RowCodecDispatch::selectCodec(fileMinor, flags, layout)` which calls
-  `resolveRowCodecId(fileMinor, flags)` to map
-  `DELTA_ENCODING` → `RowCodecId::DELTA002`,
-  `ZERO_ORDER_HOLD` → `RowCodecId::ZOH001`,
-  otherwise → `RowCodecId::FLAT001`.
-- The `fileMinor` parameter enables version-gated dispatch: when a future
-  minor version adds a new codec (e.g., `DELTA003`), the registry maps
-  `minor >= N` to the new codec while preserving the old codec for older files.
-- See `resolveRowCodecId()` and `resolveFileCodecId()` in `definitions.h`
-  and the `VERSIONING.md §Codec Registry` for full details.
+**Reader** — runtime selection from the flags of the file header, never from the
+version. See `resolveRowCodecId()` and `resolveFileCodecId()` in `definitions.h`
+and the tables in `VERSIONING.md` § Codec Registry.
 
 #### Naming Convention
 
@@ -398,6 +392,7 @@ predictor learns the target after the first row.
 - `Flat001` — dense flat encoding, version 001
 - `ZoH001` — zero-order-hold, version 001
 - `Delta002` — delta + VLE encoding with type-grouped loops
+- `Delta003` — as Delta002, without cost for idle columns
 - Future formats follow the same pattern.
 
 #### Row ↔ Codec Access Pattern
@@ -421,18 +416,23 @@ include/bcsv/           C++20 headers (generated version_generated.h lives in bu
   row.h / row.hpp        Row, RowStatic — in-memory storage
   row_visitors.h         Row visitor concepts (ConstRowVisitor, MutableRowVisitor)
   reader_concept.h, writer_concept.h  Reader/Writer concepts
-  writer.h / writer.hpp  Writer (default Delta002), WriterFlat, WriterZoH, WriterDelta
+  writer.h / writer.hpp  Writer (default Delta002) and the aliases WriterFlat, WriterZoH, WriterDelta, WriterDeltaSparse
   reader.h / reader.hpp  Reader, ReaderDirectAccess
+  section.h              Framed byte block with checksum and optional LZ4 (schema, metadata)
+  metadata.h / .hpp      Metadata: typed key/value pairs, column attributes
+  csv_cell.h             parseCell: typed CSV cells
   csv_reader.h / .hpp    CsvReader
   csv_writer.h / .hpp    CsvWriter
   file_header.h / file_header.hpp  FileHeader (24-byte ConstSection + variable schema)
+  legacy_1x.h            Header of files of release 1.2; refuses those of 1.0 and 1.1
   packet_header.h        PacketHeader (16-byte struct)
   file_footer.h          FileFooter (24-byte ConstSection + PacketIndex)
-  codec_row/             Row codec headers/implementations: flat001, zoh001, delta002, dispatch
+  codec_row/             Row codec headers/implementations: flat001, zoh001, delta002, delta003, dispatch
   codec_file/            File codec headers: concept, dispatch, stream/packet/LZ4/batch, packet_scan.h
   sampler/               Sampler API (compiler, parser, tokenizer, VM, window)
   lz4_stream.hpp         LZ4CompressionStream, LZ4DecompressionStream (non-movable)
-  lz4_block.hpp          Stateless LZ4 block compressor/decompressor (batch codec)
+  lz4_block.hpp          Stateless LZ4 block compressor
+  block_codec.hpp        BlockCodec: one LZ4 or zstd block (batch codec)
   vle.hpp                Variable-Length / Block-Length Encoding
   bitset.h / bitset.hpp  Dynamic & static bitset with SOO
   byte_buffer.h          ByteBuffer utility
@@ -505,7 +505,7 @@ Clamped to `MIN_PACKET_SIZE` (64 KB) – `MAX_PACKET_SIZE` (1 GB).
 - ✅ `LayoutGuard` — RAII structural lock for Layout during Writer/Reader lifetime
 - ✅ LZ4 stream classes are non-movable (internal pointers into ring buffer)
 
-**Breaking changes**: File format incompatible with v1.2.x (streaming wire format, new PacketHeader)
+**Breaking changes**: File format incompatible with v1.2.x (24-byte fixed header with creation time)
 
 ---
 
@@ -535,11 +535,12 @@ Clamped to `MIN_PACKET_SIZE` (64 KB) – `MAX_PACKET_SIZE` (1 GB).
 - `Packet-Raw` — packet framing + checksums, no compression
 - `Packet-LZ4-Streaming` — packet framing + streaming LZ4 (used when `BATCH_COMPRESS` is off)
 - `Packet-LZ4-Batch` — packet framing + batch LZ4, async double-buffered I/O (selected by `BATCH_COMPRESS` + level > 0; default in `Writer::open`)
+- `Packet-Zstd-Batch` (v1.6.0) — the same with zstd, selected by `ZSTD_COMPRESS` in addition
 
 **Batch codec wire format** (per packet):
 ```
 PacketHeader (16 B) | uint32_t uncompressed_size | uint32_t compressed_size
-                    | LZ4_block (compressed_size B)
+                    | LZ4 or zstd block (compressed_size B)
                     | uint64_t payload_checksum (xxHash64 of uncompressed payload)
 ```
 
@@ -633,12 +634,12 @@ tool. 1.6 readers read 1.5.x files; 1.5 readers reject 1.6 files under Rule B.
 | Compressor | Speed | Ratio | Embedded | Decision |
 |------------|-------|-------|----------|----------|
 | **LZ4** | ✅ Very fast | ✅ Good | ✅ Yes | **Selected** |
-| zstd | ⚠️ Medium | ✅ Excellent | ⚠️ Maybe | Future option |
+| zstd | ⚠️ Medium | ✅ Excellent | ⚠️ Maybe | Option of the batch codec since 1.6.0 ([ADR-0013](docs/adr/0013-zstd-as-block-compressor.md)) |
 | gzip | ❌ Slow | ✅ Good | ✅ Yes | Too slow |
 | bzip2 | ❌ Very slow | ✅ Excellent | ❌ No | Too slow |
 | Snappy | ✅ Fast | ⚠️ Fair | ✅ Yes | Similar to LZ4 |
 
-**Decision**: LZ4 for v1.x, consider zstd as option in v2.0+
+**Decision**: LZ4 is the default, zstd an option
 
 ---
 
@@ -805,8 +806,8 @@ BCSV requires a C++20 compiler **and** standard library with the following heade
 | `<span>` | `std::span` | Row codecs, file codecs, LZ4, reader/writer interfaces |
 | `<bit>` | `std::popcount`, `std::bit_cast` | Bitset, definitions, packet header, delta codec |
 | `<concepts>` | `concept` keyword | Reader/Writer/FileCodec/Layout concepts, row visitors |
-| `<stop_token>` | `std::jthread`, `std::stop_token` | Background thread in `packet_lz4_batch` file codec |
-| `<thread>`, `<mutex>`, `<condition_variable>` | Threading primitives | Only `packet_lz4_batch` file codec |
+| `<stop_token>` | `std::jthread`, `std::stop_token` | Background thread of the batch file codec |
+| `<thread>`, `<mutex>`, `<condition_variable>` | Threading primitives | Only the batch file codec |
 | `<fstream>` | `std::ifstream`, `std::ofstream` | Reader and Writer I/O (core dependency) |
 
 ### Desktop / Server Platforms
@@ -855,7 +856,7 @@ architectural, not compiler-version-related:
 | **`std::fstream`** | No filesystem on baremetal; `newlib`/`newlib-nano` lacks `<fstream>` | Reader, Writer, CsvReader, CsvWriter |
 | **`<iostream>`** | Pulls 60–100 KB code + ~10 KB RAM on Cortex-M | Included in core headers for error output |
 | **C++ exceptions** | Many embedded projects use `-fno-exceptions` | Logic errors throw `std::out_of_range`, `std::runtime_error` |
-| **`<thread>`** | `newlib` has no POSIX threads; no threading on baremetal Cortex-M | `packet_lz4_batch` file codec (single file) |
+| **`<thread>`** | `newlib` has no POSIX threads; no threading on baremetal Cortex-M | Batch file codec (single file) |
 | **Dynamic allocation** | `std::vector`, `std::string` throughout; heap fragmentation risk | Row, Layout, codecs |
 
 **Affected targets:**
@@ -953,6 +954,6 @@ embedded profile (abstracted I/O, no-exceptions mode) would address these.
 
 ---
 
-**Last Updated**: 2026-12-28  
-**Version**: 1.5.26  
+**Last Updated**: 2026-12-30  
+**Version**: 1.5.27  
 **Status**: Active Development

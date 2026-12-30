@@ -386,7 +386,7 @@ protected:
         packet_hash_.reset();
 
         if (!success) {
-            if (header.magic == FOOTER_BIDX_MAGIC) {
+            if (detail::isFooterMagic(header.magic)) {
                 is.clear();
                 is.seekg(packet_pos_);
                 return false;   // End of data — footer reached

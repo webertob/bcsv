@@ -1,14 +1,18 @@
 # Spoke of the release pipeline: builds, tests and ARCHIVES the sdist and
-# wheels (plus a TestPyPI upload on tags). PyPI is published only by the
-# "Release Ship" hub (release-publish.yml), once every spoke's tag run is green.
+# wheels (plus a TestPyPI upload on vX.Y.Z tags, not for release candidates).
+# PyPI is published only by the "Release Ship" hub (release-publish.yml), once
+# every spoke's tag run is green.
 name: Build pybcsv wheels
 
 on:
   push:
     tags:
-      # vX.Y.Z release tags only — never the CI-authored '*-upm' tags.
+      # vX.Y.Z release tags — never the CI-authored '*-upm' tags.
       - 'v*.[0-9]*.[0-9]*'
       - '!v*-*'
+      # Release candidates are built and tested like a release and published
+      # nowhere. After the exclusion: the last matching pattern decides.
+      - 'v*-rc.[0-9]+'
     # Branch pushes are deliberately absent: publishers are hub-only, so a
     # master-push copy of this suite could never publish — pure runner cost.
   pull_request:
@@ -49,6 +53,10 @@ jobs:
           fi
           python3 scripts/check_versions.py "${ARGS[@]}"
           python3 scripts/check_action_pins.py
+      - name: Check that only a release tag can publish
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q python3-pytest python3-yaml
+          python3 -m pytest -q tests/integration/test_publishing_guards.py
 
   # ── Build sdist ─────────────────────────────────────────────────────
   build-sdist:
@@ -109,6 +117,14 @@ jobs:
           # on, so this compiles the bundled headers and CLI sources.
           python -m build --wheel extracted/ --outdir wheelhouse/
 
+      # For its version check only. In a directory of its own: an include/
+      # beside extracted/ would undo what this job is for.
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          path: repo
+          sparse-checkout: scripts
+
       - name: Install it and check it works
         run: |
           set -e
@@ -126,13 +142,7 @@ jobs:
           # untagged sdist resolves to the next version (1.5.18.dev1), which is
           # correct and would fail an equality check.
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            EXPECTED="${GITHUB_REF#refs/tags/v}" python -c "
-          import os, sys, pybcsv
-          expected = os.environ['EXPECTED']
-          if pybcsv.__version__ != expected:
-              sys.exit(f'FAIL wheel reports {pybcsv.__version__!r}, tag says {expected!r}')
-          print('OK  wheel version matches tag', expected)
-          "
+            python repo/scripts/check_versions.py --skip-manifests --tag "${GITHUB_REF#refs/tags/}" --python
           fi
 
       - name: Run the test suite against the sdist-built wheel
@@ -186,11 +196,15 @@ jobs:
   build-windows:
     needs: version-consistency
     name: Build Windows wheels (${{ matrix.arch }})
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        arch: [AMD64]  # Add x86, ARM64 for releases when needed
+        include:
+          - os: windows-latest
+            arch: AMD64
+          - os: windows-11-arm    # Native: cibuildwheel tests ARM64 wheels only there
+            arch: ARM64
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
@@ -269,6 +283,9 @@ jobs:
           - name: Windows AMD64
             os: windows-latest
             artifact: built-wheels-windows-AMD64
+          - name: Windows ARM64
+            os: windows-11-arm
+            artifact: built-wheels-windows-ARM64
           - name: macOS ARM64
             os: macos-15
             artifact: built-wheels-macos-arm64
@@ -290,36 +307,16 @@ jobs:
 
       - name: Install wheel and test dependencies
         run: |
-          pip install pytest pandas numpy pyarrow
+          # No PyArrow wheel for Windows ARM64; its tests skip there.
+          pip install pytest pandas numpy "pyarrow; sys_platform != 'win32' or platform_machine != 'ARM64'"
           pip install pybcsv --find-links dist/ --no-index
 
       - name: Verify the installed wheel reports the expected version
-        shell: bash
-        run: |
-          set -e
-          # On a tag build the wheel version, the compiled extension and
-          # VERSION.txt must all agree. setuptools_scm derives wheel metadata
-          # from the tag while the native extension takes VERSION.txt, so this
-          # is the seam where the two could diverge.
-          EXPECTED="$(cat VERSION.txt)"
-          python - "$EXPECTED" "$GITHUB_REF" <<'PYCHECK'
-          import sys
-          import pybcsv
-
-          expected, ref = sys.argv[1], sys.argv[2]
-          found = pybcsv.__version__
-          print(f"VERSION.txt={expected}  pybcsv.__version__={found}")
-          if ref.startswith("refs/tags/v"):
-              if found != expected:
-                  sys.exit(
-                      f"FAIL wheel reports {found!r} but VERSION.txt says {expected!r}"
-                  )
-              print("PASS wheel version matches VERSION.txt")
-          else:
-              # Untagged builds carry a setuptools_scm dev suffix; only the
-              # release line has to match exactly.
-              print("skipped exact match (not a tag build)")
-          PYCHECK
+        # setuptools_scm derives the wheel version from the tag while the native
+        # extension takes VERSION.txt: this is where the two could diverge.
+        # Tag builds only: untagged ones carry a setuptools_scm dev suffix.
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: python scripts/check_versions.py --skip-manifests --python
 
       - name: Run pybcsv test suite
         run: python -m pytest python/tests/ -v --tb=short
@@ -329,7 +326,8 @@ jobs:
     name: Publish to TestPyPI
     needs: [build-sdist, test-sdist, build-linux, build-windows, build-macos, test-wheel]
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    # vX.Y.Z tags only: a release candidate ('-' in its tag) is not published.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
     environment: testpypi
     permissions:
       id-token: write  # Required for trusted publishing
@@ -366,7 +364,7 @@ jobs:
     name: Smoke test from TestPyPI
     needs: [publish-testpypi]
     runs-on: ubuntu-latest
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
     steps:
       - name: Install from TestPyPI and test
         run: |

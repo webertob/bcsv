@@ -11,7 +11,9 @@ import unittest
 import warnings
 from typing import Dict, List, Optional, Tuple
 
-import pyarrow as pa
+import pytest
+
+pa = pytest.importorskip("pyarrow")
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
@@ -651,7 +653,12 @@ class TestCodecFlags(unittest.TestCase):
     def test_packet_lz4_batch(self):
         flags, level = _resolve_codec_flags("packet_lz4_batch", 1)
         self.assertEqual(level, 1)
-        self.assertEqual(bool(int(flags) & int(pybcsv.FileFlags.BATCH_COMPRESS)), True)
+        self.assertEqual(flags, pybcsv.FileFlags.BATCH_COMPRESS)
+
+    def test_packet_zstd_batch(self):
+        flags, level = _resolve_codec_flags("packet_zstd_batch", 3)
+        self.assertEqual(level, 3)
+        self.assertEqual(flags, pybcsv.FileFlags.BATCH_COMPRESS | pybcsv.FileFlags.ZSTD_COMPRESS)
 
     def test_stream(self):
         flags, level = _resolve_codec_flags("stream", 5)
@@ -1075,6 +1082,21 @@ class TestListOfStructRoundTrip(_TempDirCase):
         self.assertEqual(result.to_pylist(), table.to_pylist())
 
 
+class TestZstd(_TempDirCase):
+    def test_pyarrow_and_pybcsv_use_their_own_zstd(self):
+        """Both libraries bring a copy of zstd; each works while the other is loaded."""
+        table = _nullable_table().drop_null()
+        src, middle, dst = self.path("a.parquet"), self.path("b.bcsv"), self.path("c.parquet")
+        pq.write_table(table, src, compression="zstd")
+        parquet_to_bcsv(src, middle, file_codec="packet_zstd_batch", compression_level=3)
+        reader = pybcsv.Reader()
+        reader.open(middle)
+        self.assertIn(pybcsv.FileFlags.ZSTD_COMPRESS, reader.file_flags())
+        reader.close()
+        bcsv_to_parquet(middle, dst, parquet_compression="zstd")
+        self.assertEqual(pq.read_table(dst).to_pylist(), table.to_pylist())
+
+
 class TestSeekabilityWarning(_TempDirCase):
     """R4: stream-mode output has no index, and must say so."""
 
@@ -1102,7 +1124,7 @@ class TestSeekabilityWarning(_TempDirCase):
                 )
 
     def test_packet_codecs_do_not_warn(self):
-        for codec in ("packet_lz4_batch", "packet_lz4", "packet"):
+        for codec in ("packet_lz4_batch", "packet_zstd_batch", "packet_lz4", "packet"):
             with self.subTest(codec=codec):
                 messages = [str(w.message) for w in self._convert(codec)]
                 self.assertEqual(

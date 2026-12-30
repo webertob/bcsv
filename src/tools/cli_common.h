@@ -18,7 +18,7 @@
  *   - formatBytes()             — byte count → "1.23 MB" / "456 KB" / "789 bytes"
  *   - encodingDescription()     — row/file codec + level → summary string
  *   - printLayoutSummary()      — tabular layout dump to any ostream
- *   - resolveCodecFlags()       — codec strings → FileFlags + compression level
+ *   - resolveCodecFlags()       — file codec string → FileFlags + compression level
  *   - VALID_FILE_CODECS / VALID_ROW_CODECS — canonical string lists
  *
  * Tools opt-in to specific helpers via ordinary #include.
@@ -59,11 +59,11 @@ namespace bcsv_cli {
 // ── Canonical codec string constants ───────────────────────────────
 
 inline constexpr const char* VALID_FILE_CODECS[] = {
-    "packet_lz4_batch", "packet_lz4", "packet", "stream_lz4", "stream"
+    "packet_lz4_batch", "packet_zstd_batch", "packet_lz4", "packet", "stream_lz4", "stream"
 };
 
 inline constexpr const char* VALID_ROW_CODECS[] = {
-    "delta", "zoh", "flat"
+    "delta", "delta_sparse", "zoh", "flat"
 };
 
 inline constexpr const char* DEFAULT_FILE_CODEC = "packet_lz4_batch";
@@ -250,16 +250,17 @@ struct FileCodecSettings {
     size_t          comp_level  = bcsv::DEFAULT_COMPRESSION_LEVEL;
 };
 
-/// Map (file_codec string, row_codec string, user compression_level) → FileFlags + effective comp_level.
+/// Map (file_codec string, user compression_level) → FileFlags + effective comp_level.
+/// The flag of the row codec is not among them: the writer sets it.
 inline FileCodecSettings resolveCodecFlags(const std::string& file_codec,
-                                           const std::string& row_codec,
                                            size_t compression_level) {
     FileCodecSettings s;
 
-    const bool has_lz4   = (file_codec == "packet_lz4_batch" ||
+    const bool has_zstd  = (file_codec == "packet_zstd_batch");
+    const bool has_batch = (file_codec == "packet_lz4_batch" || has_zstd);
+    const bool compressed = (has_batch ||
                             file_codec == "packet_lz4" ||
                             file_codec == "stream_lz4");
-    const bool has_batch = (file_codec == "packet_lz4_batch");
     const bool is_stream = (file_codec == "stream_lz4" ||
                             file_codec == "stream");
 
@@ -272,16 +273,12 @@ inline FileCodecSettings resolveCodecFlags(const std::string& file_codec,
             "Use --file-codec packet_lz4 instead.");
 #endif
     }
+    if (has_zstd)
+        s.flags = s.flags | bcsv::FileFlags::ZSTD_COMPRESS;
     if (is_stream)
         s.flags = s.flags | bcsv::FileFlags::STREAM_MODE;
 
-    // Row codec flags — note:  Writer<…, RowCodecZoH001> and WriterDelta
-    // inject their own flag via RowCodecFileFlags, so the ZoH flag set here
-    // is technically redundant but harmless (ORed).
-    if (row_codec == "zoh")
-        s.flags = s.flags | bcsv::FileFlags::ZERO_ORDER_HOLD;
-
-    s.comp_level = has_lz4 ? compression_level : 0;
+    s.comp_level = compressed ? compression_level : 0;
     return s;
 }
 
@@ -302,15 +299,12 @@ struct CodecNames {
 inline CodecNames codecNamesFromFlags(bcsv::FileFlags flags, uint8_t comp_level) {
     CodecNames names;
 
-    // Row codec
-    const bool has_delta = (flags & bcsv::FileFlags::DELTA_ENCODING) != bcsv::FileFlags::NONE;
-    const bool has_zoh   = (flags & bcsv::FileFlags::ZERO_ORDER_HOLD) != bcsv::FileFlags::NONE;
-    if (has_delta)
-        names.row_codec = "delta";
-    else if (has_zoh)
-        names.row_codec = "zoh";
-    else
-        names.row_codec = "flat";
+    switch (bcsv::resolveRowCodecId(flags)) {
+        case bcsv::RowCodecId::FLAT001:  names.row_codec = "flat"; break;
+        case bcsv::RowCodecId::ZOH001:   names.row_codec = "zoh"; break;
+        case bcsv::RowCodecId::DELTA002: names.row_codec = "delta"; break;
+        case bcsv::RowCodecId::DELTA003: names.row_codec = "delta_sparse"; break;
+    }
 
     // File codec — mirrors resolveFileCodecId() logic
     const bool stream    = (flags & bcsv::FileFlags::STREAM_MODE) != bcsv::FileFlags::NONE;
@@ -320,7 +314,8 @@ inline CodecNames codecNamesFromFlags(bcsv::FileFlags flags, uint8_t comp_level)
     if (stream) {
         names.file_codec = compressed ? "stream_lz4" : "stream";
     } else if (batch && compressed) {
-        names.file_codec = "packet_lz4_batch";
+        const bool zstd = (flags & bcsv::FileFlags::ZSTD_COMPRESS) != bcsv::FileFlags::NONE;
+        names.file_codec = zstd ? "packet_zstd_batch" : "packet_lz4_batch";
     } else {
         names.file_codec = compressed ? "packet_lz4" : "packet";
     }
@@ -330,7 +325,7 @@ inline CodecNames codecNamesFromFlags(bcsv::FileFlags flags, uint8_t comp_level)
 
 // ── Writer dispatch helper ────────────────────────────────────────
 
-/// Open the appropriate Writer type (delta/zoh/flat) based on row_codec
+/// Open the appropriate Writer type based on the row_codec
 /// string and call `action(writer)`.  The caller provides a generic
 /// lambda that works with any Writer type (via auto&).
 ///
@@ -346,6 +341,9 @@ void withWriter(const LayoutType& layout,
                 Action&& action) {
     if (row_codec == "delta") {
         bcsv::WriterDelta<LayoutType> writer(layout);
+        action(writer);
+    } else if (row_codec == "delta_sparse") {
+        bcsv::WriterDeltaSparse<LayoutType> writer(layout);
         action(writer);
     } else if (row_codec == "zoh") {
         bcsv::WriterZoH<LayoutType> writer(layout);

@@ -205,11 +205,11 @@ inline bool predicateMatches(size_t rowIndex, double cell, size_t percent) {
 
 /// What a mode really wrote, taken from the file header rather than from the arguments, so
 /// a changed library default or a renamed mode cannot go unnoticed. The byte offsets are
-/// part of the file format and the same for every 1.x library version.
+/// part of the file format and the same for every 1.x library version; the magic is BCSV up to 1.5 and BCS1 since 1.6.
 inline void readCodecIdentity(const std::string& path, BenchmarkResult& result) {
     unsigned char h[24] = {};
     std::ifstream in(path, std::ios::binary);
-    if (!in.read(reinterpret_cast<char*>(h), sizeof(h)) || h[0] != 'B' || h[1] != 'C' || h[2] != 'S' || h[3] != 'V')
+    if (!in.read(reinterpret_cast<char*>(h), sizeof(h)) || h[0] != 'B' || h[1] != 'C' || h[2] != 'S' || (h[3] != 'V' && h[3] != '1'))
         throw std::runtime_error("not a BCSV file: " + path);
 
     const auto flags = static_cast<bcsv::FileFlags>(h[16] | (h[17] << 8));

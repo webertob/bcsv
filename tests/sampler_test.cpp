@@ -403,6 +403,99 @@ TEST_F(SamplerTest, TV19_MixedWindow_Truncate) {
 }
 
 // ============================================================================
+// Windows: every combination against the definition of the boundary modes
+// ============================================================================
+// Up to 1.5.26: without a selection, row() was the newest row read, not X[0], and
+// sourceRowPos() always was; EXPAND delivered the first row once more for each row
+// of lookahead; a mode set after the expression mixed both modes.
+TEST_F(SamplerTest, WindowDeliversTheCurrentRow) {
+    const std::string path = testFile("window.bcsv");
+    Layout layout;
+    layout.addColumn({"v", ColumnType::INT32});
+    struct Window { const char* condition; int behind; int ahead; };
+    const Window windows[] = {
+        {"X[0][0] > 0", 0, 0},   {"X[1][0] > 0", 0, 1},  {"X[2][0] > 0", 0, 2},
+        {"X[-1][0] > 0", 1, 0},  {"X[-2][0] > 0 && X[1][0] > 0", 2, 1},
+    };
+    for (int rows = 0; rows <= 5; ++rows) {
+        {
+            WriterFlat<Layout> writer(layout);
+            ASSERT_TRUE(writer.open(path, true));
+            for (int i = 1; i <= rows; ++i) { writer.row().set(0, int32_t{i * 10}); writer.writeRow(); }
+            writer.close();
+        }
+        for (const Window& w : windows)
+        for (SamplerMode mode : {SamplerMode::TRUNCATE, SamplerMode::EXPAND})
+        for (bool select : {false, true})
+        for (bool modeFirst : {false, true}) {
+            SCOPED_TRACE(std::string(w.condition) + (mode == SamplerMode::EXPAND ? " expand" : " truncate") +
+                         (select ? " select" : "") + (modeFirst ? " mode first" : "") + ", rows " + std::to_string(rows));
+            Reader<Layout> reader;
+            ASSERT_TRUE(reader.open(path));
+            Sampler<Layout> sampler(reader);
+            if (modeFirst) sampler.setMode(mode);
+            ASSERT_TRUE(sampler.setConditional(w.condition).success);
+            if (select) {
+                ASSERT_TRUE(sampler.setSelection("X[0][0]").success);
+            }
+            sampler.setMode(mode);
+
+            const bool expand = mode == SamplerMode::EXPAND;
+            for (int i = 1; i <= rows; ++i) {
+                if (!expand && (i - w.behind < 1 || i + w.ahead > rows)) continue;
+                ASSERT_TRUE(sampler.next()) << "row " << i;
+                EXPECT_EQ(sampler.row().get<int32_t>(0), i * 10);
+                EXPECT_EQ(sampler.sourceRowPos(), static_cast<size_t>(i));
+            }
+            EXPECT_FALSE(sampler.next());
+        }
+    }
+}
+
+// A mode set between two next() calls applies from there on; no row is lost or
+// repeated. Checked for a switch after every row, in both directions.
+TEST_F(SamplerTest, ModeChangedInTheMiddle) {
+    const std::string path = testFile("switch.bcsv");
+    constexpr int kRows = 10;
+    Layout layout;
+    layout.addColumn({"v", ColumnType::INT32});
+    {
+        WriterFlat<Layout> writer(layout);
+        ASSERT_TRUE(writer.open(path, true));
+        for (int i = 1; i <= kRows; ++i) { writer.row().set(0, int32_t{i}); writer.writeRow(); }
+        writer.close();
+    }
+    struct Window { const char* selection; int behind; int ahead; };
+    for (const Window& w : {Window{"X[0][0], X[1][0]", 0, 1}, Window{"X[0][0], X[2][0]", 0, 2},
+                            Window{"X[0][0], X[-1][0]", 1, 0}, Window{"X[0][0], X[-2][0], X[1][0]", 2, 1}})
+    for (bool toExpand : {false, true})
+    for (int after = 1; after <= kRows; ++after) {
+        SCOPED_TRACE(std::string(w.selection) + (toExpand ? " to expand" : " to truncate") + " after " + std::to_string(after));
+        Reader<Layout> reader;
+        ASSERT_TRUE(reader.open(path));
+        Sampler<Layout> sampler(reader);
+        sampler.setMode(toExpand ? SamplerMode::TRUNCATE : SamplerMode::EXPAND);
+        ASSERT_TRUE(sampler.setSelection(w.selection).success);
+
+        bool expand = !toExpand;
+        int delivered = 0;
+        for (int i = 1; i <= kRows; ++i) {
+            if (!expand && (i - w.behind < 1 || i + w.ahead > kRows)) continue;
+            ASSERT_TRUE(sampler.next()) << "row " << i;
+            EXPECT_EQ(sampler.row().get<int32_t>(0), i);
+            EXPECT_EQ(sampler.sourceRowPos(), static_cast<size_t>(i));
+            const int other = w.behind > 0 ? std::max(1, i - w.behind) : std::min(kRows, i + w.ahead);
+            EXPECT_EQ(sampler.row().get<int32_t>(1), other);
+            if (++delivered == after) {
+                expand = toExpand;
+                sampler.setMode(expand ? SamplerMode::EXPAND : SamplerMode::TRUNCATE);
+            }
+        }
+        EXPECT_FALSE(sampler.next());
+    }
+}
+
+// ============================================================================
 // TV-20: Type promotion — int + float
 // ============================================================================
 TEST_F(SamplerTest, TV20_TypePromotion) {

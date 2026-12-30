@@ -71,9 +71,18 @@ namespace BCSV.Examples
                     reader.Open(testFile);
                     Debug.Log($"Row count: {reader.RowCount}");
 
-                    foreach (var row in reader)
+                    // The loop ends at the end of the data only. A row that cannot
+                    // be read, for example in a damaged file, throws.
+                    try
                     {
-                        Debug.Log($"  id={row.GetInt32(0)}, name={row.GetString(1)}, value={row.GetDouble(2)}");
+                        foreach (var row in reader)
+                        {
+                            Debug.Log($"  id={row.GetInt32(0)}, name={row.GetString(1)}, value={row.GetDouble(2)}");
+                        }
+                    }
+                    catch (BcsvException ex)
+                    {
+                        Debug.LogError($"{testFile} could not be read to the end: {ex.Message}");
                     }
                 }
 
@@ -118,10 +127,17 @@ namespace BCSV.Examples
                     string readerFilename = reader.Filename;
                     Debug.Log($"Reader filename: {readerFilename}");
 
-                    if (reader.ReadNext())
+                    try
                     {
-                        var row = reader.Row;
-                        Debug.Log($"Read data - ID: {row.GetInt32(0)}, Message: {row.GetString(1)}");
+                        if (reader.ReadNext())
+                        {
+                            var row = reader.Row;
+                            Debug.Log($"Read data - ID: {row.GetInt32(0)}, Message: {row.GetString(1)}");
+                        }
+                    }
+                    catch (BcsvException ex)
+                    {
+                        Debug.LogError($"{testFile} could not be read: {ex.Message}");
                     }
                     reader.Close();
                 }

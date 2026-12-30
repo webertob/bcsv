@@ -9,7 +9,7 @@
 
 /**
  * @file bench_codec_compare.cpp
- * @brief Comprehensive codec comparison: all 5 file codecs × {Flat,ZoH,Delta} × {Flexible,Static} + CSV baseline
+ * @brief Comprehensive codec comparison: file codecs × {Flat,ZoH,Delta} × {Flexible,Static} + CSV baseline
  *
  * Runs write/read round-trips for every codec × row-codec × layout combination
  * on all dataset profiles, with interleaved iterations to neutralize thermal

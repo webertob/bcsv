@@ -18,10 +18,10 @@
 
 #include "golden/golden_reference.hpp"
 #include "test_temp_utils.h"
+#include "v16/support/run_program.hpp"
 
 #include <gtest/gtest.h>
 
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -29,11 +29,8 @@
 #include <string>
 #include <tuple>
 
-#ifndef _WIN32
-#include <sys/wait.h>
-#endif
-
 namespace fs = std::filesystem;
+using bcsv_test::quoted;
 using golden::Case;
 
 namespace {
@@ -227,20 +224,6 @@ INSTANTIATE_TEST_SUITE_P(
 
 // ── Tools on the crashed files ──────────────────────────────────────────────
 
-/// Exit code of `tool args`, output discarded.
-int runTool(const std::string& tool, const std::string& args) {
-#ifdef _WIN32
-    const std::string cmd = "\"\"" + tool + "\" " + args + " >NUL 2>&1\"";
-    return std::system(cmd.c_str());
-#else
-    const std::string cmd = "\"" + tool + "\" " + args + " >/dev/null 2>&1";
-    const int status = std::system(cmd.c_str());
-    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-#endif
-}
-
-std::string quoted(const fs::path& p) { return "\"" + p.string() + "\""; }
-
 std::vector<size_t> crashCases() {
     std::vector<size_t> out;
     for (size_t i = 0; i < golden::cases().size(); ++i) {
@@ -252,22 +235,23 @@ std::vector<size_t> crashCases() {
 class GoldenTools : public GoldenCompat {};
 
 TEST_P(GoldenTools, RepairAndValidateCrashedFile) {
-#if !defined(BCSV_GOLDEN_REPAIR) || !defined(BCSV_GOLDEN_VALIDATE)
+#ifndef BCSV_TOOL_DIR
     GTEST_SKIP() << "CLI tools not built (BUILD_TOOLS=OFF)";
 #else
+    using bcsv_test::runTool;
     const Case& c = testCase();
-    ASSERT_TRUE(fs::exists(BCSV_GOLDEN_REPAIR)) << BCSV_GOLDEN_REPAIR;
-    ASSERT_TRUE(fs::exists(BCSV_GOLDEN_VALIDATE)) << BCSV_GOLDEN_VALIDATE;
     const fs::path dir = bcsv_test::unique_temp_dir("golden_" + c.name);
     const fs::path repaired = dir / "repaired.bcsv";
 
     const golden::Reading expected = parseReading(reference().at(relativeName()));
-    // the damaged file itself: valid as far as it goes, unless reading it throws
-    EXPECT_EQ(runTool(BCSV_GOLDEN_VALIDATE, "-i " + quoted(file())), expected.seq_error ? 2 : 0);
+    // the damaged file itself: unreadable if reading it throws; else a packet file is
+    // incomplete without its footer, while the stream files were cut after a whole row
+    const int exitCode = expected.seq_error ? 2 : c.isStream() ? 0 : 1;
+    EXPECT_EQ(runTool("bcsvValidate", "-i " + quoted(file())), exitCode);
 
-    ASSERT_EQ(runTool(BCSV_GOLDEN_REPAIR, "-i " + quoted(file()) + " -o " + quoted(repaired)), 0);
+    ASSERT_EQ(runTool("bcsvRepair", "-i " + quoted(file()) + " -o " + quoted(repaired)), 0);
     ASSERT_TRUE(fs::exists(repaired));
-    EXPECT_EQ(runTool(BCSV_GOLDEN_VALIDATE, "-i " + quoted(repaired) + " --deep"), 0);
+    EXPECT_EQ(runTool("bcsvValidate", "-i " + quoted(repaired) + " --deep"), 0);
 
     // repair keeps exactly the rows a sequential read of the damaged file gives
     const uint64_t rows = verifySequential(repaired, c);

@@ -54,17 +54,27 @@ set(TEST_SOURCES
     batch_codec_recovery_test.cpp
     flush_async_test.cpp
     format_hardening_test.cpp
+    failed_row_test.cpp
     version_gate_test.cpp
     nan_inf_test.cpp
     charconv_compat_test.cpp
     test_cast.cpp
     type_probe_test.cpp
     golden_compat_test.cpp
+    golden_legacy_test.cpp
 )
 
 if(BCSV_ENABLE_STRESS_TESTS)
     list(APPEND TEST_SOURCES lz4_stress_test.cpp)
 endif()
+
+# Tests of the 1.6 development go to v16/; new files there are picked up without
+# editing this list. Shared helpers are headers in v16/support/.
+file(GLOB V16_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/v16/*.cpp")
+list(APPEND TEST_SOURCES ${V16_TEST_SOURCES})
+# GCC gives the warnings that this file checks for only with -O2.
+set_source_files_properties(v16/row_codec_delta003_small_layouts_test.cpp PROPERTIES
+    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-O2>")
 
 add_executable(bcsv_gtest ${TEST_SOURCES})
 
@@ -84,27 +94,22 @@ else()
     )
 endif()
 
-# Integration tests execute the CLI tools; make sure building the test target
-# alone builds the tools those tests invoke too (when tools are enabled).
+# The tests run the CLI tools; make sure building the test target alone builds
+# them too (when tools are enabled).
 if(TARGET bcsvRepair)
-    add_dependencies(bcsv_gtest bcsvRepair)
-endif()
-if(TARGET bcsvCast)
-    add_dependencies(bcsv_gtest bcsvCast)
+    add_dependencies(bcsv_gtest csv2bcsv bcsv2csv bcsvHead bcsvTail bcsvHeader bcsvSampler
+                     bcsvValidate bcsvRepair bcsvCompare bcsvCast)
+    target_compile_definitions(bcsv_gtest PRIVATE BCSV_TOOL_DIR="$<TARGET_FILE_DIR:bcsvRepair>")
 endif()
 
-# golden_compat_test.cpp reads the committed files of released versions and runs
-# the tools on the crashed ones.
+# golden_compat_test.cpp and golden_legacy_test.cpp read the committed files of
+# released versions, also with the tools.
 target_compile_definitions(bcsv_gtest PRIVATE
     BCSV_GOLDEN_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/data")
-foreach(_tool Repair Validate)
-    if(TARGET bcsv${_tool})
-        string(TOUPPER ${_tool} _TOOL)
-        add_dependencies(bcsv_gtest bcsv${_tool})
-        target_compile_definitions(bcsv_gtest PRIVATE
-            BCSV_GOLDEN_${_TOOL}="$<TARGET_FILE:bcsv${_tool}>")
-    endif()
-endforeach()
+
+# Readers of released versions for the tests in v16/ (skipped without the tags)
+add_subdirectory(compat)
+add_subdirectory(fuzz)
 
 include(GoogleTest)
 gtest_discover_tests(bcsv_gtest DISCOVERY_TIMEOUT 60)
@@ -142,6 +147,12 @@ if(Python3_FOUND)
         ENVIRONMENT "BCSV_BUILD_DIR=${CMAKE_BINARY_DIR}"
     )
 
+    # Without zstd the tools cannot write the files of the zstd cases.
+    if(NOT BCSV_ENABLE_ZSTD)
+        set_property(TEST pytest_cli_tools pytest_validate APPEND PROPERTY
+            ENVIRONMENT "PYTEST_ADDOPTS=-k 'not zstd'")
+    endif()
+
     add_test(NAME pytest_cast
         COMMAND ${Python3_EXECUTABLE} -m pytest -x
             "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_cast.py" -v
@@ -171,10 +182,28 @@ if(Python3_FOUND)
     )
     set_tests_properties(pytest_benchmark_tools PROPERTIES TIMEOUT 120)
 
+    # The version spelling (X.Y.Z and X.Y.Z-rc.N) is repeated in CMake, Python
+    # and the packaging scripts; this holds the copies to the same cases.
+    add_test(NAME pytest_versions
+        COMMAND ${Python3_EXECUTABLE} -m pytest -x
+            "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_versions.py" -q
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+    )
+    set_tests_properties(pytest_versions PROPERTIES TIMEOUT 120
+        ENVIRONMENT "BCSV_CMAKE=${CMAKE_COMMAND}")
+
+    # Only a vX.Y.Z tag may publish. Skipped without PyYAML; ci.yml has it.
+    add_test(NAME pytest_publishing_guards
+        COMMAND ${Python3_EXECUTABLE} -m pytest -x
+            "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_publishing_guards.py" -q
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+    )
+    set_tests_properties(pytest_publishing_guards PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 5)
+
     # Installs this build to a temporary prefix and consumes it from a separate
     # project. Needs a native Unix toolchain, so it is not registered for
-    # Windows or cross builds; the package needs the batch codec's define.
-    if(NOT WIN32 AND NOT CMAKE_CROSSCOMPILING AND BUILD_TOOLS AND BCSV_ENABLE_BATCH_CODEC)
+    # Windows or cross builds; the consumer uses the batch codec and zstd.
+    if(NOT WIN32 AND NOT CMAKE_CROSSCOMPILING AND BUILD_TOOLS AND BCSV_ENABLE_ZSTD)
         add_test(NAME pytest_installed_package
             COMMAND ${Python3_EXECUTABLE} -m pytest -x
                 "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_installed_package.py" -v
@@ -225,6 +254,7 @@ target_compile_features(bcsv_gtest PRIVATE cxx_std_20)
 # bench_dataset_profiles_test.cpp includes src/shared/test_datasets.hpp;
 # type_probe_test.cpp includes src/tools/type_probe.h + spec_parse.h
 target_include_directories(bcsv_gtest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/shared
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/tools
 )

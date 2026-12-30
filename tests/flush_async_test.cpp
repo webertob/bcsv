@@ -117,6 +117,9 @@ TEST_F(FlushAsyncTest, SameBytesDeltaBatchLevel1) {
 TEST_F(FlushAsyncTest, SameBytesDeltaBatchLevel6) {
     expectSameBytes<bcsv::RowCodecDelta002<bcsv::Layout>>(dir_, 6, FileFlags::BATCH_COMPRESS);
 }
+TEST_F(FlushAsyncTest, SameBytesDeltaSparseBatch) {
+    expectSameBytes<bcsv::RowCodecDelta003<bcsv::Layout>>(dir_, 1, FileFlags::BATCH_COMPRESS);
+}
 TEST_F(FlushAsyncTest, SameBytesZoHBatch) {
     expectSameBytes<bcsv::RowCodecZoH001<bcsv::Layout>>(dir_, 1, FileFlags::BATCH_COMPRESS);
 }
@@ -190,7 +193,7 @@ TEST_F(FlushAsyncTest, BackgroundWriteFailureIsReported) {
         w.flush();
     } catch (const std::exception& e) {
         threw = true;
-        EXPECT_NE(std::string(e.what()).find("FileCodecPacketLZ4Batch001"), std::string::npos) << e.what();
+        EXPECT_NE(std::string(e.what()).find("FileCodecPacketBatch001"), std::string::npos) << e.what();
     }
     EXPECT_TRUE(threw) << "a failed background write went unreported";
     try { w.close(); } catch (const std::exception&) {}

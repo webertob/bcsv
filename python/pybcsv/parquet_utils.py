@@ -778,6 +778,8 @@ def _apply_null_policy(
 ) -> Tuple[pa.RecordBatch, int]:
     """Enforce `policy` on the nulls in `batch`, returning (batch, filled_count).
 
+    `batch` is a RecordBatch or a Table. Also used by write_from_arrow().
+
     ``"reject"`` (default) is the historical behaviour: any null in any column
     raises.
 
@@ -836,13 +838,11 @@ def _apply_null_policy(
             if policy == "nan"
             else _zero_scalar(field.type)
         )
-        # Explicit fill rather than relying on write_batch's to_numpy(): an
-        # integer null that reaches that path becomes INT_MIN, not 0.
         columns[i] = pc.fill_null(col, fill)
 
     if columns is None:
         return batch, 0
-    return pa.RecordBatch.from_arrays(columns, schema=batch.schema), filled
+    return type(batch).from_arrays(columns, schema=batch.schema), filled
 
 
 # ---- File-level metadata JSON companion (R2) ----
@@ -1142,28 +1142,32 @@ def _flat_arrow_schema(names: List[str], types: List[pybcsv.ColumnType]) -> pa.S
     return pa.schema(fields)
 
 
+_FILE_CODECS = ("packet_lz4_batch", "packet_zstd_batch", "packet_lz4", "packet", "stream_lz4", "stream")
+
+
 def _resolve_codec_flags(
     file_codec: str, compression_level: int
 ) -> Tuple[pybcsv.FileFlags, int]:
     """Map --file-codec + --compression-level to (FileFlags, effective_level)."""
     F = pybcsv.FileFlags
-    valid = ("packet_lz4_batch", "packet_lz4", "packet", "stream_lz4", "stream")
-    if file_codec not in valid:
+    if file_codec not in _FILE_CODECS:
         raise ValueError(
-            f"Unknown --file-codec: {file_codec}. Valid: {', '.join(valid)}"
+            f"Unknown --file-codec: {file_codec}. Valid: {', '.join(_FILE_CODECS)}"
         )
 
-    has_lz4 = file_codec in ("packet_lz4_batch", "packet_lz4", "stream_lz4")
-    has_batch = file_codec == "packet_lz4_batch"
+    compressed = file_codec not in ("packet", "stream")
+    has_batch = file_codec in ("packet_lz4_batch", "packet_zstd_batch")
     is_stream = file_codec in ("stream_lz4", "stream")
 
     flags = F.NONE
     if has_batch:
         flags = F(int(flags) | int(F.BATCH_COMPRESS))
+    if file_codec == "packet_zstd_batch":
+        flags = F(int(flags) | int(F.ZSTD_COMPRESS))
     if is_stream:
         flags = F(int(flags) | int(F.STREAM_MODE))
 
-    effective_level = compression_level if has_lz4 else 0
+    effective_level = compression_level if compressed else 0
     return flags, effective_level
 
 
@@ -1560,19 +1564,13 @@ def parquet2bcsv_cli() -> None:
     parser.add_argument(
         "--row-codec",
         default="delta",
-        choices=["delta", "zoh", "flat"],
+        choices=["delta", "delta_sparse", "zoh", "flat"],
         help="Row codec (default: delta)",
     )
     parser.add_argument(
         "--file-codec",
         default="packet_lz4_batch",
-        choices=[
-            "packet_lz4_batch",
-            "packet_lz4",
-            "packet",
-            "stream_lz4",
-            "stream",
-        ],
+        choices=_FILE_CODECS,
         help="File codec (default: packet_lz4_batch)",
     )
     parser.add_argument(
@@ -1580,7 +1578,7 @@ def parquet2bcsv_cli() -> None:
         type=int,
         default=pybcsv.DEFAULT_COMPRESSION_LEVEL,
         help=(
-            "LZ4 compression level 0-9 "
+            "Compression level of the file codec 0-9 "
             f"(default: {pybcsv.DEFAULT_COMPRESSION_LEVEL})"
         ),
     )

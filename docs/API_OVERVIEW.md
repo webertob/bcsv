@@ -8,7 +8,7 @@ This document provides a comprehensive comparison of all BCSV APIs across differ
 
 | Feature | C++ API | C API | Python API | C# API |
 |---------|---------|-------|------------|--------|
-| **Type** | C++20 headers + CMake package (bundled LZ4/xxHash) | Shared library (`libbcsv_c_api`) | Pip package | NuGet package |
+| **Type** | C++20 headers + CMake package (bundled LZ4/zstd/xxHash) | Shared library (`libbcsv_c_api`) | Pip package | NuGet package |
 | **Performance** | Fastest | Fast | Fast (native bindings) | Fast (P/Invoke) |
 | **Type Safety** | Compile-time (static) / Runtime (flexible) | Runtime | Runtime | Runtime |
 | **Memory Management** | RAII / Manual | Manual | Automatic (GC) | Automatic (GC) |
@@ -20,7 +20,7 @@ This document provides a comprehensive comparison of all BCSV APIs across differ
 ## C++ API (Native)
 
 **Type:** C++20 header-based library (CMake target `bcsv::bcsv`; generated
-version header + bundled LZ4/xxHash linked)  
+version header + bundled LZ4/zstd/xxHash linked)  
 **Documentation:** [README.md](../README.md), [examples/](../examples/)  
 **Performance:** Fastest (zero abstraction overhead)
 
@@ -93,7 +93,7 @@ bcsv_layout_t layout = bcsv_layout_create();
 bcsv_layout_add_column(layout, 0, "id", BCSV_TYPE_INT32);
 bcsv_layout_add_column(layout, 1, "value", BCSV_TYPE_DOUBLE);
 
-// Create flat writer (use bcsv_writer_create_zoh / _delta for ZoH / Delta)
+// Create flat writer (for the other row codecs see "Writer codecs" below)
 bcsv_writer_t writer = bcsv_writer_create(layout);
 bcsv_writer_open(writer, "data.bcsv", true, /*compress=*/0, /*block_size_kb=*/8192, BCSV_FLAG_NONE);
 
@@ -123,12 +123,12 @@ bcsv_layout_destroy(layout);
 
 - **Version API**: `bcsv_version()` returns the library version string (unified with file format version since v1.5.0).
 - **Writer settings**: `bcsv_writer_open()` clamps out-of-range values instead of rejecting them: `compress` to 0–9 (negative: 9), `block_size_kb` to 64–1048576.
-- **Writer codecs**: `bcsv_writer_create(layout)` (flat), `bcsv_writer_create_zoh(layout)` (zero-order hold), `bcsv_writer_create_delta(layout)` (delta + VLE encoding).
+- **Writer codecs**: `bcsv_writer_create(layout)` (flat), `bcsv_writer_create_zoh(layout)` (zero-order hold), `bcsv_writer_create_delta(layout)` (delta + VLE encoding). Since 1.6 `bcsv_writer_create_ex(layout, name)` takes the codec by name: `"flat"`, `"zoh"`, `"delta"` or `"delta_sparse"`.
 - **Extended reader**: `bcsv_reader_open_ex(reader, filename, rebuild_footer)` opens with optional footer rebuild (indexes the complete packets of a file whose writer never reached close(); see `src/tools/CLI_TOOLS.md` § bcsvRepair); `bcsv_reader_read(reader, index)` provides random-access by row index. A `NO_FILE_INDEX` file needs no rebuild to open: the first `bcsv_reader_read()` builds the index from the packets, and fails with `Cannot build the packet index: ...` if they disagree with the footer's row count.
 - **Row position semantics**: `bcsv_reader_index()` returns the core `rowPos()`. It starts at 0; after each successful sequential `bcsv_reader_next()` it is **1-based** (the count of rows consumed, so the current row is `bcsv_reader_index() - 1`), while after random-access `bcsv_reader_read(reader, index)` it is the **0-based** `index` passed to `read()`. `bcsv_sampler_source_row_pos()` follows the sequential convention (1-based after a matching row). Python `Reader.row_pos()` follows the same sequential convention (0 before reading, 1-based count of rows consumed after `read_next()`).
 - **Handle ownership**: layout handles passed to writer/CSV-writer creation are borrowed, as is a reader passed to the sampler; keep the owner alive until the borrower is destroyed. `bcsv_writer_row()` / `bcsv_reader_row()` return borrowed handles that must not be destroyed. `bcsv_shutdown()` closes/destroys all live handles in kind order at exit (ADR-0006).
 - **CSV reader/writer**: `bcsv_csv_reader_create(layout, delimiter, decimal_sep)` and `bcsv_csv_writer_create(layout, delimiter, decimal_sep)` for reading and writing plain CSV files through the same row API.
-- **File flags**: `bcsv_file_flags_t` enum supports `BCSV_FLAG_NONE`, `BCSV_FLAG_ZOH`, `BCSV_FLAG_NO_FILE_INDEX`, `BCSV_FLAG_STREAM_MODE`, `BCSV_FLAG_BATCH_COMPRESS`, `BCSV_FLAG_DELTA_ENCODING`.
+- **File flags**: `bcsv_file_flags_t` enum supports `BCSV_FLAG_NONE`, `BCSV_FLAG_ZOH`, `BCSV_FLAG_NO_FILE_INDEX`, `BCSV_FLAG_STREAM_MODE`, `BCSV_FLAG_BATCH_COMPRESS`, `BCSV_FLAG_DELTA_ENCODING` and, since 1.6, `BCSV_FLAG_SCHEMA_SECTION`, `BCSV_FLAG_DELTA_SPARSE`, `BCSV_FLAG_ZSTD_COMPRESS`, `BCSV_FLAG_HEADER_METADATA`.
 - **Error API**: `bcsv_last_error()` returns the thread-local last error string.
   `bcsv_clear_last_error()` explicitly resets error state. Row accessors give a
   fresh error channel per call (`docs/ERROR_HANDLING.md` §5); other functions
@@ -148,8 +148,8 @@ bcsv_layout_destroy(layout);
 - **Non-blocking flush** (1.5.23): `bcsv_writer_flush_async(writer)` — see
   [Flushing without waiting](#flushing-without-waiting-1523).
 - **Poison check**: `bcsv_writer_is_poisoned(writer)` after a failed write —
-  with the batch-LZ4 file codec a flush at a clean packet boundary clears the
-  poison and writing continues.
+  with a packet file codec (the default) a flush starts a new packet, clears the
+  poison and writing continues. Stream files stay poisoned until closed.
 
 ### Row Visitor API
 
@@ -292,7 +292,7 @@ print(df.head())
 - **Full BCSV feature set**: Sequential and random-access I/O, Sampler, CSV interop
 - **Columnar bulk I/O**: Read/write entire columns at once with pinned arrays
 - **Typed accessors**: `GetInt32()`, `GetDouble()`, `GetString()`, etc.
-- **Cross-platform**: Windows x64, Linux x64/ARM64, macOS x64/ARM64
+- **Cross-platform**: Windows x64/ARM64, Linux x64/ARM64, macOS x64/ARM64
 - **Minimal GC pressure**: Efficient P/Invoke with unmanaged memory
 
 ### Installation
@@ -405,10 +405,10 @@ with Delta they read slower (0.76 times). To compare library versions, use
 
 ---
 
-## File Flags, and the two that are output-only
+## File Flags, and those that are output-only
 
 `FileFlags` is a bit set carried in every file's header, and it is reported by
-every binding. Three of its five members are settings a caller chooses; **two are
+every binding. Some of its members are settings a caller chooses; **the others are
 outputs, and passing them to a writer does nothing.**
 
 | flag | value | settable at open? |
@@ -416,19 +416,23 @@ outputs, and passing them to a writer does nothing.**
 | `NO_FILE_INDEX` | 2 | yes |
 | `STREAM_MODE` | 4 | yes |
 | `BATCH_COMPRESS` | 8 | yes |
+| `ZSTD_COMPRESS` (1.6) | 128 | yes, with `BATCH_COMPRESS` and a compression level of at least 1 |
 | `ZERO_ORDER_HOLD` | 1 | **no — set from the row codec** |
 | `DELTA_ENCODING` | 16 | **no — set from the row codec** |
+| `DELTA_SPARSE` (1.6) | 64 | **no — set from the row codec** |
+| `SCHEMA_SECTION` (1.6) | 32 | **no — set if compressing the column names pays off** |
+| `HEADER_METADATA` (1.6) | 256 | **no — set if the header has metadata** |
+
+A combination that no file can have, or a bit without a meaning, makes `open()` fail, before an
+existing file is overwritten. (1.5 ignored such bits.)
+
+> **Development state:** `SCHEMA_SECTION` and `HEADER_METADATA` are registered but not
+> implemented. Readers refuse files that have one of them.
 
 The row-codec bits describe how the rows in a file were actually encoded, so
 they cannot be a request. A writer strips them from whatever the caller passed
 and sets them from its own codec, because a header claiming one codec while the
-rows were produced by another is a file no reader can trust:
-
-```cpp
-// include/bcsv/writer.hpp
-const FileFlags safeFlags = (flags & ~ROW_CODEC_FLAGS_MASK)
-                          | RowCodecFileFlags<CodecType>::value;
-```
+rows were produced by another is a file no reader can trust.
 
 That is correct and deliberate. What it is not is visible — so **this compiles,
 reads as if it works, and has no effect**:
@@ -437,10 +441,12 @@ reads as if it works, and has no effect**:
 writer.Open(path, flags: FileFlags.ZeroOrderHold | FileFlags.BatchCompress);
 ```
 
-The codec is chosen where the writer is constructed, and nowhere else:
+The codec is chosen where the writer is constructed, and nowhere else. `delta` is the default.
+`delta_sparse` (1.6) is for files with many columns of which most rarely change: such a column costs nothing
+in a row, so wide recordings are smaller, above all without compression, and faster to write and to read.
 
 ```cpp
-bcsv::Writer<Layout, ZoHCodec> writer(layout);   // C++: a template argument
+bcsv::WriterZoH<bcsv::Layout> writer(layout);    // C++: a template argument
 ```
 ```csharp
 new BcsvWriter(layout, "zoh");                   // C#
@@ -449,12 +455,12 @@ new BcsvWriter(layout, "zoh");                   // C#
 pybcsv.Writer(layout, "zoh")                     # Python
 ```
 
-Asking for `BATCH_COMPRESS` (8) alone, with three different codecs, gives three
-different headers — and none of them is 8:
+Asking for `BATCH_COMPRESS` (8) alone gives a different header with each codec:
 
 | row codec | asked | in the file |
 |---|---:|---|
 | `delta` | 8 | 24 = `BATCH_COMPRESS \| DELTA_ENCODING` |
+| `delta_sparse` | 8 | 72 = `BATCH_COMPRESS \| DELTA_SPARSE` |
 | `zoh` | 8 | 9 = `ZERO_ORDER_HOLD \| BATCH_COMPRESS` |
 | `flat` | 8 | 8 = `BATCH_COMPRESS` |
 
@@ -481,7 +487,7 @@ The reader has always reported the same thing for a file it has open
 ### Flushing without waiting (1.5.23)
 
 A flush closes the current packet, which makes every row written so far
-readable after a crash. With the batch-LZ4 codec (the default) the caller used
+readable after a crash. With the batch codec (the default) the caller used
 to wait for that packet's compression and write — milliseconds at level 6, and
 hundreds of milliseconds when the disk stalls. The non-blocking variant closes
 the same packet, so the file is byte-for-byte identical, and returns once the
@@ -526,7 +532,7 @@ See [INTEROPERABILITY.md](INTEROPERABILITY.md) for cross-language examples and b
 | Sequential write | ✅ | ✅ | ✅ | ✅ |
 | Sequential read | ✅ | ✅ | ✅ | ✅ |
 | Random access | ✅ | ✅ | ✅ | ✅ |
-| Compression (LZ4) | ✅ | ✅ | ✅ | ✅ |
+| Compression (LZ4, zstd) | ✅ | ✅ | ✅ | ✅ |
 | Zero-Order Hold | ✅ | ✅ | ✅ | ✅ |
 | Delta encoding | ✅ | ✅ | ✅ | ✅ |
 | CSV read/write | ✅ | ✅ | ✅ | ✅ |
@@ -539,7 +545,7 @@ See [INTEROPERABILITY.md](INTEROPERABILITY.md) for cross-language examples and b
 | Columnar bulk I/O | ❌ | ✅ | ✅ | ✅ |
 | Pandas integration | N/A | N/A | ✅ | N/A |
 | Polars integration | N/A | N/A | ✅ | N/A |
-| C++ header API (CMake + generated version header + LZ4/xxHash) | ✅ | ❌ | ❌ | ❌ |
+| C++ header API (CMake + generated version header + LZ4/zstd/xxHash) | ✅ | ❌ | ❌ | ❌ |
 
 **Reading this table.** All five distribution channels ship the *same version
 number* from `VERSION.txt` — it is also the file-format version (see

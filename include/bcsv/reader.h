@@ -49,6 +49,8 @@ namespace bcsv {
         RowCodeDisptch          row_codec_;      // Runtime codec dispatch (Item 11 Phase 7)
         size_t                  row_pos_;                // postion of current row in file (0-based row counter)
         RowType                 row_;                   // current row, decoded data
+        bool                    position_moved_ = false; // ReaderDirectAccess::read() took the stream elsewhere: readNext() cannot go on
+        bool                    row_failed_ = false;     // the last row could not be read: what follows it in the packet cannot be decoded
 
         
     public:
@@ -65,19 +67,26 @@ namespace bcsv {
         
         bool                    isOpen() const              { return stream_.is_open(); }
         bool                    open(const FilePath& filepath);
-        bool                    readNext();                 // false at the end of the file (no error message) or when not open; throws on damaged data
+        /// False at the end of the file (no error message); false with an error
+        /// message right after a failed row, or after ReaderDirectAccess::read();
+        /// false when not open. Throws on damaged data, and then for every row
+        /// until the next packet starts.
+        bool                    readNext();
         const RowType&          row() const                 { return row_; }
         size_t                  rowPos() const              { return row_pos_; } // sequential: rows consumed (1 after first row); direct: 0-based index of last read()
         
     protected:
         bool                    readFileHeader();
+        // Out of line: rare, and not in the way of the row-by-row path.
+        BCSV_NOINLINE void      setEndMessage();
+        BCSV_NOINLINE void      resumeAfterFailedRow();
     };
 
     /**
      * @brief Class for direct access reading of BCSV binary files
      *
      * Provides O(log P) random access to any row by index (P = number of packets).
-     * Both compressed (LZ4) and uncompressed codecs cache the entire target
+     * Both compressed and uncompressed codecs cache the entire target
      * packet in memory.  Subsequent reads within the same packet are O(1)
      * vector-index lookups.  Cross-packet seeks load only the target packet.
      *

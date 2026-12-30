@@ -245,7 +245,7 @@ namespace bcsv {
      * @brief What walking one packet's framing found (see scanPackets()).
      *
      * Each packet codec walks its own framing (FileCodecPacket001::scanPacket,
-     * FileCodecPacketLZ4Batch001::scanPacket); the stream is positioned just
+     * FileCodecPacketBatch001::scanPacket); the stream is positioned just
      * after the PacketHeader. Offsets are absolute file offsets.
      */
     struct PacketScan {

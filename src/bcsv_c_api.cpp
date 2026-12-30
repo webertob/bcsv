@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <sstream>
 #include <exception>
 #include <mutex>
@@ -103,7 +104,6 @@ static bool null_arg(const char* where, const char* what, const void* p) noexcep
 // through a single indirect call instead of a per-call switch/case.
 
 struct WriterHandle {
-    enum class Type { Flat, ZoH, Delta } type;   // kept for open() flag auto-set
     void* ptr;                                    // concrete Writer<L,Codec>*
     bcsv::Row* cached_row;                        // stable pointer to writer's Row
 
@@ -131,9 +131,8 @@ struct WriterHandle {
 
 /// Factory: wires all function pointers once for a concrete Writer type W.
 template<typename W>
-WriterHandle* createWriterHandle(WriterHandle::Type type, W* writer) {
+WriterHandle* createWriterHandle(W* writer) {
     auto* h = new WriterHandle();
-    h->type       = type;
     h->ptr        = writer;
     h->cached_row = &writer->row();
     h->writeRow_fn = [](void* p) { static_cast<W*>(p)->writeRow(); };
@@ -159,6 +158,7 @@ WriterHandle* createWriterHandle(WriterHandle::Type type, W* writer) {
 // ---- Sampler handle -------------------------------------------------------
 struct SamplerHandle {
     bcsv::Sampler<bcsv::Layout>* sampler;
+    const bcsv::Reader<bcsv::Layout>* reader;   // the source, not owned
     std::string                  error_msg;  // cached error message
 };
 
@@ -399,6 +399,17 @@ inline void row_set_string_checked(
     r->set(idx, std::string(value));
 }
 
+/// The C++ enum value of a C enum argument. C passes any int; a plain cast would cut
+/// it to the width of the C++ enum, so that 256 becomes the column type BOOL.
+template<typename Enum, typename CEnum>
+Enum checked_enum(const char* what, CEnum value) {
+    const auto number = static_cast<long long>(value);
+    if (!std::in_range<std::underlying_type_t<Enum>>(number)) {
+        throw std::invalid_argument(std::string("Invalid ") + what + " (" + std::to_string(number) + ")");
+    }
+    return static_cast<Enum>(number);
+}
+
 /// Validate a contiguous array operation before handing it to Row: negative
 /// start column, missing buffer, and the column range. The range must be checked
 /// here, before the caller builds a std::span: a span over (buf, count) with a
@@ -481,6 +492,22 @@ inline void check_row_array(
     } catch (...) { \
         set_last_error_unknown(__func__); \
     }
+
+template<typename WriterT>
+static bcsv_writer_t create_writer(bcsv_layout_t layout) {
+    const bcsv::Layout empty;
+    const auto& l = layout ? *static_cast<const bcsv::Layout*>(layout) : empty;
+    return reinterpret_cast<bcsv_writer_t>(reg_register(createWriterHandle(new WriterT(l)), HandleKind::Writer));
+}
+
+static bcsv_writer_t create_writer(bcsv_layout_t layout, std::string_view row_codec) {
+    if (row_codec == "flat")         return create_writer<bcsv::WriterFlat<bcsv::Layout>>(layout);
+    if (row_codec == "zoh")          return create_writer<bcsv::WriterZoH<bcsv::Layout>>(layout);
+    if (row_codec == "delta")        return create_writer<bcsv::WriterDelta<bcsv::Layout>>(layout);
+    if (row_codec == "delta_sparse") return create_writer<bcsv::WriterDeltaSparse<bcsv::Layout>>(layout);
+    throw std::invalid_argument("Unknown row codec: '" + std::string(row_codec) +
+                                "'. Use 'delta', 'delta_sparse', 'zoh', or 'flat'.");
+}
 
 extern "C" {
 
@@ -633,7 +660,7 @@ void bcsv_layout_set_column_type(bcsv_layout_t layout, size_t index, bcsv_type_t
         if (index >= l->columnCount()) {
             throw std::out_of_range("column index " + std::to_string(index) + " out of range");
         }
-        l->setColumnType(index, static_cast<bcsv::ColumnType>(type));
+        l->setColumnType(index, checked_enum<bcsv::ColumnType>("column type", type));
     })())
 }
 
@@ -641,7 +668,7 @@ bool bcsv_layout_add_column(bcsv_layout_t layout, size_t index, const char* name
     if (null_handle("bcsv_layout_add_column", layout) ||
         null_arg("bcsv_layout_add_column", "name", name)) return false;
     BCSV_CAPI_TRY_RETURN("bcsv_layout_add_column", false, ([&]() {
-        bcsv::ColumnDefinition colDef = {name, static_cast<bcsv::ColumnType>(type)};
+        bcsv::ColumnDefinition colDef = {name, checked_enum<bcsv::ColumnType>("column type", type)};
         static_cast<bcsv::Layout*>(layout)->addColumn(colDef, index);
         return true;
     })())
@@ -688,7 +715,7 @@ size_t bcsv_layout_column_count_by_type(const_bcsv_layout_t layout, bcsv_type_t 
     BCSV_CAPI_TRY_RETURN("bcsv_layout_column_count_by_type", 0u, ([&]() -> size_t {
         const auto* l = static_cast<const bcsv::Layout*>(layout);
         size_t count = 0;
-        auto ct = static_cast<bcsv::ColumnType>(type);
+        auto ct = checked_enum<bcsv::ColumnType>("column type", type);
         for (size_t i = 0; i < l->columnCount(); ++i) {
             if (l->columnType(i) == ct) ++count;
         }
@@ -739,6 +766,16 @@ bool bcsv_reader_open(bcsv_reader_t reader, const char* filename) {
     try {
         auto* r = static_cast<bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader);
         bool ok = r->open(filename);
+        if (!ok) {
+            // A stream-mode file never has a footer, so the direct-access open
+            // refuses it. It is not damaged: open it by walking its rows.
+            bcsv::Reader<bcsv::Layout> header;
+            if (header.open(filename) &&
+                (header.fileFlags() & bcsv::FileFlags::STREAM_MODE) != bcsv::FileFlags::NONE) {
+                header.close();
+                ok = r->open(filename, true);
+            }
+        }
         if (ok) {
             clear_last_error();
         } else {
@@ -869,40 +906,20 @@ uint8_t bcsv_reader_compression_level(const_bcsv_reader_t reader) {
 // Writer API
 // ============================================================================
 bcsv_writer_t bcsv_writer_create(bcsv_layout_t layout) {
-    BCSV_CAPI_TRY_RETURN("bcsv_writer_create", nullptr, ([&]() {
-        bcsv::Layout empty;
-        auto& l = layout ? *static_cast<bcsv::Layout*>(layout) : empty;
-        return reinterpret_cast<bcsv_writer_t>(
-            reg_register(createWriterHandle(WriterHandle::Type::Flat,
-                               // WriterFlat, not Writer<Layout>: the latter takes
-                               // the default template argument, which is
-                               // RowCodecDelta002.  Until 1.5.17 this function
-                               // was documented as the flat writer, tagged its
-                               // handle Type::Flat, and returned a delta writer —
-                               // so "flat" was unreachable through the C API and
-                               // through both C# bindings, which route it here.
-                               new bcsv::WriterFlat<bcsv::Layout>(l)), HandleKind::Writer));
-    })())
+    BCSV_CAPI_TRY_RETURN("bcsv_writer_create", nullptr, create_writer(layout, "flat"))
 }
 
 bcsv_writer_t bcsv_writer_create_zoh(bcsv_layout_t layout) {
-    BCSV_CAPI_TRY_RETURN("bcsv_writer_create_zoh", nullptr, ([&]() {
-        bcsv::Layout empty;
-        auto& l = layout ? *static_cast<bcsv::Layout*>(layout) : empty;
-        return reinterpret_cast<bcsv_writer_t>(
-            reg_register(createWriterHandle(WriterHandle::Type::ZoH,
-                               new bcsv::WriterZoH<bcsv::Layout>(l)), HandleKind::Writer));
-    })())
+    BCSV_CAPI_TRY_RETURN("bcsv_writer_create_zoh", nullptr, create_writer(layout, "zoh"))
 }
 
 bcsv_writer_t bcsv_writer_create_delta(bcsv_layout_t layout) {
-    BCSV_CAPI_TRY_RETURN("bcsv_writer_create_delta", nullptr, ([&]() {
-        bcsv::Layout empty;
-        auto& l = layout ? *static_cast<bcsv::Layout*>(layout) : empty;
-        return reinterpret_cast<bcsv_writer_t>(
-            reg_register(createWriterHandle(WriterHandle::Type::Delta,
-                               new bcsv::WriterDelta<bcsv::Layout>(l)), HandleKind::Writer));
-    })())
+    BCSV_CAPI_TRY_RETURN("bcsv_writer_create_delta", nullptr, create_writer(layout, "delta"))
+}
+
+bcsv_writer_t bcsv_writer_create_ex(bcsv_layout_t layout, const char* row_codec) {
+    if (null_arg("bcsv_writer_create_ex", "row_codec", row_codec)) return nullptr;
+    BCSV_CAPI_TRY_RETURN("bcsv_writer_create_ex", nullptr, create_writer(layout, row_codec))
 }
 
 void bcsv_writer_destroy(bcsv_writer_t writer) {
@@ -945,16 +962,10 @@ bool bcsv_writer_open(bcsv_writer_t writer, const char* filename, bool overwrite
     block_size_kb = std::max(block_size_kb, 0);
     try {
         auto* h = static_cast<WriterHandle*>(writer);
-        // Auto-set codec flags so the file header is correct
-        if (h->type == WriterHandle::Type::ZoH) {
-            flags = static_cast<bcsv_file_flags_t>(flags | BCSV_FLAG_ZOH);
-        } else if (h->type == WriterHandle::Type::Delta) {
-            flags = static_cast<bcsv_file_flags_t>(flags | BCSV_FLAG_DELTA_ENCODING);
-        }
         bool ok = h->open_fn(h->ptr, filename, overwrite,
                              static_cast<size_t>(compress),
                              static_cast<size_t>(block_size_kb),
-                             static_cast<bcsv::FileFlags>(flags));
+                             checked_enum<bcsv::FileFlags>("file flags", flags));
         if (ok) {
             clear_last_error();
         } else {
@@ -1780,6 +1791,7 @@ bcsv_sampler_t bcsv_sampler_create(bcsv_reader_t reader) {
         auto* r = static_cast<bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader);
         auto* h = new SamplerHandle();
         h->sampler = new bcsv::Sampler<bcsv::Layout>(*r);
+        h->reader = r;
         return static_cast<bcsv_sampler_t>(reg_register(h, HandleKind::Sampler));
     })())
 }
@@ -1857,7 +1869,7 @@ const char* bcsv_sampler_get_selection(const_bcsv_sampler_t sampler) {
 void bcsv_sampler_set_mode(bcsv_sampler_t sampler, bcsv_sampler_mode_t mode) {
     if (null_handle("bcsv_sampler_set_mode", sampler)) return;
     BCSV_CAPI_TRY_VOID("bcsv_sampler_set_mode",
-        static_cast<SamplerHandle*>(sampler)->sampler->setMode(static_cast<bcsv::SamplerMode>(mode)))
+        static_cast<SamplerHandle*>(sampler)->sampler->setMode(checked_enum<bcsv::SamplerMode>("sampler mode", mode)))
 }
 
 bcsv_sampler_mode_t bcsv_sampler_get_mode(const_bcsv_sampler_t sampler) {
@@ -1871,9 +1883,12 @@ bool bcsv_sampler_next(bcsv_sampler_t sampler) {
     try {
         auto* h = static_cast<SamplerHandle*>(sampler);
         const bool ok = h->sampler->next();
-        // false is the end of the data: errors arrive as exceptions
-        clear_last_error();
+        // Errors arrive as exceptions, or as false with a message of the reader:
+        // false without one is the end of the data.
         h->error_msg.clear();
+        if (!ok) h->error_msg = h->reader->getErrorMsg();
+        if (h->error_msg.empty()) clear_last_error();
+        else                      set_last_error_raw(h->error_msg);
         return ok;
     } catch (const std::exception& ex) {
         set_last_error("bcsv_sampler_next", ex);
@@ -2029,6 +2044,10 @@ size_t bcsv_reader_read_columns(bcsv_reader_t reader, void** bufs,
                 }
             }
             ++row_idx;
+        }
+        // Stopped short: the end of the data has no message, everything else has.
+        if (row_idx < max_rows && !r->getErrorMsg().empty()) {
+            set_last_error_raw(r->getErrorMsg());
         }
         return row_idx;
     } catch (const std::exception& ex) {

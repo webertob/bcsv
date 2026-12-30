@@ -6,8 +6,8 @@ Tests for the BCSV C++20 library, C API and CLI tools.
 
 - **Framework:** Google Test (GTest) for C++ tests; four standalone C programs for
   the C API; pytest for CLI integration.
-- **What CTest registers:** every GTest case (over 1,050, compiled from **36
-  `.cpp` sources**, plus the optional `lz4_stress_test.cpp` behind
+- **What CTest registers:** every GTest case (over 1,050, compiled from **38
+  `.cpp` sources** and those in `v16/`, plus the optional `lz4_stress_test.cpp` behind
   `BCSV_ENABLE_STRESS_TESTS=ON`), 4 C API executables, 1 ELF export-surface
   script test, 11 self-validating examples, and on Linux/macOS 7 Python
   integration entries (6 on Windows). `ctest -N` prints the exact list. See
@@ -20,7 +20,7 @@ Tests for the BCSV C++20 library, C API and CLI tools.
 > **Orphan note:** `tests/vle_test.cpp` exists in the source tree but is **not
 > listed in `tests/CMakeLists.txt`** and is not compiled or run. VLE coverage
 > lives in `vle_template_test.cpp` and the codec/row tests. Treat `vle_test.cpp`
-> as orphaned; do not count it among the 36 compiled sources.
+> as orphaned; do not count it among the 38 compiled sources.
 
 ---
 
@@ -31,9 +31,9 @@ Tests for the BCSV C++20 library, C API and CLI tools.
 | Area | Sources |
 |------|---------|
 | Row/Layout/API | `row_parameterized_test.cpp`, `vectorized_access_test.cpp`, `visit_test.cpp`, `layout_sync_test.cpp`, `layout_guard_test.cpp`, `bitset_test.cpp`, `nan_inf_test.cpp`, `charconv_compat_test.cpp`, `type_probe_test.cpp` |
-| Integration/format | `bcsv_comprehensive_test.cpp`, `writer_reader_test.cpp`, `csv_reader_writer_test.cpp`, `file_header_byte_buffer_test.cpp`, `file_footer_test.cpp`, `format_hardening_test.cpp`, `version_gate_test.cpp`, `golden_compat_test.cpp` |
+| Integration/format | `bcsv_comprehensive_test.cpp`, `writer_reader_test.cpp`, `csv_reader_writer_test.cpp`, `file_header_byte_buffer_test.cpp`, `file_footer_test.cpp`, `format_hardening_test.cpp`, `version_gate_test.cpp`, `golden_compat_test.cpp`, `golden_legacy_test.cpp` |
 | Codecs | `row_codec_flat001_test.cpp`, `row_codec_zoh001_test.cpp`, `row_codec_delta002_test.cpp`, `codec_dispatch_test.cpp`, `file_codec_test.cpp`, `lz4_stream_test.cpp`, `batch_codec_recovery_test.cpp`, `vle_template_test.cpp` |
-| Random access/recovery | `direct_access_test.cpp`, `repair_test.cpp`, `unclosed_file_test.cpp`, `flush_async_test.cpp` |
+| Random access/recovery | `direct_access_test.cpp`, `repair_test.cpp`, `unclosed_file_test.cpp`, `flush_async_test.cpp`, `failed_row_test.cpp` |
 | Features/validation | `sampler_test.cpp`, `stream_operator_test.cpp`, `error_handling_test.cpp`, `review_fixes_test.cpp`, `bcsv_coverage_gaps_test.cpp`, `test_cast.cpp`, `bench_dataset_profiles_test.cpp` |
 | Optional stress | `lz4_stress_test.cpp` (only with `-DBCSV_ENABLE_STRESS_TESTS=ON`) |
 
@@ -48,10 +48,16 @@ Notable contracts pinned by these files:
   `bcsvRepair`/`bcsvValidate` run on the crashed files. The files are frozen:
   a failure means the reader changed. `golden/generate_golden.sh` regenerates
   them (only needed when the cases change).
+- **Releases before 1.5.0** (`golden_legacy_test.cpp`, cases in
+  `golden/golden_legacy_spec.hpp`): files of 1.2.0, 1.3.0, 1.4.0, 1.4.3 and of
+  1.5.0 built without git must be read; files of 1.0 and 1.1 must be refused.
+  Every reading tool must give for a file of 1.2.0 what it gives for a file of
+  today with the same rows, after `bcsvRepair` for the crashed ones.
+  `golden/generate_golden_legacy.sh` regenerates the files.
 - **Version gate** (`version_gate_test.cpp`): Rule A (major must match), Rule B
-  (newer minor refused before packet parsing, including with an unknown flag bit),
-  Rule C (patch accepted in both directions); an unknown flag bit alone is not a
-  gate.
+  (newer minor refused before anything behind the version is read), Rule C (patch
+  accepted in both directions); magic and version must fit together; which flags
+  are ignored in files of 1.5 and refused in files of 1.6.
 - **Codecs/limits:** compression levels 0–9 (default 6, LZ4HC on the default
   batch codec for 6–9); maximum 65,535 columns; max row length 16 MB; NaN payload
   bits/signed zero/subnormals preserved on all row codecs (CSV bridge preserves
@@ -91,7 +97,37 @@ python3 -m pytest tests/integration/ -v
 ```
 
 Python binding tests live separately in [`python/tests/`](../python/tests/README.md)
-(25 modules, not registered with CTest; CI has a dedicated `pybcsv` job).
+(26 modules, not registered with CTest; CI has a dedicated `pybcsv` job).
+
+---
+
+## 1.6 tests (`v16/`, `compat/`)
+
+`tests/CMakeLists.txt` compiles every `v16/*.cpp` into `bcsv_gtest`: add a test
+by adding a file there, without editing the list. (The counts above do not
+include them.) Shared helpers are headers in `v16/support/`:
+
+- `allocations.hpp`: counts the memory requested with `new`, and lets a request
+  fail to test what follows a `std::bad_alloc`.
+- `byte_strings.hpp`: bytes from and to hex text, for test vectors, and
+  `errorOf(call)`, the text of the exception that `call` throws.
+- `corruption.hpp`: reads a file into bytes and flips a bit, truncates, or
+  overwrites a little-endian length field with `hostileValues()`.
+- `run_program.hpp`: runs a program, with its exit code and output.
+- `old_reader.hpp`: `readWithOldReader("1.5.27", file)` gives what a **released
+  reader** (`Reader` and `ReaderDirectAccess`) says about a file: opened, its
+  exact message, rows and all values (as text, see `compat/row_text.hpp`, which
+  prints them for today's reader too). `repairWithOldTool("1.5.27", file)` runs
+  the released `bcsvRepair`. Use them to prove that 1.5 refuses a 1.6 file, or
+  that it reads a downgraded one correctly.
+
+`compat/CMakeLists.txt` lists the releases (readers 1.5.0, 1.5.26, 1.5.27; repair
+1.5.25, 1.5.27) and builds each program from `git archive` of its tag into
+`build/<preset>/bin/bcsv_old_<reader|repair>_<version>`,
+so it runs in its own process and sees the old headers only. Without the tags (the default
+shallow checkout of `actions/checkout`, a source archive) none is built and the tests that start with
+`SKIP_WITHOUT_OLD_READER()` are reported as skipped. CI needs `fetch-depth: 0`
+for them to run.
 
 ---
 
@@ -125,10 +161,16 @@ on Windows.
 
 ### Sanitizers
 
-Dedicated presets exist for TSan (batch codec background thread) and UBSan
-(hostile decode paths). Run both before a release:
+Dedicated presets exist for ASan (memory errors and leaks), TSan (batch codec
+background thread) and UBSan (hostile decode paths). Run all three before a
+release:
 
 ```bash
+# AddressSanitizer + LeakSanitizer (clang, RelWithDebInfo)
+cmake --preset clang-asan
+cmake --build --preset clang-asan-build -j$(nproc)
+ctest --test-dir build/clang-asan --output-on-failure
+
 # ThreadSanitizer (clang, RelWithDebInfo)
 cmake --preset clang-tsan
 cmake --build --preset clang-tsan-build --target bcsv_gtest bcsvRepair -j$(nproc)
@@ -140,16 +182,10 @@ cmake --build --preset clang-ubsan-build --target bcsv_gtest -j$(nproc)
 ./build/clang-ubsan/bin/bcsv_gtest
 ```
 
-There is **no ASan preset yet** (tracked in `ToDo.md`); use manual flags:
-
-```bash
-cmake -B build-asan -S . -DCMAKE_BUILD_TYPE=Debug \
-      -DCMAKE_CXX_FLAGS="-fsanitize=address -g" \
-      -DCMAKE_C_FLAGS="-fsanitize=address -g" \
-      -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address"
-cmake --build build-asan -j$(nproc)
-./build-asan/bin/bcsv_gtest
-```
+If clang cannot find the C++ standard headers or `-lstdc++`, it has picked a
+GCC installation without libstdc++. Name another one in `CMAKE_C_FLAGS` and
+`CMAKE_CXX_FLAGS` together with the sanitizer flags of the preset:
+`--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/<version>`.
 
 ### Valgrind
 
@@ -211,8 +247,9 @@ For benchmark operation, profiles and the current 1.5.26 report, see
 
 ## Adding Tests
 
-Pick the nearest existing file (or add a focused one), add it to `TEST_SOURCES`
-in `tests/CMakeLists.txt`, use per-test unique temp directories, and cover both
+Tests of 1.6 work go to `v16/` (picked up automatically). Otherwise pick the
+nearest existing file (or add a focused one and add it to `TEST_SOURCES` in
+`tests/CMakeLists.txt`), use per-test unique temp directories, and cover both
 success and failure paths. Update this README if the source list/counts change.
 For new behaviour, add a regression test; for bug fixes include the triggering
 edge case and deterministic inputs.

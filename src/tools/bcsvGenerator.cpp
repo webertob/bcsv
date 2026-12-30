@@ -153,16 +153,16 @@ int main(int argc, char* argv[]) {
         auto& generator = timeseries ? profile.generateTimeSeries : profile.generate;
 
         // ── Resolve codec flags ─────────────────────────────────────
-        auto codec = bcsv_cli::resolveCodecFlags(cfg.file_codec,
-                                                  cfg.row_codec,
-                                                  cfg.compression_level);
+        auto codec = bcsv_cli::resolveCodecFlags(cfg.file_codec, cfg.compression_level);
 
         // ── Write ───────────────────────────────────────────────────
         auto start_time = std::chrono::steady_clock::now();
 
         auto do_write = [&](auto& writer) {
-            writer.open(cfg.output_file, cfg.overwrite, codec.comp_level,
-                        cfg.block_size_kb, codec.flags);
+            if (!writer.open(cfg.output_file, cfg.overwrite, codec.comp_level,
+                             cfg.block_size_kb, codec.flags)) {
+                throw std::runtime_error(writer.getErrorMsg());
+            }
 
             for (size_t r = 0; r < cfg.rows; ++r) {
                 generator(writer.row(), r);

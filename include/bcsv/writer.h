@@ -20,6 +20,7 @@
 #include "codec_row/row_codec_flat001.h"
 #include "codec_row/row_codec_zoh001.h"
 #include "codec_row/row_codec_delta002.h"
+#include "codec_row/row_codec_delta003.h"
 #include "file_header.h"
 #include "codec_file/file_codec_dispatch.h"
 
@@ -50,6 +51,12 @@ namespace bcsv {
         static constexpr FileFlags value = FileFlags::DELTA_ENCODING;
     };
 
+    /// Sparse delta codec requires the DELTA_SPARSE flag in the file header.
+    template<typename LayoutType>
+    struct RowCodecFileFlags<RowCodecDelta003<LayoutType>> {
+        static constexpr FileFlags value = FileFlags::DELTA_SPARSE;
+    };
+
     /**
      * @brief Class for writing BCSV binary files
      */
@@ -75,7 +82,7 @@ namespace bcsv {
         RowCodec                row_codec_;                  // Compile-time selected row codec
         uint64_t                row_cnt_ = 0;                // Total rows written across all packets
         RowType                 row_;
-        bool                    write_poisoned_ = false;     // Set when a rejected oversized row desynced the row codec's reference state; cleared by flush() (packet boundary) or open()
+        bool                    write_poisoned_ = false;     // Set while a row is being written, and left set if that failed: the row codec's reference state is unknown; cleared by flush() (packet boundary) or open()
         
 
     public:
@@ -99,8 +106,8 @@ namespace bcsv {
         /// The flags actually written to the file header, which are not
         /// necessarily the ones passed to open(): the row-codec bits are
         /// replaced from the compile-time codec so the header can never
-        /// disagree with the codec that produced the rows (see
-        /// ROW_CODEC_FLAGS_MASK in writer.hpp). Exposed so a caller can check
+        /// disagree with the codec that produced the rows, and SCHEMA_SECTION
+        /// and HEADER_METADATA describe what the writer stored. Exposed so a caller can check
         /// what it actually got instead of assuming, which nothing but
         /// reopening the file allowed before 1.5.17. Meaningful only once the
         /// file is open.
@@ -109,13 +116,12 @@ namespace bcsv {
         const FilePath&         filePath() const                { return file_path_; }
         const LayoutType&       layout() const                  { return row_.layout(); }
         bool                    isOpen() const                  { return stream_.is_open(); }
-        /// True after a row was rejected for exceeding MAX_ROW_LENGTH: the row
-        /// codec's reference state no longer matches what a reader will
-        /// reconstruct, so further writes throw until the file is closed — or,
-        /// with packet-based file codecs, flush() crosses an empty packet
-        /// boundary and resynchronises there. Current status: only the
-        /// batch-LZ4 packet codec (the default) resynchronises; the plain
-        /// packet codecs flush but leave the poison set. See writeRow().
+        /// True after writeRow() failed on a row (longer than MAX_ROW_LENGTH, or an
+        /// exception while it was serialized or passed on): the row codec's
+        /// reference state may no longer match what a reader will reconstruct,
+        /// so further writes throw until the file is closed — or, with
+        /// packet-based file codecs, flush() starts a new packet, where both
+        /// sides start anew. Stream files have no packets. See writeRow().
         bool                    isPoisoned() const              { return write_poisoned_; }
         bool                    open(const FilePath& filepath, bool overwrite = false, size_t compressionLevel = DEFAULT_COMPRESSION_LEVEL, size_t blockSizeKB = DEFAULT_PACKET_SIZE_KB, FileFlags flags = FileFlags::BATCH_COMPRESS | FileFlags::DELTA_ENCODING);
         RowType&                row()                           { return row_; }
@@ -134,5 +140,9 @@ namespace bcsv {
 
     template<LayoutConcept LayoutType>
     using WriterDelta = Writer<LayoutType, RowCodecDelta002<LayoutType>>;
+
+    /// As WriterDelta, but columns that rarely change cost nothing. Programs before 1.6 cannot read the files.
+    template<LayoutConcept LayoutType>
+    using WriterDeltaSparse = Writer<LayoutType, RowCodecDelta003<LayoutType>>;
 
 } // namespace bcsv

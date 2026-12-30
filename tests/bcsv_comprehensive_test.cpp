@@ -2111,7 +2111,7 @@ TEST_F(BCSVTestSuite, CompressionLevels_CrossCompatibility) {
 }
 
 // The compression level is a writer-side choice with no wire-format consequence:
-// LZ4HC (levels 6-9) emits ordinary LZ4 blocks and LZ4BlockDecompressor reads
+// LZ4HC (levels 6-9) emits ordinary LZ4 blocks and the decompressor reads
 // both kinds without being told which, while a reader only ever tests
 // `level > 0` (see resolveFileCodecId).  That property is what lets the default
 // level change inside a PATCH release, so pin it down explicitly: every level

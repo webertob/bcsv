@@ -34,8 +34,9 @@
 #include "file_codec_packet001.h"
 #include "file_codec_packet_lz4_001.h"
 #ifdef BCSV_HAS_BATCH_CODEC
-#include "file_codec_packet_lz4_batch001.h"
+#include "file_codec_packet_batch001.h"
 #endif
+#include "../block_codec.hpp"
 #include "../definitions.h"
 #include "../byte_buffer.h"
 
@@ -49,6 +50,21 @@
 
 namespace bcsv {
 
+namespace detail {
+    /// Why this build has no codec @p id (see the CMake options); nullptr if it has.
+    inline constexpr const char* missingFileCodec(FileCodecId id) noexcept {
+#ifndef BCSV_HAS_BATCH_CODEC
+        if (id == FileCodecId::PACKET_LZ4_BATCH_001)
+            return "PACKET_LZ4_BATCH_001 requires BCSV_HAS_BATCH_CODEC (CMake: BCSV_ENABLE_BATCH_CODEC=ON)";
+#endif
+#if !defined(BCSV_HAS_BATCH_CODEC) || !defined(BCSV_HAS_ZSTD)
+        if (id == FileCodecId::PACKET_ZSTD_BATCH_001) return NO_ZSTD_IN_BUILD;
+#endif
+        (void)id;
+        return nullptr;
+    }
+}
+
 class FileCodecDispatch {
 public:
     // ── Function pointer types ──────────────────────────────────────────
@@ -61,6 +77,7 @@ public:
     using ReadRowFn              = std::span<const std::byte> (*)(void* ctx, std::istream& is);
     using ReadGoodFn             = bool (*)(const void* ctx, std::istream& is);
     using FinishPacketReadFn     = void (*)(void* ctx, std::istream& is);
+    using WaitForStreamFn        = void (*)(void* ctx);
     using PacketBoundaryCrossedFn = bool (*)(const void* ctx);
     using ResetFn                = void (*)(void* ctx);
     using SeekToPacketFn         = bool (*)(void* ctx, std::istream& is, std::streamoff offset);
@@ -91,9 +108,10 @@ public:
 
     // ── Setup ───────────────────────────────────────────────────────────
 
-    /// Select and construct a concrete file codec by ID.
+    /// Select and construct a concrete file codec by ID. Throws if this build does not have it.
     void setup(FileCodecId id) {
         destroy();
+        if (const char* reason = detail::missingFileCodec(id)) throw std::logic_error(reason);
         codec_id_ = id;
 
         switch (id) {
@@ -110,23 +128,18 @@ public:
                 constructCodec<FileCodecPacketLZ4001>();
                 break;
             case FileCodecId::PACKET_LZ4_BATCH_001:
+            case FileCodecId::PACKET_ZSTD_BATCH_001:   // the header flag tells the codec
 #ifdef BCSV_HAS_BATCH_CODEC
-                constructCodec<FileCodecPacketLZ4Batch001>();
-#else
-                throw std::logic_error(
-                    "FileCodecDispatch::setup: PACKET_LZ4_BATCH_001 requires "
-                    "BCSV_HAS_BATCH_CODEC (CMake: BCSV_ENABLE_BATCH_CODEC=ON)");
+                constructCodec<FileCodecPacketBatch001>();
 #endif
                 break;
-            default:
-                throw std::logic_error(
-                    "FileCodecDispatch::setup: unsupported FileCodecId");
         }
+        if (!ctx_) throw std::logic_error("FileCodecDispatch::setup: unsupported FileCodecId");
     }
 
     /// Convenience: resolve codec from header fields, then construct.
-    void select(uint8_t fileMinor, uint8_t compressionLevel, FileFlags flags) {
-        setup(resolveFileCodecId(fileMinor, compressionLevel, flags));
+    void select(uint8_t compressionLevel, FileFlags flags) {
+        setup(resolveFileCodecId(compressionLevel, flags));
     }
 
     void destroy() noexcept {
@@ -195,6 +208,14 @@ public:
         }
     }
 
+    /// Before the main thread uses the stream itself in the middle of reading:
+    /// wait for a codec that reads ahead on it (batch). No-op for the others.
+    void waitForStream() {
+        if (ctx_ && wait_for_stream_fn_) {
+            wait_for_stream_fn_(ctx_);
+        }
+    }
+
     bool packetBoundaryCrossed() const {
         assert(ctx_ && packet_boundary_crossed_fn_);
         return packet_boundary_crossed_fn_(ctx_);
@@ -250,6 +271,7 @@ private:
     ReadRowFn               read_row_fn_{nullptr};
     ReadGoodFn              read_good_fn_{nullptr};
     FinishPacketReadFn      finish_packet_read_fn_{nullptr};
+    WaitForStreamFn         wait_for_stream_fn_{nullptr};
     PacketBoundaryCrossedFn packet_boundary_crossed_fn_{nullptr};
     ResetFn                 reset_fn_{nullptr};
     SeekToPacketFn          seek_to_packet_fn_{nullptr};
@@ -267,6 +289,7 @@ private:
         read_row_fn_ = nullptr;
         read_good_fn_ = nullptr;
         finish_packet_read_fn_ = nullptr;
+        wait_for_stream_fn_ = nullptr;
         packet_boundary_crossed_fn_ = nullptr;
         reset_fn_ = nullptr;
         seek_to_packet_fn_ = nullptr;
@@ -287,6 +310,7 @@ private:
         read_row_fn_ = other.read_row_fn_;
         read_good_fn_ = other.read_good_fn_;
         finish_packet_read_fn_ = other.finish_packet_read_fn_;
+        wait_for_stream_fn_ = other.wait_for_stream_fn_;
         packet_boundary_crossed_fn_ = other.packet_boundary_crossed_fn_;
         reset_fn_ = other.reset_fn_;
         seek_to_packet_fn_ = other.seek_to_packet_fn_;
@@ -353,6 +377,13 @@ private:
             };
         } else {
             finish_packet_read_fn_ = nullptr;
+        }
+        if constexpr (requires(ConcreteCodec& c) { c.waitForStream(); }) {
+            wait_for_stream_fn_ = [](void* ctx) {
+                static_cast<ConcreteCodec*>(ctx)->waitForStream();
+            };
+        } else {
+            wait_for_stream_fn_ = nullptr;
         }
         reset_fn_ = [](void* ctx) {
             static_cast<ConcreteCodec*>(ctx)->reset();

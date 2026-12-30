@@ -33,6 +33,9 @@ namespace BCSV
 
         ~BcsvSampler() => Dispose(false);
 
+        private NativeLease _lease;   // taken on the first loan of a row or layout
+        internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open() : _lease;
+
         public void Dispose()
         {
             Dispose(true);
@@ -43,6 +46,7 @@ namespace BCSV
         {
             // One-shot claim; see BcsvWriter.Dispose() for why.
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            _lease.Close();   // before the memory it vouches for is gone
             var handle = _handle;
             _handle = 0;
             _outputLayout = null;    // borrowed from the handle that dies here
@@ -53,14 +57,23 @@ namespace BCSV
         /// <summary>The reader this sampler was created over.</summary>
         public BcsvReader Reader => _reader;
 
+        // The native sampler reads through a reference to the native reader, which
+        // Dispose() of the reader destroys.
+        private void ThrowIfReaderDisposed()
+        {
+            if (_reader.Handle == 0) throw new ObjectDisposedException(nameof(BcsvReader));
+        }
+
         public void SetConditional(string expr)
         {
+            ThrowIfReaderDisposed();
             if (!NativeMethods.bcsv_sampler_set_conditional(_handle, expr))
                 NativeMethods.ThrowLastError("Conditional compile failed");
         }
 
         public void SetSelection(string expr)
         {
+            ThrowIfReaderDisposed();
             if (!NativeMethods.bcsv_sampler_set_selection(_handle, expr))
                 NativeMethods.ThrowLastError("Selection compile failed");
         }
@@ -72,12 +85,28 @@ namespace BCSV
         }
 
         /// <summary>Advance to next matching row. Returns false when done.</summary>
+        /// <exception cref="BcsvException">
+        /// A row cannot be read or an expression cannot be evaluated on it; the message
+        /// is the native error text. It counts as a failed read of <see cref="Reader"/>,
+        /// see <see cref="BcsvReader.ReadNext"/>.
+        /// </exception>
         public bool Next()
         {
-            bool ok = NativeMethods.bcsv_sampler_next(_handle);
-            if (ok)
-                _row = new BcsvRow(NativeMethods.bcsv_sampler_row(_handle));
-            return ok;
+            ThrowIfReaderDisposed();
+            _reader.ThrowIfReadFailed();
+            if (NativeMethods.bcsv_sampler_next(_handle))
+            {
+                // Without a selection the native row is the reader's own, and lives as
+                // long as the reader does; otherwise it is the sampler's.
+                nint row = NativeMethods.bcsv_sampler_row(_handle);
+                _row = row == _reader.Row.RawHandle ? _reader.Row : new BcsvRow(row, Lease);
+                return true;
+            }
+            var error = NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_last_error());
+            if (error.Length == 0) return false;
+            // A disposed sampler has read nothing: its reader is as good as before.
+            if (_handle == 0) throw new BcsvException(error);
+            throw _reader.ReadFailed(error);
         }
 
         /// <summary>Current output row (valid after Next() returns true).</summary>
@@ -91,7 +120,7 @@ namespace BCSV
                 // A disposed sampler has no layout to borrow; never keep that answer.
                 if (_outputLayout == null && _handle != 0)
                     _outputLayout = new BcsvLayout(
-                        NativeMethods.bcsv_sampler_output_layout(_handle), ownsHandle: false);
+                        NativeMethods.bcsv_sampler_output_layout(_handle), ownsHandle: false, this, Lease);
                 return _outputLayout ?? new BcsvLayout(0, ownsHandle: false);
             }
         }

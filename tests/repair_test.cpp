@@ -11,7 +11,7 @@
  * @file repair_test.cpp
  * @brief Comprehensive tests for bcsvRepair tool
  *
- * Tests cover all 5 file codecs x 3 row codecs with realistic parameters:
+ * Tests cover the file codecs x row codecs with realistic parameters:
  *   - 72-column schema (6 per type: bool, int/uint 8/16/32/64, float, double, string)
  *   - 8 MB packet size (library default = 8192 KB)
  *   - Enough rows to fill 3+ valid packets, plus 1-2 damaged
@@ -52,7 +52,7 @@ namespace fs = std::filesystem;
 // Codec enum for unified write helper
 // ============================================================================
 
-enum class RowCodec { Flat, ZoH, Delta };
+enum class RowCodec { Flat, ZoH, Delta, DeltaSparse };
 
 // ============================================================================
 // Test fixture
@@ -173,6 +173,11 @@ protected:
             case RowCodec::Delta: {
                 WriterDelta<Layout> w(layout);
                 openAndWrite(w, flags | FileFlags::DELTA_ENCODING);
+                break;
+            }
+            case RowCodec::DeltaSparse: {
+                WriterDeltaSparse<Layout> w(layout);
+                openAndWrite(w, flags | FileFlags::DELTA_SPARSE);
                 break;
             }
         }
@@ -386,7 +391,8 @@ INSTANTIATE_TEST_SUITE_P(Codecs, PacketRepairTest, ::testing::Values(
     PacketRepairParam{"Packet_Delta",   RowCodec::Delta, 0, FileFlags::NONE},
     PacketRepairParam{"PacketLZ4_Flat", RowCodec::Flat,  1, FileFlags::NONE},
     PacketRepairParam{"PacketLZ4_ZoH",  RowCodec::ZoH,   1, FileFlags::NONE},
-    PacketRepairParam{"PacketLZ4_Delta",RowCodec::Delta, 1, FileFlags::NONE}
+    PacketRepairParam{"PacketLZ4_Delta",RowCodec::Delta, 1, FileFlags::NONE},
+    PacketRepairParam{"Packet_DeltaSparse", RowCodec::DeltaSparse, 0, FileFlags::NONE}
 ), [](const auto& info) { return info.param.name; });
 
 // ============================================================================
@@ -450,7 +456,8 @@ INSTANTIATE_TEST_SUITE_P(Codecs, StreamRepairTest, ::testing::Values(
     StreamRepairParam{"Stream_Delta",     RowCodec::Delta, 0},
     StreamRepairParam{"StreamLZ4_Flat",   RowCodec::Flat,  1},
     StreamRepairParam{"StreamLZ4_ZoH",    RowCodec::ZoH,   1},
-    StreamRepairParam{"StreamLZ4_Delta",  RowCodec::Delta, 1}
+    StreamRepairParam{"StreamLZ4_Delta",  RowCodec::Delta, 1},
+    StreamRepairParam{"Stream_DeltaSparse", RowCodec::DeltaSparse, 0}
 ), [](const auto& info) { return info.param.name; });
 
 // ============================================================================
@@ -502,10 +509,10 @@ TEST_F(RepairTest, Packet_Flat_CorruptMiddlePacket) {
     stripFooter(path);
 
     // Find the 2nd packet header by walking: header → packet 0 → packet 1 → packet 2
-    Layout layout = makeLayout();
-    size_t hdr_size = FileHeader::getBinarySize(layout);
+    Layout layout;
     std::ifstream is(path, std::ios::binary);
-    is.seekg(static_cast<std::streamoff>(hdr_size));
+    FileHeader header;
+    header.readFromBinary(is, layout);
 
     // Skip packets 0 and 1 to find offset of packet 2
     uint64_t pkt2_offset = 0;
@@ -528,7 +535,7 @@ TEST_F(RepairTest, Packet_Flat_CorruptMiddlePacket) {
     }
     pkt2_offset = static_cast<uint64_t>(is.tellg());
     is.close();
-    ASSERT_GT(pkt2_offset, hdr_size);
+    ASSERT_GT(pkt2_offset, header.headerSize());
 
     // Corrupt the magic bytes of packet 2 header
     corruptByte(path, pkt2_offset);
@@ -640,7 +647,7 @@ TEST_F(RepairTest, HeaderOnlyTruncated) {
         std::ifstream is(path, std::ios::binary);
         fh.readFromBinary(is, layout);
     }
-    truncateFile(path, FileHeader::getBinarySize(layout));
+    truncateFile(path, fh.headerSize());
     auto out = dryRunJson(path);
     EXPECT_EQ(out.exit_code, 0);
     EXPECT_TRUE(jsonContains(out.stdout_text, "rows_recovered", "0"));
@@ -885,6 +892,9 @@ TEST_F(RepairTest, DamageBeforeReadablePackets) {
 #ifdef BCSV_HAS_BATCH_CODEC
         {"packet_lz4_batch", 1, FileFlags::BATCH_COMPRESS},
 #endif
+#ifdef BCSV_HAS_ZSTD
+        {"packet_zstd_batch", 1, FileFlags::BATCH_COMPRESS | FileFlags::ZSTD_COMPRESS},
+#endif
     };
     for (const auto& c : cases) {
         SCOPED_TRACE(c.name);
@@ -907,6 +917,9 @@ TEST_F(RepairTest, DamageBeforeReadablePackets) {
         EXPECT_FALSE(jsonContains(dry.stdout_text, "recovery_pct", "100")) << dry.stdout_text;
         EXPECT_TRUE(jsonContains(dry.stdout_text, "packets_discarded",
                                  std::to_string(index.size() - 1) + ",")) << dry.stdout_text;
+        if (c.flags != FileFlags::NONE) {   // one block: the damage shows when it is decompressed
+            EXPECT_NE(dry.stdout_text.find(": packet "), std::string::npos) << dry.stdout_text;
+        }
         EXPECT_NE(dry.stdout_text.find("can still be read by index"), std::string::npos)
             << dry.stdout_text;
 

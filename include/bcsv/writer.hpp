@@ -122,7 +122,7 @@ namespace bcsv {
             if (file_codec_.flushPacket(stream_, row_cnt_)) {
                 row_codec_.reset();
                 // Packet boundary: the reader resets its row codec here too,
-                // so a poisoned encoder state (rejected oversized row) is
+                // so a poisoned encoder state (a row that failed) is
                 // resynchronized and writing may continue.
                 write_poisoned_ = false;
             }
@@ -167,6 +167,19 @@ namespace bcsv {
         }
 
         try {
+            // Clamp the compression level once and use the same value for both
+            // the header and file-codec selection.  A raw uint8_t cast turned
+            // e.g. 256 into 0 (raw codec) while the header clamped it to 9
+            // (LZ4 codec), producing a file the reader could not read back.
+            const size_t safeCompressionLevel = std::min<size_t>(compressionLevel, 9);
+
+            // The row-codec flags come from the compile-time codec, not from the
+            // caller.  Any other invalid flag is an error, found before anything
+            // on the disk is created or overwritten.
+            const FileFlags safeFlags = (flags & ~detail::WRITER_OWNED_FLAGS) | RowCodecFileFlags<CodecType>::value;
+            detail::validateFlags(static_cast<uint8_t>(safeCompressionLevel), safeFlags);
+            file_codec_.select(static_cast<uint8_t>(safeCompressionLevel), safeFlags);   // throws if this build lacks it
+
             // Convert to absolute path for consistent handling
             FilePath absolutePath = std::filesystem::absolute(filepath);
 
@@ -198,6 +211,15 @@ namespace bcsv {
                 throw std::runtime_error(err_msg_);
             }
 
+            file_header_ = FileHeader(layout().columnCount(), safeCompressionLevel);
+            file_header_.setFlags(safeFlags);
+            // Compute the packet size without overflowing blockSizeKB * 1024
+            // (std::clamp would otherwise accept the wrapped small value).
+            const size_t packetSize = blockSizeKB > (MAX_PACKET_SIZE / 1024)
+                ? size_t(MAX_PACKET_SIZE)
+                : std::clamp(blockSizeKB * 1024, size_t(MIN_PACKET_SIZE), size_t(MAX_PACKET_SIZE));
+            file_header_.setPacketSize(packetSize);  // limit packet size to 64KB-1GB
+
             // Open the binary file
             stream_.open(absolutePath, std::ios::binary);
             if (!stream_.good()) {
@@ -209,31 +231,10 @@ namespace bcsv {
             // Store file path
             file_path_ = absolutePath;
 
-            // Clamp the compression level once and use the same value for both
-            // the header and file-codec selection.  A raw uint8_t cast turned
-            // e.g. 256 into 0 (raw codec) while the header clamped it to 9
-            // (LZ4 codec), producing a file the reader could not read back.
-            const size_t safeCompressionLevel = std::min<size_t>(compressionLevel, 9);
-            file_header_ = FileHeader(layout().columnCount(), safeCompressionLevel);
-
-            // Row-codec flags are determined by the compile-time codec type,
-            // not by the user.  Strip any row-codec flags the caller passed
-            // and let RowCodecFileFlags set the correct ones.
-            const FileFlags safeFlags = (flags & ~ROW_CODEC_FLAGS_MASK)
-                                      | RowCodecFileFlags<CodecType>::value;
-            file_header_.setFlags(safeFlags);
-            // Compute the packet size without overflowing blockSizeKB * 1024
-            // (std::clamp would otherwise accept the wrapped small value).
-            const size_t packetSize = blockSizeKB > (MAX_PACKET_SIZE / 1024)
-                ? size_t(MAX_PACKET_SIZE)
-                : std::clamp(blockSizeKB * 1024, size_t(MIN_PACKET_SIZE), size_t(MAX_PACKET_SIZE));
-            file_header_.setPacketSize(packetSize);  // limit packet size to 64KB-1GB
             file_header_.writeToBinary(stream_, layout());
             row_cnt_ = 0;
 
             // Initialize file-level codec (framing, compression, checksums)
-            file_codec_.select(static_cast<uint8_t>(version::MINOR),
-                               static_cast<uint8_t>(safeCompressionLevel), safeFlags);
             file_codec_.setupWrite(stream_, file_header_);
 
             row_.clear();
@@ -279,8 +280,8 @@ namespace bcsv {
         }
         if (write_poisoned_) [[unlikely]] {
             throw std::runtime_error(
-                "Writer::writeRow: writer poisoned by a previously rejected "
-                "oversized row (codec state desynced); call flush() to "
+                "Writer::writeRow: writer poisoned by a row that failed before, "
+                "e.g. an oversized one (codec state desynced); call flush() to "
                 "resynchronize or close()");
         }
 
@@ -290,6 +291,13 @@ namespace bcsv {
             row_codec_.reset();
         }
 
+        // Until the row is written, any exception leaves the writer poisoned:
+        // the serializer may have taken the row into its ZoH/Delta reference
+        // state, which then no longer matches what the decoder will
+        // reconstruct. A packet boundary resynchronizes both sides (flush());
+        // rows written so far remain valid.
+        write_poisoned_ = true;
+
         // 1. Serialize row to codec's internal buffer via row codec
         auto& buf = file_codec_.writeBuffer();
         buf.clear();
@@ -298,14 +306,7 @@ namespace bcsv {
         // Enforce the format's row-size limit at write time — every read
         // path rejects rows above MAX_ROW_LENGTH, so writing one would
         // produce a file the library itself cannot read back.
-        //
-        // The serializer has already committed this row into the codec's
-        // ZoH/Delta reference state, so the encoder no longer matches what
-        // the decoder will reconstruct — the writer is poisoned until a
-        // packet boundary resynchronizes both sides (flush()) or the file
-        // is closed (rows written so far remain valid).
         if (actRow.size() > MAX_ROW_LENGTH) [[unlikely]] {
-            write_poisoned_ = true;
             throw std::runtime_error(
                 "Writer::writeRow: serialized row length exceeds MAX_ROW_LENGTH ("
                 + std::to_string(actRow.size()) + " > " + std::to_string(MAX_ROW_LENGTH)
@@ -316,6 +317,7 @@ namespace bcsv {
         // 2. Write row via file codec (handles VLE, compression, checksum, I/O)
         file_codec_.writeRow(stream_, actRow);
 
+        write_poisoned_ = false;
         row_cnt_++;
     }
 

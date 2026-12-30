@@ -39,7 +39,8 @@ python/
 ├── include/           # ← Auto-generated, not tracked in git
 │   ├── bcsv/         # ← Synced from ../include/bcsv/
 │   ├── lz4-1.10.0/   # ← Synced from ../include/lz4-1.10.0/
-│   └── xxHash-0.8.3/ # ← Synced from ../include/xxHash-0.8.3/
+│   ├── xxHash-0.8.3/ # ← Synced from ../include/xxHash-0.8.3/
+│   └── zstd-1.6.0/   # ← Synced from ../include/zstd-1.6.0/
 ├── pybcsv/           # ← Python package source
 ├── sync_headers.py   # ← Header synchronization script
 └── pyproject.toml    # ← Build configuration (scikit-build-core + nanobind)

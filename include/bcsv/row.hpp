@@ -29,7 +29,7 @@
  *    (used by clear()) — implicitly create objects of implicit-lifetime types
  *    in that storage.
  *
- * 2. Codec deserialization (RowCodecFlat001, RowCodecZoH001, RowCodecDelta002)
+ * 2. Codec deserialization (the classes in codec_row/)
  *    populates data_ exclusively via std::memcpy, which implicitly starts the
  *    lifetime of the typed objects at the target offsets.
  *
@@ -901,7 +901,7 @@ namespace bcsv {
     void RowStatic<ColumnTypes...>::clear()
     {
         if constexpr (Index < COLUMN_COUNT) {
-            std::get<Index>(data_) = defaultValueT<column_type<Index>>();
+            std::get<Index>(data_) = column_type<Index>{};
             clear<Index + 1>();
         }
     }

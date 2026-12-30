@@ -13,7 +13,7 @@
  *
  * Tests cover:
  * - Round-trip write/read for all 5 implemented file codecs
- *     (Stream001, StreamLZ4001, Packet001, PacketLZ4001, PacketLZ4Batch001)
+ *     (Stream001, StreamLZ4001, Packet001, PacketLZ4001, PacketBatch001)
  * - Both Flat and ZoH row codecs with each file codec
  * - Multi-packet round-trip (packet codecs with small block size)
  * - Empty file round-trip
@@ -73,26 +73,26 @@ protected:
 
 TEST_F(FileCodecTest, ResolveFileCodecId_PacketLZ4_Default) {
     // Default: compression > 0, no STREAM_MODE → PACKET_LZ4_001
-    EXPECT_EQ(resolveFileCodecId(version::MINOR, 1, FileFlags::NONE), FileCodecId::PACKET_LZ4_001);
-    EXPECT_EQ(resolveFileCodecId(version::MINOR, 9, FileFlags::NONE), FileCodecId::PACKET_LZ4_001);
-    EXPECT_EQ(resolveFileCodecId(version::MINOR, 5, FileFlags::ZERO_ORDER_HOLD), FileCodecId::PACKET_LZ4_001);
+    EXPECT_EQ(resolveFileCodecId(1, FileFlags::NONE), FileCodecId::PACKET_LZ4_001);
+    EXPECT_EQ(resolveFileCodecId(9, FileFlags::NONE), FileCodecId::PACKET_LZ4_001);
+    EXPECT_EQ(resolveFileCodecId(5, FileFlags::ZERO_ORDER_HOLD), FileCodecId::PACKET_LZ4_001);
 }
 
 TEST_F(FileCodecTest, ResolveFileCodecId_PacketRaw) {
     // compression = 0, no STREAM_MODE → PACKET_001
-    EXPECT_EQ(resolveFileCodecId(version::MINOR, 0, FileFlags::NONE), FileCodecId::PACKET_001);
-    EXPECT_EQ(resolveFileCodecId(version::MINOR, 0, FileFlags::ZERO_ORDER_HOLD), FileCodecId::PACKET_001);
+    EXPECT_EQ(resolveFileCodecId(0, FileFlags::NONE), FileCodecId::PACKET_001);
+    EXPECT_EQ(resolveFileCodecId(0, FileFlags::ZERO_ORDER_HOLD), FileCodecId::PACKET_001);
 }
 
 TEST_F(FileCodecTest, ResolveFileCodecId_StreamRaw) {
     // compression = 0, STREAM_MODE → STREAM_001
-    EXPECT_EQ(resolveFileCodecId(version::MINOR, 0, FileFlags::STREAM_MODE), FileCodecId::STREAM_001);
+    EXPECT_EQ(resolveFileCodecId(0, FileFlags::STREAM_MODE), FileCodecId::STREAM_001);
 }
 
 TEST_F(FileCodecTest, ResolveFileCodecId_StreamLZ4) {
     // compression > 0, STREAM_MODE → STREAM_LZ4_001
-    EXPECT_EQ(resolveFileCodecId(version::MINOR, 1, FileFlags::STREAM_MODE), FileCodecId::STREAM_LZ4_001);
-    EXPECT_EQ(resolveFileCodecId(version::MINOR, 9, FileFlags::STREAM_MODE), FileCodecId::STREAM_LZ4_001);
+    EXPECT_EQ(resolveFileCodecId(1, FileFlags::STREAM_MODE), FileCodecId::STREAM_LZ4_001);
+    EXPECT_EQ(resolveFileCodecId(9, FileFlags::STREAM_MODE), FileCodecId::STREAM_LZ4_001);
 }
 
 // ============================================================================
@@ -114,7 +114,7 @@ TEST_F(FileCodecTest, Dispatch_IsSetup_AfterSelect) {
     FileCodecDispatch d;
     EXPECT_FALSE(d.isSetup());
 
-    d.select(version::MINOR, 1, FileFlags::NONE);
+    d.select(1, FileFlags::NONE);
     EXPECT_TRUE(d.isSetup());
     EXPECT_EQ(d.codecId(), FileCodecId::PACKET_LZ4_001);
 
@@ -449,18 +449,18 @@ TEST_F(FileCodecTest, RoundTrip_PacketLZ4_Delta_MultiPacket) {
 }
 
 // ============================================================================
-// PacketLZ4Batch001 (async double-buffered batch LZ4)
+// PacketBatch001 with LZ4 (async double-buffered); with zstd: v16/zstd_packets_test.cpp
 // ============================================================================
 
 TEST_F(FileCodecTest, ResolveFileCodecId_BatchCompress) {
     // BATCH_COMPRESS + compression > 0 → PACKET_LZ4_BATCH_001
-    EXPECT_EQ(resolveFileCodecId(version::MINOR, 1, FileFlags::BATCH_COMPRESS), FileCodecId::PACKET_LZ4_BATCH_001);
-    EXPECT_EQ(resolveFileCodecId(version::MINOR, 9, FileFlags::BATCH_COMPRESS), FileCodecId::PACKET_LZ4_BATCH_001);
+    EXPECT_EQ(resolveFileCodecId(1, FileFlags::BATCH_COMPRESS), FileCodecId::PACKET_LZ4_BATCH_001);
+    EXPECT_EQ(resolveFileCodecId(9, FileFlags::BATCH_COMPRESS), FileCodecId::PACKET_LZ4_BATCH_001);
     // With ZoH too
-    EXPECT_EQ(resolveFileCodecId(version::MINOR, 5, FileFlags::BATCH_COMPRESS | FileFlags::ZERO_ORDER_HOLD),
+    EXPECT_EQ(resolveFileCodecId(5, FileFlags::BATCH_COMPRESS | FileFlags::ZERO_ORDER_HOLD),
               FileCodecId::PACKET_LZ4_BATCH_001);
     // BATCH_COMPRESS without compression → PACKET_001 (batch requires compression)
-    EXPECT_EQ(resolveFileCodecId(version::MINOR, 0, FileFlags::BATCH_COMPRESS), FileCodecId::PACKET_001);
+    EXPECT_EQ(resolveFileCodecId(0, FileFlags::BATCH_COMPRESS), FileCodecId::PACKET_001);
 }
 
 #ifdef BCSV_HAS_BATCH_CODEC
@@ -692,15 +692,21 @@ TEST_F(FileCodecTest, StreamLZ4_ChecksumCorruption_Throws) {
 // Build capability query + optional-codec scan error
 // ============================================================================
 
-TEST_F(FileCodecTest, FileCodecSupportedInBuildQuery) {
-    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::STREAM_001));
-    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::STREAM_LZ4_001));
-    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::PACKET_001));
-    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::PACKET_LZ4_001));
+TEST_F(FileCodecTest, MissingFileCodecQuery) {
+    const auto supported = [](FileCodecId id) { return detail::missingFileCodec(id) == nullptr; };
+    EXPECT_TRUE(supported(FileCodecId::STREAM_001));
+    EXPECT_TRUE(supported(FileCodecId::STREAM_LZ4_001));
+    EXPECT_TRUE(supported(FileCodecId::PACKET_001));
+    EXPECT_TRUE(supported(FileCodecId::PACKET_LZ4_001));
 #ifdef BCSV_HAS_BATCH_CODEC
-    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::PACKET_LZ4_BATCH_001));
+    EXPECT_TRUE(supported(FileCodecId::PACKET_LZ4_BATCH_001));
 #else
-    EXPECT_FALSE(fileCodecSupportedInBuild(FileCodecId::PACKET_LZ4_BATCH_001));
+    EXPECT_FALSE(supported(FileCodecId::PACKET_LZ4_BATCH_001));
+#endif
+#ifdef BCSV_HAS_ZSTD
+    EXPECT_TRUE(supported(FileCodecId::PACKET_ZSTD_BATCH_001));
+#else
+    EXPECT_FALSE(supported(FileCodecId::PACKET_ZSTD_BATCH_001));
 #endif
 }
 

@@ -16,7 +16,7 @@
  * A C++20 binary-CSV library for reading and writing structured data with
  * type safety, compression support, and efficient I/O operations.  The C++
  * API is header-only; CMake (or the release include archive) generates the
- * version header, and the bundled LZ4/xxHash sources are compiled/linked.
+ * version header, and the bundled LZ4, xxHash and zstd sources are compiled/linked.
  * 
  * This header includes all BCSV component declarations:
  * - FileHeader: Binary file header management
@@ -36,12 +36,14 @@
 #include "file_header.h"
 #include "layout.h"
 #include "layout_guard.h"
+#include "metadata.h"
 #include "packet_header.h"
 #include "reader.h"
 #include "row.h"
 #include "codec_row/row_codec_flat001.h"        // Flat001 codec
 #include "codec_row/row_codec_zoh001.h"         // ZoH001 codec
 #include "codec_row/row_codec_delta002.h"       // Delta row codec
+#include "codec_row/row_codec_delta003.h"       // Delta row codec without cost for idle columns
 #include "codec_row/row_codec_dispatch.h"       // Runtime dispatch
 #include "codec_file/file_codec_concept.h"      // FileCodec concept + sentinels
 #include "codec_file/file_codec_stream001.h"    // Stream-raw file codec
@@ -49,7 +51,7 @@
 #include "codec_file/file_codec_packet001.h"    // Packet-raw file codec
 #include "codec_file/file_codec_packet_lz4_001.h" // Packet-LZ4 file codec
 #ifdef BCSV_HAS_BATCH_CODEC
-#include "codec_file/file_codec_packet_lz4_batch001.h" // Batch-LZ4 async file codec
+#include "codec_file/file_codec_packet_batch001.h" // Batch async file codec, LZ4 or zstd
 #endif
 #include "codec_file/file_codec_dispatch.h"     // FileCodec runtime dispatch
 #include "row_visitors.h"  // Row visitor pattern concepts and helpers
@@ -64,11 +66,13 @@
 #include "column_name_index.hpp"
 #include "file_header.hpp"
 #include "layout.hpp"
+#include "metadata.hpp"
 #include "reader.hpp"
 #include "row.hpp"
 #include "codec_row/row_codec_flat001.hpp"      // Flat001 codec implementation
 #include "codec_row/row_codec_zoh001.hpp"       // ZoH001 codec implementation
 #include "codec_row/row_codec_delta002.hpp"     // Delta row codec implementation
+#include "codec_row/row_codec_delta003.hpp"     // Delta003 codec implementation
 #include "writer.hpp"
 #include "csv_writer.hpp"         // CsvWriter implementation
 #include "csv_reader.hpp"         // CsvReader implementation

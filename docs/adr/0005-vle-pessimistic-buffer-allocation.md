@@ -26,7 +26,7 @@ the encode loop to catch regressions.
 ### Rationale
 
 1. **Zero branches in the hot path.** The serialize loop processes every numeric
-   column with `memcmp` → `memcpy` → `encodeDelta`. Adding a capacity check per
+   column with a compare, a prediction and `writeDelta()`. Adding a capacity check per
    column introduces a branch for every column of every row. At 500 columns ×
    100K rows/sec, that's 50M extra branches/sec — measurable in benchmarks.
 
@@ -36,10 +36,9 @@ the encode loop to catch regressions.
    subsequent rows of equal or smaller size. Typical over-allocation is ~50% for
    compressible data, but the buffer is transient working memory, not stored.
 
-3. **Correctness is provable.** The maximum encoded size per column is
-   `sizeof(T)` (VLETraits guarantees `MAX_ENCODED_BYTES ≤ sizeof(T) + 1` but
-   `encodeDelta` writes at most `deltaBytes` where `deltaBytes ≤ sizeof(T)` due
-   to the safety clamp). The pessimistic allocation accounts for exactly this.
+3. **Correctness is provable.** `computeDelta()` returns a value of the unsigned
+   integer type with the size of the column, so `deltaByteCount()` is at most
+   `sizeof(T)`. The pessimistic allocation accounts for exactly this.
 
 4. **Debug assertion** (`assert(bufIdx <= buffer.size())`) catches logic errors
    during development with zero release-build cost.

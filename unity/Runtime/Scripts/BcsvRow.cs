@@ -1,20 +1,117 @@
 // Copyright (c) 2025-2026 Tobias Weber. Licensed under the MIT License.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace BCSV
 {
     /// <summary>
+    /// Whether the wrapper that lent a row or layout still has its native memory. A
+    /// lender takes a slot of a static table on its first loan and clears it in
+    /// Dispose(), which its finalizer runs too. A borrower keeps the slot and the
+    /// number the slot then held, so that BcsvRow stays an unmanaged struct, and
+    /// compares them before each native call: one array read, no lock, no GC handle.
+    /// </summary>
+    internal readonly struct NativeLease
+    {
+        private static readonly object Gate = new object();
+        private static readonly Stack<int> FreeSlots = new Stack<int>();
+        // Grows by copy, published by the volatile write; read without the lock.
+        // Slot 0 keeps holding 0, which makes default(NativeLease) pass the check.
+        private static volatile long[] _current = new long[1];
+        private static int _used = 1;
+        private static long _lastNumber;
+
+        private readonly long _number;   // never used twice
+        private readonly int _slot;
+
+        private NativeLease(long number, int slot)
+        {
+            _number = number;
+            _slot = slot;
+        }
+
+        internal bool IsNone => _number == 0;
+
+        internal bool IsCurrent
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => _current[_slot] == _number;
+        }
+
+        internal static NativeLease Open()
+        {
+            lock (Gate)
+            {
+                int slot;
+                if (FreeSlots.Count > 0)
+                {
+                    slot = FreeSlots.Pop();
+                }
+                else
+                {
+                    slot = _used++;
+                    if (slot == _current.Length)
+                    {
+                        var grown = new long[slot * 2 + 16];
+                        Array.Copy(_current, grown, slot);
+                        _current = grown;
+                    }
+                }
+                _current[slot] = ++_lastNumber;
+                return new NativeLease(_lastNumber, slot);
+            }
+        }
+
+        internal void Close()
+        {
+            if (_number == 0) return;
+            lock (Gate)
+            {
+                if (_current[_slot] != _number) return;   // closed before
+                _current[_slot] = 0;
+                FreeSlots.Push(_slot);
+            }
+        }
+
+        [DoesNotReturn]
+        internal static void ThrowEnded() => throw new ObjectDisposedException(null,
+            "The reader, writer or sampler this was borrowed from has been disposed.");
+    }
+
+    /// <summary>
     /// Provides typed get/set access to a single BCSV row.
-    /// Non-owning wrapper — always references a Reader's or Writer's internal row.
+    /// Non-owning wrapper — always references the internal row of a reader, writer or
+    /// sampler. Using the row after that object was disposed or finalized throws
+    /// ObjectDisposedException. The row does not keep it alive.
     /// </summary>
     public readonly struct BcsvRow
     {
-        internal readonly nint Handle;
+        private readonly nint _handle;
+        private readonly NativeLease _lease;   // none only in default(BcsvRow)
 
-        internal BcsvRow(nint handle) => Handle = handle;
+        internal BcsvRow(nint handle, NativeLease lease)
+        {
+            _handle = handle;
+            _lease = lease;
+        }
+
+        /// <summary>The native row, to pass to the library: throws if its owner is gone.</summary>
+        internal nint Handle
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get
+            {
+                if (!_lease.IsCurrent) NativeLease.ThrowEnded();
+                return _handle;
+            }
+        }
+
+        /// <summary>For comparing only, never for a native call.</summary>
+        internal nint RawHandle => _handle;
 
         public int ColumnCount => (int)NativeMethods.bcsv_row_column_count(Handle);
 

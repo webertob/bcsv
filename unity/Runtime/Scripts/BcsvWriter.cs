@@ -18,32 +18,26 @@ namespace BCSV
         private string _error;   // why the last failed call failed; null: ask the handle
 
         /// <param name="layout">Layout defining columns. Must remain alive while writer is in use.</param>
-        /// <param name="rowCodec">"flat", "zoh", or "delta" (default).</param>
+        /// <param name="rowCodec">
+        /// "flat", "zoh", "delta" (default) or, since 1.6, "delta_sparse": as delta, but
+        /// columns that rarely change cost nothing. Any other name is an ArgumentException.
+        /// </param>
         public BcsvWriter(BcsvLayout layout, string rowCodec = "delta")
         {
             if (layout == null)
                 throw new ArgumentNullException(nameof(layout));
 
-            _handle = rowCodec switch
-            {
-                "flat" => NativeMethods.bcsv_writer_create(layout.Handle),
-                "zoh"  => NativeMethods.bcsv_writer_create_zoh(layout.Handle),
-                "delta" => NativeMethods.bcsv_writer_create_delta(layout.Handle),
-
-                // Anything else used to land here as delta, so a typo recorded
-                // happily in a codec nobody asked for and the file gave no sign
-                // of it. pybcsv has always rejected an unknown name; this makes
-                // the two agree.
-                _ => throw new ArgumentException(
-                        $"Unknown row codec: '{rowCodec}'. Use \"delta\", \"zoh\", or \"flat\".",
-                        nameof(rowCodec)),
-            };
+            _handle = NativeMethods.bcsv_writer_create_ex(layout.Handle, rowCodec);
+            GC.KeepAlive(layout);   // a finalizer would destroy it under the call
             if (_handle == 0)
-                throw new BcsvException("Failed to create writer");
-            _row = new BcsvRow(NativeMethods.bcsv_writer_row(_handle));
+                throw new ArgumentException(NativeMethods.LastError(), nameof(rowCodec));
+            _row = new BcsvRow(NativeMethods.bcsv_writer_row(_handle), Lease);
         }
 
         ~BcsvWriter() => Dispose(false);
+
+        private NativeLease _lease;   // taken on the first loan of a row or layout
+        internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open() : _lease;
 
         public void Dispose()
         {
@@ -59,6 +53,7 @@ namespace BCSV
             // refuses a second destroy, but the managed side must not attempt it.
             // (int overload: available on every runtime, unlike nint.)
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            _lease.Close();   // before the memory it vouches for is gone
             var handle = _handle;
             _handle = 0;
             _layout = null;          // borrowed from the handle that dies here
@@ -80,17 +75,19 @@ namespace BCSV
         /// </param>
         /// <remarks>
         /// <para>
-        /// <see cref="FileFlags.ZeroOrderHold"/> and <see cref="FileFlags.DeltaEncoding"/>
-        /// are <b>output-only</b>. Whatever is passed for them is discarded and replaced
-        /// from the row codec chosen in the constructor, because a header claiming one
-        /// codec while the rows were produced by another is a file no reader can trust.
+        /// <see cref="FileFlags.ZeroOrderHold"/>, <see cref="FileFlags.DeltaEncoding"/> and
+        /// <see cref="FileFlags.DeltaSparse"/> are <b>output-only</b>. Whatever is passed
+        /// for them is discarded and replaced from the row codec chosen in the constructor,
+        /// because a header claiming one codec while the rows were produced by another is a
+        /// file no reader can trust.
         /// So <c>Open(path, flags: FileFlags.ZeroOrderHold)</c> compiles, looks right and
         /// does nothing: to record zero-order-hold, pass <c>"zoh"</c> to
         /// <see cref="BcsvWriter(BcsvLayout, string)"/> instead.
         /// </para>
         /// <para>
         /// The bits this argument does honour are <see cref="FileFlags.NoFileIndex"/>,
-        /// <see cref="FileFlags.StreamMode"/> and <see cref="FileFlags.BatchCompress"/>.
+        /// <see cref="FileFlags.StreamMode"/>, <see cref="FileFlags.BatchCompress"/> and
+        /// <see cref="FileFlags.ZstdCompress"/>.
         /// <see cref="FileFlags"/> reports what actually reached the header.
         /// </para>
         /// </remarks>
@@ -173,15 +170,22 @@ namespace BCSV
         public bool IsOpen => NativeMethods.bcsv_writer_is_open(_handle);
 
         /// <summary>
-        /// True after <see cref="WriteRow"/> or <see cref="Write"/> rejected a row
-        /// for exceeding the maximum row size. While poisoned, every write is
-        /// refused (reported, not ignored); <see cref="Flush"/> resynchronises at
-        /// the next packet boundary and clears the poison. Pre-1.5.20, a poisoned
-        /// batch-compressed writer stayed write-refused forever.
+        /// True after <see cref="WriteRow"/> or <see cref="Write"/> failed on a row
+        /// (for example one over the maximum row size). While poisoned, every write is
+        /// refused (reported, not ignored). With a packet file codec (the default)
+        /// <see cref="Flush"/> starts a new packet and clears the poison; stream files
+        /// stay poisoned until closed.
         /// </summary>
         public bool IsPoisoned => NativeMethods.bcsv_writer_is_poisoned(_handle);
 
-        public string Filename => FilenameHelper.GetWriterFilename(_handle);
+        public string Filename
+        {
+            get
+            {
+                var ptr = NativeMethods.bcsv_writer_filename(_handle);
+                return ptr == IntPtr.Zero ? null : NativeMethods.PtrToStringAuto(ptr);
+            }
+        }
 
         /// <summary>Mutable reference to the internal row. Fill with Set*, then call WriteRow().</summary>
         public BcsvRow Row => _row;
@@ -209,7 +213,7 @@ namespace BCSV
             {
                 // A disposed writer has no layout to borrow; never keep that answer.
                 if (_layout == null && _handle != 0)
-                    _layout = new BcsvLayout(NativeMethods.bcsv_writer_layout(_handle), ownsHandle: false);
+                    _layout = new BcsvLayout(NativeMethods.bcsv_writer_layout(_handle), ownsHandle: false, this, Lease);
                 return _layout ?? new BcsvLayout(0, ownsHandle: false);
             }
         }

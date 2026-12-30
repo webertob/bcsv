@@ -88,6 +88,9 @@ namespace bcsv {
         Sampler& operator=(Sampler&&) noexcept = default;
 
         // ── Configuration ───────────────────────────────────────────
+        //
+        // Setting an expression discards the current row; call next() before
+        // row(). An expression that does not compile is removed.
 
         SamplerCompileResult setConditional(std::string_view expr);
         const std::string& getConditional() const { return cond_expr_; }
@@ -95,7 +98,10 @@ namespace bcsv {
         SamplerCompileResult setSelection(std::string_view expr);
         const std::string& getSelection() const { return sel_expr_; }
 
-        void setMode(SamplerMode mode) { mode_ = mode; }
+        void setMode(SamplerMode mode) {
+            mode_ = mode;
+            if (window_) window_->setMode(toBoundaryMode());   // of an expression that is already set
+        }
         SamplerMode getMode() const { return mode_; }
 
         void setErrorPolicy(SamplerErrorPolicy policy) {
@@ -111,7 +117,14 @@ namespace bcsv {
         // ── Iteration ───────────────────────────────────────────────
 
         bool next();
-        const Row& row() const { return output_row_ ? *output_row_ : reader_.row(); }
+        /// The projected row, or without a selection the source row X[0]. With a
+        /// lookahead the reader is already further on.
+        const Row& row() const {
+            // The output row can be left over from an earlier selection.
+            if (output_row_ && has_selection_ && (window_ || !sel_passthrough_)) return *output_row_;
+            return window_ ? window_->current() : reader_.row();
+        }
+        /// 1-based position of X[0] in the source.
         size_t sourceRowPos() const { return source_row_pos_; }
 
         // ── Bulk ────────────────────────────────────────────────────
@@ -194,6 +207,7 @@ namespace bcsv {
         // ── Internal helpers ────────────────────────────────────────
 
         void rebuildWindow();
+        void dropExpression(bool& has_expression);
         bool evalCurrentRow();
         void recalculateOffsets();
 

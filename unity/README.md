@@ -69,7 +69,7 @@ public class BcsvWriteExample : MonoBehaviour
               .AddColumn("position_y", ColumnType.Float)
               .AddColumn("position_z", ColumnType.Float);
 
-        // Default row codec is "delta" (most compact)
+        // Default row codec is "delta"; "delta_sparse" is for many columns that rarely change
         using var writer = new BcsvWriter(layout);
         string filePath = Application.persistentDataPath + "/gamedata.bcsv";
 
@@ -338,7 +338,7 @@ string gameDataPath = Path.Combine(Application.streamingAssetsPath, "levels.bcsv
 
 ## Compression
 
-BCSV supports LZ4 compression controlled via the `compression` parameter when
+BCSV supports LZ4 (default) and zstd compression controlled via the `compression` parameter when
 opening a writer (default **6**, `BcsvDefaults.CompressionLevel`; valid range
 **0–9**, values outside it are clamped):
 
@@ -350,8 +350,10 @@ opening a writer (default **6**, `BcsvDefaults.CompressionLevel`; valid range
   little size gain for substantially more CPU.
 - On the non-batch `packet_lz4`/`stream_lz4` codecs levels 1–9 stay on
   `LZ4_compress_fast`.
+- With `FileFlags.BatchCompress | FileFlags.ZstdCompress` packets are compressed with
+  **zstd** and the level (1–9) is the zstd level: 3 writes fast, 6 gives smaller files.
 - The level is written in the header, but readers only test `level > 0`; any
-  file at any level 0–9 is readable by every 1.5.x reader.
+  level can be read by every program that knows the file's version.
 
 ```csharp
 writer.Open(filePath, overwrite: true, compression: 6);  // default
@@ -409,18 +411,45 @@ catch (BcsvException e)
     Debug.LogError("BCSV Error: " + e.Message);
 }
 
-// Pattern 2 — TryOpen (no exceptions)
+// Pattern 2 — TryOpen (no exception if the file cannot be opened; reading
+// a damaged file still throws)
 using var reader2 = new BcsvReader();
 if (reader2.TryOpen(filePath))
 {
-    while (reader2.ReadNext())
-        Debug.Log(reader2.Row.GetInt32(0));
+    try
+    {
+        while (reader2.ReadNext())
+            Debug.Log(reader2.Row.GetInt32(0));
+    }
+    catch (BcsvException e)
+    {
+        Debug.LogError("Could not read to the end: " + e.Message);
+    }
 }
 else
 {
     Debug.LogError("Failed to open: " + reader2.ErrorMessage);
 }
 ```
+
+**Reading.** `false`, `null` and the end of a `foreach` mean the end of the data
+only. `ReadNext()`, `ReadBatch()` and `foreach` on `BcsvReader`, `BcsvSampler`
+and `BcsvCsvReader` throw `BcsvException` with the native error text when a row or
+packet cannot be read. What you copied out of earlier rows stays valid. Sequential
+reading of that file is then over: further calls throw the same error until
+`Close()` or the next successful open. `Read(index)` still returns `false` on failure, and still reaches
+the rows of intact packets. `ReadNext()` cannot continue after `Read(index)` and throws:
+use one of the two per open file.
+
+A file whose writer was killed can end anywhere. With `FileFlags.BatchCompress` (the
+default), opened with `rebuildFooter: true`, it throws after the last complete packet.
+In the other modes such a file can also just end; `bcsvValidate` tells whether a file
+is complete.
+
+`BcsvCsvReader` does not throw for a line with the wrong number of cells (it is
+skipped) or a cell that does not parse (it gets the default value).
+`BcsvPlayer` reads by index: a row that cannot be read stops playback with
+`Debug.LogError` and counts in `FailedRows`.
 
 `BcsvWriter.Close()` writes the last packet and the footer, so a full disk often
 shows only there: it throws `BcsvException` when the file could not be finished.

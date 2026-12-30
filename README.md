@@ -5,7 +5,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://isocpp.org/)
-[![Version](https://img.shields.io/badge/version-1.5.26-orange.svg)](VERSIONING.md)
+[![Version](https://img.shields.io/badge/version-1.6.0--rc.0-orange.svg)](VERSIONING.md)
 
 > **Versioning:** Since v1.5.0, library version and file format version are **unified**.
 > A single version from [`VERSION.txt`](VERSION.txt) (verified against git tags at
@@ -44,7 +44,7 @@ Anyone running **metrology, data acquisition, or telemetry** tasks - from embedd
 
 BCSV's C++ API is **header-based C++20**, not a dependency-free single header:
 the sources need a generated `<bcsv/version_generated.h>` and compiled/linked
-LZ4 and xxHash. CMake handles all three. The target is `bcsv::bcsv` (C API:
+LZ4, zstd and xxHash. CMake handles all of it. The target is `bcsv::bcsv` (C API:
 `bcsv::bcsv_c_api`), whether you use `add_subdirectory()`/FetchContent or an
 installed package with `find_package(bcsv CONFIG REQUIRED)`.
 
@@ -90,11 +90,12 @@ requires compiling and linking the bundled dependencies:
   define for you. Without it, files with the default settings can neither be
   written nor read (`open()` fails with
   `PACKET_LZ4_BATCH_001 requires BCSV_HAS_BATCH_CODEC`);
+- compile and link `zstd.c` and define `BCSV_HAS_ZSTD=1`, or leave both out;
 
   ```bash
-  cc  -O2 -c include/lz4-1.10.0/lz4.c include/lz4-1.10.0/lz4hc.c
-  c++ -std=c++20 -O2 -pthread -DBCSV_HAS_BATCH_CODEC=1 -DXXH_INLINE_ALL \
-      -Iinclude app.cpp lz4.o lz4hc.o -o app
+  cc  -O2 -c include/lz4-1.10.0/lz4.c include/lz4-1.10.0/lz4hc.c include/zstd-1.6.0/zstd.c
+  c++ -std=c++20 -O2 -pthread -DBCSV_HAS_BATCH_CODEC=1 -DBCSV_HAS_ZSTD=1 -DXXH_INLINE_ALL \
+      -Iinclude app.cpp lz4.o lz4hc.o zstd.o -o app
   ```
 
 - a clean git checkout does **not** contain `version_generated.h`: CMake writes
@@ -102,7 +103,7 @@ requires compiling and linking the bundled dependencies:
   release zip includes its copy. An ignored stale copy in `include/bcsv/` is a
   known local hazard — delete it or let the build-tree include shadow it.
 
-License: MIT in [LICENSE](LICENSE), including the bundled LZ4/xxHash/CLI11
+License: MIT in [LICENSE](LICENSE), including the bundled LZ4/zstd/xxHash/CLI11
 notices. The release include zip contains `include/` **and** `LICENSE`; CMake
 install also places `LICENSE` under `share/doc/bcsv`. Redistributions must
 reproduce those notices.
@@ -227,7 +228,7 @@ plus CSV baseline), with optional external CSV and Parquet comparison targets. S
 
 | Language | Integration | Best For | Guide |
 |----------|-------------|----------|-------|
-| **C++** | C++20 headers + CMake package (bundled LZ4/xxHash) | Maximum performance (static API) | [examples/](examples/) |
+| **C++** | C++20 headers + CMake package (bundled LZ4/zstd/xxHash) | Maximum performance (static API) | [examples/](examples/) |
 | **Python** | `pip install pybcsv` | Pandas workflows, prototyping | [python/README.md](python/README.md) |
 | **C#** | `dotnet add package Bcsv` | .NET services, Sampler, columnar I/O | [csharp/README.md](csharp/README.md) |
 | **Unity** | UPM Git URL or tarball | Game development, recording | [unity/README.md](unity/README.md) |
@@ -260,14 +261,14 @@ BCSV requires **C++20** with full library support for `<span>`, `<bit>`, `<conce
 
 ## Project Status
 
-**Current Version:** v1.5.26
+**Current Version:** v1.6.0-rc.0
 
 ### Delivered
 
 - ✅ Streaming LZ4 compression with constant write latency
 - ✅ File indexing (`FileFooter`) for O(log N) random access (`ReaderDirectAccess`)
-- ✅ Delta + VLE row codec (`RowCodecDelta002`, the default row codec)
-- ✅ Five file codec strategies (stream, stream-LZ4, packet, packet-LZ4, packet-LZ4-batch)
+- ✅ Delta + VLE row codec (`RowCodecDelta002`, the default row codec); `delta_sparse` for wide files with many idle columns
+- ✅ Six file codecs (stream, stream-LZ4, packet, packet-LZ4, packet-LZ4-batch, packet-zstd-batch)
 - ✅ Sampler API — bytecode VM for row filtering and column projection
 - ✅ 11 CLI tools including `bcsvSampler`, `bcsvGenerator`, `bcsvValidate`, `bcsvRepair`, `bcsvCast`, `bcsvCompare`
 - ✅ Python (pybcsv) with pandas/Polars integration
@@ -279,7 +280,7 @@ BCSV requires **C++20** with full library support for `<span>`, `<bit>`, `<conce
 
 - **v1.6.0** (planned): additive/breaking wire-format and API release as
   scoped in [DevelopmentTask_1.6.0.md](DevelopmentTask_1.6.0.md) and
-  [ToDo.md](ToDo.md) — 1.6 readers read 1.5.x files; 1.5 readers reject 1.6
+  [ToDo.md](ToDo.md) — 1.6 readers read the files of release 1.2 and later; 1.5 readers reject 1.6
   files cleanly under VERSIONING Rule B.
 - **v2.0.0**: reserved for a future structural format revision (e.g. Packet002
   / new magic); **not scheduled** — see [ARCHITECTURE.md](ARCHITECTURE.md) and
@@ -301,10 +302,11 @@ bcsv/
 │   ├── bcsv.h             #    Main include file
 │   ├── reader.hpp         #    Reader implementation
 │   ├── writer.hpp         #    Writer implementation
-│   ├── codec_row/         #    Flat001, ZoH001, Delta002 + dispatch
+│   ├── codec_row/         #    Flat001, ZoH001, Delta002, Delta003 + dispatch
 │   ├── codec_file/        #    Stream / packet / LZ4 / batch codecs + packet scan
 │   └── ...                #    Supporting headers
 ├── include/lz4-1.10.0/    #    Bundled LZ4 (compiled/linked by CMake)
+├── include/zstd-1.6.0/    #    Bundled zstd, generated by scripts/vendor_zstd.sh
 ├── include/xxHash-0.8.3/  #    Bundled xxHash (compiled/linked by CMake)
 ├── include/CLI11-2.6.2/   #    Bundled CLI11 (CLI tools only)
 │
@@ -351,7 +353,7 @@ All types are stored in **little-endian** format with **IEEE 754** for floating 
 
 **Bit-exactness guarantee:** the binary format round-trips every IEEE-754 bit
 pattern — `NaN` (including payload bits), `±Inf`, signed zero (`-0.0`), and
-subnormals — through all row codecs (flat, ZoH, delta) on both the flexible
+subnormals — through all row codecs on both the flexible
 and static APIs. The CSV bridge (`csv2bcsv`/`bcsv2csv`, `CsvWriter`/`CsvReader`)
 preserves special *values* (`nan`, `inf`, `-inf`, `-0`) but not NaN payload bits.
 
@@ -421,13 +423,15 @@ target_link_libraries(your_target PRIVATE bcsv::bcsv)
 
 - **LZ4** (v1.10.0) — bundled in `include/lz4-1.10.0/`; CMake builds/links it
   (or uses a system `liblz4 >= 1.9.4` when found via pkg-config)
+- **zstd** (v1.6.0) — bundled in `include/zstd-1.6.0/`; CMake builds/links it
+  unless `BCSV_ENABLE_ZSTD=OFF` (saves about 0.7 MB in embedded builds)
 - **xxHash** (v0.8.3) — bundled in `include/xxHash-0.8.3/`; built with
   `XXH_INLINE_ALL` by CMake
 - **C++20 Standard Library** — `<span>`, `<bit>`, `<concepts>`, `<stop_token>`, `<thread>`, `<fstream>`
 - **Generated version header** — `<build>/include/bcsv/version_generated.h` is
   written by CMake from `VERSION.txt`; release include zips ship a stamped copy
 - **No external runtime dependencies** beyond the C++ standard library; integrating
-  manually requires compiling/linking the bundled LZ4/xxHash sources (or a system
+  manually requires compiling/linking the bundled LZ4/zstd/xxHash sources (or a system
   liblz4) and supplying `version_generated.h` — CMake is the supported path
 
 **Build/test only:**
@@ -442,8 +446,9 @@ target_link_libraries(your_target PRIVATE bcsv::bcsv)
 
 **MIT License** - Copyright (c) 2025 Tobias Weber. See [LICENSE](LICENSE).
 
-BCSV bundles third-party components under permissive BSD licenses — LZ4 and
-xxHash (BSD-2-Clause) in the library, and CLI11 (BSD-3-Clause) in the CLI tools.
+BCSV bundles third-party components under permissive BSD licenses — LZ4,
+xxHash (BSD-2-Clause) and zstd (BSD-3-Clause) in the library, and CLI11
+(BSD-3-Clause) in the CLI tools.
 Their copyright notices are reproduced in the [LICENSE](LICENSE) file.
 
 **Contributions welcome!** Please open issues for bugs/features and include tests with PRs.

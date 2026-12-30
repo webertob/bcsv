@@ -4,10 +4,10 @@ High-performance Python bindings for the [BCSV](https://github.com/webertob/bcsv
 
 ## Features
 
-- **High Performance**: Binary format with optional LZ4 compression and delta encoding
+- **High Performance**: Binary format with optional LZ4 or zstd compression and delta encoding
 - **Pandas Integration**: Columnar DataFrame read/write via numpy zero-copy
 - **Type Safety**: Preserves column types and data integrity (10 numeric types + strings)
-- **Cross-platform**: Linux (x86_64, ARM64), macOS (x86_64, ARM64), Windows (AMD64)
+- **Cross-platform**: Linux (x86_64, ARM64), macOS (x86_64, ARM64), Windows (AMD64, ARM64)
 - **Context Managers**: All readers/writers support `with` statements
 - **Streaming I/O**: Row-by-row read/write, never loads entire file into memory
 - **Direct Access**: Random-access reads by row index via `ReaderDirectAccess`
@@ -184,8 +184,8 @@ they handle files larger than memory.
 ```bash
 # Parquet → BCSV
 parquet2bcsv input.parquet -o output.bcsv
-#   --row-codec {delta,zoh,flat}          row codec (default: delta)
-#   --file-codec {packet_lz4_batch,...}   file codec (default: packet_lz4_batch)
+#   --row-codec {delta,delta_sparse,...}   row codec (default: delta)
+#   --file-codec {packet_lz4_batch,...}   file codec (default: packet_lz4_batch; packet_zstd_batch is smaller)
 #   --chunk-size N                        rows per streamed batch (default: 512000)
 #   --null-policy {reject,nan,zero}       Parquet nulls (default: reject)
 #   --no-metadata2json                    skip <output>.meta.json
@@ -341,16 +341,18 @@ with pybcsv.Writer(layout) as w:
     w.write_row([...])
 ```
 
-Row codec options: `"flat"`, `"zoh"` (zero-order hold), `"delta"` (default).
+Row codec options: `"delta"` (default), `"delta_sparse"` (1.6; as delta, but columns that rarely change
+cost nothing), `"zoh"` (zero-order hold), `"flat"`.
 
 ### Reader
 
 ```python
 reader = pybcsv.Reader()
 reader.open(filename: str)              # raises RuntimeError on failure
-reader.read_next() -> bool              # advance to next row
+reader.read_next() -> bool              # advance to next row; False only at the end of the data
 reader.read_row() -> list | None        # read+advance, None at EOF
 reader.read_all() -> list[list]         # read remaining rows
+                                        # every read raises RuntimeError on damaged data
 reader.close()
 reader.is_open() -> bool
 reader.layout() -> Layout
@@ -361,7 +363,7 @@ reader.file_flags() -> FileFlags
 reader.compression_level() -> int
 reader.version_string() -> str
 reader.creation_time() -> int           # Unix epoch seconds from file header (0 = unknown)
-reader.count_rows() -> int              # row count from the footer; without one, the rows of the complete packets
+reader.count_rows() -> int              # row count from the footer; without one, the rows of the complete packets (stream mode: rows counted)
 
 # Iterator protocol
 for row in reader:
@@ -381,6 +383,7 @@ Random-access reader — reads any row by index without scanning.
 ```python
 da = pybcsv.ReaderDirectAccess()
 da.open(filename: str, rebuild_footer: bool = False)  # rebuild: index the complete packets of a file without a footer
+                                        # (stream mode: rows are counted, there is no index and read(index) fails)
 da.read(index: int) -> list             # read row at index
 da.row_count() -> int
 da.layout() -> Layout
@@ -403,7 +406,7 @@ packet. What each reader does with such a file:
 | Reader | Result |
 |---|---|
 | `Reader` (sequential) | every row of the complete packets, then `RuntimeError` at the cut one (`packet`/`packet_lz4` files also deliver the complete rows of the cut packet first) |
-| `ReaderDirectAccess.open(path, rebuild_footer=True)`, `Reader.count_rows()` | index the complete packets; `row_count()` is their rows. The walk is bounded by the file |
+| `ReaderDirectAccess.open(path, rebuild_footer=True)`, `Reader.count_rows()` | index the complete packets; `row_count()` is their rows. The walk is bounded by the file. A stream-mode file has no packets: its rows are counted, and `read(index)` fails |
 | `read_to_arrow`, `read_columns`, `read_dataframe`, `read_polars` | the rows the packets hold — what the sequential `Reader` delivers, so a cut packet raises `RuntimeError` |
 | `iter_arrow_batches` on a `ReaderDirectAccess` opened with `rebuild_footer=True` | the rows of the complete packets |
 
@@ -489,7 +492,7 @@ pybcsv.FileFlags.NO_FILE_INDEX in flags    # True
 > `int`, which every write function then rejected as the wrong type. Any single
 > flag worked; nothing else did. Upgrade if you need more than one.
 
-**Three of the five are settings; two are outputs.**
+**Some are settings; the others are outputs.**
 
 | flag | value | settable at `open()`? |
 |---|---:|---|
@@ -498,6 +501,8 @@ pybcsv.FileFlags.NO_FILE_INDEX in flags    # True
 | `BATCH_COMPRESS` | 8 | yes |
 | `ZERO_ORDER_HOLD` | 1 | **no — comes from `row_codec`** |
 | `DELTA_ENCODING` | 16 | **no — comes from `row_codec`** |
+
+The flags that 1.6 adds are in [docs/API_OVERVIEW.md](../docs/API_OVERVIEW.md).
 
 The row-codec bits describe how the rows were actually encoded, so they are not
 a request: a writer replaces whatever you pass for them with its own codec's
@@ -601,11 +606,29 @@ python/
   the backward-compatible `strict=True`) raises `ValueError` if any column
   contains NaN/None. Parquet nulls are a separate concept handled by
   `parquet_to_bcsv(null_policy=...)` (`reject` default, `nan`, `zero`).
+  `write_from_arrow()`, `write_polars()` and `Writer.write_batch()` refuse nulls
+  in integer and bool columns; in float columns they become NaN, in string
+  columns the empty string. `write_from_arrow(table, filename, null_policy=...)`
+  takes the policies of `parquet_to_bcsv` instead: `reject`, `nan`, `zero`.
+
+- **Integer and bool columns store a value exactly or raise.** Every writer
+  refuses a value the column cannot hold (300 or 3.9 in INT8, -1 in UINT8, 2 in
+  BOOL); 3.0 in an integer column and 0/1 in BOOL are fine. Float columns round
+  to their precision; a finite value beyond the FLOAT range is refused.
+
+- **`from_csv()` and text.** A STRING column, hinted or found to be text, holds
+  the text of the file: "NA", "null" and "007" stay as they are. In numeric
+  columns pandas decides what is missing. This applies to a regular file and
+  calls that pass `read_csv()` at most `sep`, `delimiter`, `quotechar`,
+  `encoding`, `encoding_errors` or `compression`. With any other option (`dtype`,
+  `na_values`, `engine`, `parse_dates`, ...) the columns are written as pandas
+  returns them: "NA" in a text column becomes an empty string.
 
 ## Compatibility
 
 - **Python**: 3.11, 3.12, 3.13, 3.14 (cp311–cp314 wheels; free-threaded 3.14 not yet supported)
-- **Platforms**: Linux (x86_64, ARM64), macOS (x86_64, ARM64), Windows (AMD64)
+- **Platforms**: Linux (x86_64, ARM64), macOS (x86_64, ARM64), Windows (AMD64, ARM64; no PyArrow
+  wheels exist for Windows ARM64, so the Arrow and Parquet functions are not available there)
 - **Compilers**: GCC 13+, Clang 16+, MSVC 2022 17.4+, Apple Clang (Xcode 15.4+)
 - **C++ Standard**: C++20
 - **Dependencies**:

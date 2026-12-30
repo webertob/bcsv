@@ -80,6 +80,24 @@ class TestCodecSelection(unittest.TestCase):
     def test_delta_codec(self):
         self._roundtrip("delta")
 
+    def test_delta_sparse_codec(self):
+        self._roundtrip("delta_sparse")
+
+    def test_the_codec_is_in_the_file_flags(self):
+        flags = pybcsv.FileFlags
+        for codec, flag in (("flat", flags.NONE), ("zoh", flags.ZERO_ORDER_HOLD),
+                            ("delta", flags.DELTA_ENCODING), ("delta_sparse", flags.DELTA_SPARSE)):
+            with self.subTest(codec=codec):
+                path = _tmp()
+                try:
+                    with pybcsv.Writer(_make_layout(), codec) as writer:
+                        writer.open(path, True)
+                    with pybcsv.Reader() as reader:
+                        reader.open(path)
+                        self.assertEqual(reader.file_flags(), flags.BATCH_COMPRESS | flag)
+                finally:
+                    os.unlink(path)
+
     def test_flat_uncompressed(self):
         self._roundtrip("flat", compression=0)
 
@@ -117,12 +135,39 @@ class TestFileFlags(unittest.TestCase):
     """
 
     def test_flags_exist(self):
-        self.assertIsNotNone(pybcsv.FileFlags.NONE)
-        self.assertIsNotNone(pybcsv.FileFlags.ZERO_ORDER_HOLD)
-        self.assertIsNotNone(pybcsv.FileFlags.NO_FILE_INDEX)
-        self.assertIsNotNone(pybcsv.FileFlags.STREAM_MODE)
-        self.assertIsNotNone(pybcsv.FileFlags.BATCH_COMPRESS)
-        self.assertIsNotNone(pybcsv.FileFlags.DELTA_ENCODING)
+        # The values are those of the C++ enum, and docs/FORMAT.md 2.2.
+        self.assertEqual({f.name: f.value for f in pybcsv.FileFlags if f}, {
+            "ZERO_ORDER_HOLD": 1, "NO_FILE_INDEX": 2, "STREAM_MODE": 4, "BATCH_COMPRESS": 8,
+            "DELTA_ENCODING": 16, "SCHEMA_SECTION": 32, "DELTA_SPARSE": 64,
+            "ZSTD_COMPRESS": 128, "HEADER_METADATA": 256})
+
+    def test_what_is_not_implemented_yet_is_refused(self):
+        layout = pybcsv.Layout()
+        for column_type in (pybcsv.ColumnType.FLOAT16, pybcsv.ColumnType.FLOAT8_E4M3,
+                            pybcsv.ColumnType.FLOAT8_E5M2):
+            with self.assertRaisesRegex(RuntimeError, "not implemented"):
+                layout.add_column("x", column_type)
+
+    def test_zstd(self):
+        flags = pybcsv.FileFlags.BATCH_COMPRESS | pybcsv.FileFlags.ZSTD_COMPRESS
+        path = _tmp()
+        try:
+            writer = pybcsv.Writer(_make_layout())
+            with self.assertRaisesRegex(RuntimeError, "Invalid file flags"):
+                writer.open(path, True, 0, 64, flags)
+            self.assertFalse(os.path.exists(path))
+            rows = _sample_rows(5000)
+            writer.open(path, True, 3, 64, flags)
+            writer.write_rows(rows)
+            writer.close()
+            reader = pybcsv.Reader()
+            reader.open(path)
+            self.assertEqual(reader.file_flags(), flags | pybcsv.FileFlags.DELTA_ENCODING)
+            self.assertEqual([list(row) for row in reader.read_all()], rows)
+            reader.close()
+        finally:
+            if os.path.exists(path):
+                os.unlink(path)
 
     def test_combining_flags_yields_a_FileFlags_not_an_int(self):
         combined = pybcsv.FileFlags.BATCH_COMPRESS | pybcsv.FileFlags.NO_FILE_INDEX
@@ -147,7 +192,7 @@ class TestFileFlags(unittest.TestCase):
         """The end the defect actually blocked: passing a combination to a writer.
 
         The row-codec bits are set from the codec rather than from this argument
-        (see ``ROW_CODEC_FLAGS_MASK`` in ``writer.hpp``), so a delta file always
+        (see ``WRITER_OWNED_FLAGS`` in ``definitions.h``), so a delta file always
         reads back with DELTA_ENCODING set whatever was asked for.  What must
         survive is everything outside that mask.
         """
@@ -309,6 +354,9 @@ class TestAllTypeRoundtrip(unittest.TestCase):
 
     def test_delta_all_types(self):
         self._test_codec("delta")
+
+    def test_delta_sparse_all_types(self):
+        self._test_codec("delta_sparse")
 
 
 if __name__ == "__main__":

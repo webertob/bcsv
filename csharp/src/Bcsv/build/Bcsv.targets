@@ -4,11 +4,20 @@
      based on the consumer's RuntimeIdentifier. -->
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
 
-  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64' OR ('$(RuntimeIdentifier)' == '' AND '$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::Windows)))' == 'true')">
+  <!-- Without a RuntimeIdentifier the app is built for the architecture of the
+       .NET SDK, not of Windows: an x64 SDK on Windows ARM64 makes x64 apps. -->
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64' OR ('$(RuntimeIdentifier)' == '' AND '$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::Windows)))' == 'true' AND '$(NETCoreSdkRuntimeIdentifier)' != 'win-arm64')">
     <Content Include="$(MSBuildThisFileDirectory)..\runtimes\win-x64\native\bcsv_c_api.dll"
              Link="bcsv_c_api.dll"
              CopyToOutputDirectory="PreserveNewest"
              Condition="Exists('$(MSBuildThisFileDirectory)..\runtimes\win-x64\native\bcsv_c_api.dll')" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-arm64' OR ('$(RuntimeIdentifier)' == '' AND '$(NETCoreSdkRuntimeIdentifier)' == 'win-arm64')">
+    <Content Include="$(MSBuildThisFileDirectory)..\runtimes\win-arm64\native\bcsv_c_api.dll"
+             Link="bcsv_c_api.dll"
+             CopyToOutputDirectory="PreserveNewest"
+             Condition="Exists('$(MSBuildThisFileDirectory)..\runtimes\win-arm64\native\bcsv_c_api.dll')" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(RuntimeIdentifier)' == 'linux-x64' OR ('$(RuntimeIdentifier)' == '' AND '$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::Linux)))' == 'true' AND '$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)' == 'X64')">

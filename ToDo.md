@@ -59,7 +59,7 @@ planning brief for 1.6.0; the items below track the corresponding open work
       block): per numeric column min/max. Enables packet skipping for time-range and predicate
       reads (turns scan-class queries into seek-class at 8 MB granularity). Backward compatible
       for new readers; feature-flagged. Future footer extensions can reuse F1's container.
-- [ ] E3: **zstd batch file codec** — new FileFlags bit + `FileCodecPacketZstdBatch`. Cheapest
+- [x] E3: **zstd batch file codec** — new FileFlags bit, `FileCodecPacketBatch001` with zstd blocks. Cheapest
       compression-ratio lever (delta output is entropy-coder friendly); closes most of the
       noisy-float/string size gap vs parquet+zstd. LZ4 remains default for embedded/streaming.
       Optional dependency (CMake option, like the batch codec).
@@ -132,17 +132,12 @@ planning brief for 1.6.0; the items below track the corresponding open work
       which is worse than either alone. `scripts/check_csharp_parity.py` now guards both the
       P/Invoke surface and the managed wrappers in CI, so this one is on CI, not only on
       the release checklist.
-      **Prerequisites inside the library, from auditing the header-parse path 2026-08-25:**
-      * `Reader::readFileHeader()` gates the version (VERSIONING.md Rule B), which is what makes
-        a new header section safe for existing readers — a 1.5.x reader refuses a 1.6.0 file
-        outright rather than reading packets from an offset the new section moved. Now covered by
+      **Prerequisite inside the library, from auditing the header-parse path 2026-08-25:**
+      * `FileHeader::readFromBinary()` gates the version (VERSIONING.md Rule B) and refuses flags
+        it does not know, for every reader and tool, which is what makes a new header section
+        safe for existing readers — a 1.5.x reader refuses a 1.6.0 file outright rather than
+        reading packets from an offset the new section moved. Now covered by
         `tests/version_gate_test.cpp`; keep it passing.
-      * `FileHeader::readFromBinary` does **not** validate `FileFlags`, so the new metadata bit is
-        not itself a gate. The `version::MINOR` bump is the gate; the bit only says what is there.
-      * `src/tools/bcsvRepair.cpp` calls `readFromBinary` directly, outside that gate, and locates
-        the first packet with `FileHeader::getBinarySize(layout)` — a layout-only computation that
-        a metadata section invalidates. Both must be updated with the section, or repair will
-        misparse exactly the files this item creates.
 - [ ] E13: **Record source nullability, do not restore it** (raised 2026-08-24 by T13, decided
       2026-08-25) — `parquet_to_bcsv(null_policy="nan")` fills Parquet nulls with NaN, and the
       obvious symmetry for `bcsv_to_parquet` — turn every float NaN back into a null — is wrong:
@@ -307,9 +302,6 @@ Learnings captured from the 1.5.10 release gate (2026-07-12):
 - **bench_macro exit-code wart**: results with `mode == "ERROR"` (per-profile
   exceptions) are excluded from the failure check in main() — an exception
   during a profile does not fail the run. Decide intended semantics.
-- **encode/decodeDelta duplication**: now that `delta002ValidateLengthCode`
-  is a shared free function, hoisting the (duplicated) encode/decodeDelta
-  helpers out of the two Delta002 classes is the natural follow-up.
 
 - Sampler: conditional assignments, wildcards, index-based conditions (was item 25/28);
   performance phase 2 (was item 21, phase 1 complete).

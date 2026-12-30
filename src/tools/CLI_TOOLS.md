@@ -124,7 +124,7 @@ csv2bcsv --skip-header --names 'time,value' data.csv  # Replace a junk header
 csv2bcsv --types 'id=uint64,3:5=float' data.csv       # Force column types
 csv2bcsv --rows '0:9999' --cols '0:3,temp' data.csv   # Convert a subset
 csv2bcsv --sample 0 data.csv                          # Full pre-scan (one write pass)
-csv2bcsv --row-codec delta data.csv output.bcsv       # Explicit delta codec
+csv2bcsv --row-codec delta_sparse wide.csv out.bcsv   # Many columns that rarely change; reading needs 1.6
 csv2bcsv --benchmark data.csv output.bcsv             # Measure throughput
 ```
 
@@ -146,9 +146,9 @@ csv2bcsv --benchmark data.csv output.bcsv             # Measure throughput
 | `--strict` | Abort instead of clamping forced-type misfits | |
 | `--skip-partial-rows` | Skip rows whose field count mismatches (default: abort) | |
 | `--pad-partial-rows` | Pad short rows with empty cells (default: abort) | |
-| `--row-codec CODEC` | Row codec: `delta`, `zoh`, `flat` | `delta` |
-| `--file-codec CODEC` | File codec: `packet_lz4_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | `packet_lz4_batch` |
-| `--compression-level N` | LZ4 compression level, 0-9 (6+ = LZ4HC on the batch codec) | `6` |
+| `--row-codec CODEC` | Row codec: `delta`, `delta_sparse`, `zoh`, `flat` | `delta` |
+| `--file-codec CODEC` | File codec: `packet_lz4_batch`, `packet_zstd_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | `packet_lz4_batch` |
+| `--compression-level N` | Compression level, 0-9 (`packet_lz4_batch`: 6+ = LZ4HC; `packet_zstd_batch`: the zstd level, at least 1) | `6` |
 | `--block-size N` | Block size in KB | `8192` |
 | `-f, --overwrite` | Overwrite an existing output file | |
 | `-v, --verbose` | Verbose output | |
@@ -191,14 +191,20 @@ become `UINT64`, not a lossy `DOUBLE`), whole-number columns narrow to the
 smallest integer type, and `FLOAT` is chosen over `DOUBLE` only when every value
 survives the double→float round-trip (within `--tolerance`).
 
+**Cell rules** (the same as in the library's `CsvReader`, defined in `csv_cell.h`):
+spaces around a non-string cell are ignored and quoted numbers are unquoted;
+bools are `1`, `0`, `true` and `false` in any case, so a column of `1.0`/`0.0` is
+`UINT8`, not `BOOL`; numbers may have a leading `+`.
+
 **Every row is validated during conversion.** If a later cell exceeds the
 inferred type, csv2bcsv re-scans the whole file and converts once more with the
 widened types (at most one retry; expect roughly one extra read+write of the
 file, reported as `"passes":3` in the benchmark JSON):
 
 - integers widen along `UINT8→…→UINT64` / `INT8→…→INT64`, floats to `DOUBLE`;
-- a numeric value that fits no 64-bit integer nor a double keeps the column
-  `STRING` **with a warning** (the text is preserved verbatim);
+- a numeric value that fits no 64-bit integer nor a double (also one that would
+  underflow to 0, and an integer that a `DOUBLE` column would round) keeps the
+  column `STRING` **with a warning** (the text is preserved verbatim);
 - a clearly non-numeric cell widens the column to `STRING` silently.
 
 For known-hostile data (e.g. auto-incrementing IDs that outgrow the sample),
@@ -436,9 +442,9 @@ bcsvSampler -c 'X[0][1] > 0' -s 'X[0][0], X[0][1]' data.bcsv out.bcsv  # Both
 | `-c, --conditional EXPR` | Row filter (boolean expression) | none (pass all) |
 | `-s, --selection EXPR` | Column projection (comma-separated) | none (all) |
 | `-m, --mode MODE` | Boundary mode: `truncate` or `expand` | `truncate` |
-| `--row-codec CODEC` | Row codec: `delta`, `zoh`, `flat` | `delta` |
-| `--file-codec CODEC` | File codec: `packet_lz4_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | `packet_lz4_batch` |
-| `--compression-level N` | LZ4 compression level, 0-9 (6+ = LZ4HC on the batch codec) | `6` |
+| `--row-codec CODEC` | Row codec: `delta`, `delta_sparse`, `zoh`, `flat` | `delta` |
+| `--file-codec CODEC` | File codec: `packet_lz4_batch`, `packet_zstd_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | `packet_lz4_batch` |
+| `--compression-level N` | Compression level, 0-9 (`packet_lz4_batch`: 6+ = LZ4HC; `packet_zstd_batch`: the zstd level, at least 1) | `6` |
 | `--block-size N` | Block size in KB | `8192` |
 | `-f, --overwrite` | Overwrite output file | |
 | `--disassemble` | Print compiled bytecode and exit | |
@@ -497,9 +503,9 @@ bcsvGenerator -p weather_timeseries -d random -o stress.bcsv  # Random (stress t
 | `-p, --profile NAME` | Dataset profile | `mixed_generic` |
 | `-n, --rows N` | Number of rows | `10000` |
 | `-d, --data-mode MODE` | `timeseries` or `random` | `timeseries` |
-| `--row-codec CODEC` | Row codec: `delta`, `zoh`, `flat` | `delta` |
+| `--row-codec CODEC` | Row codec: `delta`, `delta_sparse`, `zoh`, `flat` | `delta` |
 | `--file-codec CODEC` | File codec (see below) | `packet_lz4_batch` |
-| `--compression-level N` | LZ4 compression level, 0-9 (6+ = LZ4HC on the batch codec) | `6` |
+| `--compression-level N` | Compression level, 0-9 (`packet_lz4_batch`: 6+ = LZ4HC; `packet_zstd_batch`: the zstd level, at least 1) | `6` |
 | `--block-size N` | Block size in KB | `8192` |
 | `-f, --overwrite` | Overwrite output file | |
 | `-v, --verbose` | Verbose output | |
@@ -512,7 +518,8 @@ Exit codes: 0 = success, 1 = runtime error, 2 = argument error.
 
 | Value | Description |
 |-------|-------------|
-| `packet_lz4_batch` | Async double-buffered LZ4 (default, best throughput) |
+| `packet_lz4_batch` | One LZ4 block per packet, written by a background thread (default, best throughput) |
+| `packet_zstd_batch` | The same with zstd: smaller files; readable from 1.6 on |
 | `packet_lz4` | Packet LZ4 |
 | `packet` | Packet, no compression |
 | `stream_lz4` | Streaming LZ4 |
@@ -577,16 +584,21 @@ bcsvValidate --list                                          # List profiles
 | Code | Meaning |
 |------|---------|
 | 0 | Validation passed |
-| 1 | Validation failed (mismatches found) |
-| 2 | Error (file not found, bad arguments) |
+| 1 | Validation failed (mismatches found, or the file is incomplete) |
+| 2 | Error (file not found, bad arguments, unreadable data) |
+
+The structure check fails for a file that is not complete: a packet-mode file
+without a valid footer (cut off, or its writer was never closed), or a stream-mode
+file that ends inside a row. The rows it holds are still counted and readable;
+`"error"` in the JSON output says what is missing. See `bcsvRepair`.
 
 ---
 
 ## bcsvRepair — Repair Damaged BCSV Files
 
-Recover data from BCSV files where the writer was interrupted before completing the write (crash, power loss, killed process). Supports all five file codecs and all three row codecs.
+Recover data from BCSV files where the writer was interrupted before completing the write (crash, power loss, killed process). Supports all file codecs and all row codecs.
 
-**Packet-mode** files (packet, packet_lz4, packet_lz4_batch): walks the packet chain at the exact offsets its framing gives, keeps every complete packet, salvages the complete rows of a cut `packet`/`packet_lz4` packet, and writes a footer. It is the same walk `ReaderDirectAccess` uses to rebuild a missing footer (`open(path, rebuild_footer=True)`, Python `Reader.count_rows()`), so after a repair the footer's row count, the rows the sequential reader delivers and the `--dry-run` count are the same number. The last complete packet is always decompressed and checksummed; `--deep` does the same for every batch packet (`packet`/`packet_lz4` packets are always checksummed). A file without any complete packet gets an empty footer, as if its writer had closed with zero rows.
+**Packet-mode** files (packet, packet_lz4, packet_lz4_batch, packet_zstd_batch): walks the packet chain at the exact offsets its framing gives, keeps every complete packet, salvages the complete rows of a cut `packet`/`packet_lz4` packet, and writes a footer. It is the same walk `ReaderDirectAccess` uses to rebuild a missing footer (`open(path, rebuild_footer=True)`, Python `Reader.count_rows()`), so after a repair the footer's row count, the rows the sequential reader delivers and the `--dry-run` count are the same number. The last complete packet is always decompressed and checksummed; `--deep` does the same for every batch packet (`packet`/`packet_lz4` packets are always checksummed). A file without any complete packet gets an empty footer, as if its writer had closed with zero rows.
 
 **Stream-mode** files (stream, stream_lz4): walks row-by-row using per-row XXH32 checksums, truncates at the last valid row.
 
@@ -624,7 +636,7 @@ bcsvRepair -i broken.bcsv --in-place --backup            # Replace the damaged e
 
 ### Notes
 
-- The `packet_lz4_batch` codec (the default) wraps entire packets in a single LZ4 block; if the block is cut, zero rows can be recovered from that packet. `packet`/`packet_lz4` recover the complete rows of a cut packet. A packet whose checksum fails is discarded together with everything after it.
+- The batch codecs (`packet_lz4_batch`, the default, and `packet_zstd_batch`) compress an entire packet as one block; if the block is cut, zero rows can be recovered from that packet. `packet`/`packet_lz4` recover the complete rows of a cut packet. A packet whose checksum fails is discarded together with everything after it.
 - A writer ended by a crash or `SIGKILL` leaves no footer and a cut last packet. Without a repair, the sequential reader delivers the rows of the complete packets and then fails at the cut one, and `ReaderDirectAccess` with `rebuild_footer=True` indexes the complete packets. Repair the file to give it a footer, so that random access, the bulk readers (`read_to_arrow`, `read_columns`, `read_dataframe`) and other tools read it without an error.
 - Files repaired by bcsvRepair 1.5.24 or older can carry a footer one batch packet short; repair them again. Direct access refuses a packet that disagrees with the footer (`footer inconsistent with the packets`) instead of serving wrong rows.
 - Use `--dry-run --json` in CI pipelines to detect interrupted writes.

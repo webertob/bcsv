@@ -77,28 +77,31 @@ class TestCsv2Bcsv:
         run_tool(tools["bcsv2csv"], canon_csv["bcsv"], "-o", out)
         assert csv_header_col1(out) == "id"
 
-    @pytest.mark.parametrize("rcodec", ["flat", "zoh", "delta"])
+    @pytest.mark.parametrize("rcodec", ["flat", "zoh", "delta", "delta_sparse"])
     def test_row_codec_roundtrip(self, tools, canon_csv, tmp_path, rcodec):
         bcsv = tmp_path / f"rc_{rcodec}.bcsv"
         out = tmp_path / f"rt_{rcodec}.csv"
         run_tool(tools["csv2bcsv"], "--row-codec", rcodec,
                  "--file-codec", "packet_lz4", "-f", canon_csv["csv"], bcsv)
+        assert f"Row codec: {rcodec}\n" in run_tool(tools["bcsvHeader"], "-v", bcsv).stdout
         run_tool(tools["bcsv2csv"], bcsv, "-o", out)
         assert csv_rows(out) == CANON_ROWS
 
     @pytest.mark.parametrize("fcodec", [
-        "stream", "stream_lz4", "packet", "packet_lz4", "packet_lz4_batch",
+        "stream", "stream_lz4", "packet", "packet_lz4", "packet_lz4_batch", "packet_zstd_batch",
     ])
     def test_file_codec_roundtrip(self, tools, canon_csv, tmp_path, fcodec):
         bcsv = tmp_path / f"fc_{fcodec}.bcsv"
         out = tmp_path / f"rt_{fcodec}.csv"
         run_tool(tools["csv2bcsv"], "--file-codec", fcodec, "-f", canon_csv["csv"], bcsv)
+        # The codec really used, not only a file with the right values.
+        assert f"File codec: {fcodec}\n" in run_tool(tools["bcsvHeader"], "-v", bcsv).stdout
         run_tool(tools["bcsv2csv"], bcsv, "-o", out)
         assert csv_rows(out) == CANON_ROWS
 
-    @pytest.mark.parametrize("rcodec", ["flat", "zoh", "delta"])
+    @pytest.mark.parametrize("rcodec", ["flat", "zoh", "delta", "delta_sparse"])
     @pytest.mark.parametrize("fcodec", [
-        "stream", "stream_lz4", "packet", "packet_lz4", "packet_lz4_batch",
+        "stream", "stream_lz4", "packet", "packet_lz4", "packet_lz4_batch", "packet_zstd_batch",
     ])
     def test_codec_matrix_parity(self, tools, canon_csv, tmp_path, rcodec, fcodec):
         bcsv = tmp_path / f"matrix_{rcodec}_{fcodec}.bcsv"
@@ -430,6 +433,17 @@ class TestBcsvGenerator:
 
     def test_help_exits_zero(self, tools):
         run_tool(tools["bcsvGenerator"], "--help")
+
+    @pytest.mark.parametrize("tool", ["bcsvGenerator", "bcsvSampler"])
+    def test_writer_open_error_is_reported(self, tools, canon_csv, tmp_path, tool):
+        out = tmp_path / "bad.bcsv"
+        args = (["-o", out, "-n", "10"] if tool == "bcsvGenerator"
+                else ["-c", "true", canon_csv["bcsv"], out])
+        r = run_tool(tools[tool], *args, "--file-codec", "packet_zstd_batch",
+                     "--compression-level", "0", check=False)
+        assert r.returncode != 0
+        assert "File is not open" not in r.stderr
+        assert "zstd" in r.stderr.lower()
 
     def test_overwrite_protection(self, tools, tmp_path):
         out = tmp_path / "prot.bcsv"
@@ -1112,6 +1126,49 @@ class TestExitCodes:
         r = run_tool(tools["bcsvTail"], missing, check=False)
         assert r.returncode != 0, "bcsvTail must not exit 0 on a missing input"
         assert "Cannot open BCSV file" in r.stderr
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Files of a newer bcsv version
+# ═══════════════════════════════════════════════════════════════════════
+
+class TestNewerFile:
+    """Every tool that reads BCSV names the version and leaves the file alone."""
+
+    @pytest.fixture
+    def newer(self, tools, tmp_path):
+        path = tmp_path / "newer.bcsv"
+        run_tool(tools["bcsvGenerator"], "-p", "mixed_generic", "-n", "200", "-o", path, "-f")
+        data = bytearray(path.read_bytes())
+        data[13] += 1
+        data[18:24] = b"\xff" * 6      # column count and packet size: anything in a newer version
+        path.write_bytes(data[:-10])    # and what looks like a damaged end
+        return path
+
+    @pytest.mark.parametrize("tool, args", [
+        ("bcsv2csv", ["IN", "OUT"]), ("bcsvHead", ["IN"]), ("bcsvTail", ["IN"]),
+        ("bcsvHeader", ["IN"]), ("bcsvSampler", ["-s", "X[0][0]", "IN", "OUT"]),
+        ("bcsvValidate", ["-i", "IN"]), ("bcsvValidate", ["-i", "IN", "-p", "mixed_generic"]),
+        ("bcsvValidate", ["-i", "IN", "--compare", "GOOD"]),
+        ("bcsvValidate", ["-i", "GOOD", "--compare", "IN"]),
+        ("bcsvCompare", ["IN", "GOOD"]), ("bcsvCompare", ["GOOD", "IN"]),
+        ("bcsvCast", ["--scan", "IN"]), ("bcsvCast", ["--optimize", "IN", "OUT"]),
+        ("bcsvRepair", ["-i", "IN", "--dry-run"]), ("bcsvRepair", ["-i", "IN", "--dry-run", "--json"]),
+        ("bcsvRepair", ["-i", "IN", "-o", "OUT"]), ("bcsvRepair", ["-i", "IN", "--in-place"]),
+        ("bcsvRepair", ["-i", "IN", "--in-place", "--backup", "--deep"]),
+    ])
+    def test_refused(self, tools, newer, tmp_path, tool, args):
+        good = tmp_path / "good.bcsv"
+        out = tmp_path / "out"
+        run_tool(tools["bcsvGenerator"], "-p", "mixed_generic", "-n", "20", "-o", good, "-f")
+        before = newer.read_bytes()
+        names = {"IN": newer, "OUT": out, "GOOD": good}
+        r = run_tool(tools[tool], *[names.get(a, a) for a in args], check=False)
+        assert r.returncode in (1, 2), r.stdout + r.stderr
+        assert "Incompatible file version: 1.7 (Expected: 1.6 or earlier)" in r.stdout + r.stderr
+        assert "upgrade bcsv to 1.7 or later" in r.stdout + r.stderr
+        assert newer.read_bytes() == before
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["good.bcsv", "newer.bcsv"]
 
 
 # ═══════════════════════════════════════════════════════════════════════

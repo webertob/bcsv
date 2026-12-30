@@ -10,33 +10,16 @@
 ## Supersession Note
 
 The original decision below is preserved for history, but it is **no longer the
-current behavior**. `Reader::readFileHeader()` now enforces a version gate before
-codec dispatch/deserialization:
+current behavior**. `FileHeader::readFromBinary()` now enforces a version gate
+right after the fixed header, before the schema is parsed. The rules are in
+VERSIONING.md, the reasons in [ADR-0008](0008-file-magic-and-header-sections.md)
+and [ADR-0011](0011-version-gate-inside-the-header-reader.md).
 
-```cpp
-if (file_header.versionMajor() != version::MAJOR ||     // Rule A: exact major
-    file_header.versionMinor() > version::MINOR)         // Rule B: no newer minor
-    // reject with "Incompatible file version"
-// Rule C: patch is ignored (compatible both ways)
-```
-
-- A reader rejects a file with a different major version, or a minor version
-  newer than the reader's own (`file_minor > version::MINOR`). It accepts older
-  minors (1.6.x reads 1.5.x) and any patch within the same minor.
-- `tests/version_gate_test.cpp` covers Rules A/B/C by patching version bytes in
-  real files: newer/older major refused, newer minor refused (including with an
-  unknown flag bit), older minor accepted, newer/older patch accepted.
 - The gate is what makes a MINOR release safe to extend the format: every older
-  reader rejects a newer-minor file outright before packet parsing instead of
-  misinterpreting a moved header/packet stream. New header sections must be
-  appended so they follow the legacy schema bytes parsed before the gate.
-- `FileHeader::readFromBinary()` remains structure-only and does not validate
-  `FileFlags`; an unknown feature bit alone is not a gate (pinned by
-  `UnknownFlagBitAloneIsNotAGate`). A feature bit must ship with the
-  `version::MINOR` bump that gates it.
-- Direct callers that bypass the gate (`bcsvRepair`, `FileHeader::getBinarySize`
-  first-packet offsets, and `ReaderDirectAccess::buildFileFooter`) must be
-  updated with any header change; see VERSIONING.md.
+  reader rejects a newer-minor file outright before parsing its schema or packets
+  instead of misinterpreting a moved header/packet stream.
+- `FileHeader::headerSize()` gives `bcsvRepair` and
+  `ReaderDirectAccess::buildFileFooter()` the first-packet offset; see VERSIONING.md.
 
 The rationale below explains the original pre-gate design and is superseded by
 the current gate and tests.

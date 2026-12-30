@@ -2,7 +2,7 @@
 
 Fast, compact time-series storage with streaming row-by-row I/O, columnar bulk access, Sampler filtering, and CSV interop.
 
-**Bcsv** provides C# bindings for the [BCSV](https://github.com/webertob/bcsv) library via P/Invoke to the native `bcsv_c_api` shared library. The NuGet package includes pre-built native binaries for Windows x64, Linux x64/ARM64, and macOS x64/ARM64.
+**Bcsv** provides C# bindings for the [BCSV](https://github.com/webertob/bcsv) library via P/Invoke to the native `bcsv_c_api` shared library. The NuGet package includes pre-built native binaries for Windows x64/ARM64, Linux x64/ARM64, and macOS x64/ARM64.
 
 ## Features
 
@@ -11,11 +11,11 @@ Fast, compact time-series storage with streaming row-by-row I/O, columnar bulk a
 - **Sampler** — bytecode VM for expression-based row filtering and column projection (`BcsvSampler`)
 - **CSV Interop** — read/write plain CSV files through the same row API (`BcsvCsvReader`/`BcsvCsvWriter`)
 - **Typed Accessors** — `GetInt32()`, `GetDouble()`, `GetString()`, generic `Get<T>()`, vectorized `GetDoubles()`, etc. Wrong-typed reads throw `BcsvException` (no silent zeros since 1.5.20); `GetDouble()` widens the exactly-representable types (ADR-0006).
-- **LZ4 Compression** — transparent compression, levels 0–9 (default 6; 6–9 use LZ4HC on the default batch codec)
-- **Row codecs** — Delta002 default, plus flat and Zero-Order Hold (`"flat"`, `"zoh"`, `"delta"`)
+- **LZ4 Compression** — transparent compression, levels 0–9 (default 6; 6–9 use LZ4HC on the default batch codec); zstd with `FileFlags.ZstdCompress`
+- **Row codecs** — `"delta"` (default), `"delta_sparse"` for many columns that rarely change, `"zoh"` (zero-order hold), `"flat"`
 - **xxHash64 Checksums** — data integrity verification
 - **Crash Recovery** — recoverable streaming format with per-packet checksums
-- **Cross-platform** — Windows x64, Linux x64/ARM64, macOS x64/ARM64
+- **Cross-platform** — Windows x64/ARM64, Linux x64/ARM64, macOS x64/ARM64
 
 ## Installation
 
@@ -149,6 +149,23 @@ throws. Call `Close()` yourself when you need to know that the file is complete.
 `BcsvReader.Layout` stays readable after `Close()`, until the reader is disposed or
 opens another file.
 
+**Reading.** `false`, `null` and the end of a `foreach` mean the end of the data
+only. `ReadNext()`, `ReadBatch()` and `foreach` on `BcsvReader`, `BcsvSampler`
+and `BcsvCsvReader` throw `BcsvException` with the native error text when a row or
+packet cannot be read. What you copied out of earlier rows stays valid. Sequential
+reading of that file is then over: further calls throw the same error until
+`Close()` or the next successful open. `Read(index)` still returns `false` on failure, and still reaches
+the rows of intact packets. `ReadNext()` cannot continue after `Read(index)` and throws:
+use one of the two per open file.
+
+A file whose writer was killed can end anywhere. With `FileFlags.BatchCompress` (the
+default), opened with `rebuildFooter: true`, it throws after the last complete packet.
+In the other modes such a file can also just end; `bcsvValidate` tells whether a file
+is complete.
+
+`BcsvCsvReader` does not throw for a line with the wrong number of cells (it is
+skipped) or a cell that does not parse (it gets the default value).
+
 ## CSV Interop
 
 Read and write plain CSV files through the same row API:
@@ -200,6 +217,7 @@ csvWriter.WriteRow();
 | Runtime ID  | OS             | Architecture |
 |-------------|----------------|--------------|
 | win-x64     | Windows 10+    | x86-64       |
+| win-arm64   | Windows 11     | ARM64        |
 | linux-x64   | Linux (glibc)  | x86-64       |
 | linux-arm64 | Linux (glibc)  | ARM64        |
 | osx-x64     | macOS 13.3+    | x86-64       |
