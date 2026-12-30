@@ -326,10 +326,15 @@ def read_to_arrow(
     """
 
 def write_from_arrow(
-    filename: str,
     table: object,
+    filename: str,
     row_codec: str = "delta",
     compression_level: int = 6,
     flags: FileFlags = FileFlags.BATCH_COMPRESS,
+    null_policy: str | None = None,
 ) -> None:
-    """Write a pyarrow Table/RecordBatch to a BCSV file"""
+    """
+    Write a pyarrow Table/RecordBatch to a BCSV file.
+    null_policy: 'reject', 'nan' or 'zero' as in parquet_to_bcsv(). None: nulls are refused in
+    integer and bool columns, and written as NaN and "" in float and string columns.
+    """

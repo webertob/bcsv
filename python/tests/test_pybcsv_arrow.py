@@ -14,6 +14,7 @@ Tests read_to_arrow and write_from_arrow interop via pyarrow.
 import unittest
 import tempfile
 import os
+import warnings
 
 import pybcsv
 
@@ -190,7 +191,7 @@ class TestWriteFromArrow(unittest.TestCase):
                     "b": pa.array([1.0, 2.0, 3.0], type=pa.float64()),
                 }
             )
-            pybcsv.write_from_arrow(path, table)
+            pybcsv.write_from_arrow(table, path)
 
             # Verify by reading back
             with pybcsv.Reader() as r:
@@ -212,7 +213,7 @@ class TestWriteFromArrow(unittest.TestCase):
                     "label": pa.array(["hello", "world"]),
                 }
             )
-            pybcsv.write_from_arrow(path, table)
+            pybcsv.write_from_arrow(table, path)
 
             with pybcsv.Reader() as r:
                 r.open(path)
@@ -221,6 +222,27 @@ class TestWriteFromArrow(unittest.TestCase):
             self.assertEqual(rows[1], [20, "world"])
         finally:
             os.unlink(path)
+
+    def test_argument_order(self):
+        """(table, filename); the order of 1.5 still works and warns."""
+        path = _tmp()
+        table = pa.table({"a": pa.array([1, 2], type=pa.int32())})
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                pybcsv.write_from_arrow(table, path)
+                pybcsv.write_from_arrow(filename=path, table=table)
+            for data in (table, table.to_batches()[0]):
+                os.unlink(path)
+                with self.assertWarnsRegex(DeprecationWarning, r"\(table, filename\)") as caught:
+                    pybcsv.write_from_arrow(path, data, "flat")
+                self.assertEqual(caught.filename, __file__)
+                self.assertEqual(pybcsv.read_to_arrow(path).to_pydict(), {"a": [1, 2]})
+            with self.assertRaisesRegex(TypeError, "filename"):
+                pybcsv.write_from_arrow(table, table)
+        finally:
+            if os.path.exists(path):
+                os.unlink(path)
 
 
 @unittest.skipUnless(HAS_ARROW, "pyarrow not installed")
@@ -234,7 +256,7 @@ class TestArrowRoundTrip(unittest.TestCase):
         try:
             _write_test_file(path1, 25)
             t1 = pybcsv.read_to_arrow(path1)
-            pybcsv.write_from_arrow(path2, t1)
+            pybcsv.write_from_arrow(t1, path2)
             t2 = pybcsv.read_to_arrow(path2)
             self.assertTrue(t1.equals(t2))
         finally:
@@ -250,7 +272,7 @@ class TestArrowRoundTrip(unittest.TestCase):
             _write_test_file(path1, 10000)
             t1 = pybcsv.read_to_arrow(path1)
             self.assertEqual(t1.num_rows, 10000)
-            pybcsv.write_from_arrow(path2, t1)
+            pybcsv.write_from_arrow(t1, path2)
             t2 = pybcsv.read_to_arrow(path2)
             self.assertEqual(t2.num_rows, 10000)
             self.assertEqual(t1.column("i").to_pylist(), t2.column("i").to_pylist())

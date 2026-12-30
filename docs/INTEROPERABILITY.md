@@ -254,6 +254,9 @@ Caveats at the boundaries:
   float columns — both are written as `NaN`. Non-float columns cannot
   represent missing values and are coerced with a warning (or use
   `nan_policy="raise"`).
+- **Arrow** (`pybcsv.write_from_arrow`): nulls are refused in integer and bool
+  columns, and become NaN in float and `""` in string columns. Its `null_policy`
+  argument applies the Parquet policies below instead.
 - **Parquet** (`pybcsv.parquet_utils`): NaN values pass through. Parquet
   *nulls* are a distinct concept; `parquet_to_bcsv(null_policy=...)` decides
   what happens to them — `"reject"` (the default) aborts naming the column and

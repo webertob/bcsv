@@ -605,7 +605,8 @@ python/
   `parquet_to_bcsv(null_policy=...)` (`reject` default, `nan`, `zero`).
   `write_from_arrow()`, `write_polars()` and `Writer.write_batch()` refuse nulls
   in integer and bool columns; in float columns they become NaN, in string
-  columns the empty string.
+  columns the empty string. `write_from_arrow(table, filename, null_policy=...)`
+  takes the policies of `parquet_to_bcsv` instead: `reject`, `nan`, `zero`.
 
 - **Integer and bool columns store a value exactly or raise.** Every writer
   refuses a value the column cannot hold (300 or 3.9 in INT8, -1 in UINT8, 2 in
