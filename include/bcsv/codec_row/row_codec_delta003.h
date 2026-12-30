@@ -23,7 +23,8 @@
  * One implementation serves Layout and LayoutStatic: a cell is a base pointer plus an
  * offset, and only the accessors at the end of the class know the kind of row.
  *
- * Strings are always written as literals; dictionary entries are rejected.
+ * A string that occurred before in the same column and packet is written as the number
+ * of a dictionary entry.
  */
 
 #include "../byte_buffer.h"
@@ -70,14 +71,58 @@ struct SlotList {
 
 class BitWriter;
 
+/// The dictionaries of all STRING columns for one packet. Encoder and decoder add the same
+/// literals in the same order, so the limits, which are part of the format, hit both alike.
+class Dictionaries {
+public:
+    static constexpr size_t MAX_COLUMN_ENTRIES = 4096;
+    static constexpr size_t MAX_COLUMN_BYTES   = 65536;
+    static constexpr size_t MAX_ENTRIES        = 65536;     ///< of all columns together
+    static constexpr size_t MAX_BYTES          = 4u << 20;  ///< of all columns together
+    static constexpr size_t NO_ENTRY           = SIZE_MAX;
+
+    /// Empties and opens all dictionaries.
+    void reset(size_t columns);
+
+    /// Adds a literal, or closes the dictionary of the column if a limit does not allow it.
+    /// Returns whether it was added.
+    bool add(size_t column, std::string_view literal);
+
+    /// Encoder only: the number of the entry. NO_ENTRY: the value must be written as a
+    /// literal, and that has been added.
+    size_t findOrAdd(size_t column, std::string_view value);
+
+    size_t           size(size_t column) const noexcept { return columns_[column].entries.size(); }
+    std::string_view entry(size_t column, size_t number) const noexcept;
+
+private:
+    struct Entry { uint32_t offset, length; };              ///< in text_
+    struct Column {
+        std::vector<Entry> entries;
+        size_t             bytes{0};
+        bool               closed{false};
+    };
+    struct Key { uint32_t hash; uint16_t column, count; };  ///< count: number + 1; 0: free
+
+    void growIndex();
+    void insertKey(Key key) noexcept;
+
+    std::vector<Column>   columns_;
+    std::string           text_;                            ///< of all entries
+    size_t                entry_count_{0};
+    std::vector<Key>      index_;                           ///< hash table, open addressing; encoder only
+    std::vector<uint64_t> filter_;                          ///< bits of the hashes in index_, 8 per place
+};
+
 } // namespace delta003_detail
 
 template<typename LayoutType>
 class RowCodecDelta003 {
-    using RowType   = typename LayoutType::RowType;
-    using Slot      = delta003_detail::Slot;
-    using SlotList  = delta003_detail::SlotList;
-    using BitWriter = delta003_detail::BitWriter;
+    using RowType      = typename LayoutType::RowType;
+    using Slot         = delta003_detail::Slot;
+    using SlotList     = delta003_detail::SlotList;
+    using BitWriter    = delta003_detail::BitWriter;
+    using Dictionaries = delta003_detail::Dictionaries;
 
 public:
     void setup(const LayoutType& layout);
@@ -110,6 +155,7 @@ private:
     std::vector<std::byte>   prev_values_;       ///< encoder only; a decoder has them in the row
     std::vector<std::string> prev_strings_;      ///< encoder only
     std::vector<uint8_t>     new_codes_;         ///< decoder only: the codes of new_
+    Dictionaries             dictionaries_;
 
     // Encoder
     void       findNewSlots(const RowType& row);
@@ -117,12 +163,14 @@ private:
     std::byte* writeActivation(const RowType& row, std::byte* out) const;
     template<typename T, typename PutCode>
     std::byte* encodeCells(const RowType& row, std::span<const Slot> slots, std::byte* out, PutCode putCode);
+    std::byte* encodeString(size_t column, std::string_view value, std::byte* out);
 
     // Decoder
     size_t     readActivation(std::span<const std::byte> buffer, size_t pos);
     template<typename T, typename NextCode>
     size_t     decodeCells(RowType& row, std::span<const Slot> slots,
                            std::span<const std::byte> buffer, size_t pos, NextCode nextCode);
+    size_t     decodeString(size_t column, std::string& cell, std::span<const std::byte> buffer, size_t pos);
 
     void       finishRow();
 

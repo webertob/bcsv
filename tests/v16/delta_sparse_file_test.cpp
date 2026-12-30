@@ -29,8 +29,7 @@ namespace fs = std::filesystem;
 using namespace bcsv;
 using namespace bcsv_test::corrupt;
 
-constexpr size_t FLAGS_OFFSET         = 16;
-constexpr size_t CREATION_TIME_OFFSET = 4;
+constexpr size_t FLAGS_OFFSET = 16;
 
 struct FileCodecCase { size_t level; FileFlags flags; };
 const FileCodecCase FILE_CODECS[] = {
@@ -56,10 +55,10 @@ LayoutT makeLayout() {
     }
 }
 
-/// Changes in every row, sometimes, only late, or never.
+/// Changes in every row, sometimes (and comes back: a dictionary entry), only late, or never.
 struct Cells {
     explicit Cells(size_t i)
-        : t(static_cast<int64_t>(i * i)), mode("mode " + std::to_string(i / 70)), x(i < 500 ? 1.5 : 0.25 * static_cast<double>(i)),
+        : t(static_cast<int64_t>(i * i)), mode("mode " + std::to_string(i / 7 % 5)), x(i < 500 ? 1.5 : 0.25 * static_cast<double>(i)),
           on(i / 3 % 2 == 0), gear(static_cast<uint8_t>(i / 1000)) {}
     int64_t     t;
     std::string mode;
@@ -113,6 +112,15 @@ void expectRows(const fs::path& path, size_t rows) {
     EXPECT_EQ(reader.getErrorMsg(), "");
 }
 
+/// The file without its header, which holds the creation time.
+Bytes afterHeader(const fs::path& path) {
+    Reader<Layout> reader;
+    EXPECT_TRUE(reader.open(path)) << reader.getErrorMsg();
+    Bytes bytes = readFile(path);
+    bytes.erase(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(reader.fileHeader().headerSize()));
+    return bytes;
+}
+
 class DeltaSparseFileTest : public ::testing::Test {
 protected:
     bcsv_test::ScopedTempDir dir_{"delta_sparse_file"};
@@ -128,9 +136,8 @@ TEST_F(DeltaSparseFileTest, FlagsAndRowsWithEveryFileCodec) {
         write<Layout>(path_, codec, ROWS);
         write<StaticLayout>(static_path, codec, ROWS);
 
-        const Bytes bytes = readFile(path_);
-        EXPECT_EQ(loadLE(bytes, FLAGS_OFFSET, 2), static_cast<unsigned>(codec.flags) | 0x0040u);
-        EXPECT_EQ(storeLE(bytes, CREATION_TIME_OFFSET, 8, 0), storeLE(readFile(static_path), CREATION_TIME_OFFSET, 8, 0));
+        EXPECT_EQ(loadLE(readFile(path_), FLAGS_OFFSET, 2), static_cast<unsigned>(codec.flags) | 0x0040u);
+        EXPECT_EQ(afterHeader(path_), afterHeader(static_path));
 
         expectRows<Layout>(static_path, ROWS);
         expectRows<StaticLayout>(path_, ROWS);

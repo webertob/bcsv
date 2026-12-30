@@ -15,6 +15,7 @@
  */
 
 #include "row_codec_delta003.h"
+#include "../checksum.hpp"
 #include "../layout.hpp"
 #include "../row.hpp"
 #include "../vle.hpp"
@@ -152,6 +153,75 @@ inline std::span<const Slot> SlotList::strings() const noexcept {
     return std::span(slots).last(count[static_cast<size_t>(ColumnType::STRING)]);
 }
 
+// ── Dictionaries ────────────────────────────────────────────────────────────
+
+inline void Dictionaries::reset(size_t columns) {
+    columns_.resize(columns);
+    for (Column& column : columns_) {
+        column.entries.clear();
+        column.bytes  = 0;
+        column.closed = false;
+    }
+    text_.clear();
+    entry_count_ = 0;
+    index_.clear();
+    filter_.clear();
+}
+
+inline bool Dictionaries::add(size_t column, std::string_view literal) {
+    Column& c = columns_[column];
+    if (c.closed) return false;
+    if (c.entries.size() == MAX_COLUMN_ENTRIES || c.bytes + literal.size() > MAX_COLUMN_BYTES ||
+        entry_count_ == MAX_ENTRIES || text_.size() + literal.size() > MAX_BYTES) {
+        c.closed = true;
+        return false;
+    }
+    const Entry entry{static_cast<uint32_t>(text_.size()), static_cast<uint32_t>(literal.size())};
+    text_.append(literal);   // first: an entry must have its text, even after an exception
+    c.entries.push_back(entry);
+    c.bytes += literal.size();
+    ++entry_count_;
+    return true;
+}
+
+inline std::string_view Dictionaries::entry(size_t column, size_t number) const noexcept {
+    const Entry& e = columns_[column].entries[number];
+    return {text_.data() + e.offset, e.length};
+}
+
+inline size_t Dictionaries::findOrAdd(size_t column, std::string_view value) {
+    if (2 * entry_count_ >= index_.size() && entry_count_ < MAX_ENTRIES) growIndex();
+    const auto hash = static_cast<uint32_t>(XXH3_64bits(value.data(), value.size()) ^ column * 0x9E3779B1u);
+    // Without the filter a new string costs a search whose length no branch predictor can know.
+    if (const size_t bit = hash & (64 * filter_.size() - 1); (filter_[bit / 64] >> bit % 64 & 1) != 0) {
+        const size_t mask = index_.size() - 1;
+        for (size_t at = hash & mask; index_[at].count != 0; at = (at + 1) & mask) {
+            const Key& key = index_[at];
+            if (key.hash == hash && key.column == column && entry(column, key.count - 1u) == value) return key.count - 1u;
+        }
+    }
+    if (add(column, value)) insertKey({hash, static_cast<uint16_t>(column), static_cast<uint16_t>(size(column))});
+    return NO_ENTRY;
+}
+
+inline void Dictionaries::insertKey(Key key) noexcept {
+    const size_t mask = index_.size() - 1;
+    size_t       at   = key.hash & mask;
+    while (index_[at].count != 0) at = (at + 1) & mask;
+    index_[at] = key;
+    const size_t bit = key.hash & (64 * filter_.size() - 1);
+    filter_[bit / 64] |= uint64_t{1} << bit % 64;
+}
+
+/// Doubles the index, which is at most half full and has a power of 2 as size.
+inline void Dictionaries::growIndex() {
+    std::vector<Key> old(std::max<size_t>(16, 2 * index_.size()));
+    filter_.assign(old.size() / 8, 0);
+    index_.swap(old);
+    for (const Key& key : old)
+        if (key.count != 0) insertKey(key);
+}
+
 } // namespace delta003_detail
 
 // ── Setup and packets ───────────────────────────────────────────────────────
@@ -252,6 +322,7 @@ std::span<std::byte> RowCodecDelta003<LayoutType>::serialize(const RowType& row,
         gradients_.assign(cellBytes(row), std::byte{0});
         prev_values_.assign(cellBytes(row), std::byte{0});
         prev_strings_.assign(all_.strings().size(), std::string());
+        dictionaries_.reset(prev_strings_.size());
         new_.clear();
     } else {
         findNewSlots(row);
@@ -335,6 +406,18 @@ std::byte* RowCodecDelta003<LayoutType>::writeActivation(const RowType& row, std
     return out;
 }
 
+/// Appends the cell of a changed string. Not inline: most strings do not change, and this
+/// code would slow down the loop over them.
+template<typename LayoutType>
+BCSV_NOINLINE std::byte* RowCodecDelta003<LayoutType>::encodeString(size_t column, std::string_view value, std::byte* out) {
+    using namespace delta003_detail;
+    prev_strings_[column] = value;
+    if (const size_t number = dictionaries_.findOrAdd(column, value); number != Dictionaries::NO_ENTRY)
+        return writeVle(out, number << 1);
+    out = writeVle(out, value.size() << 1 | 1);
+    return std::copy_n(reinterpret_cast<const std::byte*>(value.data()), value.size(), out);
+}
+
 /// Appends the cells at `out` and passes the code of each to putCode(). Returns the end.
 template<typename LayoutType>
 template<typename T, typename PutCode>
@@ -346,14 +429,11 @@ BCSV_ALWAYS_INLINE std::byte* RowCodecDelta003<LayoutType>::encodeCells(
 
     if constexpr (std::is_same_v<T, std::string>) {
         for (const Slot& slot : slots) {
-            const std::string_view value = stringValue(row, slot);
-            std::string&           prev  = prev_strings_[slot.index - first_string_];
-            const bool             changed = value != prev;
+            const size_t           column  = slot.index - first_string_;
+            const std::string_view value   = stringValue(row, slot);
+            const bool             changed = value != prev_strings_[column];
             putCode(changed);
-            if (!changed) continue;
-            out = writeVle(out, value.size() << 1 | 1);   // a literal
-            out = std::copy_n(reinterpret_cast<const std::byte*>(value.data()), value.size(), out);
-            prev = value;
+            if (changed) out = encodeString(column, value, out);
         }
     } else {
         // Locals, because a store through std::byte* may alias every member.
@@ -408,6 +488,7 @@ void RowCodecDelta003<LayoutType>::deserialize(std::span<const std::byte> buffer
                 else store(cells(row) + slot.offset, T{});
             }
         });
+        dictionaries_.reset(all_.strings().size());
         new_.clear();
     }
     const SlotList& coded      = key_row_ ? all_ : active_;
@@ -466,6 +547,27 @@ size_t RowCodecDelta003<LayoutType>::readActivation(std::span<const std::byte> b
     return pos;
 }
 
+/// Reads the cell of a changed string at buffer[pos]. Returns its end. Not inline, as encodeString().
+template<typename LayoutType>
+BCSV_NOINLINE size_t RowCodecDelta003<LayoutType>::decodeString(
+    size_t column, std::string& cell, std::span<const std::byte> buffer, size_t pos)
+{
+    using namespace delta003_detail;
+    const size_t text  = readVle(buffer.data(), buffer.size(), pos);
+    const size_t value = text >> 1;
+    if ((text & 1) == 0) {
+        if (value >= dictionaries_.size(column)) rejectRow("Unknown dictionary entry.");
+        cell = dictionaries_.entry(column, value);
+        return pos;
+    }
+    if (value > MAX_STRING_LENGTH) rejectRow("String too long.");
+    if (value > buffer.size() - pos) rejectRow("Row ends within a string.");
+    const std::string_view literal(reinterpret_cast<const char*>(buffer.data()) + pos, value);
+    cell = literal;
+    dictionaries_.add(column, literal);
+    return pos + value;
+}
+
 /// Reads the cells at buffer[pos], whose codes come from nextCode(). Returns their end.
 template<typename LayoutType>
 template<typename T, typename NextCode>
@@ -482,13 +584,7 @@ BCSV_ALWAYS_INLINE size_t RowCodecDelta003<LayoutType>::decodeCells(
             const size_t code = nextCode();
             if (code == 0) continue;
             if (code != 1) rejectRow("Invalid column code.");
-            const size_t text = readVle(src, size, pos);
-            if ((text & 1) == 0) rejectRow("Unknown dictionary entry.");
-            const size_t length = text >> 1;
-            if (length > MAX_STRING_LENGTH) rejectRow("String too long.");
-            if (length > size - pos) rejectRow("Row ends within a string.");
-            assignCell(stringCell(row, slot), src + pos, length);
-            pos += length;
+            pos = decodeString(slot.index - first_string_, stringCell(row, slot), buffer, pos);
         }
     } else {
         // Locals, because a store through std::byte* may alias every member.
