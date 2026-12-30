@@ -425,7 +425,7 @@ static bool acceptMisfit(bcsv::CellStatus status, bcsv::ColumnType t, std::strin
         if (is_float) {
             bcsv::visitColumnType(t, [&]<typename T>() {
                 if constexpr (bcsv::detail::is_float_v<T>) {
-                    const T stored(v.d);
+                    const T stored = static_cast<T>(v.d);
                     const double error = std::fabs(static_cast<double>(stored) - v.d);
                     within = error != 0.0 && error <= tol;   // 0: v.d itself is rounded
                     if (status == bcsv::CellStatus::OUT_OF_RANGE)
