@@ -61,7 +61,7 @@ struct Config {
 
     // General
     bool   verbose       = false;
-    bool   deep          = false;             // decompress and parse every row
+    bool   deep          = false;             // also read every row by index
     bool   list_profiles = false;
 };
 

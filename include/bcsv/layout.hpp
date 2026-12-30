@@ -550,8 +550,7 @@ namespace bcsv {
             if(columnTypes().size() != other.columnTypes().size()) {
                 return false;
             } 
-            return columnTypes().empty()
-                || memcmp(columnTypes().data(), other.columnTypes().data(), columnTypes().size() * sizeof(ColumnType)) == 0;   
+            return std::equal(columnTypes().begin(), columnTypes().end(), other.columnTypes().begin());
         } else {
             return false;
         }

@@ -1774,3 +1774,22 @@ def test_damage_is_an_error_in_every_reading_tool(tools, tmp_path, row_codec, fi
                 assert not out.exists(), (where, tool)
         if where.startswith("footer"):   # bcsvHeader reads no rows
             assert run_tool(tools["bcsvHeader"], bad, check=False).returncode == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="not allowed in a file name")
+def test_json_output_with_control_characters(tools, tmp_path):
+    """They have to be escaped in JSON; so do quotes."""
+    name = 'a\x01\x1f"b'
+    csv_path, path = tmp_path / f"{name}.csv", tmp_path / f"{name}.bcsv"
+    csv_path.write_text("x\x02y\n1\n2\n")
+
+    def blob(r):
+        return json.loads(next(line for line in r.stderr.splitlines() if line.startswith("{")))
+
+    r = run_tool(tools["csv2bcsv"], "--benchmark", "--json", csv_path, path)
+    assert blob(r)["output_file"] == str(path)
+    r = run_tool(tools["bcsv2csv"], "--benchmark", "--json", path, tmp_path / "out.csv")
+    assert blob(r)["input_file"] == str(path)
+    info = json.loads(run_tool(tools["bcsvValidate"], "-i", path, "--json").stdout)
+    assert (info["file"], info["columns"][0]["name"]) == (str(path), "x\x02y")
+    assert json.loads(run_tool(tools["bcsvRepair"], "-i", path, "--dry-run", "--json").stdout)["input"] == str(path)

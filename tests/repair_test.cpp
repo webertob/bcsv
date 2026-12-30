@@ -1116,6 +1116,95 @@ TEST_F(RepairTest, ZeroFillInAZeroOrderHoldFileIsReported) {
     }
 }
 
+// The file ends, or zero bytes start, at every byte of the last two rows of the open
+// packet, of its end marker and of its checksum. Regressions: all rows of the packet were
+// dropped if zeros had replaced the end marker or the checksum; and a row that cannot be
+// decoded was kept, with the zeros behind it as repeats in a zero-order-hold file.
+TEST_F(RepairTest, RepairKeepsTheRowsThatTheReaderDelivers) {
+    constexpr int kRows = 40;
+    Layout layout;
+    layout.addColumn({"i", ColumnType::INT32});
+    layout.addColumn({"s", ColumnType::STRING});
+    auto write = [&](auto&& writer, const std::string& path, size_t level, FileFlags flags) {
+        ASSERT_TRUE(writer.open(path, true, level, 64, flags)) << writer.getErrorMsg();
+        for (int i = 0; i < kRows; ++i) {
+            writer.row().set(0, int32_t{i * 7919 + 1});
+            writer.row().set(1, "text " + std::to_string(i * 104729));
+            writer.writeRow();
+            if (i == kRows / 2) writer.flush();   // a complete packet in front
+        }
+        writer.close();
+    };
+    // The rows, and whether they end with an error.
+    auto read = [&](const std::string& path) {
+        std::pair<std::vector<std::string>, bool> result;
+        Reader<Layout> reader;
+        EXPECT_TRUE(reader.open(path)) << reader.getErrorMsg();
+        try {
+            while (reader.readNext()) {
+                result.first.push_back(std::to_string(reader.row().get<int32_t>(0)) + reader.row().get<std::string>(1));
+            }
+        } catch (const std::exception&) {
+            result.second = true;
+        }
+        return result;
+    };
+    for (size_t level : {0u, 1u}) {
+        for (auto codec : {RowCodec::Flat, RowCodec::ZoH, RowCodec::Delta, RowCodec::DeltaSparse}) {
+            const auto path = testFile("full.bcsv");
+            switch (codec) {
+                case RowCodec::Flat:  write(WriterFlat<Layout>(layout), path, level, FileFlags::NONE); break;
+                case RowCodec::ZoH:   write(WriterZoH<Layout>(layout), path, level, FileFlags::ZERO_ORDER_HOLD); break;
+                case RowCodec::Delta: write(WriterDelta<Layout>(layout), path, level, FileFlags::DELTA_ENCODING); break;
+                case RowCodec::DeltaSparse: write(WriterDeltaSparse<Layout>(layout), path, level, FileFlags::NONE); break;
+            }
+            stripFooter(path);
+            const std::string whole = readBytes(path);
+            constexpr size_t kPacketEnd = 5 + sizeof(uint64_t);   // end marker, checksum
+            for (size_t missing = 1; missing <= kPacketEnd + 40; ++missing) {
+                for (size_t zeros : {0u, 300u}) {
+                    SCOPED_TRACE("level " + std::to_string(level) + ", row codec " + std::to_string(static_cast<int>(codec))
+                                 + ", " + std::to_string(missing) + " bytes missing, " + std::to_string(zeros) + " zeros");
+                    const auto cut = testFile("cut.bcsv"), repaired = testFile("repaired.bcsv");
+                    std::ofstream(cut, std::ios::binary) << whole.substr(0, whole.size() - missing) << std::string(zeros, '\0');
+                    auto expected = read(cut);
+                    if (missing <= kPacketEnd) {
+                        ASSERT_GE(expected.first.size(), static_cast<size_t>(kRows));
+                    }
+                    ASSERT_EQ(repairCopy(cut, repaired).exit_code, 0);
+                    const auto kept = read(repaired);
+                    EXPECT_FALSE(kept.second) << "the repaired file cannot be read";
+                    // A row whose last bytes are among the zeros may have lost its end: the repair drops it.
+                    if (zeros > 0 && codec != RowCodec::ZoH && kept.first.size() < expected.first.size()) expected.first.pop_back();
+                    EXPECT_TRUE(kept.first == expected.first)
+                        << kept.first.size() << " rows, the reader delivers " << expected.first.size();
+                }
+            }
+        }
+    }
+}
+
+// Zero bytes at the end of the file are no excuse for a packet that is damaged.
+TEST_F(RepairTest, DamagedPacketInFrontOfZeroFillIsNotKept) {
+    auto path = testFile("damaged_zeros.bcsv");
+    writeFile(path, kIndexedRows, RowCodec::Flat, 0, FileFlags::NONE, 64);
+    const auto index = readFooter(path).packetIndex();
+    ASSERT_GE(index.size(), 3u);
+    stripFooter(path);
+    truncateFile(path, fs::file_size(path) - 4);   // within the checksum
+    appendZeros(path, 300);
+    const std::string crashed = readBytes(path);
+    for (const auto& packet : {index[1], index.back()}) {
+        std::ofstream(path, std::ios::binary) << crashed;
+        corruptByte(path, packet.byte_offset + sizeof(PacketHeader) + 100);
+        expectRefusedInPlace(path);
+        EXPECT_TRUE(jsonContains(dryRunJson(path).stdout_text, "rows_recovered", std::to_string(packet.first_row) + ","));
+    }
+    std::ofstream(path, std::ios::binary) << crashed;
+    EXPECT_EQ(runRepair({"-i", path, "--in-place"}).exit_code, 0);
+    verifyRepairedFile(path, kIndexedRows);
+}
+
 // A packet cannot start with a repeat: zeros right behind a packet header are
 // not rows, in a zero-order-hold file neither.
 TEST_F(RepairTest, ZeroFillBehindAPacketHeaderIsNotRows) {

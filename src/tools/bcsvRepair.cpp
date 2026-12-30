@@ -98,21 +98,7 @@ struct RepairResult {
 
 // ── JSON helpers ────────────────────────────────────────────────────
 
-static std::string jsonStr(const std::string& s) {
-    std::string out = "\"";
-    for (char c : s) {
-        switch (c) {
-            case '"':  out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n";  break;
-            case '\r': out += "\\r";  break;
-            case '\t': out += "\\t";  break;
-            default:   out += c;      break;
-        }
-    }
-    out += '"';
-    return out;
-}
+using bcsv_cli::jsonStr;
 
 // ── Row walking ─────────────────────────────────────────────────────
 
@@ -204,6 +190,22 @@ static bool computePartialPacketHash(const std::string& filepath,
 
     outHash = hash.finalize();
     return true;
+}
+
+/// Whether the checksum behind the rows in [start, end) and the end marker is right as
+/// far as it was written: up to `content_end`, zero bytes follow. True if none of it was.
+static bool checksumMatchesUpTo(const std::string& path, uint64_t start, uint64_t end, uint64_t content_end) {
+    uint8_t marker[8];
+    size_t marker_size = 0;
+    uint64_t checksum = 0;
+    if (!computePartialPacketHash(path, start, end, marker, marker_size, checksum)) return false;
+    if (content_end <= end + marker_size) return true;
+    const uint64_t written = content_end - end - marker_size;
+    uint64_t stored = 0;
+    std::ifstream is(path, std::ios::binary);
+    is.seekg(static_cast<std::streamoff>(end + marker_size));
+    return written <= sizeof(stored) && is.read(reinterpret_cast<char*>(&stored), static_cast<std::streamsize>(written))
+        && std::memcmp(&stored, &checksum, static_cast<size_t>(written)) == 0;
 }
 
 // ── Output helpers ──────────────────────────────────────────────────
@@ -582,6 +584,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
     const uint64_t content_end = contentEnd(cut_offset);
     bool only_a_cut_row_is_left = false;
     bcsv::RowWalk salvage;
+    bool tail_damaged = false;
     if (scan.has_tail) {
         const size_t tail_idx = scan.index.size();
         const bcsv::PacketScan& tail = scan.tail;
@@ -590,6 +593,11 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
         if (tail.truncated || (!result.had_footer && isZeroFilled(content_end) && !tail.only_size_wrong)) {
             std::ifstream rows(cfg.input_file, std::ios::binary);
             salvage = bcsv::walkCutPacket(rows, file_header, layout, scan, content_end, /*decode=*/!cfg.ignore_header_checksum);
+            if (!tail.truncated && tail.rows > 0 && !checksumMatchesUpTo(cfg.input_file, scan.tail_offset + sizeof(bcsv::PacketHeader),
+                                                        salvage.end, content_end)) {
+                salvage = {};
+                tail_damaged = true;    // not only zero-filled
+            }
         }
         if (salvage.rows > 0) {
             // Row-framed packet cut by the end of the file: keep its complete
@@ -700,7 +708,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
         ends_early = total_rows > 0
             && (!scan.index.empty() || header_has_checksum)
             && (!scan.has_tail ? bcsv::detail::packetsEndAt(rest, effective_cut, header_size)
-                : salvage.intact || (isZeroFilled(content_end) && !scan.tail.only_size_wrong && trailer.start_magic != bcsv::FOOTER_EIDX_MAGIC
+                : salvage.intact || (isZeroFilled(content_end) && !tail_damaged && !scan.tail.only_size_wrong && trailer.start_magic != bcsv::FOOTER_EIDX_MAGIC
                     && !bcsv::detail::packetOrFooterFollows(rest, scan.tail_offset + 1, total_rows, header_size)));
         if (metadata.empty() && magic == bcsv::FOOTER_BID2_MAGIC) {
             result.warnings.push_back("The footer is damaged: its metadata is lost");

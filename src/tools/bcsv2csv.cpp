@@ -514,8 +514,8 @@ int main(int argc, char* argv[]) {
             if (config.json_output) {
                 // JSON blob — always to stderr to avoid corrupting CSV on stdout
                 std::cerr << "{\"tool\":\"bcsv2csv\""
-                          << ",\"input_file\":\"" << config.input_file << "\""
-                          << ",\"output_file\":\"" << config.output_file << "\""
+                          << ",\"input_file\":" << bcsv_cli::jsonStr(config.input_file)
+                          << ",\"output_file\":" << bcsv_cli::jsonStr(config.output_file)
                           << ",\"rows\":" << output_rows_written
                           << ",\"columns\":" << csv_layout.columnCount()
                           << ",\"input_bytes\":" << input_file_size
