@@ -259,14 +259,29 @@ jobs:
 
       - name: Build
         # -k 0: report the errors of all files, not only of the first one
-        run: cmake --build --preset ${{ matrix.build-preset }} --parallel -- -k 0
+        shell: bash
+        run: |
+          cmake --build --preset ${{ matrix.build-preset }} --parallel -- -k 0 > build.log 2>&1 && exit 0
+          rc=$?
+          join() { cut -c1-400 | awk '{printf "%s%%0A", $0}'; }
+          msg=$(grep -E 'error [A-Z]+[0-9]+|error:|fatal error|internal compiler|out of (heap|memory)' build.log | awk '!seen[$0]++' | head -30 | join)
+          [ -n "$msg" ] || msg=$(tail -30 build.log | join)
+          echo "::error title=build::$msg"
+          exit $rc
 
       - name: Install pytest
         run: python -m pip install pytest
 
       # Every matrix entry is a single-config Ninja preset, so no -C.
       - name: Test
-        run: ctest --test-dir ${{ matrix.build-dir }} --output-on-failure --timeout 300
+        shell: bash
+        run: |
+          ctest --test-dir ${{ matrix.build-dir }} --output-on-failure --timeout 300 > test.log 2>&1 && exit 0
+          rc=$?
+          join() { cut -c1-300 | awk '{printf "%s%%0A", $0}'; }
+          echo "::error title=failed-tests::$(sed -n '/tests passed,/,$p' test.log | head -60 | join)"
+          echo "::error title=details::$(grep -B4 -A8 -E 'Failure$|: Failure|unknown file|^E  |Assertion|Traceback|\*\*\*Exception' test.log | head -80 | join)"
+          exit $rc
 
   # ────────────────────────────────────────────────────────────────
   # Release builds — every CI run: a `ci/**` push is the only look at
@@ -358,14 +373,29 @@ jobs:
 
       - name: Build
         # -k 0: report the errors of all files, not only of the first one
-        run: cmake --build --preset ${{ matrix.build-preset }} --parallel -- -k 0
+        shell: bash
+        run: |
+          cmake --build --preset ${{ matrix.build-preset }} --parallel -- -k 0 > build.log 2>&1 && exit 0
+          rc=$?
+          join() { cut -c1-400 | awk '{printf "%s%%0A", $0}'; }
+          msg=$(grep -E 'error [A-Z]+[0-9]+|error:|fatal error|internal compiler|out of (heap|memory)' build.log | awk '!seen[$0]++' | head -30 | join)
+          [ -n "$msg" ] || msg=$(tail -30 build.log | join)
+          echo "::error title=build::$msg"
+          exit $rc
 
       - name: Install pytest
         run: python -m pip install pytest
 
       # Every matrix entry is a single-config Ninja preset, so no -C.
       - name: Test
-        run: ctest --test-dir ${{ matrix.build-dir }} --output-on-failure --timeout 300
+        shell: bash
+        run: |
+          ctest --test-dir ${{ matrix.build-dir }} --output-on-failure --timeout 300 > test.log 2>&1 && exit 0
+          rc=$?
+          join() { cut -c1-300 | awk '{printf "%s%%0A", $0}'; }
+          echo "::error title=failed-tests::$(sed -n '/tests passed,/,$p' test.log | head -60 | join)"
+          echo "::error title=details::$(grep -B4 -A8 -E 'Failure$|: Failure|unknown file|^E  |Assertion|Traceback|\*\*\*Exception' test.log | head -80 | join)"
+          exit $rc
 
       # A wrong result that only MSVC's optimizer produces cannot be reproduced
       # elsewhere; the object files show the code it generated.
