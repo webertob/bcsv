@@ -13,6 +13,7 @@
 
 #include <cstdlib>
 #include <new>
+#include <vector>    // std::_Container_proxy of MSVC
 
 namespace bcsv_test {
 thread_local size_t allocated_bytes = 0;
@@ -28,9 +29,19 @@ thread_local size_t allocations_before_failure = ALLOCATIONS_NEVER_FAIL;
 #else
 #define BCSV_TEST_NOINLINE
 #endif
+// The debug STL of MSVC allocates a proxy for each container inside constructors that are noexcept: a failure
+// injected there terminates the program, whatever the code under test does. So that allocation never fails.
+static bool isDebugProxy([[maybe_unused]] size_t size) {
+#if defined(_MSC_VER) && _ITERATOR_DEBUG_LEVEL == 2
+    return size == sizeof(std::_Container_proxy);
+#else
+    return false;
+#endif
+}
+
 BCSV_TEST_NOINLINE void* operator new(size_t size) {
     using namespace bcsv_test;
-    if (allocations_before_failure != ALLOCATIONS_NEVER_FAIL) {
+    if (allocations_before_failure != ALLOCATIONS_NEVER_FAIL && !isDebugProxy(size)) {
         if (allocations_before_failure == 0) throw std::bad_alloc();
         --allocations_before_failure;
     }
