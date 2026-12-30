@@ -124,7 +124,7 @@ csv2bcsv --skip-header --names 'time,value' data.csv  # Replace a junk header
 csv2bcsv --types 'id=uint64,3:5=float' data.csv       # Force column types
 csv2bcsv --rows '0:9999' --cols '0:3,temp' data.csv   # Convert a subset
 csv2bcsv --sample 0 data.csv                          # Full pre-scan (one write pass)
-csv2bcsv --row-codec delta_sparse wide.csv out.bcsv   # Many columns that rarely change; reading needs 1.6
+csv2bcsv --row-codec delta_sparse wide.csv out.bcsv   # Many columns that rarely change, or repeated strings; reading needs 1.6
 csv2bcsv --benchmark data.csv output.bcsv             # Measure throughput
 ```
 

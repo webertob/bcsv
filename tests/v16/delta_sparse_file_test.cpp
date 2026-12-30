@@ -29,7 +29,7 @@ namespace fs = std::filesystem;
 using namespace bcsv;
 using namespace bcsv_test::corrupt;
 
-constexpr size_t FLAGS_OFFSET         = 16;
+constexpr size_t FLAGS_OFFSET = 16;
 
 struct FileCodecCase { size_t level; FileFlags flags; };
 const FileCodecCase FILE_CODECS[] = {
@@ -55,10 +55,10 @@ LayoutT makeLayout() {
     }
 }
 
-/// Changes in every row, sometimes, only late, or never.
+/// Changes in every row, sometimes (and comes back: a dictionary entry), only late, or never.
 struct Cells {
     explicit Cells(size_t i)
-        : t(static_cast<int64_t>(i * i)), mode("mode " + std::to_string(i / 70)), x(i < 500 ? 1.5 : 0.25 * static_cast<double>(i)),
+        : t(static_cast<int64_t>(i * i)), mode("mode " + std::to_string(i / 7 % 5)), x(i < 500 ? 1.5 : 0.25 * static_cast<double>(i)),
           on(i / 3 % 2 == 0), gear(static_cast<uint8_t>(i / 1000)) {}
     int64_t     t;
     std::string mode;

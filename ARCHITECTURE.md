@@ -393,7 +393,7 @@ and the tables in `VERSIONING.md` § Codec Registry.
 - `Flat001` — dense flat encoding, version 001
 - `ZoH001` — zero-order-hold, version 001
 - `Delta002` — delta + VLE encoding with type-grouped loops
-- `Delta003` — as Delta002, without cost for idle columns
+- `Delta003` — as Delta002, without cost for idle columns; repeated strings become references
 - Future formats follow the same pattern.
 
 #### Row ↔ Codec Access Pattern
