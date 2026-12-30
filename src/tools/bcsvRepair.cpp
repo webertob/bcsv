@@ -47,6 +47,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -92,21 +93,7 @@ struct RepairResult {
 
 // ── JSON helpers ────────────────────────────────────────────────────
 
-static std::string jsonStr(const std::string& s) {
-    std::string out = "\"";
-    for (char c : s) {
-        switch (c) {
-            case '"':  out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n";  break;
-            case '\r': out += "\\r";  break;
-            case '\t': out += "\\t";  break;
-            default:   out += c;      break;
-        }
-    }
-    out += '"';
-    return out;
-}
+using bcsv_cli::jsonStr;
 
 // ── Row walking ─────────────────────────────────────────────────────
 
@@ -119,6 +106,7 @@ struct RowWalk {
     uint64_t repeats_at_end = 0;              // how many of them are ZoH repeats at the very end
     uint64_t largest_record = 0;              // bytes of the largest record
     Stop     stop           = Stop::END;
+    std::string error;                        // why it stopped, if there is more to say than the packet scan does
 
     void add(uint64_t record_bytes, bool repeat) {
         ++rows;
@@ -336,41 +324,65 @@ static bool endsWithAStreamRow(const std::string& path, uint64_t begin, uint64_t
 
 // ── Partial packet recovery ─────────────────────────────────────────
 
-/// Walk the complete rows scanPackets() found in a cut row-framed packet, in
-/// [start, end), up to the first zero-length record that is not a row.
-static RowWalk walkCutPacket(const std::string& filepath, uint64_t start, uint64_t end,
-                             ZeroRecords zero) {
-    RowWalk walk;
-    walk.end = start;
-    std::ifstream is(filepath, std::ios::binary);
-    is.seekg(static_cast<std::streamoff>(start));
-    while (walk.end < end) {
-        uint64_t rowLen = 0;
-        size_t vle_bytes = 0;
-        try {
-            vle_bytes = bcsv::vleDecode<uint64_t, true>(is, rowLen);
-        } catch (const std::exception&) {
-            walk.stop = RowWalk::Stop::DAMAGED;   // the file changed under us
-            return walk;
-        }
-        if (rowLen == 0 && !zero.allowed(walk.rows)) {
-            walk.stop = RowWalk::Stop::DAMAGED;
-            return walk;
-        }
-        is.ignore(static_cast<std::streamsize>(rowLen));
-        walk.add(vle_bytes + rowLen, rowLen == 0);
+/// The offset behind the last byte that is not zero, or `from`: a crash can leave zero bytes at the end.
+static uint64_t endOfContent(const std::string& path, uint64_t from, uint64_t file_size) {
+    std::ifstream is(path, std::ios::binary);
+    std::vector<char> chunk(64 * 1024);
+    for (uint64_t end = file_size; end > from;) {
+        const uint64_t size = std::min<uint64_t>(chunk.size(), end - from);
+        is.seekg(static_cast<std::streamoff>(end - size));
+        if (!is.read(chunk.data(), static_cast<std::streamsize>(size))) return end;   // cannot tell
+        const auto last = std::string_view(chunk.data(), static_cast<size_t>(size)).find_last_not_of('\0');
+        if (last != std::string_view::npos) return end - size + last + 1;
+        end -= size;
     }
-    walk.stop = RowWalk::Stop::CUT;
-    return walk;
+    return from;
 }
 
-/// Bytes of the largest row of a complete row-framed packet: [start, end) with its
-/// header, terminator and checksum.
-static uint64_t largestRow(const std::string& filepath, uint64_t start, uint64_t end, ZeroRecords zero) {
-    uint64_t term = 0;
-    const size_t term_len = bcsv::vleEncode<uint64_t, true>(bcsv::PCKT_TERMINATOR, &term, sizeof(term));
-    return walkCutPacket(filepath, start + sizeof(bcsv::PacketHeader),
-                         end - sizeof(uint64_t) - term_len, zero).largest_record;
+/// The rows that the readers deliver from the row-framed packet at `offset`: up to the
+/// end of the packet or file, or the first record that is no row or cannot be decoded.
+/// That one was cut (Stop::CUT) if the file ends in it, or if its end is among the zero
+/// bytes behind `content_end`; otherwise it is damaged.
+static RowWalk walkCutPacket(const std::string& path, const bcsv::FileHeader& header,
+                             const bcsv::Layout& layout, uint64_t offset, uint64_t content_end) {
+    const ZeroRecords zero{header.hasFlag(bcsv::FileFlags::ZERO_ORDER_HOLD),
+                           bcsv::detail::dataColumnCount(layout) == 0};
+    std::ifstream is(path, std::ios::binary);
+    RowWalk walk;
+    walk.end = offset + sizeof(bcsv::PacketHeader);
+    walk.stop = RowWalk::Stop::CUT;
+    bcsv::Row row(layout);
+    bcsv::FileCodecDispatch file_codec;
+    bcsv::RowCodecDispatch<bcsv::Layout> row_codec;
+    try {
+        file_codec.select(header.versionMinor(), header.getCompressionLevel(), header.getFlags());
+        row_codec.selectCodec(header.versionMinor(), header.getFlags(), row.layout());
+        is.seekg(static_cast<std::streamoff>(bcsv::FileHeader::getBinarySize(layout)));
+        file_codec.setupRead(is, header);
+        if (!file_codec.seekToPacket(is, static_cast<std::streamoff>(offset))) return walk;
+        while (true) {
+            const auto bytes = file_codec.readRow(is);
+            if (bytes.data() == bcsv::EOF_SENTINEL.data()) return walk;
+            const auto end = static_cast<uint64_t>(std::streamoff(is.tellg()));
+            const bool repeat = bytes.data() == bcsv::ZOH_REPEAT_SENTINEL.data();
+            if (repeat && !zero.allowed(walk.rows)) {
+                // Of more than one byte: the start of an end marker, with zeros behind it.
+                const bool marker = end - walk.end > 1 && end > content_end;
+                walk.stop = marker ? RowWalk::Stop::CUT : RowWalk::Stop::DAMAGED;
+                walk.error = "zero bytes where a row should start";
+                return walk;
+            }
+            if (!repeat) row_codec.deserialize(bytes, row);
+            walk.add(end - walk.end, repeat);
+        }
+    } catch (const std::bad_alloc&) {
+        throw;
+    } catch (const std::exception& ex) {
+        const bool cut = is.good() && static_cast<uint64_t>(std::streamoff(is.tellg())) > content_end;
+        walk.stop = cut ? RowWalk::Stop::CUT : RowWalk::Stop::DAMAGED;
+        walk.error = ex.what();
+        return walk;
+    }
 }
 
 /// Whether the file holds only zero bytes from `begin` on.
@@ -549,6 +561,22 @@ static bool computePartialPacketHash(const std::string& filepath,
 
     outHash = hash.finalize();
     return true;
+}
+
+/// Whether the checksum behind the rows in [start, end) and the end marker is right as
+/// far as it was written: up to `content_end`, zero bytes follow. True if none of it was.
+static bool checksumMatchesUpTo(const std::string& path, uint64_t start, uint64_t end, uint64_t content_end) {
+    uint8_t marker[8];
+    size_t marker_size = 0;
+    uint64_t checksum = 0;
+    if (!computePartialPacketHash(path, start, end, marker, marker_size, checksum)) return false;
+    if (content_end <= end + marker_size) return true;
+    const uint64_t written = content_end - end - marker_size;
+    uint64_t stored = 0;
+    std::ifstream is(path, std::ios::binary);
+    is.seekg(static_cast<std::streamoff>(end + marker_size));
+    return written <= sizeof(stored) && is.read(reinterpret_cast<char*>(&stored), static_cast<std::streamsize>(written))
+        && std::memcmp(&stored, &checksum, static_cast<size_t>(written)) == 0;
 }
 
 // ── Output helpers ──────────────────────────────────────────────────
@@ -790,9 +818,9 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
     // A record cut by the end of the file is one row that never was complete. But
     // a damaged length can make any record look cut, with whole rows behind it:
     // only a remainder of the size of a row is taken for the plain case.
-    auto onlyACutRowIsLeft = [&](const RowWalk& walk) {
+    auto onlyACutRowIsLeft = [&](const RowWalk& walk, uint64_t content_end) {
         return walk.stop == RowWalk::Stop::CUT
-            && result.file_size_original - walk.end <= 2 * walk.largest_record;
+            && content_end <= walk.end + 2 * walk.largest_record;
     };
 
     if (isStreamMode) {
@@ -821,7 +849,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
                 + " bytes after last valid row (truncated/corrupt)");
             const bool zero_fill = walk.rows > 0 && !zero.no_columns && onlyZerosFrom(cfg.input_file, walk.end)
                 && zerosAreNoRepeats(cfg.input_file, file_header, layout, header_size);
-            if (!zero_fill && (!onlyACutRowIsLeft(walk)
+            if (!zero_fill && (!onlyACutRowIsLeft(walk, result.file_size_original)
                 || endsWithAStreamRow(cfg.input_file, walk.end, result.file_size_original))) {
                 result.rows_discarded.reset();
             }
@@ -872,15 +900,22 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
     new_footer = bcsv::FileFooter(scan.index, 0);
     cut_offset = scan.end;
 
+    const uint64_t content_end = endOfContent(cfg.input_file, cut_offset, result.file_size_original);
     bool only_a_cut_row_is_left = false;
+    RowWalk salvage;                          // the rows of a last packet that is not complete
     if (scan.has_tail) {
         const size_t tail_idx = scan.index.size();
         const bcsv::PacketScan& tail = scan.tail;
         result.had_damage = true;
-        RowWalk salvage;
-        if (tail.truncated && tail.rows > 0) {
-            salvage = walkCutPacket(cfg.input_file, scan.tail_offset + sizeof(bcsv::PacketHeader),
-                                    tail.end, zero);
+        // Zero bytes at the end of the file can also have replaced the end marker of the
+        // packet or its checksum; then it is not cut, but its rows are complete.
+        if (tail.rows > 0 && (tail.truncated || content_end < result.file_size_original)) {
+            salvage = walkCutPacket(cfg.input_file, file_header, layout, scan.tail_offset, content_end);
+            if (!tail.truncated && (salvage.stop != RowWalk::Stop::CUT
+                || !checksumMatchesUpTo(cfg.input_file, scan.tail_offset + sizeof(bcsv::PacketHeader),
+                                        salvage.end, content_end))) {
+                salvage = {};
+            }
         }
         if (salvage.rows > 0) {
             // Row-framed packet cut by the end of the file: keep its complete
@@ -892,11 +927,11 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
             partial_cut = salvage.end;
             new_footer.addPacketEntry(scan.tail_offset, scan.rows);
             total_rows += salvage.rows;
-            only_a_cut_row_is_left = onlyACutRowIsLeft(salvage);
+            only_a_cut_row_is_left = onlyACutRowIsLeft(salvage, content_end);
             result.rows_recovered_partial = salvage.rows;
             result.warnings.push_back(
                 "Packet " + std::to_string(tail_idx) + " ("
-                + (salvage.stop == RowWalk::Stop::DAMAGED ? "zero bytes where a row should start" : tail.error)
+                + (salvage.error.empty() ? tail.error : salvage.error)
                 + "): " + std::to_string(salvage.rows) + " rows recovered (partial recovery)");
             if (salvage.repeats_at_end >= ZERO_TAIL_WARNING_ROWS) {
                 result.warnings.push_back(zeroTailWarning(salvage.repeats_at_end));
@@ -969,11 +1004,11 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
               || (!zero.no_columns && onlyZerosFrom(cfg.input_file, effective_cut)
                   && zerosAreNoRepeats(cfg.input_file, file_header, layout, header_size + sizeof(bcsv::PacketHeader)))
             : holdsNoPacket(cfg.input_file, rest, result.file_size_original, zero.no_columns);
-        if (!nothing_lost && !batch && !need_partial_write && scan.has_tail && scan.tail.truncated
-            && scan.tail.rows == 0 && !scan.index.empty()) {
+        if (!nothing_lost && !batch && !need_partial_write && scan.has_tail && !scan.index.empty()
+            && ((scan.tail.truncated && scan.tail.rows == 0) || salvage.stop == RowWalk::Stop::CUT)) {
             // The first row of a packet is cut.
-            nothing_lost = result.file_size_original - rest
-                <= 2 * largestRow(cfg.input_file, scan.index.back().byte_offset, scan.end, zero);
+            nothing_lost = content_end <= rest + 2 * walkCutPacket(cfg.input_file, file_header, layout,
+                scan.index.back().byte_offset, content_end).largest_record;
         }
         // Without a complete packet nothing has confirmed the codec in the header.
         if (!batch && scan.has_tail && scan.index.empty()

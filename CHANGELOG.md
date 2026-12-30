@@ -44,6 +44,11 @@ the API stays compatible.
 - **`bcsvRepair`:** `rows_discarded` is no longer 0 for a stream file in which a
   damaged row length hides complete rows, and no longer unknown for a file
   that ends with zero bytes.
+- **`bcsvRepair`** keeps the rows that the readers deliver from an interrupted
+  `packet`/`packet_lz4` file with zero bytes at its end. It dropped all rows of the
+  last packet if zeros had replaced its end marker or checksum, and could keep a row
+  that cannot be decoded, and the zeros behind it as rows; the repaired file then
+  raised an error when it was read.
 - **Sampler (C++, C, Python, C#, Unity):** setting an expression on a `Sampler`
   that has delivered rows discards the current row. It could go on returning the
   row, or the columns, of the previous selection. `sourceRowPos()` is 0 and
