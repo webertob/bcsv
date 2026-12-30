@@ -296,6 +296,24 @@ protected:
         truncateFile(path, fs::file_size(path) - term_len - sizeof(uint64_t));
     }
 
+    static void flipBit(const std::string& path, uintmax_t offset, int bit) {
+        std::fstream f(path, std::ios::binary | std::ios::in | std::ios::out);
+        f.seekg(static_cast<std::streamoff>(offset));
+        const char byte = static_cast<char>(f.get() ^ (1 << bit));
+        f.seekp(static_cast<std::streamoff>(offset));
+        f.put(byte);
+        ASSERT_TRUE(f.good());
+    }
+
+    void expectRefusedInPlace(const std::string& path, std::vector<std::string> options = {}) {
+        const std::string before = readBytes(path);
+        options.insert(options.begin(), {"-i", path, "--in-place"});
+        auto out = runRepair(options);
+        EXPECT_EQ(out.exit_code, 1);
+        EXPECT_NE(out.stderr_text.find("--backup"), std::string::npos) << out.stderr_text;
+        EXPECT_TRUE(readBytes(path) == before) << "the file was modified";
+    }
+
     static void appendZeros(const std::string& path, size_t count) {
         std::ofstream os(path, std::ios::binary | std::ios::app);
         os << std::string(count, '\0');
@@ -934,7 +952,8 @@ TEST_F(RepairTest, DamageBeforeReadablePackets) {
         auto unknown = runRepair({"-i", path, "--dry-run", "--json", "--deep"});
         EXPECT_TRUE(jsonContains(unknown.stdout_text, "rows_discarded", "null")) << unknown.stdout_text;
         EXPECT_TRUE(jsonContains(unknown.stdout_text, "recovery_pct", "null")) << unknown.stdout_text;
-        EXPECT_EQ(runRepair({"-i", path, "--in-place", "--deep"}).exit_code, 0);
+        expectRefusedInPlace(path, {"--deep"});
+        EXPECT_EQ(runRepair({"-i", path, "--in-place", "--backup", "--deep"}).exit_code, 0);
         verifyRepairedFile(path, kept);
     }
 }
@@ -1112,4 +1131,157 @@ TEST_F(RepairTest, StreamZoHLongConstantRunAcrossBufferBoundaries) {
     EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_recovered", std::to_string(kRepeats + 1) + ","))
         << dry.stdout_text;
     EXPECT_TRUE(jsonContains(dry.stdout_text, "had_damage", "false"));
+}
+
+// ============================================================================
+// In place, without a backup: no rows are lost
+// ============================================================================
+
+namespace {
+struct FileKind { const char* name; size_t level; FileFlags flags; };
+const std::vector<FileKind> kFileKinds = {
+    {"packet", 0, FileFlags::NONE},
+    {"packet_lz4", 1, FileFlags::NONE},
+#ifdef BCSV_HAS_BATCH_CODEC
+    {"packet_lz4_batch", 1, FileFlags::BATCH_COMPRESS},
+#endif
+    {"stream", 0, FileFlags::STREAM_MODE},
+    {"stream_lz4", 1, FileFlags::STREAM_MODE},
+};
+}
+
+// Regression: one flipped header bit makes the packets unreadable for the repair,
+// which then replaced an intact file by an empty one and reported success.
+TEST_F(RepairTest, HeaderDamageInPlaceLosesNothing) {
+    for (const auto& kind : kFileKinds) {
+        const bool stream = kind.flags == FileFlags::STREAM_MODE;
+        const bool batch = kind.flags == FileFlags::BATCH_COMPRESS;
+        for (auto codec : {RowCodec::ZoH, RowCodec::Delta}) {
+            for (bool crashed : {false, true}) {
+                auto path = testFile("original.bcsv");
+                writeFile(path, 600, codec, kind.level, kind.flags, 64);
+                if (crashed) {
+                    if (batch)       stripFooter(path);
+                    else if (stream) truncateFile(path, fs::file_size(path) - 1);
+                    else             openLastPacket(path);
+                }
+                const std::string original = readBytes(path);
+                // Without the flipped bit the repair works in place.
+                ASSERT_EQ(runRepair({"-i", path, "--in-place"}).exit_code, 0);
+                const size_t rows = countRows(path);
+                ASSERT_GE(rows, 599u);
+
+                // Compression level, flags, number of columns, packet size.
+                for (int bit = 15 * 8; bit < 24 * 8; ++bit) {
+                    SCOPED_TRACE(std::string(kind.name) + (codec == RowCodec::ZoH ? " zoh" : " delta")
+                                 + (crashed ? " crashed" : "") + " byte " + std::to_string(bit / 8)
+                                 + " bit " + std::to_string(bit % 8));
+                    std::ofstream(path, std::ios::binary) << original;
+                    flipBit(path, bit / 8, bit % 8);
+                    const std::string damaged = readBytes(path);
+                    const auto out = runRepair({"-i", path, "--in-place"});
+                    if (out.exit_code == 0) {   // the repair does not depend on this bit
+                        flipBit(path, bit / 8, bit % 8);
+                        EXPECT_EQ(countRows(path), rows);
+                    } else {
+                        EXPECT_TRUE(readBytes(path) == damaged) << "the file was modified";
+                        EXPECT_FALSE(out.stderr_text.empty());
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A stream file has no footer that says how many rows it held. Regression: a small
+// row with a damaged length behind a large one was taken for a cut last row.
+TEST_F(RepairTest, DamagedStreamRowLengthIsNotACutRow) {
+    auto path = testFile("length.bcsv");
+    Layout layout;
+    layout.addColumn({"s", ColumnType::STRING});
+    WriterFlat<Layout> writer(layout);
+    ASSERT_TRUE(writer.open(path, true, 0, 64, FileFlags::STREAM_MODE));
+    writer.row().set(0, std::string(20000, 'x'));
+    writer.writeRow();
+    writer.flush();
+    const auto second = [&] {
+        std::ifstream is(path, std::ios::binary);
+        is.seekg(static_cast<std::streamoff>(FileHeader::getBinarySize(layout)));
+        uint64_t length = 0;
+        const size_t prefix = vleDecode<uint64_t, true>(is, length);
+        return FileHeader::getBinarySize(layout) + prefix + length + sizeof(uint32_t);
+    }();
+    writer.row().set(0, std::string("small"));
+    for (int i = 0; i < 100; ++i) writer.writeRow();
+    writer.close();
+    {   // the second row now claims to be longer than the rest of the file
+        uint64_t length = 0;
+        const size_t prefix = vleEncode<uint64_t, true>(uint64_t{16000}, &length, sizeof(length));
+        std::fstream f(path, std::ios::binary | std::ios::in | std::ios::out);
+        f.seekp(static_cast<std::streamoff>(second));
+        f.write(reinterpret_cast<const char*>(&length), static_cast<std::streamsize>(prefix));
+    }
+    EXPECT_TRUE(jsonContains(dryRunJson(path).stdout_text, "rows_discarded", "null"));
+    expectRefusedInPlace(path);
+}
+
+// What a crash leaves is repaired in place as long as no complete row is lost.
+TEST_F(RepairTest, CrashedFilesAreRepairedInPlace) {
+    for (const auto& kind : kFileKinds) {
+        if (kind.flags == FileFlags::STREAM_MODE) continue;
+        const bool batch = kind.flags == FileFlags::BATCH_COMPRESS;
+        for (const char* end : {"packet header", "first row", "zeros", "zeros behind packet header"}) {
+            SCOPED_TRACE(std::string(kind.name) + ", ends with " + end);
+            auto path = testFile("crashed.bcsv");
+            writeFile(path, kIndexedRows, RowCodec::Flat, kind.level, kind.flags, 64);
+            const auto last = readFooter(path).packetIndex().back();
+            ASSERT_GT(last.first_row, 0u);
+            const std::string what = end;
+            if (what == "first row" && batch) continue;   // a cut batch packet: see below
+            const size_t behind = what == "zeros" ? 0 : sizeof(PacketHeader);
+            truncateFile(path, last.byte_offset + behind + (what == "first row" ? 20 : 0));
+            if (what.starts_with("zeros")) appendZeros(path, 4096);
+
+            auto out = runRepair({"-i", path, "--in-place"});
+            EXPECT_EQ(out.exit_code, 0) << out.stderr_text;
+            verifyRepairedFile(path, static_cast<size_t>(last.first_row));
+        }
+    }
+}
+
+TEST_F(RepairTest, UnknownOrTotalLossInPlaceNeedsABackup) {
+    // The only packet is cut: nothing of a batch packet, or of a first row, is left.
+    for (const auto& kind : kFileKinds) {
+        SCOPED_TRACE(kind.name);
+        auto path = testFile("total.bcsv");
+        writeFile(path, 50, RowCodec::Flat, kind.level, kind.flags, 64);
+        const bool batch = kind.flags == FileFlags::BATCH_COMPRESS;
+        truncateFile(path, batch ? fs::file_size(path) * 2 / 3
+                                 : FileHeader::getBinarySize(makeLayout()) + 60);
+        expectRefusedInPlace(path);
+        const std::string before = readBytes(path);
+        EXPECT_EQ(runRepair({"-i", path, "--in-place", "--backup"}).exit_code, 0);
+        EXPECT_TRUE(readBytes(path + ".bak") == before);
+        fs::remove(path + ".bak");
+        verifyRepairedFile(path, 0);
+    }
+    // Repeats look like zero fill once the header lost its zero-order-hold flag.
+    for (auto flags : {FileFlags::NONE, FileFlags::STREAM_MODE}) {
+        auto path = testFile("constant.bcsv");
+        Layout layout;
+        layout.addColumn({"x", ColumnType::INT32});
+        WriterZoH<Layout> writer(layout);
+        ASSERT_TRUE(writer.open(path, true, 0, 64, flags | FileFlags::ZERO_ORDER_HOLD));
+        writer.row().set(0, int32_t{1});
+        for (int i = 0; i < 100; ++i) writer.writeRow();
+        writer.close();
+        if (flags == FileFlags::NONE) openLastPacket(path);
+        flipBit(path, 16, 0);
+        expectRefusedInPlace(path);
+    }
+    // A damaged last packet of a closed file: the footer says how many rows it has.
+    auto path = testFile("last.bcsv");
+    writeFile(path, 600, RowCodec::Flat, 0, FileFlags::NONE, 64);
+    corruptByte(path, readFooter(path).packetIndex().back().byte_offset + 100);
+    expectRefusedInPlace(path);
 }

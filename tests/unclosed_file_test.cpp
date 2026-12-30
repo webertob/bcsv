@@ -380,7 +380,7 @@ TEST_P(UnclosedFileTest, RepairFooterMatchesSequentialAndDryRun) {
 
         const ToolRun dry = runTool(tool, "-i \"" + cut + "\" --dry-run --json");
         const ToolRun cp  = runTool(tool, "-i \"" + cut + "\" -o \"" + repaired + "\" --json");
-        const ToolRun ip  = runTool(tool, "-i \"" + inplace + "\" --in-place --json");
+        const ToolRun ip  = runTool(tool, "-i \"" + inplace + "\" --in-place --backup --json");
         ASSERT_EQ(dry.exit_code, 0) << dry.out;
         ASSERT_EQ(cp.exit_code, 0) << cp.out;
         ASSERT_EQ(ip.exit_code, 0) << ip.out;

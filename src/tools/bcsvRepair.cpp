@@ -27,9 +27,8 @@
  * Two output modes:
  *   Copy mode     (-o FILE)    Write repaired file to a new location
  *   In-place mode (--in-place) Replace the damaged end of the original file. A
- *                              write that fails is rolled back, and rows that are
- *                              still readable through a valid footer are not
- *                              dropped without a --backup.
+ *                              write that fails is rolled back, and a repair that
+ *                              loses rows, or cannot tell, needs a --backup.
  *
  * Note on LZ4 batch codec: The packet_lz4_batch codec wraps the entire packet
  * payload in a single LZ4 frame. If the frame is truncated, decompression fails
@@ -303,6 +302,33 @@ static RowWalk walkStreamRows(std::ifstream& is, bool verbose, size_t maxRowLeng
     return walk;
 }
 
+/// Whether the bytes from `begin` to the end of a stream file end with a complete
+/// row. Then the row at `begin` was not cut by a crash: its length is damaged.
+static bool endsWithAStreamRow(const std::string& path, uint64_t begin, uint64_t file_size) {
+    std::string rest(static_cast<size_t>(file_size - begin), '\0');
+    std::ifstream is(path, std::ios::binary);
+    is.seekg(static_cast<std::streamoff>(begin));
+    if (!is.read(rest.data(), static_cast<std::streamsize>(rest.size()))) return true;   // cannot tell
+    for (size_t pos = 1; pos + sizeof(uint32_t) < rest.size(); ++pos) {
+        const size_t avail = rest.size() - pos;
+        uint64_t length = 0;
+        size_t prefix = 0;
+        try {
+            prefix = bcsv::vleDecode<uint64_t, true>(
+                length, reinterpret_cast<const std::byte*>(rest.data() + pos), avail);
+        } catch (const std::exception&) {
+            continue;
+        }
+        if (length == 0 || length != avail - prefix - sizeof(uint32_t)) continue;
+        uint32_t expected = 0;
+        std::memcpy(&expected, rest.data() + rest.size() - sizeof(expected), sizeof(expected));
+        if (bcsv::Checksum::compute32(rest.data() + pos + prefix, static_cast<size_t>(length)) == expected) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // walkStreamLZ4Rows is identical to walkStreamRows — the XXH32 checksum
 // covers the compressed block in both cases, so no separate function needed.
 
@@ -334,6 +360,49 @@ static RowWalk walkCutPacket(const std::string& filepath, uint64_t start, uint64
     }
     walk.stop = RowWalk::Stop::CUT;
     return walk;
+}
+
+/// Bytes of the largest row of a complete row-framed packet: [start, end) with its
+/// header, terminator and checksum.
+static uint64_t largestRow(const std::string& filepath, uint64_t start, uint64_t end, ZeroRecords zero) {
+    uint64_t term = 0;
+    const size_t term_len = bcsv::vleEncode<uint64_t, true>(bcsv::PCKT_TERMINATOR, &term, sizeof(term));
+    return walkCutPacket(filepath, start + sizeof(bcsv::PacketHeader),
+                         end - sizeof(uint64_t) - term_len, zero).largest_record;
+}
+
+/// Whether the bytes from `begin` on, behind the last complete packet, hold no
+/// packet: nothing, (the start of) a footer, a cut packet header or zero bytes. The
+/// rows of a file without columns are zero bytes too.
+static bool holdsNoPacket(const std::string& path, uint64_t begin, uint64_t file_size, bool no_columns) {
+    if (begin >= file_size) return true;
+    std::ifstream is(path, std::ios::binary);
+    is.seekg(static_cast<std::streamoff>(begin));
+    char magic[4] = {};
+    is.read(magic, sizeof(magic));
+    const auto got = static_cast<size_t>(is.gcount());
+    if (got == 0) return false;   // cannot tell
+    if (std::memcmp(magic, bcsv::MAGIC_BYTES_FOOTER_BIDX, got) == 0) return true;
+    if (file_size - begin < sizeof(bcsv::PacketHeader)
+        && std::memcmp(magic, bcsv::MAGIC_BYTES_PCKT, got) == 0) return true;
+    if (no_columns) return false;
+
+    is.clear();
+    is.seekg(static_cast<std::streamoff>(begin));
+    std::vector<char> buf(64 * 1024);
+    while (is.read(buf.data(), static_cast<std::streamsize>(buf.size())), is.gcount() > 0) {
+        if (std::any_of(buf.begin(), buf.begin() + is.gcount(), [](char c) { return c != 0; })) return false;
+    }
+    return is.eof();
+}
+
+/// Whether the packets make sense as batch packets. A file that is not marked as
+/// such has a damaged header then, and the rows found in it are none.
+static bool looksLikeBatchFile(const std::string& path, bcsv::FileHeader header, uint64_t first_packet) {
+    header.setFlag(bcsv::FileFlags::BATCH_COMPRESS, true);
+    if (header.getCompressionLevel() == 0) header.setCompressionLevel(1);
+    std::ifstream is(path, std::ios::binary);
+    return !bcsv::scanPackets(is, header, first_packet, false).index.empty();
 }
 
 /**
@@ -614,14 +683,12 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
     //   partial_data_start    — payload start offset (for hash computation)
     //   partial_cut           — end of recovered rows in partial packet
     //   new_footer            — footer to append (empty for stream)
-    //   readable_dropped      — dropped rows that the footer still gives access to
     //
     uint64_t cut_offset = header_size;
     bool need_partial_write = false;
     uint64_t partial_data_start = 0;
     uint64_t partial_cut = 0;
     bcsv::FileFooter new_footer;
-    uint64_t readable_dropped = 0;
 
     const ZeroRecords zero{file_header.hasFlag(bcsv::FileFlags::ZERO_ORDER_HOLD),
                            layout.columnCount() == 0};
@@ -658,7 +725,10 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
             result.warnings.push_back(
                 "Trailing " + std::to_string(result.bytes_trimmed)
                 + " bytes after last valid row (truncated/corrupt)");
-            if (!onlyACutRowIsLeft(walk)) result.rows_discarded.reset();
+            if (!onlyACutRowIsLeft(walk)
+                || endsWithAStreamRow(cfg.input_file, walk.end, result.file_size_original)) {
+                result.rows_discarded.reset();
+            }
         }
         if (walk.repeats_at_end >= ZERO_TAIL_WARNING_ROWS) {
             result.warnings.push_back(zeroTailWarning(walk.repeats_at_end));
@@ -776,27 +846,39 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
         }
         if (total_rows < expected) {
             const uint64_t cut_packet_rows = scan.has_tail && !need_partial_write ? scan.tail.rows : 0;
-            readable_dropped = rowsReadableByIndex(cfg.input_file, total_rows, cut_packet_rows);
+            const uint64_t readable_dropped = rowsReadableByIndex(cfg.input_file, total_rows, cut_packet_rows);
             if (readable_dropped > 0) {
                 result.warnings.push_back(
                     std::to_string(readable_dropped) + " of the discarded rows can still be read by index "
                     "(ReaderDirectAccess) from the original file, but not from the repaired one. "
                     "Keep the original");
             }
+        } else if (scan.has_tail) {
+            // A closed file has no cut packet: what the walk took for rows is not
+            // what the footer counts.
+            result.rows_discarded.reset();
         }
     } else {
         result.had_damage = true;
         // Without a footer only the bytes behind the last recovered row can tell
-        // whether rows are lost: none are if that is the start of a footer, no more
-        // than a packet header, or one cut row.
-        bool nothing_lost = only_a_cut_row_is_left || result.bytes_trimmed <= sizeof(bcsv::PacketHeader);
-        if (!nothing_lost && !scan.has_tail) {
-            char magic[sizeof(bcsv::MAGIC_BYTES_FOOTER_BIDX)] = {};
-            std::ifstream rest(cfg.input_file, std::ios::binary);
-            rest.seekg(static_cast<std::streamoff>(effective_cut));
-            rest.read(magic, sizeof(magic));
-            nothing_lost = rest && std::memcmp(magic, bcsv::MAGIC_BYTES_FOOTER_BIDX, sizeof(magic)) == 0;
+        // whether rows are lost: none are if they hold no packet, or one cut row.
+        const bool batch = bcsv::resolveFileCodecId(file_header.versionMinor(),
+            file_header.getCompressionLevel(), file_header.getFlags()) == bcsv::FileCodecId::PACKET_LZ4_BATCH_001;
+        // (Zero bytes behind a row are not nothing: they are repeats if the header
+        // lost its ZERO_ORDER_HOLD flag.)
+        const uint64_t rest = effective_cut + (scan.has_tail ? sizeof(bcsv::PacketHeader) : 0);
+        bool nothing_lost = need_partial_write
+            ? only_a_cut_row_is_left
+            : holdsNoPacket(cfg.input_file, rest, result.file_size_original, zero.no_columns);
+        if (!nothing_lost && !batch && !need_partial_write && scan.has_tail && scan.tail.truncated
+            && scan.tail.rows == 0 && !scan.index.empty()) {
+            // The first row of a packet is cut.
+            nothing_lost = result.file_size_original - rest
+                <= 2 * largestRow(cfg.input_file, scan.index.back().byte_offset, scan.end, zero);
         }
+        // Without a complete packet nothing has confirmed the codec in the header.
+        if (!batch && scan.has_tail && scan.index.empty()
+            && looksLikeBatchFile(cfg.input_file, file_header, header_size)) nothing_lost = false;
         if (!nothing_lost) result.rows_discarded.reset();
     }
     result.footer_size = new_footer.encodedSize();
@@ -859,10 +941,14 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
     }
 
     if (cfg.in_place) {
-        if (readable_dropped > 0 && !cfg.backup) {
-            result.error = "Repairing in place would destroy " + std::to_string(readable_dropped)
-                + " rows that can still be read by index. Use -o FILE to write a repaired copy, "
-                  "or add --backup to keep the original. The file was not modified.";
+        if (result.rows_discarded != 0u && !cfg.backup) {
+            result.error = "Repairing in place would destroy "
+                + (result.rows_discarded ? std::to_string(*result.rows_discarded) : std::string("an unknown number of"))
+                + " rows. "
+                + (result.rows_recovered == 0
+                   ? "No row could be read: the file header may be damaged and the data intact. " : "")
+                + "Use -o FILE to write a repaired copy, or add --backup to keep the original. "
+                  "The file was not modified.";
             return result;
         }
         if (cfg.backup) {
@@ -1012,8 +1098,8 @@ int main(int argc, char* argv[]) {
 
     app.footer(
         "Output (one required unless --dry-run): -o FILE (copy) or --in-place.\n"
-        "--in-place without --backup refuses a file with a valid footer that still gives\n"
-        "access to rows the repair would drop.\n\n"
+        "--in-place without --backup refuses a repair that drops rows, or that cannot\n"
+        "tell whether it does.\n\n"
         "Exit codes: 0 = success (or already valid), 1 = repair failed, 2 = argument error\n\n"
         "Examples:\n"
         "  bcsvRepair -i broken.bcsv --dry-run\n"
