@@ -962,7 +962,7 @@ TEST_F(FooterHardeningTest, CraftedFooterOutOfFileOffsetRejectedAndRebuildable) 
     bcsv::ReaderDirectAccess<bcsv::Layout> reader;
     EXPECT_FALSE(reader.open(path));
     EXPECT_FALSE(reader.isOpen());
-    EXPECT_NE(reader.getErrorMsg().find("offset"), std::string::npos)
+    EXPECT_NE(reader.getErrorMsg().find("FileFooter missing or invalid"), std::string::npos)
         << reader.getErrorMsg();
 
     // rebuildFooter=true rescans the packets and succeeds.

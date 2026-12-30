@@ -422,7 +422,7 @@ include/bcsv/           C++20 headers (generated version_generated.h lives in bu
   file_header.h / file_header.hpp  FileHeader (24-byte ConstSection, schema, header metadata)
   legacy_1x.h            Header of files of release 1.2; refuses those of 1.0 and 1.1
   packet_header.h        PacketHeader (16-byte struct)
-  file_footer.h          FileFooter (24-byte ConstSection + PacketIndex)
+  file_footer.h          FileFooter (footer metadata, PacketIndex, 24-byte ConstSection)
   codec_row/             Row codec headers/implementations: flat001, zoh001, delta002, dispatch
   codec_file/            File codec headers: concept, dispatch, stream/packet/LZ4/batch, packet_scan.h
   sampler/               Sampler API (compiler, parser, tokenizer, VM, window)

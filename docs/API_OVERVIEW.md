@@ -60,8 +60,7 @@ int main() {
 
 ### Metadata (1.6)
 
-Files can hold typed key/value pairs. They are written into the header by `open()`, so they
-survive a crash and work with every file codec:
+Files can hold typed key/value pairs, in the header and in the footer:
 
 ```cpp
 bcsv::Metadata metadata;
@@ -72,17 +71,29 @@ metadata.setColumn(1, "unit", "m/s");        // attribute of a column
 bcsv::Writer<Layout> writer(layout);
 writer.setMetadata(metadata);                // before open()
 writer.open("data.bcsv", true);
-// ...
+// ... rows ...
+bcsv::Metadata results;
+results.set("finished", "limit reached");
+writer.setFooterMetadata(results);           // any time before close()
+writer.close();
+
 bcsv::Reader<Layout> reader;
 reader.open("data.bcsv");
+for (const auto& [key, value] : reader.metadata()) { /* the user's pairs of both */ }
 if (const auto* run = reader.headerMetadata().find("run")) { std::get<int64_t>(*run); }
 if (const auto* unit = reader.headerMetadata().column(1, "unit")) { std::get<std::string>(*unit); }
 ```
 
+- **Header metadata** survives a crash and works with every file codec. **Footer metadata** is for what is
+  known at the end. It is lost if the writer crashes, and stream-mode files, which have no footer,
+  refuse it. A key can be in one of the two, not in both.
+- `metadata()` leaves out the reserved keys; `headerMetadata()` and `footerMetadata()` return all.
+- `reader.hasFooter()` is false for a file whose writer crashed and for one with a damaged footer.
+  Such a file opens and `readNext()` reads its rows, but there is no footer metadata.
 - Keys are 1 to 1024 bytes of UTF-8. Those that start with `bcsv.` are reserved: `setColumn()` accepts
   the attributes `unit`, `description` (text), `index`, `volatile`, `monotonic`, `ordered`,
   `source_nullable` (bool) and `nulls_filled` (uint64_t). They describe the data; BCSV does not act on them.
-- The limit is 32 MiB, where each pair counts 64 bytes in addition to its key and value.
+- The limit is 32 MiB for the header and for the footer, where each pair counts 64 bytes in addition to its key and value.
 - To copy metadata from another file, copy the whole object, or use `selectColumns()` if the
   columns differ. That keeps reserved keys that this version does not know.
 - After `close()` the writer has forgotten the metadata: set it again for the next file.

@@ -195,7 +195,7 @@ public:
     /// Any pending BG failure is rethrown unconditionally BEFORE the footer
     /// is written — a file with a corrupt/missing packet must never get a
     /// clean footer.
-    void finalize(std::ostream& /*os*/, uint64_t totalRows) {
+    void finalize(std::ostream& /*os*/, uint64_t totalRows, const ByteBuffer& footerSection = {}) {
         if (!raw_active_->empty()) {
             // Close the last packet payload.
             vleEncode<uint64_t, true>(static_cast<uint64_t>(PCKT_TERMINATOR), *raw_active_);
@@ -216,7 +216,7 @@ public:
         rethrowBgException();    // unconditional — surfaces failures from the last packet
 
         // Write file footer on main thread (BG is stopped).
-        FileFooter footer(packet_index_, totalRows);
+        FileFooter footer(packet_index_, totalRows, footerSection);
         footer.write(*os_ptr_);
         if (!os_ptr_->good()) {
             throw std::runtime_error(

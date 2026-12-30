@@ -112,11 +112,11 @@ public:
     }
 
     /// Finalize: close last packet and write the file footer.
-    void finalize(std::ostream& os, uint64_t totalRows) {
+    void finalize(std::ostream& os, uint64_t totalRows, const ByteBuffer& footerSection = {}) {
         if (packet_open_) {
             closePacket(os);
         }
-        FileFooter footer(packet_index_, totalRows);
+        FileFooter footer(packet_index_, totalRows, footerSection);
         footer.write(os);
         if (!os.good()) {
             throw std::runtime_error("FileCodecPacket001: footer write failed");

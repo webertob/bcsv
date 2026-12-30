@@ -126,8 +126,6 @@ namespace bcsv {
     constexpr uint32_t FOOTER_BID2_MAGIC = 0x32444942;  // LE bytes: "BID2" - footer with metadata (1.6)
     constexpr uint32_t FOOTER_EIDX_MAGIC = 0x58444945;  // LE bytes: "EIDX"
     constexpr char MAGIC_BYTES_PCKT[4] = { 'P', 'K', 'C', 'T' };  // matches LE of PCKT_MAGIC
-    constexpr char MAGIC_BYTES_FOOTER_BIDX[4] = { 'B', 'I', 'D', 'X' };
-    constexpr char MAGIC_BYTES_FOOTER_EIDX[4] = { 'E', 'I', 'D', 'X' };
     namespace detail {
         /// True where the packets of a file end and its footer starts.
         constexpr bool isFooterMagic(uint32_t magic) { return magic == FOOTER_BIDX_MAGIC || magic == FOOTER_BID2_MAGIC; }

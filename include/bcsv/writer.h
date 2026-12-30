@@ -69,6 +69,7 @@ namespace bcsv {
         std::string             err_msg_;                    // last error message description
         FileHeader              file_header_;                // Also keeps the metadata set for the next open()
         std::optional<uint64_t> creation_time_;              // Set for the next open()
+        Metadata                footer_metadata_;            // Set for the next close()
         FilePath                file_path_;                  // Always present
         std::ofstream           stream_;                     // Always binary file stream
 
@@ -123,8 +124,13 @@ namespace bcsv {
         /// Metadata for the header of the next file, replacing what was set before. It is written by
         /// open(), so it survives a crash; every file codec has it. close() forgets it.
         /// Throws std::logic_error if the file is open, std::invalid_argument for an attribute of a
-        /// column that the layout does not have.
+        /// column that the layout does not have, a key that the footer metadata has, or more than 32 MiB.
         void                    setMetadata(Metadata metadata);
+        /// Metadata for the footer, replacing what was set before: at any time before close(), which
+        /// writes it. It is lost if the writer crashes. Stream files have no footer: open() fails
+        /// with STREAM_MODE if there is any, and this throws std::logic_error while one is open.
+        /// Otherwise as setMetadata().
+        void                    setFooterMetadata(Metadata metadata);
         /// Creation time for the header of the next file in seconds since 1970, 0 = unknown. Without
         /// it open() takes the current time. close() forgets it. Throws std::logic_error if the file is open.
         void                    setCreationTime(uint64_t epochSeconds);

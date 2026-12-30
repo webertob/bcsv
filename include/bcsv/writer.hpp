@@ -66,7 +66,9 @@ namespace bcsv {
         std::exception_ptr finalize_error;
         if (file_codec_.isSetup()) {
             try {
-                file_codec_.finalize(stream_, row_cnt_);
+                ByteBuffer footerSection;
+                detail::appendMetadataSection(footer_metadata_, footerSection);
+                file_codec_.finalize(stream_, row_cnt_, footerSection);
             } catch (const std::exception& ex) {
                 finalize_error = std::current_exception();
                 err_msg_ = std::string("Error: file finalization failed: ") + ex.what();
@@ -94,6 +96,7 @@ namespace bcsv {
         file_codec_.destroy();
         file_path_.clear();
         file_header_.setMetadata({});
+        footer_metadata_ = {};
         creation_time_.reset();
         row_cnt_ = 0;
 
@@ -154,8 +157,17 @@ namespace bcsv {
     template<LayoutConcept LayoutType, typename CodecType>
     void Writer<LayoutType, CodecType>::setMetadata(Metadata metadata) {
         if (isOpen()) throw std::logic_error("Writer::setMetadata: the header is already written; call it before open()");
-        detail::requireColumns(metadata, layout().columnCount());
+        detail::requireStorable(metadata, footer_metadata_, layout().columnCount());
         file_header_.setMetadata(std::move(metadata));
+    }
+
+    template<LayoutConcept LayoutType, typename CodecType>
+    void Writer<LayoutType, CodecType>::setFooterMetadata(Metadata metadata) {
+        if (isOpen() && file_header_.hasFlag(FileFlags::STREAM_MODE) && !metadata.empty()) {
+            throw std::logic_error("Writer::setFooterMetadata: a stream-mode file has no footer");
+        }
+        detail::requireStorable(metadata, file_header_.metadata(), layout().columnCount());
+        footer_metadata_ = std::move(metadata);
     }
 
     template<LayoutConcept LayoutType, typename CodecType>
@@ -194,6 +206,9 @@ namespace bcsv {
             // on the disk is created or overwritten.
             const FileFlags safeFlags = (flags & ~detail::WRITER_OWNED_FLAGS) | RowCodecFileFlags<CodecType>::value;
             detail::validateFlags(static_cast<uint8_t>(safeCompressionLevel), safeFlags);
+            if (detail::hasFlag(safeFlags, FileFlags::STREAM_MODE) && !footer_metadata_.empty()) {
+                throw std::runtime_error("footer metadata is set, but a stream-mode file has no footer");
+            }
             file_codec_.select(static_cast<uint8_t>(safeCompressionLevel), safeFlags);   // throws if this build lacks it
 
             // Convert to absolute path for consistent handling

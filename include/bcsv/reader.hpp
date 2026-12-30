@@ -76,6 +76,8 @@ namespace bcsv {
         file_codec_.destroy();
         row_codec_.destroy();  // Deletes inner codec; inner codec's destructor releases the structural lock
         stream_.close();
+        file_footer_.clear();
+        has_footer_ = false;
         row_pos_ = 0;
         row_.clear();
     }
@@ -137,6 +139,13 @@ namespace bcsv {
                                              : err_msg_);
             }
 
+            // Before the file codec, which may use the stream in its own thread.
+            if (!file_header_.hasFlag(FileFlags::STREAM_MODE)) {
+                has_footer_ = file_footer_.read(stream_, file_header_.headerSize());
+                stream_.clear();
+                stream_.seekg(static_cast<std::streamoff>(file_header_.headerSize()));
+            }
+
             // Initialize file-level codec (framing, decompression, checksums)
             // setupRead also opens the first packet for packet-based codecs.
             file_codec_.select(compressionLevel(), file_header_.getFlags());
@@ -153,6 +162,8 @@ namespace bcsv {
             if (stream_.is_open()) {
                 stream_.close();
             }
+            file_footer_.clear();
+            has_footer_ = false;
             file_path_.clear();
             return false;
         }
@@ -302,7 +313,6 @@ namespace bcsv {
     void ReaderDirectAccess<LayoutType>::close() {
         Base::close();
         da_row_codec_.destroy();
-        file_footer_.clear();
         cached_rows_.clear();
         cached_packet_idx_ = SIZE_MAX;
         cached_first_row_ = 0;
@@ -317,92 +327,34 @@ namespace bcsv {
         if(!Base::open(filepath))
             return false;
 
-        std::streampos originalPos = Base::stream_.tellg();
-
         // Initialize a separate row codec for direct-access deserialization
         da_row_codec_.selectCodec(Base::file_header_.getFlags(), Base::row_.layout());
 
-        // additionally read file footer
-        try {
-            bool footerValid = file_footer_.read(Base::stream_);
-            // A NO_FILE_INDEX footer is valid (row_count > 0, empty index): the
-            // file opens, rowCount() and readNext() need no index, and the first
-            // read(index) builds it (see buildMissingIndex()).  With
-            // rebuildFooter=true it is built here instead.
-            const bool needsRebuild = footerValid && file_footer_.needsIndexRebuild();
-            std::string footerProblem;
-
-            // Validate byte offsets against the actual file layout: every
-            // packet must start after the FileHeader and leave room for a
-            // PacketHeader before the footer.  FileFooter::read validated the
-            // structural ordering; this adds the file-size-relative bounds.
-            if (footerValid && !needsRebuild && !file_footer_.packetIndex().empty()) {
-                const auto& index = file_footer_.packetIndex();
-                std::error_code ec;
-                const uint64_t fileSize = std::filesystem::file_size(Base::file_path_, ec);
-                if (ec) {
-                    footerValid = false;
-                    footerProblem = "cannot determine file size";
-                } else {
-                    const uint64_t headerSize = Base::file_header_.headerSize();
-                    const uint64_t footerSize = file_footer_.encodedSize();
-                    if (footerSize > fileSize || headerSize > fileSize - footerSize) {
-                        footerValid = false;
-                        footerProblem = "file footer larger than packet region";
-                    } else {
-                        const uint64_t footerStart = fileSize - footerSize;
-                        for (const auto& entry : index) {
-                            if (entry.byte_offset < headerSize ||
-                                entry.byte_offset > footerStart ||
-                                footerStart - entry.byte_offset < sizeof(PacketHeader)) {
-                                footerValid = false;
-                                footerProblem =
-                                    "FileFooter packet index offset is outside the packet region";
-                                break;
-                            }
-
-                        }
-                    }
-                }
-            }
-
-            if (!footerValid || (needsRebuild && rebuildFooter)) {
-                if (!rebuildFooter) {
-                    Base::err_msg_ = footerProblem.empty()
-                        ? "Error: FileFooter missing or invalid (use rebuildFooter=true to reconstruct)"
-                        : "Error: FileFooter invalid (" + footerProblem +
-                          "; use rebuildFooter=true to reconstruct)";
-                    if constexpr (DEBUG_OUTPUTS) {
-                        std::cerr << Base::err_msg_ << "\n";
-                    }
-                    close();   // a failed open leaves nothing open (a retry with rebuild must work)
-                    return false;
-                } else {
-                    Base::err_msg_ = needsRebuild
-                        ? "Warning: FileFooter has no packet index, attempting to rebuild index"
-                        : "Warning: FileFooter missing or invalid, attempting to rebuild index";
-                    if constexpr (DEBUG_OUTPUTS) {
-                        std::cerr << Base::err_msg_ << "\n";
-                    }
-                    buildFileFooter();
-                    Base::err_msg_.clear();  // Clear warning after successful rebuild
-                }
-            }
-        } catch (const std::exception& ex) {
-            Base::err_msg_ = std::string("Error: Exception reading FileFooter: ") + ex.what();
-            if constexpr (DEBUG_OUTPUTS) {
-                std::cerr << Base::err_msg_ << std::endl;
-            }
-            close();
-            return false;
+        // The footer of a NO_FILE_INDEX file is valid (row_count > 0, empty index): the
+        // file opens, rowCount() and readNext() need no index, and the first read(index)
+        // builds it (see buildMissingIndex()).  With rebuildFooter=true it is built here instead.
+        if (Base::hasFooter() && !(rebuildFooter && file_footer_.needsIndexRebuild())) {
+            return true;
         }
-
-        // restore original position after reader::open(), as expected by the
-        // default reader (i.e. ::readNext()); a failed footer read or the
-        // rebuild may have left eof/fail set.
-        Base::stream_.clear();
-        Base::stream_.seekg(originalPos);
-        return true;
+        if (!rebuildFooter) {
+            Base::err_msg_ = "Error: FileFooter missing or invalid (use rebuildFooter=true to reconstruct)";
+        } else {
+            const std::streampos originalPos = Base::stream_.tellg();
+            try {
+                buildFileFooter();
+                // Back to where readNext() expects the stream; the scan may have left eof/fail set.
+                Base::stream_.clear();
+                Base::stream_.seekg(originalPos);
+                return true;
+            } catch (const std::exception& ex) {
+                Base::err_msg_ = std::string("Error: Exception rebuilding FileFooter: ") + ex.what();
+            }
+        }
+        if constexpr (DEBUG_OUTPUTS) {
+            std::cerr << Base::err_msg_ << "\n";
+        }
+        close();   // a failed open leaves nothing open (a retry with rebuild must work)
+        return false;
     }
 
     /**
@@ -706,7 +658,7 @@ namespace bcsv {
             const StreamScan scan = scanStreamRows(Base::stream_, Base::file_header_,
                                                    Base::file_header_.headerSize(),
                                                    Base::layout().columnCount());
-            file_footer_ = FileFooter(PacketIndex{}, scan.rows);
+            file_footer_.setIndex({}, scan.rows);
             return;
         }
         PacketScanReport report = scanPackets(Base::stream_, Base::file_header_,
@@ -715,7 +667,7 @@ namespace bcsv {
         if (!report.error.empty()) {
             throw std::runtime_error(report.error);
         }
-        file_footer_ = FileFooter(std::move(report.index), report.rows);
+        file_footer_.setIndex(std::move(report.index), report.rows);
     }
 
     /// Build the packet index of a file written with NO_FILE_INDEX, by walking its
@@ -728,7 +680,6 @@ namespace bcsv {
             return false;
         }
         const uint64_t expectedRows = file_footer_.rowCount();
-        const FileFooter minimalFooter = file_footer_;
         // After readNext() the batch codec may be reading ahead on this stream.
         Base::file_codec_.waitForStream();
         Base::stream_.clear();
@@ -750,7 +701,7 @@ namespace bcsv {
         if (problem.empty()) {
             return true;
         }
-        file_footer_ = minimalFooter;
+        file_footer_.setIndex({}, expectedRows);
         Base::err_msg_ = "Error: Cannot build the packet index: " + problem;
         if constexpr (DEBUG_OUTPUTS) {
             std::cerr << Base::err_msg_ << "\n";

@@ -59,12 +59,14 @@ void fillRow(Row& row, int r) {
 
 template<typename WriterType>
 void writeFile(const std::filesystem::path& file, size_t level, FileFlags flags) {
-    Metadata header;
+    Metadata header, footer;
     header.set("purpose", "reference file");
     header.setColumn(1, "unit", "m/s");
+    footer.set("rows", uint64_t{ROWS});
     WriterType writer(layoutWithAllTypes());
     writer.setCreationTime(0);
     writer.setMetadata(header);
+    if (!detail::hasFlag(flags, FileFlags::STREAM_MODE)) writer.setFooterMetadata(footer);
     if (!writer.open(file, true, level, 64, flags)) throw std::runtime_error(writer.getErrorMsg());
     for (int r = 0; r < ROWS; ++r) {
         fillRow(writer.row(), r);

@@ -596,7 +596,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
     bcsv::FileFooter existing_footer;
     if (!isStreamMode) {
         std::ifstream check_stream(cfg.input_file, std::ios::binary);
-        if (check_stream && existing_footer.read(check_stream)) {
+        if (check_stream && existing_footer.read(check_stream, header_size)) {
             result.had_footer = true;
         }
     }
@@ -698,7 +698,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
     }
 
     uint64_t total_rows = scan.rows;
-    new_footer = bcsv::FileFooter(scan.index, 0);
+    new_footer = bcsv::FileFooter(scan.index, 0, existing_footer.metadataSection());
     cut_offset = scan.end;
 
     bool only_a_cut_row_is_left = false;
@@ -785,12 +785,16 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
         // whether rows are lost: none are if that is the start of a footer, no more
         // than a packet header, or one cut row.
         bool nothing_lost = only_a_cut_row_is_left || result.bytes_trimmed <= sizeof(bcsv::PacketHeader);
-        if (!nothing_lost && !scan.has_tail) {
-            char magic[sizeof(bcsv::MAGIC_BYTES_FOOTER_BIDX)] = {};
+        if (!scan.has_tail) {
+            uint32_t magic = 0;
             std::ifstream rest(cfg.input_file, std::ios::binary);
             rest.seekg(static_cast<std::streamoff>(effective_cut));
-            rest.read(magic, sizeof(magic));
-            nothing_lost = rest && std::memcmp(magic, bcsv::MAGIC_BYTES_FOOTER_BIDX, sizeof(magic)) == 0;
+            if (rest.read(reinterpret_cast<char*>(&magic), sizeof(magic)) && bcsv::detail::isFooterMagic(magic)) {
+                nothing_lost = true;
+                if (magic == bcsv::FOOTER_BID2_MAGIC) {
+                    result.warnings.push_back("The footer is damaged: its metadata is lost");
+                }
+            }
         }
         if (!nothing_lost) result.rows_discarded.reset();
     }

@@ -19,6 +19,7 @@
 #include <charconv>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <system_error>
@@ -77,16 +78,6 @@ namespace bcsv {
 
         inline std::string columnKey(size_t column, std::string_view attribute) {
             return std::string(COLUMN_PREFIX).append(std::to_string(column)).append(1, '.').append(attribute);
-        }
-
-        /// Throws std::invalid_argument for an attribute of a column that a file with `columnCount` columns does not have.
-        inline void requireColumns(const Metadata& metadata, size_t columnCount) {
-            for (const auto& [key, value] : metadata) {
-                const auto column_key = parseColumnKey(key);
-                if (column_key && column_key->column >= columnCount) {
-                    throw std::invalid_argument("Metadata: '" + key + "' is for a column that the layout does not have");
-                }
-            }
         }
 
         inline bool isRegistered(std::string_view key, MetadataType type) {
@@ -323,6 +314,33 @@ namespace bcsv {
         }
         std::ranges::sort(result.entries_, std::less<>{}, &Entry::first);
         return result;
+    }
+
+    // --- header and footer --------------------------------------------------------------------
+
+    inline Metadata detail::mergeUserPairs(const Metadata& header, const Metadata& footer) {
+        Metadata result;
+        auto& entries = result.entries_;
+        std::ranges::set_union(footer, header, std::back_inserter(entries), std::less<>{},   // equal keys: from the first
+                               &Metadata::Entry::first, &Metadata::Entry::first);
+        std::erase_if(entries, [](const Metadata::Entry& entry) { return Metadata::isReserved(entry.first); });
+        for (const auto& entry : entries) result.cost_ += entryCost(entry);
+        return result;
+    }
+
+    inline void detail::requireStorable(const Metadata& metadata, const Metadata& other, size_t columnCount) {
+        if (metadata.cost_ > MAX_METADATA_BYTES) {
+            throw std::invalid_argument("Metadata: the limit is 32 MiB for all entries of the header, and of the footer");
+        }
+        for (const auto& [key, value] : metadata) {
+            const auto column_key = parseColumnKey(key);
+            if (column_key && column_key->column >= columnCount) {
+                throw std::invalid_argument("Metadata: '" + key + "' is for a column that the layout does not have");
+            }
+            if (other.find(key)) {
+                throw std::invalid_argument("Metadata: '" + key + "' can be in the header or in the footer, not in both");
+            }
+        }
     }
 
     // --- payload ------------------------------------------------------------------------------

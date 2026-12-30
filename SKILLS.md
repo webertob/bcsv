@@ -29,7 +29,7 @@ Declared in `include/bcsv/`:
 | `RowCodecDelta002<LayoutType>` | codec_row/row_codec_delta002.h | Delta + VLE encoding — type-grouped loops, FoC/ZoH per column. |
 | `RowCodecDispatch<LayoutType>` | codec_row/row_codec_dispatch.h | Runtime codec selection for Reader — type-erased heap context + function pointers (not a union). |
 | `FileCodecDispatch` | codec_file/file_codec_dispatch.h | Runtime file-codec selection for Reader/Writer. |
-| `FileHeader` / `FileFooter` | file_header.h, file_footer.h | Fixed header, schema, header metadata; footer index + `ConstSection`. |
+| `FileHeader` / `FileFooter` | file_header.h, file_footer.h | Fixed header, schema, header metadata; footer metadata, index and row count. |
 | `Sampler<Layout>` | sampler/sampler.h | Bytecode VM for row filtering and column projection. |
 
 > Change tracking is internal to the ZoH001 and Delta002 codecs. There is no public tracking API.
@@ -88,7 +88,7 @@ manual builds must supply both (see `README.md` § Installation).
 | `csv_writer.h` / `csv_writer.hpp` | `CsvWriter` |
 | `file_header.h` / `file_header.hpp` | `FileHeader` — fixed 24-byte header, schema (plain or compressed), header metadata |
 | `legacy_1x.h` | Header of files of release 1.2; refuses those of 1.0 and 1.1 (internal) |
-| `file_footer.h` | `FileFooter`, `PacketIndexEntry` — EOF index (declarations + inline implementation) |
+| `file_footer.h` | `FileFooter`, `PacketIndexEntry` — packet index, row count, footer metadata (declarations + inline implementation) |
 | `section.h` | `SectionHead`, `encodeSection()`, `decodeSection()` — framed block with checksum and optional LZ4 (internal) |
 | `metadata.h` / `metadata.hpp` | `Metadata`, `MetadataValue`, `Json` — typed key/value pairs and column attributes |
 | `packet_header.h` | `PacketHeader` — per-packet header (magic, row index, checksum) |
