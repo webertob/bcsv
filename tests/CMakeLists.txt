@@ -107,6 +107,10 @@ endif()
 target_compile_definitions(bcsv_gtest PRIVATE
     BCSV_GOLDEN_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/data")
 
+# Prints hashes of files that must have the same bytes on every platform.
+add_executable(write_reference_files v16/support/write_reference_files.cpp)
+target_link_libraries(write_reference_files PRIVATE bcsv)
+
 # Readers of released versions for the tests in v16/ (skipped without the tags)
 add_subdirectory(compat)
 add_subdirectory(fuzz)

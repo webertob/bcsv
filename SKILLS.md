@@ -29,7 +29,7 @@ Declared in `include/bcsv/`:
 | `RowCodecDelta002<LayoutType>` | codec_row/row_codec_delta002.h | Delta + VLE encoding — type-grouped loops, FoC/ZoH per column. |
 | `RowCodecDispatch<LayoutType>` | codec_row/row_codec_dispatch.h | Runtime codec selection for Reader — type-erased heap context + function pointers (not a union). |
 | `FileCodecDispatch` | codec_file/file_codec_dispatch.h | Runtime file-codec selection for Reader/Writer. |
-| `FileHeader` / `FileFooter` | file_header.h, file_footer.h | Fixed header + schema section; footer index + `ConstSection`. |
+| `FileHeader` / `FileFooter` | file_header.h, file_footer.h | Fixed header, schema, header metadata; footer index + `ConstSection`. |
 | `Sampler<Layout>` | sampler/sampler.h | Bytecode VM for row filtering and column projection. |
 
 > Change tracking is internal to the ZoH001 and Delta002 codecs. There is no public tracking API.
@@ -86,7 +86,7 @@ manual builds must supply both (see `README.md` § Installation).
 | `csv_cell.h` | `parseCell<T>()`, `CellStatus`: the rules for typed CSV cells (`CsvReader` and `csv2bcsv`) |
 | `csv_reader.h` / `csv_reader.hpp` | `CsvReader` |
 | `csv_writer.h` / `csv_writer.hpp` | `CsvWriter` |
-| `file_header.h` / `file_header.hpp` | `FileHeader` — fixed 24-byte header + variable schema section |
+| `file_header.h` / `file_header.hpp` | `FileHeader` — fixed 24-byte header, schema (plain or compressed), header metadata |
 | `legacy_1x.h` | Header of files of release 1.2; refuses those of 1.0 and 1.1 (internal) |
 | `file_footer.h` | `FileFooter`, `PacketIndexEntry` — EOF index (declarations + inline implementation) |
 | `section.h` | `SectionHead`, `encodeSection()`, `decodeSection()` — framed block with checksum and optional LZ4 (internal) |

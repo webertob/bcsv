@@ -42,7 +42,7 @@ std::string errorOf(const std::function<void()>& action) {
 
 /// Every combination against docs/FORMAT.md 2.2, written down in numbers.
 TEST(FileFlagRules, EveryCombination) {
-    constexpr unsigned NOT_IMPLEMENTED_YET = 0x0160;
+    constexpr unsigned NOT_IMPLEMENTED_YET = 0x0040;
     for (const uint8_t level : {uint8_t{0}, uint8_t{1}, uint8_t{9}}) {
         for (unsigned flags = 0; flags <= 0xFFFF; ++flags) {
             const unsigned rowCodec = flags & 0x0051;

@@ -58,6 +58,37 @@ int main() {
 }
 ```
 
+### Metadata (1.6)
+
+Files can hold typed key/value pairs. They are written into the header by `open()`, so they
+survive a crash and work with every file codec:
+
+```cpp
+bcsv::Metadata metadata;
+metadata.set("test_bench", "B7");            // text, bool, int64_t, uint64_t, double, bytes,
+metadata.set("run", int64_t{42});            // bcsv::Json (stored as text, not checked) or std::monostate
+metadata.setColumn(1, "unit", "m/s");        // attribute of a column
+
+bcsv::Writer<Layout> writer(layout);
+writer.setMetadata(metadata);                // before open()
+writer.open("data.bcsv", true);
+// ...
+bcsv::Reader<Layout> reader;
+reader.open("data.bcsv");
+if (const auto* run = reader.headerMetadata().find("run")) { std::get<int64_t>(*run); }
+if (const auto* unit = reader.headerMetadata().column(1, "unit")) { std::get<std::string>(*unit); }
+```
+
+- Keys are 1 to 1024 bytes of UTF-8. Those that start with `bcsv.` are reserved: `setColumn()` accepts
+  the attributes `unit`, `description` (text), `index`, `volatile`, `monotonic`, `ordered`,
+  `source_nullable` (bool) and `nulls_filled` (uint64_t). They describe the data; BCSV does not act on them.
+- The limit is 32 MiB, where each pair counts 64 bytes in addition to its key and value.
+- To copy metadata from another file, copy the whole object, or use `selectColumns()` if the
+  columns differ. That keeps reserved keys that this version does not know.
+- After `close()` the writer has forgotten the metadata: set it again for the next file.
+- `writer.setCreationTime(t)` replaces the time in the header, for example with 0 (unknown) for
+  files that must be equal byte for byte.
+
 ### When to Use
 
 - ✅ High-performance applications (millions of rows/sec)
@@ -426,8 +457,7 @@ outputs, and passing them to a writer does nothing.**
 A combination that no file can have, or a bit without a meaning, makes `open()` fail, before an
 existing file is overwritten. (1.5 ignored such bits.)
 
-> **Development state:** `DELTA_SPARSE`, `SCHEMA_SECTION` and `HEADER_METADATA` are registered but not
-> implemented. Readers refuse files that have one of them.
+> **Development state:** `DELTA_SPARSE` is registered but not implemented. Readers refuse files that have it.
 
 The row-codec bits describe how the rows in a file were actually encoded, so
 they cannot be a request. A writer strips them from whatever the caller passed

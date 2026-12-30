@@ -363,6 +363,18 @@ TEST_F(FormatHardeningTest, HeaderCumulativeNameCapEnforcedOnWrite) {
     EXPECT_THROW(header.writeToBinary(os, layout), std::runtime_error);
 }
 
+/// A header with a plain schema block; the writer would compress one with many columns.
+template<typename LayoutType>
+static std::string plainHeader(const LayoutType& layout) {
+    std::ostringstream os(std::ios::binary);
+    bcsv::FileHeader(1, 1).writeToBinary(os, bcsv::Layout({{"x", bcsv::ColumnType::INT8}}));
+    std::string bytes = os.str().substr(0, bcsv::FileHeader::FIXED_HEADER_SIZE);
+    const uint16_t columns = static_cast<uint16_t>(layout.columnCount());
+    std::memcpy(&bytes[offsetof(bcsv::FileHeader::ConstSection, column_count)], &columns, sizeof(columns));
+    const bcsv::ByteBuffer schema = bcsv::detail::encodeSchemaBlock(layout);
+    return bytes.append(reinterpret_cast<const char*>(schema.data()), schema.size());
+}
+
 TEST_F(FormatHardeningTest, HeaderCumulativeNameCapEnforcedOnRead) {
     // Write a valid 300-column header with unique fixed-width (4-char)
     // names, then patch every name-length field to 65535 (cumulative
@@ -377,10 +389,7 @@ TEST_F(FormatHardeningTest, HeaderCumulativeNameCapEnforcedOnRead) {
     }
     bcsv::Layout layout(names, types);
 
-    bcsv::FileHeader header(layout.columnCount(), 1);
-    std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
-    header.writeToBinary(ss, layout);
-    std::string bytes = ss.str();
+    std::string bytes = plainHeader(layout);
 
     // The name-length array is the unique run of 300 consecutive uint16 == 4.
     std::string pattern(600, '\0');
@@ -646,10 +655,7 @@ TEST_F(FormatHardeningTest, StaticHeaderRejectsCumulativeNameCap) {
     for (size_t i = 0; i < kCols; ++i) names[i] = "c" + std::to_string(i);
     Static257Layout layout(names);
 
-    bcsv::FileHeader hdr(kCols, 1);
-    std::ostringstream os(std::ios::binary);
-    hdr.writeToBinary(os, layout);
-    std::string bytes = os.str();
+    std::string bytes = plainHeader(layout);
 
     // Name-length array starts after fixed header + column-type array.
     const size_t lengthsOffset = bcsv::FileHeader::FIXED_HEADER_SIZE + kCols;

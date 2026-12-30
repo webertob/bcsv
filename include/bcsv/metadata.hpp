@@ -79,6 +79,16 @@ namespace bcsv {
             return std::string(COLUMN_PREFIX).append(std::to_string(column)).append(1, '.').append(attribute);
         }
 
+        /// Throws std::invalid_argument for an attribute of a column that a file with `columnCount` columns does not have.
+        inline void requireColumns(const Metadata& metadata, size_t columnCount) {
+            for (const auto& [key, value] : metadata) {
+                const auto column_key = parseColumnKey(key);
+                if (column_key && column_key->column >= columnCount) {
+                    throw std::invalid_argument("Metadata: '" + key + "' is for a column that the layout does not have");
+                }
+            }
+        }
+
         inline bool isRegistered(std::string_view key, MetadataType type) {
             const auto listed = [type](std::span<const RegisteredName> names, std::string_view name) {
                 return std::ranges::any_of(names, [&](const auto& n) { return n.name == name && n.type == type; });

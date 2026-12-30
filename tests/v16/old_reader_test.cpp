@@ -89,13 +89,23 @@ TEST(OldReader, RefusesFilesOfThisVersion) {
     SKIP_WITHOUT_OLD_READER();
     const bcsv_test::ScopedTempDir dir("old_reader_1_6");
     const fs::path file = dir.path() / "current.bcsv";
-    struct Mode { size_t level; bcsv::FileFlags flags; };
     using F = bcsv::FileFlags;
-    for (const Mode mode : {Mode{6, F::BATCH_COMPRESS}, Mode{0, F::NONE}, Mode{1, F::NO_FILE_INDEX}, Mode{0, F::STREAM_MODE}}) {
-        SCOPED_TRACE(static_cast<unsigned>(mode.flags));
-        bcsv::Layout layout({{"id", bcsv::ColumnType::INT64}});
+    struct Mode { size_t level; F flags; size_t columns = 1; bool metadata = false; };
+    const Mode modes[] = {{6, F::BATCH_COMPRESS}, {0, F::NONE}, {1, F::NO_FILE_INDEX}, {0, F::STREAM_MODE},
+                          {1, F::NONE, 50}, {1, F::BATCH_COMPRESS, 1, true}, {0, F::NONE, 50, true}};
+    for (const Mode& mode : modes) {
+        SCOPED_TRACE(&mode - modes);
+        bcsv::Layout layout;
+        for (size_t i = 0; i < mode.columns; ++i) layout.addColumn({"column_" + std::to_string(i), bcsv::ColumnType::INT64});
         bcsv::Writer<bcsv::Layout> writer(layout);
+        if (mode.metadata) {
+            bcsv::Metadata metadata;
+            metadata.setColumn(0, "unit", "m/s");
+            writer.setMetadata(metadata);
+        }
         ASSERT_TRUE(writer.open(file, true, mode.level, 64, mode.flags)) << writer.getErrorMsg();
+        EXPECT_EQ(bcsv::detail::hasFlag(writer.fileFlags(), F::SCHEMA_SECTION), mode.columns > 1);
+        EXPECT_EQ(bcsv::detail::hasFlag(writer.fileFlags(), F::HEADER_METADATA), mode.metadata);
         writer.row().set<int64_t>(0, 42);
         writer.writeRow();
         writer.close();

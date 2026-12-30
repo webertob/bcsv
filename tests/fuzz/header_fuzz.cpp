@@ -15,6 +15,8 @@
  * Useful corpus: the files of tests/golden/data/, cut to 4096 bytes by -max_len.
  */
 
+#include "repair_section.hpp"
+
 #include <bcsv/bcsv.h>
 
 #include <cstdlib>
@@ -28,16 +30,45 @@ void require(bool ok) {
     if (!ok) std::abort();
 }
 
+/// Makes the checksums of the sections right that the flags announce.
+void repairSections(std::string& file) {
+    if (file.size() < FileHeader::FIXED_HEADER_SIZE) return;
+    FileHeader::ConstSection fixed;
+    std::memcpy(&fixed, file.data(), sizeof(fixed));
+    const auto flags = static_cast<FileFlags>(fixed.flags);
+    size_t end = sizeof(fixed);
+    if (detail::hasFlag(flags, FileFlags::SCHEMA_SECTION)) {
+        end = repairSection(file, end);
+    } else {
+        const size_t lengths = end + fixed.column_count;
+        end = lengths + 2 * size_t{fixed.column_count};
+        for (size_t i = 0; end <= file.size() && i < fixed.column_count; ++i) {
+            uint16_t length;
+            std::memcpy(&length, &file[lengths + 2 * i], sizeof(length));
+            end += length;
+        }
+    }
+    if (detail::hasFlag(flags, FileFlags::HEADER_METADATA)) repairSection(file, end);
+}
+
+std::string textOf(const Metadata& metadata) {
+    ByteBuffer payload;
+    if (!metadata.empty()) metadata.encode(payload);
+    return {reinterpret_cast<const char*>(payload.data()), payload.size()};
+}
+
 } // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-    std::istringstream in(std::string(reinterpret_cast<const char*>(data), size), std::ios::binary);
+    std::string file(reinterpret_cast<const char*>(data), size);
+    repairSections(file);
+    std::istringstream in(file, std::ios::binary);
     FileHeader header;
     Layout layout;
     try {
         header.readFromBinary(in, layout);
     } catch (const std::runtime_error&) {
-        require(layout.columnCount() == 0);
+        require(layout.columnCount() == 0 && header.metadata().empty());
         return 0;
     }
     require(header.headerSize() <= size);
@@ -55,6 +86,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     FileHeader again;
     Layout sameLayout;
     again.readFromBinary(copy, sameLayout);
-    require(sameLayout.columnTypes() == layout.columnTypes() && again.getFlags() == header.getFlags());
+    // The writer decides anew whether the schema is a section.
+    const auto flags = [](const FileHeader& h) { return h.getFlags() & ~FileFlags::SCHEMA_SECTION; };
+    require(sameLayout.columnTypes() == layout.columnTypes() && flags(again) == flags(header));
+    require(textOf(again.metadata()) == textOf(header.metadata()));
+    for (size_t i = 0; i < layout.columnCount(); ++i) require(sameLayout.columnName(i) == layout.columnName(i));
     return 0;
 }

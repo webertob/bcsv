@@ -98,10 +98,11 @@ struct SectionHead {                                                     // the 
 };
 void encodeSection(SectionId id, std::span<const std::byte> raw, ByteBuffer& out);                    // appends
 void decodeSection(std::span<const std::byte> section, const SectionHead& head, ByteBuffer& raw);     // checksum, decompress
+ByteBuffer readSection(std::istream&, SectionId expected, uint64_t max_raw_size, uint64_t available, ByteBuffer& section);
 ```
 
-- `parse()` makes all checks that need no payload. A caller reads 12 bytes, calls `parse()`, and only
-  then allocates and reads `bodySize()` bytes. The header reader does the same.
+- `parse()` makes all checks that need no payload. `readSection()` reads 12 bytes, calls `parse()`, and only
+  then allocates and reads `bodySize()` bytes. It is the one reader for schema, header metadata and footer metadata.
 - `max_raw_size` is the limit of FORMAT.md section 4. The caller passes it, because the one for SCHEMA depends on the column count.
 - `available` is the number of bytes that really follow the head in the file. The header reader compares the declared size of the names with it before it allocates (up to 16 MiB).
 - Compression is `LZ4_compress_default`: deterministic for one LZ4 version, and without the 256 KB state of LZ4 HC, which matters on small targets.

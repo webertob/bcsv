@@ -20,6 +20,7 @@
 #include <utility>
 #include "file_header.h"
 #include "legacy_1x.h"
+#include "section.h"
 
 namespace bcsv {
 
@@ -102,14 +103,18 @@ namespace bcsv {
             return total;
         }
 
-        /// Whether the stream holds `count` more bytes. Those in its buffer cost no seek.
-        inline bool hasBytes(std::istream& stream, size_t count) {
-            if (std::cmp_less_equal(count, stream.rdbuf()->in_avail())) return true;
+        /// Number of bytes from the position of the stream to its end.
+        inline uint64_t bytesLeft(std::istream& stream) {
             const auto position = stream.tellg();
             stream.seekg(0, std::ios::end);
             const auto end = stream.tellg();
             stream.seekg(position);
-            return stream.good() && std::cmp_less_equal(count, end - position);
+            return stream.good() ? static_cast<uint64_t>(end - position) : 0;
+        }
+
+        /// Whether the stream holds `count` more bytes. Those in its buffer cost no seek.
+        inline bool hasBytes(std::istream& stream, size_t count) {
+            return std::cmp_less_equal(count, stream.rdbuf()->in_avail()) || count <= bytesLeft(stream);
         }
 
         inline ByteBuffer readSchemaBlock(std::istream& stream, size_t columnCount) {
@@ -176,9 +181,17 @@ namespace bcsv {
             }
             return block;
         }
+
+        inline void appendMetadataSection(const Metadata& metadata, ByteBuffer& out) {
+            if (metadata.empty()) return;
+            ByteBuffer payload;
+            metadata.encode(payload);
+            encodeSection(SectionId::METADATA, payload, out);
+        }
     } // namespace detail
 
     inline detail::Schema FileHeader::readHeader(std::istream& stream) {
+        metadata_ = {};
         stream.read(reinterpret_cast<char*>(&const_section_), sizeof(const_section_));
         if (const auto count = stream.gcount(); detail::isShortHeader(const_section_, count)) {
             stream.clear();
@@ -199,9 +212,26 @@ namespace bcsv {
         }
         detail::validateHeaderPacketSize(const_section_.packet_size);
 
-        const ByteBuffer block = detail::readSchemaBlock(stream, const_section_.column_count);
-        header_size_ = sizeof(const_section_) + block.size();
-        return detail::parseSchemaBlock(block, const_section_.column_count, const_section_.magic);
+        header_size_ = sizeof(const_section_);
+        const auto section = [&](SectionId id, size_t maxSize) {
+            ByteBuffer stored;
+            ByteBuffer payload = readSection(stream, id, maxSize, detail::bytesLeft(stream), stored);
+            header_size_ += stored.size();
+            return payload;
+        };
+        const size_t columnCount = const_section_.column_count;
+        ByteBuffer block;
+        if (hasFlag(FileFlags::SCHEMA_SECTION)) {
+            block = section(SectionId::SCHEMA, detail::schemaNamesOffset(columnCount) + MAX_HEADER_NAME_BYTES);
+        } else {
+            block = detail::readSchemaBlock(stream, columnCount);
+            header_size_ += block.size();
+        }
+        detail::Schema schema = detail::parseSchemaBlock(block, columnCount, const_section_.magic);
+        if (hasFlag(FileFlags::HEADER_METADATA)) {
+            metadata_ = Metadata::decode(section(SectionId::METADATA, MAX_METADATA_BYTES));
+        }
+        return schema;
     }
 
     template<LayoutConcept LayoutType>
@@ -230,14 +260,22 @@ namespace bcsv {
 
     template<LayoutConcept LayoutType>
     void FileHeader::writeToBinary(std::ostream& stream, const LayoutType& layout) {
-        detail::validateFlags(getCompressionLevel(), getFlags());
         const ByteBuffer block = detail::encodeSchemaBlock(layout);
+        ByteBuffer body;   // what follows the fixed part
+        encodeSection(SectionId::SCHEMA, block, body);
+        const bool useSection = body.size() < block.size();
+        if (!useSection) body = block;
+        detail::appendMetadataSection(metadata_, body);
+
+        setFlag(FileFlags::SCHEMA_SECTION, useSection);
+        setFlag(FileFlags::HEADER_METADATA, !metadata_.empty());
+        detail::validateFlags(getCompressionLevel(), getFlags());
         stampVersion();
         const_section_.column_count = static_cast<uint16_t>(layout.columnCount());
-        header_size_ = sizeof(const_section_) + block.size();
+        header_size_ = sizeof(const_section_) + body.size();
 
         stream.write(reinterpret_cast<const char*>(&const_section_), sizeof(const_section_));
-        stream.write(reinterpret_cast<const char*>(block.data()), static_cast<std::streamsize>(block.size()));
+        stream.write(reinterpret_cast<const char*>(body.data()), static_cast<std::streamsize>(body.size()));
         if (!stream.good()) {
             throw std::runtime_error("Failed to write BCSV header to stream");
         }

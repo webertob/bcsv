@@ -25,6 +25,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstring>
+#include <ctime>
 #include <exception>
 #include <fstream>
 
@@ -92,6 +93,8 @@ namespace bcsv {
         row_codec_ = CodecType();  // Move-assign default; old codec's destructor releases the structural lock
         file_codec_.destroy();
         file_path_.clear();
+        file_header_.setMetadata({});
+        creation_time_.reset();
         row_cnt_ = 0;
 
         if (finalize_error) {
@@ -146,6 +149,19 @@ namespace bcsv {
         } else {
             stream_.flush();
         }
+    }
+
+    template<LayoutConcept LayoutType, typename CodecType>
+    void Writer<LayoutType, CodecType>::setMetadata(Metadata metadata) {
+        if (isOpen()) throw std::logic_error("Writer::setMetadata: the header is already written; call it before open()");
+        detail::requireColumns(metadata, layout().columnCount());
+        file_header_.setMetadata(std::move(metadata));
+    }
+
+    template<LayoutConcept LayoutType, typename CodecType>
+    void Writer<LayoutType, CodecType>::setCreationTime(uint64_t epochSeconds) {
+        if (isOpen()) throw std::logic_error("Writer::setCreationTime: the header is already written; call it before open()");
+        creation_time_ = epochSeconds;
     }
 
      /**
@@ -211,7 +227,8 @@ namespace bcsv {
                 throw std::runtime_error(err_msg_);
             }
 
-            file_header_ = FileHeader(layout().columnCount(), safeCompressionLevel);
+            file_header_.setCreationTime(creation_time_.value_or(static_cast<uint64_t>(std::time(nullptr))));
+            file_header_.setCompressionLevel(safeCompressionLevel);
             file_header_.setFlags(safeFlags);
             // Compute the packet size without overflowing blockSizeKB * 1024
             // (std::clamp would otherwise accept the wrapped small value).
@@ -246,18 +263,14 @@ namespace bcsv {
 
             return true;
 
-        } catch (const std::filesystem::filesystem_error& ex) {
-            if (err_msg_.empty()) {
-                err_msg_ = std::string("Filesystem error: ") + ex.what();
-            }
-            if constexpr (DEBUG_OUTPUTS) {
-                std::cerr << err_msg_ << std::endl;
-            }
-            return false;
         } catch (const std::exception& ex) {
             if (err_msg_.empty()) {
                 err_msg_ = std::string("Error opening file: ") + ex.what();
             }
+            // A failed open leaves nothing open; what was set for the file stays for the next attempt.
+            file_codec_.destroy();
+            stream_.close();
+            file_path_.clear();
             if constexpr (DEBUG_OUTPUTS) {
                 std::cerr << err_msg_ << std::endl;
             }

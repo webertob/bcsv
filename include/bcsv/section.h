@@ -14,10 +14,10 @@
  * @brief One framed byte block of the header or footer: id, sizes, optional LZ4, checksum.
  *
  * Format: docs/FORMAT.md section 4. This code knows nothing about the payload, so the
- * caller supplies its size limit. To read a section:
+ * caller supplies its size limit. readSection() reads a section from a stream:
  *
- *   1. read SectionHead::SIZE bytes and call SectionHead::parse(), which checks every size
- *   2. only then allocate and read head.bodySize() more bytes
+ *   1. it reads SectionHead::SIZE bytes and calls SectionHead::parse(), which checks every size
+ *   2. only then does it allocate and read head.bodySize() more bytes
  *   3. decodeSection()
  *
  * Damage throws std::runtime_error("Invalid SCHEMA section: <reason>"), or METADATA.
@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <istream>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -138,6 +139,29 @@ namespace bcsv {
         if (size < 0 || static_cast<uint32_t>(size) != head.raw_size) {
             detail::throwInvalidSection(head.id, "LZ4 data is damaged");
         }
+    }
+
+    /// Read a section from a stream and return its payload.
+    /// @param available  number of bytes that really follow in the stream; checked before memory is allocated
+    /// @param section    gets the section as it is stored
+    inline ByteBuffer readSection(std::istream& stream, SectionId id, uint64_t max_raw_size,
+                                  uint64_t available, ByteBuffer& section) {
+        section.clear();
+        const auto append = [&](size_t count) {
+            const size_t start = section.size();
+            section.resize(start + count);
+            if (!stream.read(reinterpret_cast<char*>(&section[start]), static_cast<std::streamsize>(count))) {
+                detail::throwInvalidSection(id, "truncated");
+            }
+        };
+        if (available < SectionHead::SIZE) detail::throwInvalidSection(id, "truncated");
+        append(SectionHead::SIZE);
+        const auto head = SectionHead::parse(std::span<const std::byte, SectionHead::SIZE>(section), id,
+                                             max_raw_size, available - SectionHead::SIZE);
+        append(head.bodySize());
+        ByteBuffer raw;
+        decodeSection(section, head, raw);
+        return raw;
     }
 
 } // namespace bcsv

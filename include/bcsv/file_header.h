@@ -15,11 +15,13 @@
 #include <span>
 #include <stdexcept>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "byte_buffer.h"
 #include "definitions.h"
 #include "layout.h"
+#include "metadata.h"
 
 namespace bcsv {
     namespace detail {
@@ -40,10 +42,13 @@ namespace bcsv {
         /// Parses a schema block, which must have exactly the size that its name lengths state.
         /// @param magic  of the file: decides which column types there are
         Schema parseSchemaBlock(std::span<const std::byte> block, size_t columnCount, uint32_t magic);
+
+        /// Appends a METADATA section, or nothing if there is no metadata.
+        void appendMetadataSection(const Metadata& metadata, ByteBuffer& out);
     }
 
     /**
-     * @brief The file header: 24 fixed bytes, then the names and types of the columns.
+     * @brief The file header: 24 fixed bytes, the names and types of the columns, the header metadata.
      *
      * The format is described in docs/FORMAT.md, sections 2 and 3.
      */
@@ -118,6 +123,10 @@ namespace bcsv {
                    const_section_.version_minor <= static_cast<uint8_t>(version::MINOR);
         }
 
+        /// All pairs, with the reserved ones. Replaced by readFromBinary().
+        const Metadata& metadata() const                { return metadata_; }
+        void        setMetadata(Metadata metadata)      { metadata_ = std::move(metadata); }
+
         /// Size of the whole header, which is the offset of the first packet, or of the first
         /// row of a stream-mode file. Valid after readFromBinary() or writeToBinary().
         size_t      headerSize() const                  { return header_size_; }
@@ -134,6 +143,8 @@ namespace bcsv {
 
         /**
          * @brief Write the header, always with the magic and version of this library
+         *
+         * Sets the flags SCHEMA_SECTION, if that makes the header smaller, and HEADER_METADATA.
          * @throws std::runtime_error on invalid flags or column names (before anything is written) or write error
          */
         template<LayoutConcept LayoutType>
@@ -149,6 +160,7 @@ namespace bcsv {
         void requireReadable() const;
 
         ConstSection const_section_;
+        Metadata     metadata_;
         size_t       header_size_ = 0;
     };
 

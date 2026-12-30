@@ -19,6 +19,7 @@
 #include "row.h"
 #include "codec_row/row_codec_dispatch.h"
 #include "file_header.h"
+#include "metadata.h"
 #include "codec_file/file_codec_dispatch.h"
 #include "file_footer.h"
 
@@ -62,6 +63,8 @@ namespace bcsv {
         FileFlags               fileFlags() const               { return file_header_.getFlags(); }
         const FileHeader&       fileHeader() const              { return file_header_; }
         const FilePath&         filePath() const            { return file_path_; }
+        /// The metadata in the header, with the reserved keys ("bcsv."). Valid while the file is open.
+        const Metadata&         headerMetadata() const      { return file_header_.metadata(); }
         const LayoutType&       layout() const              { return row_.layout(); }
         const std::string&      getErrorMsg() const         { return err_msg_; }
         

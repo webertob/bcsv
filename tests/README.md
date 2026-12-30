@@ -113,6 +113,7 @@ include them.) Shared helpers are headers in `v16/support/`:
   `errorOf(call)`, the text of the exception that `call` throws.
 - `corruption.hpp`: reads a file into bytes and flips a bit, truncates, or
   overwrites a little-endian length field with `hostileValues()`.
+- `metadata_helpers.hpp`: metadata as text, to compare it, and the metadata of the example in `docs/FORMAT.md`.
 - `run_program.hpp`: runs a program, with its exit code and output.
 - `old_reader.hpp`: `readWithOldReader("1.5.27", file)` gives what a **released
   reader** (`Reader` and `ReaderDirectAccess`) says about a file: opened, its
@@ -120,6 +121,9 @@ include them.) Shared helpers are headers in `v16/support/`:
   prints them for today's reader too). `repairWithOldTool("1.5.27", file)` runs
   the released `bcsvRepair`. Use them to prove that 1.5 refuses a 1.6 file, or
   that it reads a downgraded one correctly.
+
+The program `write_reference_files <directory>` (`v16/support/write_reference_files.cpp`) writes files with
+every codec and prints their hashes: run it on two platforms to prove that both write the same bytes.
 
 `compat/CMakeLists.txt` lists the releases (readers 1.5.0, 1.5.26, 1.5.27; repair
 1.5.25, 1.5.27) and builds each program from `git archive` of its tag into
