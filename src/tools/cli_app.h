@@ -131,11 +131,11 @@ inline void addCodecOptions(CLI::App&    app,
         ->take_last()
         ->capture_default_str();
     app.add_option("--file-codec", file_codec,
-                   "File codec: packet_lz4_batch, packet_lz4, packet, stream_lz4, stream")
+                   "File codec: packet_lz4_batch, packet_zstd_batch, packet_lz4, packet, stream_lz4, stream")
         ->check(CLI::IsMember(fileCodecChoices()))
         ->take_last()
         ->capture_default_str();
-    app.add_option("--compression-level", compression_level, "LZ4 compression level")
+    app.add_option("--compression-level", compression_level, "Compression level of the file codec (0-9)")
         ->check(CLI::NonNegativeNumber)
         ->take_last()
         ->capture_default_str();

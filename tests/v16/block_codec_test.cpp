@@ -96,6 +96,11 @@ TEST_P(BlockCodecTest, RefusesAnyOtherSize) {
     }
 }
 
+// A caller of compress() must not pass 0 bytes; a file that declares such a block is damaged.
+TEST_P(BlockCodecTest, NothingIsNoBlock) {
+    EXPECT_THROW(decompressed(GetParam(), {}, 0), std::runtime_error);
+}
+
 TEST_P(BlockCodecTest, NoBlockExpandsBeyondTheLimit) {
     for (size_t size : {size_t{1}, size_t{128 * 1024}, size_t{16 * 1024 * 1024}}) {
         const ByteBuffer stored = compressed(GetParam(), 9, ByteBuffer(size, std::byte{0}));
@@ -143,8 +148,7 @@ TEST(BlockCodecZstd, BuildWithoutZstdNamesTheOption) {
         try { call(); } catch (const std::runtime_error& e) { return e.what(); }
         return "";
     };
-    const std::string expected =
-        "file uses zstd packets, but this build has no zstd support (BCSV_ENABLE_ZSTD)";
+    const std::string expected = "zstd packets are not supported by this build (BCSV_ENABLE_ZSTD=OFF)";
     EXPECT_EQ(message([] { BlockCodec().init(BlockAlgorithm::ZSTD, 3); }), expected);
     EXPECT_EQ(message([] { decompressed(BlockAlgorithm::ZSTD, bytes({1}), 1); }), expected);
 }

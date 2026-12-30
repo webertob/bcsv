@@ -1498,6 +1498,40 @@ static void test_row_codec_selection_and_flags(void) {
     TEST_ASSERT(reported[0] != reported[1], "flat is not zoh");
 }
 
+#ifdef BCSV_HAS_ZSTD
+static void test_zstd(void) {
+    TEST_START("zstd packets");
+
+    const int zstd = BCSV_FLAG_BATCH_COMPRESS | BCSV_FLAG_ZSTD_COMPRESS;
+    char path[256];
+    make_path(path, sizeof(path), "test_zstd.bcsv");
+    bcsv_layout_t layout = bcsv_layout_create();
+    bcsv_layout_add_column(layout, 0, "v", BCSV_TYPE_INT32);
+    bcsv_writer_t writer = bcsv_writer_create_delta(layout);
+
+    TEST_ASSERT(!bcsv_writer_open(writer, path, true, 0, 64, zstd), "refused without compression");
+    TEST_ASSERT(strstr(bcsv_last_error(), "ZSTD_COMPRESS") != NULL, "the error names the flag");
+    TEST_ASSERT(bcsv_writer_open(writer, path, true, 3, 64, zstd), "writer opened");
+    for (int r = 0; r < 1000; r++) {
+        bcsv_row_set_int32(bcsv_writer_row(writer), 0, r * 7);
+        bcsv_writer_next(writer);
+    }
+    bcsv_writer_close(writer);
+
+    bcsv_reader_t reader = bcsv_reader_create();
+    TEST_ASSERT(bcsv_reader_open(reader, path), "reader opened");
+    TEST_ASSERT_EQ_INT(bcsv_reader_file_flags(reader), zstd | BCSV_FLAG_DELTA_ENCODING, "the file has the flag");
+    int rows = 0;
+    while (bcsv_reader_next(reader) && bcsv_row_get_int32(bcsv_reader_row(reader), 0) == rows * 7) rows++;
+    TEST_ASSERT_EQ_INT(rows, 1000, "all rows read back");
+    bcsv_reader_close(reader);
+    bcsv_reader_destroy(reader);
+    bcsv_writer_destroy(writer);
+    bcsv_layout_destroy(layout);
+    remove(path);
+}
+#endif
+
 static void test_multi_packet(void) {
     TEST_START("Multi-Packet File (10K rows)");
 
@@ -2062,6 +2096,9 @@ int main(void) {
 
     /* Row codec selection */
     test_row_codec_selection_and_flags();
+#ifdef BCSV_HAS_ZSTD
+    test_zstd();
+#endif
 
     /* Multi-packet */
     test_multi_packet();

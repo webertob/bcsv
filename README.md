@@ -268,7 +268,7 @@ BCSV requires **C++20** with full library support for `<span>`, `<bit>`, `<conce
 - ✅ Streaming LZ4 compression with constant write latency
 - ✅ File indexing (`FileFooter`) for O(log N) random access (`ReaderDirectAccess`)
 - ✅ Delta + VLE row codec (`RowCodecDelta002`, the default row codec)
-- ✅ Five file codec strategies (stream, stream-LZ4, packet, packet-LZ4, packet-LZ4-batch)
+- ✅ Six file codecs (stream, stream-LZ4, packet, packet-LZ4, packet-LZ4-batch, packet-zstd-batch)
 - ✅ Sampler API — bytecode VM for row filtering and column projection
 - ✅ 11 CLI tools including `bcsvSampler`, `bcsvGenerator`, `bcsvValidate`, `bcsvRepair`, `bcsvCast`, `bcsvCompare`
 - ✅ Python (pybcsv) with pandas/Polars integration

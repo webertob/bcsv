@@ -59,7 +59,7 @@ planning brief for 1.6.0; the items below track the corresponding open work
       block): per numeric column min/max. Enables packet skipping for time-range and predicate
       reads (turns scan-class queries into seek-class at 8 MB granularity). Backward compatible
       for new readers; feature-flagged. Future footer extensions can reuse F1's container.
-- [ ] E3: **zstd batch file codec** — new FileFlags bit + `FileCodecPacketZstdBatch`. Cheapest
+- [x] E3: **zstd batch file codec** — new FileFlags bit, `FileCodecPacketBatch001` with zstd blocks. Cheapest
       compression-ratio lever (delta output is entropy-coder friendly); closes most of the
       noisy-float/string size gap vs parquet+zstd. LZ4 remains default for embedded/streaming.
       Optional dependency (CMake option, like the batch codec).

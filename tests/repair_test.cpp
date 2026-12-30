@@ -11,7 +11,7 @@
  * @file repair_test.cpp
  * @brief Comprehensive tests for bcsvRepair tool
  *
- * Tests cover all 5 file codecs x 3 row codecs with realistic parameters:
+ * Tests cover the file codecs x 3 row codecs with realistic parameters:
  *   - 72-column schema (6 per type: bool, int/uint 8/16/32/64, float, double, string)
  *   - 8 MB packet size (library default = 8192 KB)
  *   - Enough rows to fill 3+ valid packets, plus 1-2 damaged
@@ -885,6 +885,9 @@ TEST_F(RepairTest, DamageBeforeReadablePackets) {
 #ifdef BCSV_HAS_BATCH_CODEC
         {"packet_lz4_batch", 1, FileFlags::BATCH_COMPRESS},
 #endif
+#ifdef BCSV_HAS_ZSTD
+        {"packet_zstd_batch", 1, FileFlags::BATCH_COMPRESS | FileFlags::ZSTD_COMPRESS},
+#endif
     };
     for (const auto& c : cases) {
         SCOPED_TRACE(c.name);
@@ -907,6 +910,9 @@ TEST_F(RepairTest, DamageBeforeReadablePackets) {
         EXPECT_FALSE(jsonContains(dry.stdout_text, "recovery_pct", "100")) << dry.stdout_text;
         EXPECT_TRUE(jsonContains(dry.stdout_text, "packets_discarded",
                                  std::to_string(index.size() - 1) + ",")) << dry.stdout_text;
+        if (c.flags != FileFlags::NONE) {   // one block: the damage shows when it is decompressed
+            EXPECT_NE(dry.stdout_text.find(": packet "), std::string::npos) << dry.stdout_text;
+        }
         EXPECT_NE(dry.stdout_text.find("can still be read by index"), std::string::npos)
             << dry.stdout_text;
 

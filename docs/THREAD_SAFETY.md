@@ -79,7 +79,7 @@ library.
 
 ## Internal Threading: the Batch File Codec
 
-One component is internally multi-threaded: `FileCodecPacketLZ4Batch001`
+One component is internally multi-threaded: `FileCodecPacketBatch001`
 (selected by `FileFlags::BATCH_COMPRESS`, the default codec) owns a single
 background `std::jthread` that performs packet compression/decompression and
 all stream I/O. This does **not** change the public contract — `Writer` and

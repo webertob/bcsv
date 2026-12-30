@@ -22,7 +22,7 @@ sequentially and captures the context, options considered, and rationale.
 | [010](0010-footer-bid2.md) | Footer metadata behind a second start magic | Proposed | 2026-12-29 |
 | [011](0011-version-gate-inside-the-header-reader.md) | The version gate is part of reading the header | Proposed | 2026-12-29 |
 | [012](0012-row-codec-delta003.md) | One new row codec for idle columns and repeated strings | Proposed | 2026-12-29 |
-| [013](0013-zstd-as-block-compressor.md) | zstd is a run-time choice inside the batch codec, with vendored sources | Proposed | 2026-12-29 |
+| [013](0013-zstd-as-block-compressor.md) | zstd is a run-time choice inside the batch codec, with vendored sources | Accepted | 2026-12-29 |
 | [014](0014-small-float-types.md) | Small floats are stored like integers of the same size | Proposed | 2026-12-29 |
 | [015](0015-conversion-and-downgrade.md) | Conversion copies packets; downgrade is explicit; the JSON companion is retired | Proposed | 2026-12-29 |
 | [016](0016-reading-files-of-1-0-to-1-2.md) | Files of release 1.2 are read through a small header adapter; 1.0 and 1.1 are refused | Accepted | 2026-12-29 |

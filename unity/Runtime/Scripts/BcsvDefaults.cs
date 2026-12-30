@@ -18,7 +18,7 @@ namespace BCSV
     public static class BcsvDefaults
     {
         /// <summary>
-        /// Default LZ4 compression level. Level selects between two compressors
+        /// Default compression level. With LZ4 it selects between two compressors
         /// rather than moving a smooth dial: on the default batch codec, 1-5 are
         /// <c>LZ4_compress_fast</c> and 6-9 are LZ4HC, so 6 is a step change and
         /// the knee of the size/CPU curve. The wire format is unaffected.

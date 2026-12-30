@@ -59,7 +59,7 @@ namespace bcsv_cli {
 // ── Canonical codec string constants ───────────────────────────────
 
 inline constexpr const char* VALID_FILE_CODECS[] = {
-    "packet_lz4_batch", "packet_lz4", "packet", "stream_lz4", "stream"
+    "packet_lz4_batch", "packet_zstd_batch", "packet_lz4", "packet", "stream_lz4", "stream"
 };
 
 inline constexpr const char* VALID_ROW_CODECS[] = {
@@ -256,10 +256,11 @@ inline FileCodecSettings resolveCodecFlags(const std::string& file_codec,
                                            size_t compression_level) {
     FileCodecSettings s;
 
-    const bool has_lz4   = (file_codec == "packet_lz4_batch" ||
+    const bool has_zstd  = (file_codec == "packet_zstd_batch");
+    const bool has_batch = (file_codec == "packet_lz4_batch" || has_zstd);
+    const bool compressed = (has_batch ||
                             file_codec == "packet_lz4" ||
                             file_codec == "stream_lz4");
-    const bool has_batch = (file_codec == "packet_lz4_batch");
     const bool is_stream = (file_codec == "stream_lz4" ||
                             file_codec == "stream");
 
@@ -272,6 +273,8 @@ inline FileCodecSettings resolveCodecFlags(const std::string& file_codec,
             "Use --file-codec packet_lz4 instead.");
 #endif
     }
+    if (has_zstd)
+        s.flags = s.flags | bcsv::FileFlags::ZSTD_COMPRESS;
     if (is_stream)
         s.flags = s.flags | bcsv::FileFlags::STREAM_MODE;
 
@@ -281,7 +284,7 @@ inline FileCodecSettings resolveCodecFlags(const std::string& file_codec,
     if (row_codec == "zoh")
         s.flags = s.flags | bcsv::FileFlags::ZERO_ORDER_HOLD;
 
-    s.comp_level = has_lz4 ? compression_level : 0;
+    s.comp_level = compressed ? compression_level : 0;
     return s;
 }
 
@@ -320,7 +323,8 @@ inline CodecNames codecNamesFromFlags(bcsv::FileFlags flags, uint8_t comp_level)
     if (stream) {
         names.file_codec = compressed ? "stream_lz4" : "stream";
     } else if (batch && compressed) {
-        names.file_codec = "packet_lz4_batch";
+        const bool zstd = (flags & bcsv::FileFlags::ZSTD_COMPRESS) != bcsv::FileFlags::NONE;
+        names.file_codec = zstd ? "packet_zstd_batch" : "packet_lz4_batch";
     } else {
         names.file_codec = compressed ? "packet_lz4" : "packet";
     }
