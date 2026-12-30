@@ -119,7 +119,7 @@ TEST(FileHeaderSchema, StaticLayoutMustFit) {
 TEST(FileHeaderSchema, ABlockMustHaveExactlyTheSizeItStates) {
     const Bytes good = header();
     const auto block = std::as_bytes(std::span(good)).subspan(TYPES_AT);
-    EXPECT_EQ(detail::parseSchemaBlock(block, N, BCSV_MAGIC_1_6).names[2], "text");
+    EXPECT_EQ(detail::parseSchemaBlock(block, N, BCSV_MAGIC_1_6)[2].name, "text");
     std::vector<std::byte> longer(block.begin(), block.end());
     longer.push_back({});
     for (const auto bad : {block.first(block.size() - 1), block.first(N), block.first(0), std::span<const std::byte>(longer)}) {

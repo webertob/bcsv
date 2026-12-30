@@ -30,18 +30,12 @@ namespace bcsv {
             using std::runtime_error::runtime_error;
         };
 
-        /// The columns as they are stored in a file.
-        struct Schema {
-            std::vector<ColumnType>  types;
-            std::vector<std::string> names;
-        };
-
         /// Reads the bytes of a plain schema block (docs/FORMAT.md 3).
         ByteBuffer readSchemaBlock(std::istream& stream, size_t columnCount);
 
         /// Parses a schema block, which must have exactly the size that its name lengths state.
         /// @param magic  of the file: decides which column types there are
-        Schema parseSchemaBlock(std::span<const std::byte> block, size_t columnCount, uint32_t magic);
+        std::vector<ColumnDefinition> parseSchemaBlock(std::span<const std::byte> block, size_t columnCount, uint32_t magic);
 
         /// Appends a METADATA section, or nothing if there is no metadata.
         void appendMetadataSection(const Metadata& metadata, ByteBuffer& out);
@@ -154,7 +148,7 @@ namespace bcsv {
         /// Sets magic and version to those of this library.
         void stampVersion();
         /// Reads the whole header, with the checks of docs/FORMAT.md 2.1 before the schema.
-        detail::Schema readHeader(std::istream& stream);
+        std::vector<ColumnDefinition> readHeader(std::istream& stream);
         /// Magic and version gate. Uses only the magic and the version bytes, which newer
         /// versions keep in place; the rest of a newer header may mean anything.
         void requireReadable() const;

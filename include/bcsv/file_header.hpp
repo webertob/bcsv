@@ -135,21 +135,23 @@ namespace bcsv {
             throw std::runtime_error("Failed to read column names: the file ends inside its header");
         }
 
-        inline Schema parseSchemaBlock(std::span<const std::byte> block, size_t columnCount, uint32_t magic) {
+        inline std::vector<ColumnDefinition> parseSchemaBlock(std::span<const std::byte> block, size_t columnCount, uint32_t magic) {
             const size_t namesAt = schemaNamesOffset(columnCount);
             if (block.size() < namesAt || block.size() - namesAt != schemaNameBytes(block, columnCount)) {
                 throw std::runtime_error("Invalid schema: its size does not fit the column count and the name lengths");
             }
-            Schema schema{std::vector<ColumnType>(columnCount), std::vector<std::string>(columnCount)};
+            std::vector<ColumnDefinition> columns;
+            columns.reserve(columnCount);
             const char* name = reinterpret_cast<const char*>(block.data()) + namesAt;
             for (size_t i = 0; i < columnCount; ++i) {
-                schema.types[i] = static_cast<ColumnType>(block[i]);
-                requireKnownType(schema.types[i], i, magic);
+                const auto type = static_cast<ColumnType>(block[i]);
+                requireKnownType(type, i, magic);
                 const uint16_t length = schemaNameLength(block, columnCount, i);
-                schema.names[i] = length > 0 ? std::string(name, length) : "Column_" + std::to_string(i);
+                columns.emplace_back(std::string_view(name, length), type);
+                if (length == 0) columns.back().name = "Column_" + std::to_string(i);
                 name += length;
             }
-            return schema;
+            return columns;
         }
 
         /// The schema block of `layout`. Throws rather than build one that parseSchemaBlock() refuses.
@@ -190,7 +192,7 @@ namespace bcsv {
         }
     } // namespace detail
 
-    inline detail::Schema FileHeader::readHeader(std::istream& stream) {
+    inline std::vector<ColumnDefinition> FileHeader::readHeader(std::istream& stream) {
         metadata_ = {};
         stream.read(reinterpret_cast<char*>(&const_section_), sizeof(const_section_));
         if (const auto count = stream.gcount(); detail::isShortHeader(const_section_, count)) {
@@ -199,7 +201,7 @@ namespace bcsv {
             detail::ShortHeader old = detail::readShortHeader(stream);
             const_section_ = old.fixed;
             header_size_ = old.size;
-            return std::move(old.schema);
+            return std::move(old.columns);
         }
         if (!stream.good()) {
             throw std::runtime_error("Failed to read BCSV header from stream");
@@ -227,34 +229,36 @@ namespace bcsv {
             block = detail::readSchemaBlock(stream, columnCount);
             header_size_ += block.size();
         }
-        detail::Schema schema = detail::parseSchemaBlock(block, columnCount, const_section_.magic);
+        auto columns = detail::parseSchemaBlock(block, columnCount, const_section_.magic);
         if (hasFlag(FileFlags::HEADER_METADATA)) {
             metadata_ = Metadata::decode(section(SectionId::METADATA, MAX_METADATA_BYTES));
         }
-        return schema;
+        return columns;
     }
 
     template<LayoutConcept LayoutType>
     void FileHeader::readFromBinary(std::istream& stream, LayoutType& layout) {
         if constexpr (std::is_same_v<LayoutType, Layout>) {
             layout.clear();
-            const detail::Schema schema = readHeader(stream);
-            layout.setColumns(schema.names, schema.types);
+            layout.setColumns(readHeader(stream));
         } else {
-            const detail::Schema schema = readHeader(stream);
-            if (schema.types.size() != layout.columnCount()) {
+            const auto columns = readHeader(stream);
+            if (columns.size() != layout.columnCount()) {
                 throw std::runtime_error("Column count mismatch. Static layout expects " +
                                          std::to_string(layout.columnCount()) + " columns, but binary has " +
-                                         std::to_string(schema.types.size()) + " columns");
+                                         std::to_string(columns.size()) + " columns");
             }
-            for (size_t i = 0; i < schema.types.size(); ++i) {
-                if (schema.types[i] != layout.columnType(i)) {
+            std::vector<std::string> names;
+            names.reserve(columns.size());
+            for (size_t i = 0; i < columns.size(); ++i) {
+                if (columns[i].type != layout.columnType(i)) {
                     throw std::runtime_error("Column type mismatch at index " + std::to_string(i) +
                                              ". Static layout expects " + std::string(toString(layout.columnType(i))) +
-                                             ", but binary has " + std::string(toString(schema.types[i])));
+                                             ", but binary has " + std::string(toString(columns[i].type)));
                 }
+                names.push_back(columns[i].name);
             }
-            layout.setColumnNames(schema.names);
+            layout.setColumnNames(names);
         }
     }
 
