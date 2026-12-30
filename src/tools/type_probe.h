@@ -451,6 +451,8 @@ inline bcsv::ValueType doubleToIntForced(bcsv::ColumnType dst, double dv, double
 
     const double r     = std::round(dv);
     auto         count = [&](double stored) { if (std::fabs(stored - dv) > tol) ++clamped; };
+    // The maximum is stored: end - 1, which a double cannot hold.
+    auto         countAbove = [&](double end) { if (dv - end + 1.0 > tol) ++clamped; };
     auto         clampD = [&](bcsv::ColumnType t) { const IntRangeD b = intBoundsD(t); double c = std::clamp(r, b.lo, b.hi); count(c); return c; };
 
     switch (dst) {
@@ -462,11 +464,11 @@ inline bcsv::ValueType doubleToIntForced(bcsv::ColumnType dst, double dv, double
         case bcsv::ColumnType::UINT32: return bcsv::ValueType{static_cast<uint32_t>(clampD(dst))};
         case bcsv::ColumnType::INT64:
             if (r < -TWO_POW_63) { count(-TWO_POW_63); return bcsv::ValueType{std::numeric_limits<int64_t>::min()}; }
-            if (r >= TWO_POW_63) { count(TWO_POW_63);  return bcsv::ValueType{std::numeric_limits<int64_t>::max()}; }
+            if (r >= TWO_POW_63) { countAbove(TWO_POW_63); return bcsv::ValueType{std::numeric_limits<int64_t>::max()}; }
             count(r); return bcsv::ValueType{static_cast<int64_t>(r)};
         case bcsv::ColumnType::UINT64:
             if (r < 0.0)         { count(0.0);         return bcsv::ValueType{uint64_t(0)}; }
-            if (r >= TWO_POW_64) { count(TWO_POW_64);  return bcsv::ValueType{std::numeric_limits<uint64_t>::max()}; }
+            if (r >= TWO_POW_64) { countAbove(TWO_POW_64); return bcsv::ValueType{std::numeric_limits<uint64_t>::max()}; }
             count(r); return bcsv::ValueType{static_cast<uint64_t>(r)};
         default: throw std::runtime_error("doubleToIntForced: bad target");
     }

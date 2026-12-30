@@ -133,7 +133,7 @@ struct RowWalk {
 /// bytes read as zeros.
 struct ZeroRecords {
     bool zoh;          // header has ZERO_ORDER_HOLD
-    bool no_columns;   // every row is empty
+    bool no_columns;   // none with data: every row is empty
 
     bool allowed(uint64_t rows_before) const {
         return no_columns || (zoh && rows_before > 0);
@@ -691,7 +691,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
     bcsv::FileFooter new_footer;
 
     const ZeroRecords zero{file_header.hasFlag(bcsv::FileFlags::ZERO_ORDER_HOLD),
-                           layout.columnCount() == 0};
+                           bcsv::detail::dataColumnCount(layout) == 0};
 
     // A record cut by the end of the file is one row that never was complete. But
     // a damaged length can make any record look cut, with whole rows behind it:
@@ -822,6 +822,9 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
 
     new_footer.rowCount() = total_rows;
     result.packets_found = new_footer.packetIndex().size();
+    if (file_header.hasFlag(bcsv::FileFlags::NO_FILE_INDEX)) {
+        new_footer = bcsv::FileFooter(bcsv::PacketIndex{}, total_rows);
+    }
     result.rows_recovered = total_rows;
 
     uint64_t effective_cut = need_partial_write ? partial_cut : cut_offset;

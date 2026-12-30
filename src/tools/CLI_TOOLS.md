@@ -825,7 +825,7 @@ Type names: `bool int8 int16 int32 int64 uint8 uint16 uint32 uint64 float double
 
 ### Force semantics (`--static`)
 
-Non-representable cells are made deterministic rather than rejected: out-of-range → **saturate/clamp** to the target min/max; float→int → round to nearest (`std::round`); `NaN`→0; `±Inf`→min/max; a non-numeric **string** → hard error (exit 1). Each affected column is reported on stderr.
+Non-representable cells are made deterministic rather than rejected. Integer targets: out-of-range → **saturate/clamp** to the target min/max; float → round to nearest (`std::round`); `NaN`→0; `±Inf`→min/max. `BOOL`: 0 → false, everything else, also `NaN`, → true. `FLOAT`/`DOUBLE`: round to nearest; a value beyond the `FLOAT` range becomes `±Inf`; `NaN` and `±Inf` stay. A non-numeric **string** → hard error (exit 1). Each affected column is reported on stderr.
 
 ### Exit Codes
 

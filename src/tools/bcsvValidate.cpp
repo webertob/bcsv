@@ -80,10 +80,13 @@ using bcsv_cli::jsonStr;
 
 static std::string formatTimestamp(uint64_t epoch) {
     if (epoch == 0) return "(not set)";
-    auto tp = std::chrono::system_clock::from_time_t(static_cast<std::time_t>(epoch));
+    // Whole seconds: the clock counts nanoseconds and ends in the year 2262.
+    constexpr uint64_t END_OF_9999 = 253402300799;
+    if (epoch > END_OF_9999) return "(invalid: " + std::to_string(epoch) + " s after 1970)";
+    const std::chrono::sys_seconds tp{std::chrono::seconds{static_cast<int64_t>(epoch)}};
     auto dp = std::chrono::floor<std::chrono::days>(tp);
     std::chrono::year_month_day ymd{dp};
-    std::chrono::hh_mm_ss hms{std::chrono::floor<std::chrono::seconds>(tp - dp)};
+    std::chrono::hh_mm_ss hms{tp - dp};
     std::ostringstream ss;
     ss << std::setfill('0')
        << static_cast<int>(ymd.year()) << '-'
@@ -106,7 +109,8 @@ static std::string whyIncomplete(const std::string& path, const bcsv::FileHeader
     }
     // Stream files never have a footer: they are complete if they end with a row.
     std::ifstream is(path, std::ios::binary);
-    const auto scan = bcsv::scanStreamRows(is, header, bcsv::FileHeader::getBinarySize(layout), layout.columnCount());
+    const auto scan = bcsv::scanStreamRows(is, header, bcsv::FileHeader::getBinarySize(layout),
+                                           bcsv::detail::dataColumnCount(layout));
     return scan.end == file_size ? "" : "the file ends inside a row: it was cut off";
 }
 
