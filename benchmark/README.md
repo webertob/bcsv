@@ -136,8 +136,8 @@ It runs `compare_versions.py` with a frozen 1.5.26 tree as baseline (`--baseline
 | Gate | Passes when |
 |------|------|
 | **B1** time | per mode, the median over the 15 profiles is at most 1% above the baseline beyond the control. A profile above +5% beyond its control is measured again with code alignments of 16, 32 and 64 bytes; the average counts and must not exceed that limit. |
-| **B3** size | no file is larger: 15 profiles and the two new workloads, time-series and volatile data, and header-only files of 1 to 65,535 columns. |
-| **B4** open time | `Reader::open()` with 1 to 65,535 columns takes at most 4 µs + 1% longer than the baseline, beyond the control (1.6 verifies the whole footer in `open()`). The 1 KiB and 16 KiB metadata limits are not measured: the library cannot write metadata yet. |
+| **B3** size | no file is more than 4 bytes larger, which is the header checksum of 1.6: 15 profiles and the two new workloads, time-series and volatile data, and header-only files of 1 to 65,535 columns. |
+| **B4** open time | `Reader::open()` with 1 to 65,535 columns takes at most 4 µs + 1% longer than the baseline, beyond the control (1.6 verifies the whole footer in `open()`). Metadata in the header may add 10 µs for 1 KiB and 25 µs for 16 KiB in 16 pairs; 16 KiB in 512 pairs are only reported. |
 
 A control above 1% makes a timing figure INCONCLUSIVE (B4: only if it also moved by more than
 4 µs), and so does a slowdown that is not larger than the *spread*, the range of the delta over

@@ -17,10 +17,12 @@ versions.json. Each gate prints PASS, FAIL or INCONCLUSIVE with the numbers.
       control above 1% makes the figure inconclusive: repeat the run. So does a slowdown that
       is not larger than the range of the median over the repetitions.
   B3  file size: no file of any profile and mode (time series, volatile, wide_idle,
-      strings_mixed, header-only) is larger than with the baseline.
+      strings_mixed, header-only) is more than 4 bytes larger than with the baseline: the
+      header of 1.6 ends with a checksum.
   B4  time of Reader::open() for every column count: at most 4 µs + 1% above the baseline,
-      beyond the control (1.6 verifies the whole footer in open()). The metadata limits are not
-      measured: the library cannot write metadata yet.
+      beyond the control (1.6 verifies the whole footer in open()). Metadata may add 10 µs for
+      1 KiB and 25 µs for 16 KiB in few pairs. 16 KiB in 512 pairs are only reported: the
+      time goes by the number of pairs.
 
 Exit code: 0 all pass, 1 a gate failed, 2 the measurement itself did not work,
 3 nothing failed but something is inconclusive.
@@ -45,14 +47,19 @@ from lib.discovery import project_root  # noqa: E402
 ROOT = project_root()
 COMPARE = Path(__file__).resolve().parent / "compare_versions.py"
 
-PASS, FAIL, UNSURE = "PASS", "FAIL", "INCONCLUSIVE"
+PASS, FAIL, UNSURE, INFO = "PASS", "FAIL", "INCONCLUSIVE", "info"
 TOLERANCE = 1.0          # %, B1 and B4, beyond the control
 CONTROL_LIMIT = 1.0      # %, a larger control means the run says nothing
 PROFILE_LIMIT = 5.0      # %, above this a profile is measured again (B1)
 OPEN_ALLOWANCE_US = 4.0  # µs on top of TOLERANCE, B4: open() verifies the whole footer
 ALIGNMENTS = tuple(f"-falign-functions={n} -falign-loops={n}" for n in (16, 32, 64))
 DATA_WORKLOADS = ("wide_idle", "strings_mixed")
-OPEN_WORKLOADS = tuple(f"open_{n:05d}" for n in (1, 10, 100, 1000, 10000, 65535))
+HEADER_CHECKSUM = 4      # bytes, B3
+# Workload: what it has in the header, µs on top of OPEN_ALLOWANCE_US (None: no limit). The baseline has no metadata.
+METADATA_WORKLOADS = {"open_meta_1k": ("1 KiB in 32 pairs", 10.0),
+                      "open_meta_16k": ("16 KiB in 16 pairs", 25.0),
+                      "open_meta_16k_small": ("16 KiB in 512 pairs", None)}
+OPEN_WORKLOADS = (*(f"open_{n:05d}" for n in (1, 10, 100, 1000, 10000, 65535)), *METADATA_WORKLOADS)
 
 
 def worst(verdicts) -> str:
@@ -69,12 +76,12 @@ def judge(delta: float, control: float, spread: float = 0.0) -> str:
     return FAIL if delta > spread else UNSURE
 
 
-def judge_open(baseline_us: float, delta: float, control: float, spread: float = 0.0) -> str:
+def judge_open(baseline_us: float, delta: float, control: float, spread: float = 0.0, metadata_us: float = 0.0) -> str:
     """As judge(), with OPEN_ALLOWANCE_US: a control only blurs the result when it moved by more."""
     noise_us = abs(control) / 100 * baseline_us
     if abs(control) > CONTROL_LIMIT and noise_us > OPEN_ALLOWANCE_US:
         return UNSURE
-    if delta / 100 * baseline_us - noise_us <= OPEN_ALLOWANCE_US + TOLERANCE / 100 * baseline_us:
+    if delta / 100 * baseline_us - noise_us <= OPEN_ALLOWANCE_US + metadata_us + TOLERANCE / 100 * baseline_us:
         return PASS
     return FAIL if delta > spread else UNSURE
 
@@ -178,6 +185,8 @@ def gate_b3(runs: dict[str, dict]) -> tuple[str, list[str]]:
         count = up = down = old = new = 0
         for mode, workloads in rows_by_mode(base[0]).items():
             for key, row in workloads.items():
+                if key[0] in METADATA_WORKLOADS:
+                    continue
                 other = candidate.get(mode, {}).get(key)
                 if other is None or not other.get("file_size"):
                     problems.append(f"{label}: {key[0]}, {mode}: no candidate file")
@@ -186,7 +195,7 @@ def gate_b3(runs: dict[str, dict]) -> tuple[str, list[str]]:
                 old += row["file_size"]
                 new += other["file_size"]
                 down += other["file_size"] < row["file_size"]
-                if other["file_size"] > row["file_size"]:
+                if other["file_size"] > row["file_size"] + HEADER_CHECKSUM:
                     up += 1
                     larger.append(f"{label}: {key[0]}, {mode}: {row['file_size']:,} → {other['file_size']:,} bytes")
         if not count:
@@ -203,8 +212,8 @@ def gate_b4(data: dict) -> tuple[str, list[str]]:
     base, cand, _ = split(data)
     deltas, problems, _ = time_deltas(data)
     cells = deltas.get(("Open", "read"), {})
-    lines = ["| Columns | baseline µs/open | candidate µs/open | Δ | control | spread | verdict |",
-             "|--------:|-----------------:|------------------:|--:|--------:|-------:|---------|"]
+    lines = ["| Columns | metadata | baseline µs/open | candidate µs/open | Δ | control | spread | verdict |",
+             "|--------:|----------|-----------------:|------------------:|--:|--------:|-------:|---------|"]
     verdicts = [FAIL] if problems or not cells else []
 
     def microseconds(rows, name):
@@ -219,13 +228,13 @@ def gate_b4(data: dict) -> tuple[str, list[str]]:
         columns = next(r["num_columns"] for rep in base for r in rep if r["dataset"] == key[0])
         each = [(a[0] / b[0] - 1) * 100 for b, a in zip(befores, afters) if a and b]
         spread = max(each) - min(each)
-        verdict = judge_open(old, delta, noise, spread)
-        verdicts.append(verdict)
-        lines.append(f"| {columns:,} | {old:,.1f} | {new:,.1f} | {delta:+.1f}% | {noise:+.1f}% | {spread:.1f} | {verdict} |")
+        metadata, allowed = METADATA_WORKLOADS.get(key[0], ("", 0.0))
+        verdict = INFO if allowed is None else judge_open(old, delta, noise, spread, allowed)
+        if verdict != INFO:
+            verdicts.append(verdict)
+        lines.append(f"| {columns:,} | {metadata} | {old:,.1f} | {new:,.1f} | {delta:+.1f}% | {noise:+.1f}% | {spread:.1f} | {verdict} |")
     if problems:
         lines += ["", *(f"- {p}" for p in problems)]
-    lines += ["", "1 KiB and 16 KiB of metadata (at most 10 µs and 25 µs more): NOT MEASURED, the "
-              "workload needs the metadata API of the writer (package 2.1)."]
     return worst(verdicts), lines
 
 
@@ -369,8 +378,7 @@ def main() -> int:
 
     host = json.loads(next(out.glob("*/versions.json")).read_text(encoding="utf-8"))["host"]
     overall = worst(v for _, v, _ in report)
-    summary = [f"{name}  {verdict}" + ("  (open time only, metadata limits not measured)" if name == "B4" else "")
-               for name, verdict, _ in report]
+    summary = [f"{name}  {verdict}" for name, verdict, _ in report]
     text = ["# Release gates", "", f"Baseline `{args.baseline}`, candidate `{args.candidate}`, "
             f"{host['cpu_model']}, pin {args.pin}.",
             f"{args.rows:,} rows, {args.repetitions} repetitions, {args.iterations} passes."

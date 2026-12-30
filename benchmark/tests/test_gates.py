@@ -113,7 +113,8 @@ def test_an_earlier_result_does_not_hide_a_failed_run(tmp_path, monkeypatch, ext
 def test_b3():
     assert gates.gate_b3({"r": data([row()], [row()])})[0] == gates.PASS
     assert gates.gate_b3({"r": data([row()], [row(size=999)])})[0] == gates.PASS
-    assert gates.gate_b3({"r": data([row()], [row(size=1001)])})[0] == gates.FAIL
+    assert gates.gate_b3({"r": data([row()], [row(size=1004)])})[0] == gates.PASS   # the header checksum
+    assert gates.gate_b3({"r": data([row()], [row(size=1005)])})[0] == gates.FAIL
     assert gates.gate_b3({"r": data([row()], [])})[0] == gates.FAIL
     assert gates.gate_b3({})[0] == gates.FAIL
 
@@ -130,6 +131,24 @@ def test_b4_gates_every_column_count(columns):
 
     assert opened(104.0) == gates.PASS
     assert opened(120.0) == gates.FAIL
+
+
+def test_b4_metadata_has_its_own_limits_and_no_part_in_b3():
+    def opened(name, us, size=1000):
+        run = data([row(name, mode="Open", num_columns=10)], [row(name, mode="Open", read=us, num_columns=10, size=size)])
+        return run, gates.gate_b4(run)[0]
+
+    assert opened("open_meta_1k", 114.0)[1] == gates.PASS
+    assert opened("open_meta_1k", 117.0)[1] == gates.FAIL
+    assert opened("open_meta_16k", 129.0)[1] == gates.PASS
+    assert opened("open_meta_16k", 132.0)[1] == gates.FAIL
+    many, verdict = opened("open_meta_16k_small", 900.0, size=9000)
+    assert verdict == gates.PASS   # reported, not judged
+    assert "info" in gates.gate_b4(many)[1][2]
+    plain = data([row()], [row()])
+    for name, reps in many["payloads"].items():
+        plain["payloads"][name][0]["results"] += reps[0]["results"]
+    assert gates.gate_b3({"r": plain})[0] == gates.PASS
 
 
 def test_b4_with_a_failed_repetition_fails():

@@ -14,12 +14,14 @@
  *   wide_idle      950 numeric/bool columns, 50 of them changing every row, the rest idle
  *   strings_mixed  40 string columns (constant, categorical, sometimes empty, unique) + 4 numbers
  *   open_N         N = 1 .. 65535 columns: time of Reader::open(), and of writing the header
+ *   open_meta_*    the same with 10 columns and metadata in the header: 1 KiB in 32 pairs, 16 KiB
+ *                  in 16 and in 512 pairs. A version without metadata opens the file without it.
  *
  * The command line and the JSON are those of bench_macro_datasets, so compare_versions.py
  * (--program=bench_gate_workloads) measures both the same way. In the rows of an open_N
  * profile, num_rows is the number of opens, read_time_ms the time of all of them together
  * (open only), write_time_ms the time of as many Writer open+close, file_size the size of
- * a file with no rows. Only library API that exists since v1.5.10 is used.
+ * a file with no rows. Apart from metadata only library API that exists since v1.5.10 is used.
  */
 
 #include "bench_common.hpp"
@@ -116,13 +118,32 @@ bench::DatasetProfile stringsMixedProfile() {
 struct OpenCase {
     const char* name;
     size_t      columns;
-    size_t      opens;    // fixed, so that both versions do the same work
+    size_t      opens;              // fixed, so that both versions do the same work
+    size_t      pairs = 0;          // of metadata, each with a key of 16 characters
+    size_t      value_size = 0;
 };
 
 constexpr OpenCase OPEN_CASES[] = {
     {"open_00001", 1, 2000}, {"open_00010", 10, 2000}, {"open_00100", 100, 1000},
     {"open_01000", 1000, 300}, {"open_10000", 10000, 50}, {"open_65535", 65535, 10},
+    {"open_meta_1k", 10, 2000, 32, 16}, {"open_meta_16k", 10, 2000, 16, 1008},
+    {"open_meta_16k_small", 10, 1000, 512, 16},
 };
+
+/// Metadata of the case for the next open(), if this version has it.
+template<typename WriterT>
+void setMetadata([[maybe_unused]] WriterT& writer, [[maybe_unused]] const OpenCase& oc) {
+#if __has_include(<bcsv/metadata.h>)
+    bcsv::Metadata metadata;
+    for (size_t i = 0; i < oc.pairs; ++i) {
+        std::string value;
+        for (size_t k = 0; value.size() < oc.value_size; ++k) value += bench::datagen::genUuid(i, k);
+        value.resize(oc.value_size);
+        metadata.set(columnName("parameters", i), std::move(value));
+    }
+    writer.setMetadata(std::move(metadata));
+#endif
+}
 
 bench::BenchmarkResult benchmarkOpen(const OpenCase& oc, const std::string& data, size_t iterations) {
     bench::BenchmarkResult r;
@@ -146,6 +167,7 @@ bench::BenchmarkResult benchmarkOpen(const OpenCase& oc, const std::string& data
             timer.start();
             for (size_t i = 0; i < oc.opens; ++i) {
                 bcsv::Writer<bcsv::Layout> writer(layout);
+                if (oc.pairs > 0) setMetadata(writer, oc);
                 if (!writer.open(path, true)) throw std::runtime_error("write: " + writer.getErrorMsg());
                 writer.close();
             }
