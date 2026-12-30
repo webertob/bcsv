@@ -94,7 +94,9 @@ const FileCodecCase kFileCodecs[] = {
     {"stream_lz4",       1, FileFlags::STREAM_MODE},
     {"packet",           0, FileFlags::NONE},
     {"packet_lz4",       1, FileFlags::NONE},
+#ifdef BCSV_HAS_BATCH_CODEC
     {"packet_lz4_batch", 1, FileFlags::BATCH_COMPRESS},
+#endif
 };
 bool isStream(const FileCodecCase& c) { return (c.flags & FileFlags::STREAM_MODE) != FileFlags::NONE; }
 

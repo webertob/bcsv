@@ -46,6 +46,8 @@ namespace bcsv {
                 out = v;
                 return true;
             }
+            // Out of range: as a double, a value just below INT64_MIN would round to it.
+            if (ptr == e && ec == std::errc::result_out_of_range) return false;
             // Same decimal separator as the FLOAT/DOUBLE columns: "1,0" is 1 with ','.
             std::string normalized;
             if (decimalSep != '.') {

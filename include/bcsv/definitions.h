@@ -201,6 +201,13 @@ namespace bcsv {
         /// must be added here too (tests/version_gate_test.cpp checks that).
         inline constexpr FileFlags DEFINED_FILE_FLAGS =
             ROW_CODEC_FLAGS_MASK | FileFlags::NO_FILE_INDEX | FileFlags::STREAM_MODE | FileFlags::BATCH_COMPRESS;
+
+        /// What Writer::open() writes without flags: the batch codec, if the build has it.
+#ifdef BCSV_HAS_BATCH_CODEC
+        inline constexpr FileFlags DEFAULT_WRITE_FLAGS = FileFlags::BATCH_COMPRESS;
+#else
+        inline constexpr FileFlags DEFAULT_WRITE_FLAGS = FileFlags::NONE;
+#endif
     }
 
     /**

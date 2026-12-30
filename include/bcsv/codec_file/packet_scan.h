@@ -44,6 +44,7 @@
 #include "../file_header.h"
 #include "../packet_header.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <istream>
 #include <string>
@@ -74,6 +75,14 @@ inline constexpr bool fileCodecSupportedInBuild(FileCodecId id) noexcept {
 }
 
 namespace detail {
+    /// Columns that take part in a row. With none (no columns, or only VOID ones)
+    /// every row is empty, and a row of length 0 is not a repeat.
+    template<typename LayoutType>
+    size_t dataColumnCount(const LayoutType& layout) {
+        const auto& types = layout.columnTypes();
+        return types.size() - static_cast<size_t>(std::count(types.begin(), types.end(), ColumnType::VOID));
+    }
+
     inline bool readPacketHeaderAt(std::istream& is, uint64_t offset, uint64_t fileSize,
                                    PacketHeader& header) {
         if (offset + sizeof(PacketHeader) > fileSize) return false;
@@ -200,7 +209,7 @@ struct StreamScan {
  * @param is              the file, opened in binary mode; position and state are not restored
  * @param header          its file header
  * @param firstRowOffset  FileHeader::getBinarySize(layout)
- * @param columnCount     number of columns: only rows without columns are empty in every row codec
+ * @param columnCount     detail::dataColumnCount(): only rows without data are empty in every row codec
  */
 inline StreamScan scanStreamRows(std::istream& is, const FileHeader& header,
                                  uint64_t firstRowOffset, size_t columnCount) {

@@ -1,0 +1,167 @@
+/*
+ * Copyright (c) 2025-2026 Tobias Weber <weber.tobias.md@gmail.com>
+ *
+ * This file is part of the BCSV library.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root
+ * for full license information.
+ */
+
+/** @file defects_1528_test.cpp  Regression tests for the library defects fixed in 1.5.28. */
+
+#include <bcsv/bcsv.h>
+
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <string>
+
+#include "test_temp_utils.h"
+
+namespace {
+
+using namespace bcsv;
+namespace fs = std::filesystem;
+
+class Defects1528Test : public ::testing::Test {
+protected:
+    std::string file(const std::string& name) const { return (dir_.path() / name).string(); }
+
+    static std::string bytes(const std::string& path) {
+        std::ifstream is(path, std::ios::binary);
+        return {std::istreambuf_iterator<char>(is), {}};
+    }
+
+    bcsv_test::ScopedTempDir dir_{"defects_1528"};
+};
+
+// The header is refused (names too long in total) after the file had been emptied,
+// and the writer stayed open, so that a second open() failed too.
+TEST_F(Defects1528Test, RefusedWriterOpenTouchesNothing) {
+    Layout layout;
+    for (int i = 0; i < 300; ++i) {
+        layout.addColumn({std::to_string(i) + std::string(65000, 'n'), ColumnType::INT32});
+    }
+    std::ofstream(file("old.bcsv")) << "precious";
+
+    WriterFlat<Layout> writer(layout);
+    EXPECT_FALSE(writer.open(file("old.bcsv"), true));
+    EXPECT_NE(writer.getErrorMsg().find("column-name size"), std::string::npos) << writer.getErrorMsg();
+    EXPECT_FALSE(writer.isOpen());
+    EXPECT_EQ(bytes(file("old.bcsv")), "precious");
+
+    for (const char* name : {"new.bcsv", "sub/new.bcsv"}) {
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            EXPECT_FALSE(writer.open(file(name)));
+            EXPECT_NE(writer.getErrorMsg().find("column-name size"), std::string::npos) << writer.getErrorMsg();
+        }
+        EXPECT_FALSE(fs::exists(file(name)));
+    }
+    EXPECT_FALSE(fs::exists(file("sub")));
+}
+
+// Without columns, or with VOID columns only, every row is empty. The readers took
+// it for a repeat of the row before.
+template<typename WriterType, typename LayoutType>
+void rowsWithoutData(const std::string& path, const LayoutType& layout) {
+    struct Kind { size_t level; FileFlags flags; };
+    const Kind kinds[] = {
+        {0, FileFlags::NONE}, {1, FileFlags::NONE},
+#ifdef BCSV_HAS_BATCH_CODEC
+        {1, FileFlags::BATCH_COMPRESS},
+#endif
+        {0, FileFlags::STREAM_MODE}, {1, FileFlags::STREAM_MODE},
+    };
+    for (const auto& kind : kinds) {
+        SCOPED_TRACE("level " + std::to_string(kind.level) + " flags " + std::to_string(static_cast<int>(kind.flags)));
+        const bool stream = kind.flags == FileFlags::STREAM_MODE;
+        WriterType writer(layout);
+        ASSERT_TRUE(writer.open(path, true, kind.level, 64, kind.flags)) << writer.getErrorMsg();
+        for (int i = 0; i < 7; ++i) {
+            writer.writeRow();
+            if (i == 3) writer.flush();
+        }
+        writer.close();
+
+        ReaderDirectAccess<Layout> reader;
+        ASSERT_TRUE(reader.open(path, stream)) << reader.getErrorMsg();
+        EXPECT_EQ(reader.rowCount(), 7u);
+        size_t rows = 0;
+        ASSERT_NO_THROW(while (reader.readNext()) ++rows);
+        EXPECT_EQ(rows, 7u);
+        if (stream) continue;
+        for (size_t row : {5u, 0u, 3u, 6u}) EXPECT_TRUE(reader.read(row)) << row << ": " << reader.getErrorMsg();
+        EXPECT_FALSE(reader.read(7));
+    }
+}
+
+TEST_F(Defects1528Test, RowsWithoutData) {
+    for (size_t columns : {0u, 1u, 3u}) {
+        SCOPED_TRACE(std::to_string(columns) + " VOID columns");
+        Layout layout;
+        for (size_t i = 0; i < columns; ++i) layout.addColumn({"v" + std::to_string(i), ColumnType::VOID});
+        { SCOPED_TRACE("flat");  rowsWithoutData<WriterFlat<Layout>>(file("f.bcsv"), layout); }
+        { SCOPED_TRACE("zoh");   rowsWithoutData<WriterZoH<Layout>>(file("z.bcsv"), layout); }
+        { SCOPED_TRACE("delta"); rowsWithoutData<WriterDelta<Layout>>(file("d.bcsv"), layout); }
+    }
+    const LayoutStatic<> none;
+    { SCOPED_TRACE("static flat");  rowsWithoutData<WriterFlat<LayoutStatic<>>>(file("f.bcsv"), none); }
+    { SCOPED_TRACE("static zoh");   rowsWithoutData<WriterZoH<LayoutStatic<>>>(file("z.bcsv"), none); }
+    { SCOPED_TRACE("static delta"); rowsWithoutData<WriterDelta<LayoutStatic<>>>(file("d.bcsv"), none); }
+}
+
+TEST_F(Defects1528Test, VoidColumnBehindData) {
+    Layout layout;
+    layout.addColumn({"a", ColumnType::INT32});
+    layout.addColumn({"v", ColumnType::VOID});
+    const std::string path = file("mixed.bcsv");
+    auto check = [&](auto&& writer) {
+        ASSERT_TRUE(writer.open(path, true));
+        for (int i = 0; i < 5; ++i) {
+            writer.row().set(0, i);
+            writer.writeRow();
+        }
+        writer.close();
+        ReaderDirectAccess<Layout> reader;
+        ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+        for (int i = 0; i < 5; ++i) {
+            ASSERT_TRUE(reader.readNext());
+            EXPECT_EQ(reader.row().get<int32_t>(0), i);
+        }
+        ASSERT_TRUE(reader.read(3)) << reader.getErrorMsg();
+        EXPECT_EQ(reader.row().get<int32_t>(0), 3);
+    };
+    { SCOPED_TRACE("flat");  check(WriterFlat<Layout>(layout)); }
+    { SCOPED_TRACE("zoh");   check(WriterZoH<Layout>(layout)); }
+    { SCOPED_TRACE("delta"); check(WriterDelta<Layout>(layout)); }
+}
+
+// As a double it rounds to INT64_MIN, and was stored without a parse error.
+TEST_F(Defects1528Test, CsvIntegerBelowTheInt64Range) {
+    std::ofstream(file("i.csv")) << "a\n-9223372036854775808\n-9223372036854775809\n";
+    Layout layout;
+    layout.addColumn({"a", ColumnType::INT64});
+    CsvReader<Layout> reader(layout);
+    ASSERT_TRUE(reader.open(file("i.csv")));
+    ASSERT_TRUE(reader.readNext());
+    EXPECT_EQ(reader.row().get<int64_t>(0), std::numeric_limits<int64_t>::min());
+    EXPECT_EQ(reader.parseErrorCount(), 0u);
+    ASSERT_TRUE(reader.readNext());
+    EXPECT_EQ(reader.row().get<int64_t>(0), 0);
+    EXPECT_EQ(reader.parseErrorCount(), 1u);
+}
+
+// memcmp() got null pointers: undefined behaviour, seen by UBSan.
+TEST_F(Defects1528Test, LayoutsWithoutColumnsAreCompatible) {
+    const Layout a, b;
+    EXPECT_TRUE(a.isCompatible(b));
+    EXPECT_TRUE(a == b);
+    const LayoutStatic<> none;
+    EXPECT_TRUE(none.isCompatible(a));
+    EXPECT_TRUE(a.isCompatible(none));
+}
+
+} // namespace

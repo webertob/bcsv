@@ -113,14 +113,13 @@ inline std::span<std::byte> RowCodecFlat001<LayoutType>::serialize(
                 std::memcpy(&buffer[pay_off], str.data(), len);
                 pay_off += len;
             }
-        } else {
-            const size_t len = sizeOf(type);
+        } else if (const size_t len = sizeOf(type); len > 0) {   // VOID has no data
             std::memcpy(&buffer[wire_off], &row.data_[off], len);
             wire_off += len;
         }
     }
 
-    return {&buffer[off_row], buffer.size() - off_row};
+    return {buffer.data() + off_row, buffer.size() - off_row};
 }
 
 
@@ -175,8 +174,7 @@ inline void RowCodecFlat001<LayoutType>::deserialize(
             } else {
                 str.clear();
             }
-        } else {
-            const size_t len = sizeOf(type);
+        } else if (const size_t len = sizeOf(type); len > 0) {
             std::memcpy(&row.data_[off], &buffer[wire_off], len);
             wire_off += len;
         }
@@ -214,7 +212,7 @@ inline std::span<std::byte> RowCodecFlat001<LayoutStatic<ColumnTypes...>>::seria
 
     // Zero bits section
     if constexpr (ROW_HEADER_SIZE > 0) {
-        std::memset(&buffer[offRow], 0, ROW_HEADER_SIZE);
+        std::memset(buffer.data() + offRow, 0, ROW_HEADER_SIZE);
     }
 
     // Serialize each column using compile-time recursion
@@ -224,7 +222,7 @@ inline std::span<std::byte> RowCodecFlat001<LayoutStatic<ColumnTypes...>>::seria
     size_t payOff  = offRow + WIRE_FIXED_SIZE;
     serializeElements<0>(row, buffer, offRow, boolIdx, dataOff, lenOff, payOff);
 
-    return {&buffer[offRow], buffer.size() - offRow};
+    return {buffer.data() + offRow, buffer.size() - offRow};
 }
 
 template<typename... ColumnTypes>

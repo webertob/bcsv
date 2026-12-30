@@ -246,16 +246,16 @@ namespace bcsv {
 
         // Check for ZoH repeat sentinel — reuse previous row
         if (rowRawData.data() == ZOH_REPEAT_SENTINEL.data()) {
-            if (!file_header_.hasFlag(FileFlags::ZERO_ORDER_HOLD) && row_.layout().columnCount() > 0) {
+            if (!file_header_.hasFlag(FileFlags::ZERO_ORDER_HOLD) && detail::dataColumnCount(row_.layout()) > 0) {
                 throw std::runtime_error("Error: ZERO_ORDER_HOLD flag not set, but repeat row encountered");
             }
-            if (row_pos_ == 0 && row_.layout().columnCount() > 0) {
+            if (row_pos_ == 0 && detail::dataColumnCount(row_.layout()) > 0) {
                 throw std::runtime_error("Error: Cannot repeat previous row, no previous row data available");
             }
             // Packets are independent: the first row of one cannot repeat a row
             // of the packet before it.
             if (file_codec_.packetBoundaryCrossed()) {
-                if (row_.layout().columnCount() > 0) {
+                if (detail::dataColumnCount(row_.layout()) > 0) {
                     throw std::runtime_error("Error: Cannot repeat previous row on the first row of a packet");
                 }
                 row_codec_.reset();
@@ -629,7 +629,7 @@ namespace bcsv {
         // ── Stateless codec fast path (Flat001) ─────────────────────────
         if (da_row_codec_.isFlat()) {
             const auto& rawRow = cached_rows_[rowInPacket];
-            if (rawRow.empty()) {
+            if (rawRow.empty() && detail::dataColumnCount(Base::layout()) > 0) {
                 // Flat codec never produces ZoH sentinels — this indicates a
                 // corrupt/mismatched file.  Return error rather than silently
                 // returning stale row_ data.
@@ -676,7 +676,7 @@ namespace bcsv {
         for (size_t r = decodeFrom; r <= rowInPacket; ++r) {
             const auto& rawRow = cached_rows_[r];
             if (rawRow.empty()) {
-                if (r == 0) {
+                if (r == 0 && detail::dataColumnCount(Base::layout()) > 0) {
                     Base::err_msg_ = "Error: ZoH repeat on first row of packet";
                     return false;
                 }
@@ -711,7 +711,7 @@ namespace bcsv {
             // No packets, so no index: rowCount() and readNext() work, read(index) cannot.
             const StreamScan scan = scanStreamRows(Base::stream_, Base::file_header_,
                                                    Base::file_header_.getBinarySize(Base::layout()),
-                                                   Base::layout().columnCount());
+                                                   detail::dataColumnCount(Base::layout()));
             file_footer_ = FileFooter(PacketIndex{}, scan.rows);
             return;
         }

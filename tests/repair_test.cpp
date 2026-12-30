@@ -1225,6 +1225,24 @@ TEST_F(RepairTest, DamagedStreamRowLengthIsNotACutRow) {
     expectRefusedInPlace(path);
 }
 
+// Regression: the repair gave the file an index, against the flag in its header.
+TEST_F(RepairTest, NoFileIndexStaysWithoutAnIndex) {
+    for (const auto& kind : kFileKinds) {
+        if (kind.flags == FileFlags::STREAM_MODE) continue;
+        SCOPED_TRACE(kind.name);
+        auto path = testFile("noindex.bcsv");
+        writeFile(path, 600, RowCodec::Flat, kind.level, kind.flags | FileFlags::NO_FILE_INDEX, 64);
+        const std::string original = readBytes(path);
+        ASSERT_TRUE(readFooter(path).packetIndex().empty());
+
+        EXPECT_EQ(runRepair({"-i", path, "--in-place"}).exit_code, 0);
+        EXPECT_TRUE(readBytes(path) == original) << "a valid file was modified";
+        stripFooter(path);
+        EXPECT_EQ(runRepair({"-i", path, "--in-place"}).exit_code, 0);
+        EXPECT_TRUE(readBytes(path) == original);
+    }
+}
+
 // What a crash leaves is repaired in place as long as no complete row is lost.
 TEST_F(RepairTest, CrashedFilesAreRepairedInPlace) {
     for (const auto& kind : kFileKinds) {

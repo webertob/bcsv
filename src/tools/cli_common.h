@@ -66,7 +66,11 @@ inline constexpr const char* VALID_ROW_CODECS[] = {
     "delta", "zoh", "flat"
 };
 
+#ifdef BCSV_HAS_BATCH_CODEC
 inline constexpr const char* DEFAULT_FILE_CODEC = "packet_lz4_batch";
+#else
+inline constexpr const char* DEFAULT_FILE_CODEC = "packet_lz4";
+#endif
 inline constexpr const char* DEFAULT_ROW_CODEC  = "delta";
 
 // ── Small shared string helpers ────────────────────────────────────

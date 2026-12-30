@@ -64,7 +64,7 @@ protected:
 
     /// Write a two-row file at the library's own version stamp.
     fs::path writeFile(const std::string& name,
-                       bcsv::FileFlags flags = bcsv::FileFlags::BATCH_COMPRESS |
+                       bcsv::FileFlags flags = bcsv::detail::DEFAULT_WRITE_FLAGS |
                                                bcsv::FileFlags::DELTA_ENCODING) {
         bcsv::Layout layout({"id", "value"},
                             {bcsv::ColumnType::INT64, bcsv::ColumnType::DOUBLE});

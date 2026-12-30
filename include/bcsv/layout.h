@@ -371,7 +371,7 @@ namespace bcsv {
             std::array<uint32_t, sizeof...(ColumnTypes)> r{};
             uint32_t bi = 0, di = 0, si = 0;
             size_t idx = 0;
-            auto assign = [&](auto tag) {
+            [[maybe_unused]] auto assign = [&](auto tag) {
                 using T = typename decltype(tag)::type;
                 if constexpr (std::is_same_v<T, bool>)             r[idx] = bi++;
                 else if constexpr (std::is_same_v<T, std::string>) r[idx] = si++;
