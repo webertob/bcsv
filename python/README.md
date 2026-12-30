@@ -487,7 +487,7 @@ rows of a cut packet are lost; call `writer.flush()` to limit that. `packet` and
 checksum yet: the checksum follows at the end of the packet.
 
 **Interrupted or damaged?** A file that simply ends, inside a packet, row or footer or
-with zero bytes behind its last complete packet or row, was interrupted: what it holds is
+with zero bytes behind its last complete packet or stream row, was interrupted: what it holds is
 valid. Damage raises `RuntimeError`: a packet, row or footer that is all there but does
 not match its checksum or is malformed, and an incomplete one with valid data behind it. A
 damaged footer is reported when a reader gets to it, at the end of the data.

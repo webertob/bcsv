@@ -32,6 +32,9 @@ the API stays compatible.
   loop ignored it), a wrong row length in a stream file with valid rows behind it (it
   looked like the end), pybcsv `count_rows()` on a damaged file without a valid
   footer (it counted the rows before the damage), and Unity's `BcsvPlayer`, which plays no damaged recording.
+  Also zero bytes where the end marker of a packet should be (`packet` and
+  `packet_lz4` without zero-order hold): the row in front of them can hold wrong
+  values, and the checksum behind the marker is never reached.
 - **Tools:** the reading tools print one line on stderr for an interrupted file;
   `bcsvValidate` reports it as before.
 - **`bcsvRepair --in-place`** without `--backup` refuses a repair that drops rows,

@@ -7,7 +7,8 @@ Everything in `CHANGELOG.md`, [1.5.28], holds for 1.6 too, with these difference
 The owner's rule (`PLAN.md`), for every reader and tool, in every language:
 
 - A file that simply ends opens, delivers its complete rows and ends without an error. `Reader::hasFooter()` tells whether the writer
-  reached `close()`. Zero bytes behind the last complete packet or row are padding.
+  reached `close()`. Zero bytes behind the last complete packet or stream row are padding; in place of a packet's
+  end marker they are damage (not detectable with zero-order hold).
 - A packet, row or footer that is all there but wrong is an error, also at the end of a file without footer. `readNext()` reports a
   damaged footer when it gets there; up to 2.1 it ignored it. A row or packet that is filled up with zero bytes is all there, and wrong.
 

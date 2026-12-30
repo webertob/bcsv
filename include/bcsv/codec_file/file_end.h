@@ -15,8 +15,9 @@
  *
  * A writer that is interrupted leaves a file that simply ends: without a footer,
  * and possibly inside a packet or row. Everything in it is valid, so reading it
- * is no error. The same goes for zero bytes behind the last complete packet or
- * row, which a power loss can leave.
+ * is no error. The same goes for zero bytes behind the last complete packet, or
+ * row of a stream, which a power loss can leave. Zero bytes where the end marker
+ * of a packet should be are damage: the checksum behind it is never reached.
  *
  * Everything else is damage and must be reported: a packet, row or footer that is
  * all there but does not match its checksum or is malformed, and an incomplete one
