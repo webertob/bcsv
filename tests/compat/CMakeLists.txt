@@ -1,7 +1,8 @@
 # Builds old_reader.cpp and the released bcsvRepair against the sources of released
-# tags, taken with `git archive`, so that tests can ask them about a file. Where a tag is not there (shallow CI checkout, source archive) nothing
-# is built and the tests that need them report themselves as skipped. The Linux
-# jobs of ci.yml set BCSV_REQUIRE_OLD_READER, so there nothing can be skipped.
+# tags, taken with `git archive`, so that tests can ask them about a file. Where a
+# tag is not there (shallow CI checkout, source archive) nothing is built and the
+# tests that need them report themselves as skipped. The Linux jobs of ci.yml set
+# BCSV_REQUIRE_OLD_READER, so there nothing can be skipped.
 
 option(BCSV_REQUIRE_OLD_READER "Fail the configuration if the released readers cannot be built" OFF)
 

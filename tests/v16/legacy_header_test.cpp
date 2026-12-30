@@ -94,9 +94,8 @@ TEST(LegacyHeader, ShorterThanTodaysFixedHeader) {
 TEST(LegacyHeader, CutAfterEveryByte) {
     const Bytes good = golden12("core_flat_packet");
     const size_t size = readHeader(good).header.headerSize();
-    for (size_t cut = 0; cut < size + 4; ++cut) {
-        const Verdict expected = cut < COUNT_AT + 2 ? Verdict::OTHER_ERROR :
-                                 cut == size        ? Verdict::READ : Verdict::REFUSED_AS_OLD;
+    for (size_t cut = 0; cut < size + sizeof(PacketHeader); ++cut) {
+        const Verdict expected = cut < COUNT_AT + 2 ? Verdict::OTHER_ERROR : Verdict::REFUSED_AS_OLD;
         EXPECT_EQ(readHeader(truncate(good, cut)).verdict, expected) << cut;
     }
 }
@@ -136,6 +135,18 @@ TEST(LegacyHeader, NeitherNewerNorOlderFilesAreTakenForRelease1_2) {
             }
         }
     }
+}
+
+// Written by release 1.0.3 for the columns time DOUBLE, id INT32, speed FLOAT, name STRING.
+// Read as a header of 1.2 it has four other columns and ends at the same byte.
+TEST(LegacyHeader, FileOf1_0WithoutRowsWhoseSizesFitRelease1_2) {
+    const auto hex = bcsv_test::hex("42435356 01010301 0000 0400 0a00 0700 0900 0b00 0400 0200 0500 0400"
+                                    "74696d65 6964 7370656564 6e616d65");
+    Bytes file(hex.size());
+    std::memcpy(file.data(), hex.data(), hex.size());
+    EXPECT_EQ(readHeader(file).verdict, Verdict::REFUSED_AS_OLD);
+    // The sizes do fit: in stream mode, which 1.0 did not have, it is a header of 1.2.
+    EXPECT_EQ(readHeader(storeLE(file, FLAGS_AT, 2, 4)).header.headerSize(), file.size());
 }
 
 // Two DOUBLE columns with names of 8 characters: read as a header of 1.2, the names of this

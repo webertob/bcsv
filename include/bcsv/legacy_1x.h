@@ -55,14 +55,15 @@ namespace bcsv::detail {
             const ByteBuffer block = readSchemaBlock(stream, fixed.column_count);
             Schema schema = parseSchemaBlock(block, fixed.column_count, fixed.magic);
 
-            // Sizes alone can fit by chance for a file of 1.1, whose packets have another header. The rows
-            // of a stream-mode file have no mark, but releases 1.0 and 1.1 had no such files.
+            // The sizes alone also fit for some files of 1.0 and 1.1. Those have no footer, packets with
+            // another header and no stream mode, whose rows have no mark. A file of 1.2 that ends here
+            // was cut before its first packet, and cannot be told from one of 1.0 without rows.
             PacketHeader next;
             const bool isPacket = next.read(stream);
             const auto count = stream.gcount();
             stream.clear();
             stream.seekg(-count, std::ios::cur);
-            const bool fits = isPacket || count == 0 || next.magic == FOOTER_BIDX_MAGIC ||
+            const bool fits = isPacket || next.magic == FOOTER_BIDX_MAGIC ||
                               hasFlag(static_cast<FileFlags>(fixed.flags), FileFlags::STREAM_MODE);
             if (fits && fixed.packet_size <= MAX_PACKET_SIZE) {
                 return {fixed, std::move(schema), 16 + block.size()};

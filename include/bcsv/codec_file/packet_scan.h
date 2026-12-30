@@ -198,7 +198,7 @@ struct StreamScan {
  * Checks the framing and the checksum of every row but decodes none.
  * @param is              the file, opened in binary mode; position and state are not restored
  * @param header          its file header
- * @param firstRowOffset  FileHeader::getBinarySize(layout)
+ * @param firstRowOffset  where the first row starts, right after the header
  * @param columnCount     number of columns: only rows without columns are empty in every row codec
  */
 inline StreamScan scanStreamRows(std::istream& is, const FileHeader& header,

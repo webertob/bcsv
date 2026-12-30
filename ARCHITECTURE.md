@@ -500,7 +500,7 @@ Clamped to `MIN_PACKET_SIZE` (64 KB) – `MAX_PACKET_SIZE` (1 GB).
 - ✅ `LayoutGuard` — RAII structural lock for Layout during Writer/Reader lifetime
 - ✅ LZ4 stream classes are non-movable (internal pointers into ring buffer)
 
-**Breaking changes**: File format incompatible with v1.1.x (streaming wire format, new PacketHeader)
+**Breaking changes**: File format incompatible with v1.2.x (24-byte fixed header with creation time)
 
 ---
 

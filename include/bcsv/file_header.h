@@ -126,7 +126,7 @@ namespace bcsv {
          * @brief Read the header; the stream is then at the first packet or row
          * @param layout  Layout: gets the columns of the file, or none if reading fails.
          *                LayoutStatic: must have the column types of the file and gets its names.
-         * @throws std::runtime_error on error or invalid data; a file of an incompatible
+         * @throws std::runtime_error on error or invalid data; a file of a newer
          *         version is refused before anything behind the fixed header is read
          */
         template<LayoutConcept LayoutType>
