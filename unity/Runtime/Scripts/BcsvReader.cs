@@ -137,7 +137,8 @@ namespace BCSV
         /// <summary>
         /// The columns of the open file. Stays readable after <see cref="Close"/>, until
         /// the reader is disposed or opens another file. Before the first successful
-        /// open it has no columns.
+        /// open it has no columns. While the file is open it cannot be changed: change a
+        /// <see cref="BcsvLayout.Clone"/>.
         /// </summary>
         public BcsvLayout Layout => _layout ?? new BcsvLayout(0, ownsHandle: false);
 

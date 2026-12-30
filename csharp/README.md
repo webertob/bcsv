@@ -147,7 +147,7 @@ shows only there: it throws `BcsvException` when the file could not be finished.
 throws. Call `Close()` yourself when you need to know that the file is complete.
 
 `BcsvReader.Layout` stays readable after `Close()`, until the reader is disposed or
-opens another file.
+opens another file. While the file is open it cannot be changed: change a `Clone()`.
 
 ## CSV Interop
 

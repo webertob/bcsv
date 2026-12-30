@@ -23,7 +23,9 @@ the API stays compatible.
   and ends normally. Before, a row loop raised at the cut packet,
   `read_columns()`, `read_dataframe()` and the other bulk readers returned nothing,
   a file cut in its first packet did not open, and `ReaderDirectAccess::open()`,
-  `bcsv_reader_open()` and C#'s `Open()` refused a file without a footer.
+  `bcsv_reader_open()` and C#'s `Open()` refused a file without a footer;
+  `bcsv_reader_open_ex(..., false)` and `TryOpen(path, rebuildFooter: false)`
+  refused a stream-mode file that `Open()` read.
   `rowCount()` and `read(index)` include the complete rows of a cut
   `packet`/`packet_lz4` packet. This applies to a file that simply ends, or has zero
   bytes behind its last complete packet or row.
@@ -74,6 +76,10 @@ the API stays compatible.
 - **pybcsv `read_arrow_batch()`,** and so `iter_arrow_batches()` and
   `bcsv_to_parquet()`, reserved memory for a whole batch (512,000 rows by default)
   also if the file had fewer: more than 12 GB for 20,000 columns and 2 rows.
+- **C#/Unity `BcsvLayout`:** on the layout of an open reader, `RemoveColumn()` and
+  `Clear()` did nothing without an error, and `SetColumnName()` renamed a column of
+  the reader. All three now throw `BcsvException`, as `AddColumn()` and
+  `SetColumnType()` do; to change the columns, change a `Clone()`.
 - **Writer:** an `open()` that is refused (column names too long, a codec this
   build lacks) leaves an existing file as it is, creates neither file nor
   directory, and can be repeated.

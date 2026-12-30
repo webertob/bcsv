@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ObjectDisposedException` (it could read freed memory).
 - `BcsvLayout.AddColumn()` and `SetColumnType()` throw `BcsvException` when the
   library refuses the column; they ignored it.
+- `BcsvLayout.RemoveColumn()`, `Clear()` and `SetColumnName()` throw `BcsvException`
+  on the layout of an open reader: the first two did nothing without an error, the
+  third renamed a column of the reader. Change a `Clone()` instead.
+- `BcsvReader.TryOpen(path, rebuildFooter: false)` opens a stream-mode file, as
+  `Open(path)` does.
 - `BcsvPlayer` no longer blames a setter for a row that could not be read.
 - Native library: a refused `BcsvWriter.Open()` leaves an existing file as it is.
 

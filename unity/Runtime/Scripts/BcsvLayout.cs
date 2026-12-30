@@ -104,12 +104,14 @@ namespace BCSV
         public void RemoveColumn(int index)
         {
             NativeMethods.bcsv_layout_remove_column(Handle, (nuint)index);
+            NativeMethods.ThrowIfError("RemoveColumn failed");
             GC.KeepAlive(this);
         }
 
         public void Clear()
         {
             NativeMethods.bcsv_layout_clear(Handle);
+            NativeMethods.ThrowIfError("Clear failed");
             GC.KeepAlive(this);
         }
 
@@ -133,6 +135,9 @@ namespace BCSV
 
         public void SetColumnName(int index, string name)
         {
+            // The library locks the types of an open reader's columns, not their names.
+            if (_lender is BcsvReader reader && reader.IsOpen)
+                throw new BcsvException("SetColumnName failed: the layout of an open reader is read-only; change a Clone()");
             NativeMethods.bcsv_layout_set_column_name(Handle, (nuint)index, name);
             GC.KeepAlive(this);
         }

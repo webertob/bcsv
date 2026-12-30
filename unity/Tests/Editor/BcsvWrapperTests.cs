@@ -76,6 +76,39 @@ namespace BCSV.Tests
         // ── Layout ──────────────────────────────────────────────────────
 
         [Test]
+        public void TheLayoutOfAnOpenReaderRefusesEveryChange()
+        {
+            using var reader = new BcsvReader();
+            reader.Open(Recording());
+            var layout = reader.Layout;
+
+            Assert.Throws<BcsvException>(() => layout.SetColumnType(0, ColumnType.Double));
+            Assert.Throws<BcsvException>(() => layout.AddColumn("x", ColumnType.Bool));
+            Assert.Throws<BcsvException>(() => layout.RemoveColumn(0));
+            Assert.Throws<BcsvException>(() => layout.Clear());
+            Assert.Throws<BcsvException>(() => layout.SetColumnName(0, "renamed"));
+
+            Assert.AreEqual(2, layout.ColumnCount);
+            Assert.AreEqual("id", layout.ColumnName(0));
+            Assert.AreEqual(ColumnType.Int32, layout.ColumnType(0));
+            using var copy = layout.Clone();
+            copy.SetColumnName(0, "renamed");
+            copy.RemoveColumn(1);
+            Assert.AreEqual(1, copy.ColumnCount);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void TryOpenReadsAStreamFile(bool rebuildFooter)
+        {
+            using var reader = new BcsvReader();
+            Assert.IsTrue(reader.TryOpen(Recording(5, FileFlags.StreamMode), rebuildFooter), reader.ErrorMessage);
+            int rows = 0;
+            while (reader.ReadNext()) rows++;
+            Assert.AreEqual(5, rows);
+        }
+
+        [Test]
         public void ALayoutReadBeforeOpenIsEmptyAndDoesNotStick()
         {
             string path = Recording();
