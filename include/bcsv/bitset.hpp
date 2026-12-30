@@ -1190,6 +1190,12 @@ Bitset<N>& Bitset<N>::set() noexcept {
     return *this;
 }
 
+// GCC 13 reports a word outside of the array once this is inlined: it does not connect the range check below
+// with the storage inside of a small dynamic bitset.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Warray-bounds"
+#endif
 template<size_t N>
 BCSV_ALWAYS_INLINE Bitset<N>& Bitset<N>::set(size_t pos, bool val) {   // per column and row in the ZoH codec
     if (pos >= size()) {
@@ -1206,6 +1212,9 @@ BCSV_ALWAYS_INLINE Bitset<N>& Bitset<N>::set(size_t pos, bool val) {   // per co
     }
     return *this;
 }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 template<size_t N>
 Bitset<N>& Bitset<N>::reset() noexcept {
