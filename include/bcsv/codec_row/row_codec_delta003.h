@@ -66,11 +66,6 @@ struct SlotList {
     void erase(const SlotList& other);
 
     std::span<const Slot> strings() const noexcept;
-
-    /// Calls fn.template operator()<T>(std::span<const Slot>) for each type in the list, in
-    /// slot order. T is unsigned for all integers: signed ones are coded in the same way.
-    template<typename Fn>
-    void forEachType(Fn&& fn) const;
 };
 
 class BitWriter;
@@ -90,10 +85,11 @@ public:
     /// Starts a packet: the next row is a key row.
     void reset() noexcept { key_row_ = true; }
 
+    /// An instance encodes or decodes; call reset() before changing direction.
+    /// After an exception all further rows of the packet are invalid.
     [[nodiscard]] std::span<std::byte> serialize(const RowType& row, ByteBuffer& buffer);
 
     /// Pass the same row for all rows of a packet: unchanged cells are left in it.
-    /// An instance encodes or decodes; call reset() before changing direction.
     /// After an exception all further rows of the packet are invalid.
     void deserialize(std::span<const std::byte> buffer, RowType& row);
 
@@ -130,9 +126,15 @@ private:
 
     void       finishRow();
 
+    /// Calls fn.template operator()<T>(std::span<const Slot>) for each type in the list, in
+    /// slot order. T is unsigned for all integers: signed ones are coded in the same way.
+    template<typename Fn>
+    static void forEachType(const SlotList& list, Fn&& fn);
+
     // Access to the cells of a Row or RowStatic
     static constexpr bool IS_STATIC = !std::is_same_v<LayoutType, Layout>;
 
+    static constexpr bool        mayHave(ColumnType storageType) noexcept;
     static std::vector<uint32_t> cellOffsets(const LayoutType& layout);
     static size_t                cellBytes(const RowType& row) noexcept;
     static const std::byte*      cells(const RowType& row) noexcept;

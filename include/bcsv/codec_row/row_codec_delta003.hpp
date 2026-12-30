@@ -152,27 +152,6 @@ inline std::span<const Slot> SlotList::strings() const noexcept {
     return std::span(slots).last(count[static_cast<size_t>(ColumnType::STRING)]);
 }
 
-template<typename Fn>
-void SlotList::forEachType(Fn&& fn) const {
-    const Slot* first = slots.data();
-    const auto call = [&]<typename T>(ColumnType type) {
-        const size_t n = count[static_cast<size_t>(type)];
-        if (n != 0) fn.template operator()<T>(std::span<const Slot>(first, n));
-        first += n;
-    };
-    call.template operator()<uint8_t>(ColumnType::UINT8);
-    call.template operator()<uint16_t>(ColumnType::UINT16);
-    call.template operator()<uint32_t>(ColumnType::UINT32);
-    call.template operator()<uint64_t>(ColumnType::UINT64);
-    call.template operator()<uint8_t>(ColumnType::INT8);
-    call.template operator()<uint16_t>(ColumnType::INT16);
-    call.template operator()<uint32_t>(ColumnType::INT32);
-    call.template operator()<uint64_t>(ColumnType::INT64);
-    call.template operator()<float>(ColumnType::FLOAT);
-    call.template operator()<double>(ColumnType::DOUBLE);
-    call.template operator()<std::string>(ColumnType::STRING);
-}
-
 } // namespace delta003_detail
 
 // ── Setup and packets ───────────────────────────────────────────────────────
@@ -213,6 +192,31 @@ void RowCodecDelta003<LayoutType>::finishRow() {
         idle_.erase(new_);
         new_.clear();
     }
+}
+
+template<typename LayoutType>
+template<typename Fn>
+void RowCodecDelta003<LayoutType>::forEachType(const SlotList& list, Fn&& fn) {
+    const Slot* first = list.slots.data();
+    const auto call = [&]<typename T, ColumnType TYPE>() {
+        // Without the loops of missing types: GCC warns about impossible overflows in them.
+        if constexpr (mayHave(TYPE)) {
+            const size_t n = list.count[static_cast<size_t>(TYPE)];
+            if (n != 0) fn.template operator()<T>(std::span<const Slot>(first, n));
+            first += n;
+        }
+    };
+    call.template operator()<uint8_t, ColumnType::UINT8>();
+    call.template operator()<uint16_t, ColumnType::UINT16>();
+    call.template operator()<uint32_t, ColumnType::UINT32>();
+    call.template operator()<uint64_t, ColumnType::UINT64>();
+    call.template operator()<uint8_t, ColumnType::INT8>();
+    call.template operator()<uint16_t, ColumnType::INT16>();
+    call.template operator()<uint32_t, ColumnType::INT32>();
+    call.template operator()<uint64_t, ColumnType::INT64>();
+    call.template operator()<float, ColumnType::FLOAT>();
+    call.template operator()<double, ColumnType::DOUBLE>();
+    call.template operator()<std::string, ColumnType::STRING>();
 }
 
 // ── Encoder ─────────────────────────────────────────────────────────────────
@@ -265,7 +269,7 @@ std::span<std::byte> RowCodecDelta003<LayoutType>::serialize(const RowType& row,
 
     BitWriter head(buffer.data());
     writeBools(row, head);
-    coded.forEachType([&]<typename T>(std::span<const Slot> slots) {
+    forEachType(coded, [&]<typename T>(std::span<const Slot> slots) {
         BitWriter codes = head;   // a local copy stays in registers
         out = encodeCells<T>(row, slots, out, [&codes](uint8_t code) { codes.put(code, CODE_BITS<T>); });
         head = codes;
@@ -274,7 +278,7 @@ std::span<std::byte> RowCodecDelta003<LayoutType>::serialize(const RowType& row,
     head.finish();
 
     if (has_activation) {
-        new_.forEachType([&]<typename T>(std::span<const Slot> slots) {
+        forEachType(new_, [&]<typename T>(std::span<const Slot> slots) {
             out = encodeCells<T>(row, slots, out, [](uint8_t) {});   // their codes are in the activation
         });
     }
@@ -286,7 +290,8 @@ std::span<std::byte> RowCodecDelta003<LayoutType>::serialize(const RowType& row,
 
 template<typename LayoutType>
 void RowCodecDelta003<LayoutType>::findNewSlots(const RowType& row) {
-    idle_.forEachType([&]<typename T>(std::span<const Slot> slots) {
+    new_.clear();   // not empty after an exception
+    forEachType(idle_, [&]<typename T>(std::span<const Slot> slots) {
         if constexpr (std::is_same_v<T, std::string>) {
             for (const Slot& slot : slots) {
                 if (stringValue(row, slot) != prev_strings_[slot.index - first_string_]) new_.append(slot);
@@ -315,7 +320,7 @@ std::byte* RowCodecDelta003<LayoutType>::writeActivation(const RowType& row, std
     using namespace delta003_detail;
     out = writeVle(out, new_.slots.size());
     size_t next_index = 0;
-    new_.forEachType([&]<typename T>(std::span<const Slot> slots) {
+    forEachType(new_, [&]<typename T>(std::span<const Slot> slots) {
         for (const Slot& slot : slots) {
             uint8_t code = 1;
             if constexpr (!std::is_same_v<T, std::string>) {
@@ -397,7 +402,7 @@ void RowCodecDelta003<LayoutType>::deserialize(std::span<const std::byte> buffer
 
     if (key_row_) {
         gradients_.assign(cellBytes(row), std::byte{0});
-        all_.forEachType([&]<typename T>(std::span<const Slot> slots) {
+        forEachType(all_, [&]<typename T>(std::span<const Slot> slots) {
             for (const Slot& slot : slots) {
                 if constexpr (std::is_same_v<T, std::string>) stringCell(row, slot).clear();
                 else store(cells(row) + slot.offset, T{});
@@ -420,14 +425,14 @@ void RowCodecDelta003<LayoutType>::deserialize(std::span<const std::byte> buffer
     if (has_activation) pos = readActivation(buffer, pos);
 
     BitReader head(buffer, bool_count_);
-    coded.forEachType([&]<typename T>(std::span<const Slot> slots) {
+    forEachType(coded, [&]<typename T>(std::span<const Slot> slots) {
         BitReader codes = head;   // a local copy stays in registers
         pos = decodeCells<T>(row, slots, buffer, pos, [&codes] { return codes.template take<CODE_BITS<T>>(); });
         head = codes;
     });
     if (has_activation) {
         const uint8_t* code = new_codes_.data();
-        new_.forEachType([&]<typename T>(std::span<const Slot> slots) {
+        forEachType(new_, [&]<typename T>(std::span<const Slot> slots) {
             pos = decodeCells<T>(row, slots, buffer, pos, [&code] { return size_t{*code++}; });
         });
     }
@@ -515,6 +520,17 @@ BCSV_ALWAYS_INLINE size_t RowCodecDelta003<LayoutType>::decodeCells(
 }
 
 // ── Access to the cells of a Row or RowStatic ───────────────────────────────
+
+/// False for a type that no column of a LayoutStatic has.
+template<typename LayoutType>
+constexpr bool RowCodecDelta003<LayoutType>::mayHave(ColumnType storageType) noexcept {
+    if constexpr (IS_STATIC) {
+        return std::ranges::any_of(LayoutType::COLUMN_TYPES,
+                                   [=](ColumnType type) { return detail::storageType(type) == storageType; });
+    } else {
+        return true;
+    }
+}
 
 /// Column -> offset of its cell from cells(row), see also Slot::offset.
 template<typename LayoutType>

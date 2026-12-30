@@ -10,7 +10,7 @@ encodings `FLAT001` and `ZOH001` are described in [ARCHITECTURE.md](../ARCHITECT
 - All integers are little-endian. Bits are counted from the least significant bit of the first byte.
 - `a | b` means b follows a. `n × x` means x repeated n times. Sizes are in bytes.
 - `vle(x)`: the low 2 bits hold the byte count − 1, the remaining bits hold x. 1 byte for x < 2^6, 2 for x < 2^14, 3 for
-  x < 2^22, 4 for x < 2^30. Always the shortest form. In code: `vleEncode<uint32_t, true>`.
+  x < 2^22, 4 for x < 2^30. A writer uses the shortest form. In code: `vleEncode<uint32_t, true>`.
 - `vlen(x)`: the same with 3 length bits, 1–8 bytes, for row lengths. In code: `vleEncode<uint64_t, true>`.
 - `xxh64`, `xxh32`: xxHash with seed 0.
 - "Reject" means: report an error. A decoder checks every size against its limit **and** against the bytes that are really
@@ -233,6 +233,8 @@ It must use a dictionary entry if there is one, and activate only slots that cha
 
 Reject: a row that ends too early; bytes left over; fill bits that are not 0; a code above size + 1; code 1 for a numeric slot in the key row; a slot number too large or already active; code 0 in the
 activation list; n = 0; a literal above 65535 bytes; a dictionary entry that does not exist.
+
+A decoder accepts every other valid coding that an encoder must not write, e.g. a `vle` or a delta with unneeded bytes.
 
 After a rejected row the state is unknown. All further rows of the packet are invalid.
 

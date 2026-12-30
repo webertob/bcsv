@@ -18,35 +18,22 @@
 
 #include <bit>
 #include <cstdint>
-#include <cstdio>
 #include <limits>
+#include <new>
 #include <random>
-#include <span>
-#include <sstream>
 #include <string>
 #include <vector>
+
+#include "support/allocations.hpp"
+#include "support/byte_strings.hpp"
 
 namespace {
 
 using namespace bcsv;
-using Bytes = std::vector<std::byte>;
-
-Bytes hex(const std::string& text) {
-    std::istringstream in(text);
-    Bytes bytes;
-    for (unsigned value; in >> std::hex >> value;) bytes.push_back(static_cast<std::byte>(value));
-    return bytes;
-}
-
-std::string toHex(std::span<const std::byte> bytes) {
-    std::string text;
-    for (std::byte b : bytes) {
-        char digits[4];
-        std::snprintf(digits, sizeof(digits), "%02x ", std::to_integer<unsigned>(b));
-        text += digits;
-    }
-    return text;
-}
+using bcsv_test::errorOf;
+using bcsv_test::hex;
+using bcsv_test::toHex;
+using Bytes = ByteBuffer;
 
 Layout makeLayout(const std::vector<ColumnType>& types) {
     Layout layout;
@@ -95,6 +82,10 @@ struct Coder {
     typename LayoutT::RowType decoded;
 };
 
+void expectBytes(const Bytes& bytes, const char* expected) {
+    EXPECT_EQ(toHex(bytes), toHex(hex(expected))) << "expected " << expected;
+}
+
 // ── The rows of FORMAT.md, section 9 ────────────────────────────────────────
 
 struct FormatRow {
@@ -129,7 +120,7 @@ void checkFormatRows(const LayoutT& layout) {
     typename LayoutT::RowType row(layout);
     for (const FormatRow& expected : FORMAT_ROWS) {
         fill(row, expected);
-        EXPECT_EQ(toHex(coder.roundTrip(row)), toHex(hex(expected.literal ? expected.literal : expected.bytes)));
+        expectBytes(coder.roundTrip(row), expected.literal ? expected.literal : expected.bytes);
     }
 }
 
@@ -260,11 +251,11 @@ TEST(CodecDelta003, RandomRowsEqualDelta002) {
 
 class Delta003Int16x3 : public ::testing::Test {
 protected:
-    std::string code(int16_t a, int16_t b, int16_t c) {
+    void expectCoded(int16_t a, int16_t b, int16_t c, const char* expected) {
         row_.set(0, a);
         row_.set(1, b);
         row_.set(2, c);
-        return toHex(coder_.roundTrip(row_));
+        expectBytes(coder_.roundTrip(row_), expected);
     }
     const Layout  layout_ = makeLayout({ColumnType::INT16, ColumnType::INT16, ColumnType::INT16});
     Coder<Layout> coder_{layout_};
@@ -272,22 +263,22 @@ protected:
 };
 
 TEST_F(Delta003Int16x3, ColumnsBecomeActiveInAnyOrder) {
-    EXPECT_EQ(code(1, 2, 3), "2a 02 04 06 ");        // key row, codes 2 2 2
-    EXPECT_EQ(code(1, 2, 3), "00 ");                 // only the activation bit
-    EXPECT_EQ(code(1, 2, 4), "01 04 08 02 02 ");     // slot 2: gap 2, code 2
-    EXPECT_EQ(code(2, 2, 5), "05 04 00 02 02 ");     // slot 2: code 1; slot 0 is new, although after slot 2
-    EXPECT_EQ(code(2, 2, 5), "00 ");
-    EXPECT_EQ(code(3, 3, 5), "12 04 04 02 02 02 ");  // slot 0: code 2, then the last idle slot
-    EXPECT_EQ(code(4, 4, 6), "25 02 ");              // codes 1 1 2 and no activation bit any more
+    expectCoded(1, 2, 3, "2a 02 04 06");        // key row, codes 2 2 2
+    expectCoded(1, 2, 3, "00");                 // only the activation bit
+    expectCoded(1, 2, 4, "01 04 08 02 02");     // slot 2: gap 2, code 2
+    expectCoded(2, 2, 5, "05 04 00 02 02");     // slot 2: code 1; slot 0 is new, although after slot 2
+    expectCoded(2, 2, 5, "00");
+    expectCoded(3, 3, 5, "12 04 04 02 02 02");  // slot 0: code 2, then the last idle slot
+    expectCoded(4, 4, 6, "25 02");              // codes 1 1 2 and no activation bit any more
 }
 
 TEST_F(Delta003Int16x3, ResetStartsWithAKeyRow) {
-    code(1, 2, 3);
-    code(2, 3, 4);
+    expectCoded(1, 2, 3, "2a 02 04 06");
+    expectCoded(2, 3, 4, "01 0c 00 02 00 02 00 02 02 02 02");
     coder_.reset();
     // The row of the decoder still holds 2, 3, 4: code 0 of a key row has to set 0.
-    EXPECT_EQ(code(0, 0, 7), "20 0e ");
-    EXPECT_EQ(code(0, 0, 7), "00 ");
+    expectCoded(0, 0, 7, "20 0e");
+    expectCoded(0, 0, 7, "00");
 }
 
 TEST(CodecDelta003, KeyRowSetsEmptyStrings) {
@@ -299,7 +290,7 @@ TEST(CodecDelta003, KeyRowSetsEmptyStrings) {
     row.set(2, true);
     coder.roundTrip(row);
     coder.reset();
-    EXPECT_EQ(toHex(coder.roundTrip(Row(layout))), "00 ");
+    expectBytes(coder.roundTrip(Row(layout)), "00");
 }
 
 /// -0.0 -> +0.0 of an idle column is previous + gradient 0, so the activation has code 1.
@@ -310,7 +301,7 @@ TEST(CodecDelta003, NegativeZeroActivatesWithCode1) {
     row.set(0, -0.0);
     coder.roundTrip(row);
     row.set(0, 0.0);
-    EXPECT_EQ(toHex(coder.roundTrip(row)), "01 04 00 01 ");
+    expectBytes(coder.roundTrip(row), "01 04 00 01");
 }
 
 /// When every column changes in every row, no row head is larger than with Delta002.
@@ -390,6 +381,51 @@ TEST(CodecDelta003, CopyContinuesOnItsOwn) {
     EXPECT_NO_THROW(layout.addColumn({"late", ColumnType::BOOL}));
 }
 
+/// The caller has to reset() the encoder after an exception. If it does not, the codec must
+/// stay within its buffers all the same.
+TEST(CodecDelta003, EncoderAfterAnException) {
+    using bcsv_test::allocations_before_failure;
+    if (!bcsv_test::ALLOCATIONS_ARE_COUNTED) GTEST_SKIP() << "sanitizers have their own operator new";
+    const Layout layout = makeLayout(std::vector(8, ColumnType::INT16));
+    Row row(layout);
+    const auto changeAll = [&] { row.visit([](size_t, auto& cell) {
+        if constexpr (std::is_same_v<std::decay_t<decltype(cell)>, int16_t>) ++cell;
+    }); };
+    for (size_t allowed = 0; ; ++allowed) {
+        SCOPED_TRACE("failure after " + std::to_string(allowed) + " allocations");
+        Coder<Layout> coder(layout);
+        coder.roundTrip(row);
+        changeAll();
+        auto untouched = coder.encoder;
+        const Bytes expected = encode(untouched, row);
+
+        ByteBuffer buffer;
+        bool failed = false;
+        allocations_before_failure = allowed;
+        try {
+            (void)coder.encoder.serialize(row, buffer);
+        } catch (const std::bad_alloc&) {
+            failed = true;
+        }
+        allocations_before_failure = bcsv_test::ALLOCATIONS_NEVER_FAIL;
+        if (!failed) {
+            EXPECT_GE(allowed, 4u);
+            break;
+        }
+        // The first failures hit the list of new slots, before the state of any slot changes.
+        const Bytes again = encode(coder.encoder, row);
+        if (allowed < 4) {
+            EXPECT_EQ(toHex(again), toHex(expected));
+        }
+        for (int i = 0; i < 3; ++i) {
+            changeAll();
+            encode(coder.encoder, row);
+        }
+        coder.reset();
+        coder.roundTrip(row);
+    }
+}
+
 // ── Damaged input ───────────────────────────────────────────────────────────
 
 /// Decodes `rows`; all but the last must be valid. Returns the error text of the last, or "".
@@ -399,12 +435,7 @@ std::string decodeError(const std::vector<ColumnType>& types, const std::vector<
     decoder.setup(layout);
     Row row(layout);
     for (size_t i = 0; i + 1 < rows.size(); ++i) decoder.deserialize(hex(rows[i]), row);
-    try {
-        decoder.deserialize(hex(rows.back()), row);
-    } catch (const std::runtime_error& error) {
-        return error.what();
-    }
-    return "";
+    return errorOf([&] { decoder.deserialize(hex(rows.back()), row); });
 }
 
 TEST(CodecDelta003, EveryRuleOfTheFormatIsChecked) {
@@ -457,6 +488,24 @@ TEST(CodecDelta003, EveryRuleOfTheFormatIsChecked) {
     }
 }
 
+/// Codings that an encoder must not write, but a decoder accepts.
+TEST(CodecDelta003, UnneededBytesAreAccepted) {
+    const Layout layout = makeLayout({ColumnType::STRING, ColumnType::INT16});
+    RowCodecDelta003<Layout> decoder;
+    decoder.setup(layout);
+    Row row(layout);
+    decoder.deserialize(hex("07 05 00 0f 00 00 00 61"), row);        // slot 0 is the INT16: 2 bytes; vle of 4 bytes
+    EXPECT_EQ(row.get<int16_t>(1), -3);
+    EXPECT_EQ(row.get<std::string>(0), "a");
+    decoder.deserialize(hex("01 05 00 05 00 01 0d 00 62"), row);     // n, gap and the string as vle of 2 bytes
+    EXPECT_EQ(row.get<std::string>(0), "b");
+
+    decoder.setup(makeLayout({ColumnType::STRING}));
+    Row text(makeLayout({ColumnType::STRING}));
+    decoder.deserialize(hex("01 0f 00 00 00 61"), text);
+    EXPECT_EQ(text.get<std::string>(0), "a");
+}
+
 /// Every shorter row is rejected, and no change of a byte leads outside of the buffers
 /// (exact allocations: a sanitizer build sees one byte too much).
 TEST(CodecDelta003, CutAndDamagedRows) {
@@ -480,10 +529,10 @@ TEST(CodecDelta003, CutAndDamagedRows) {
         for (int n = 0; n < 300; ++n) {
             Bytes damaged = bytes;
             for (unsigned k = 0; k <= random() % 3; ++k) damaged[random() % damaged.size()] = static_cast<std::byte>(random());
-            try {
-                decodeDamaged(damaged);
-            } catch (const std::runtime_error&) {
-            }
+            auto decoder = before;
+            Row row = before_row;
+            // The rows after a rejected one are invalid, but must do no harm either.
+            for (const Bytes& next : {damaged, bytes, damaged}) errorOf([&] { decoder.deserialize(next, row); });
         }
     }
 }

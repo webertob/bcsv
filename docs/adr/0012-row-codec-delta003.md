@@ -50,4 +50,5 @@ and files readable after a crash.
 - A stream file never crosses a packet boundary, so the state lives as long as the file. The dictionary limits bound the
   memory. A column that was active once stays active.
 - Both parts must be complete at rc.1. A dictionary cannot be added to Delta003 after the freeze.
-- Speed is not measured yet.
+- Speed against Delta002 (package 2.2, codec alone): wide recordings encode about twice as fast and decode 24–42 % faster. Some narrow rows are 1–10 ns slower,
+  and `LayoutStatic` with very many BOOL columns decodes at half the speed. Numbers: `docs/design/1.6.0/changes/2.2.md`.

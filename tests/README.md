@@ -106,6 +106,8 @@ Python binding tests live separately in [`python/tests/`](../python/tests/README
 by adding a file there, without editing the list. (The counts above do not
 include them.) Shared helpers are headers in `v16/support/`:
 
+- `allocations.hpp`: counts the memory requested with `new`, and lets a request
+  fail to test what follows a `std::bad_alloc`.
 - `byte_strings.hpp`: bytes from and to hex text, for test vectors, and
   `errorOf(call)`, the text of the exception that `call` throws.
 - `corruption.hpp`: reads a file into bytes and flips a bit, truncates, or

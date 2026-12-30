@@ -72,6 +72,9 @@ endif()
 # editing this list. Shared helpers are headers in v16/support/.
 file(GLOB V16_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/v16/*.cpp")
 list(APPEND TEST_SOURCES ${V16_TEST_SOURCES})
+# GCC gives the warnings that this file checks for only with -O2.
+set_source_files_properties(v16/row_codec_delta003_small_layouts_test.cpp PROPERTIES
+    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-O2>")
 
 add_executable(bcsv_gtest ${TEST_SOURCES})
 
