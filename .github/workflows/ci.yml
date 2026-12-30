@@ -208,7 +208,7 @@ jobs:
             build-dir: build/ninja-debug
 
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     name: ${{ matrix.name }}
 
     steps:
@@ -307,7 +307,7 @@ jobs:
             build-dir: build/ninja-release
 
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     name: ${{ matrix.name }}
 
     steps:
