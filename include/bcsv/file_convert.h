@@ -38,8 +38,8 @@ namespace bcsv {
         std::optional<Metadata> header_metadata{}, footer_metadata{};   ///< replace those of the input; empty: keep
         bool                    drop_metadata = false;              ///< V1_5 only: leave out metadata, which 1.5 does not have
         bool                    widen_small_floats = false;         ///< V1_5 only: store FLOAT16 and FLOAT8 columns as FLOAT, which is exact
-        /// Accept an incomplete input and convert what is intact: the complete packets of a file
-        /// without a valid footer; when recoding, the rows of a stream file up to the first damage.
+        /// Accept damage inside the data, and convert the rows before the first damage. Not needed for
+        /// an interrupted recording, see convertFile().
         bool                    salvage = false;
         bool                    overwrite = false;                  ///< replace an existing output file
     };
@@ -60,7 +60,12 @@ namespace bcsv {
      * the output nor a temporary file is left, and an existing output is unchanged.
      *
      * The creation time stays. Without options a file of this version gives identical bytes.
-     * A damaged packet is not noticed while copying; it stays damaged, and readers report it.
+     *
+     * An interrupted recording, whose file has no footer and may end in the middle of a packet or row or with
+     * zero bytes, is converted without an error: all complete rows, and `changes` has the information.
+     * Damage inside the data is an error without `salvage`. It is noticed if the input has no valid
+     * footer, or if rows are written again. A copy does not look into the packets of a file with a
+     * footer, or into a stream file: what is damaged stays damaged, and readers report it.
      *
      * @param in   stays unchanged
      * @param out  another path, in an existing directory

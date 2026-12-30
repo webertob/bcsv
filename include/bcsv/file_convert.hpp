@@ -18,6 +18,7 @@
 #include <span>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -28,6 +29,7 @@
 #include "file_footer.h"
 #include "file_header.hpp"
 #include "reader.hpp"
+#include "vle.hpp"
 #include "writer.hpp"
 
 namespace bcsv {
@@ -61,6 +63,8 @@ namespace bcsv {
             bool          has_footer = false;
             uint64_t      size = 0;
             uint64_t      end = 0;              // of the packets or rows
+            uint64_t      zeros = 0;            // where the zero bytes at the end of the file start
+            uint64_t      open_packet = 0;      // where the rows of the last packet start, if it was not finished
 
             explicit StoredFile(const std::filesystem::path& file) : stream(file, std::ios::binary) {
                 if (!stream) throw std::runtime_error("Cannot open " + file.string());
@@ -72,16 +76,6 @@ namespace bcsv {
             RowCodecId  rowCodec() const  { return resolveRowCodecId(header.getFlags()); }
             FileCodecId fileCodec() const { return resolveFileCodecId(header.getCompressionLevel(), header.getFlags()); }
         };
-
-        inline void writeHeader1_5(std::ostream& os, const FileHeader& header, const Layout& layout) {
-            const FileHeader::ConstSection fixed{
-                BCSV_MAGIC, header.getCreationTime(), 1, 5, 0, header.getCompressionLevel(),
-                static_cast<uint16_t>(header.getFlags() & FILE_FLAGS_1_5),
-                static_cast<uint16_t>(layout.columnCount()), header.getPacketSize()};
-            const ByteBuffer schema = encodeSchemaBlock(layout);
-            os.write(reinterpret_cast<const char*>(&fixed), sizeof(fixed));
-            os.write(reinterpret_cast<const char*>(schema.data()), static_cast<std::streamsize>(schema.size()));
-        }
 
         /// Passes `count` bytes of the stream to `use` in pieces of 1 MiB.
         template<typename Use>
@@ -97,6 +91,134 @@ namespace bcsv {
                 use(buffer.data(), size);
                 count -= size;
             }
+        }
+
+        /// Where the zero bytes at the end of the file start; its size if it does not end with one.
+        inline uint64_t startOfZeros(StoredFile& file) {
+            uint64_t end = file.size;
+            while (end > file.header.headerSize()) {
+                const uint64_t count = std::min<uint64_t>(end - file.header.headerSize(), 1024 * 1024);
+                uint64_t zeros = 0;
+                forEachPiece(file.stream, end - count, count, [&](const char* data, size_t size) {
+                    while (zeros < size && data[size - 1 - zeros] == 0) ++zeros;
+                });
+                end -= zeros;
+                if (zeros < count) break;
+            }
+            return end;
+        }
+
+        inline bool hasPacketFrom(StoredFile& file, uint64_t offset) {
+            constexpr std::string_view MAGIC(MAGIC_BYTES_PCKT, sizeof(MAGIC_BYTES_PCKT));
+            std::vector<uint64_t> found;
+            std::string text;         // a piece, behind the last 3 bytes of the one before
+            uint64_t start = offset;  // of text
+            forEachPiece(file.stream, offset, file.size - offset, [&](const char* data, size_t size) {
+                const size_t keep = std::min(text.size(), MAGIC.size() - 1);
+                start += text.size() - keep;
+                text.erase(0, text.size() - keep);
+                text.append(data, size);
+                for (size_t at = text.find(MAGIC); at != text.npos; at = text.find(MAGIC, at + 1)) found.push_back(start + at);
+            });
+            return std::ranges::any_of(found, [&](uint64_t at) {
+                PacketHeader header;
+                return readPacketHeaderAt(file.stream, at, file.size, header);   // compares its checksum
+            });
+        }
+
+        /// The rows at the start of an unfinished row-framed packet that can be decoded. Sets file.end behind them.
+        inline uint64_t readUnfinishedPacket(StoredFile& file, uint64_t offset, uint64_t zeros) {
+            const bool repeats = file.rowCodec() == RowCodecId::ZOH001;
+            FileCodecDispatch fileCodec;
+            RowCodecDispatch<Layout> rowCodec;
+            Row row(file.layout);
+            fileCodec.setup(file.fileCodec());
+            rowCodec.selectCodec(file.header.getFlags(), file.layout);
+            uint64_t rows = 0;
+            try {
+                file.stream.clear();
+                file.stream.seekg(static_cast<std::streamoff>(file.header.headerSize()));
+                fileCodec.setupRead(file.stream, file.header);
+                if (!fileCodec.seekToPacket(file.stream, static_cast<std::streamoff>(offset))) return 0;
+                while (true) {
+                    const auto bytes = fileCodec.readRow(file.stream);
+                    if (bytes.data() == EOF_SENTINEL.data()) break;
+                    const auto end = static_cast<uint64_t>(file.stream.tellg());
+                    if (bytes.data() == ZOH_REPEAT_SENTINEL.data()) {
+                        if (file.layout.columnCount() > 0 && !(repeats && rows > 0)) break;
+                    } else {
+                        // Zeros up to the end of the file may have replaced the end of this row.
+                        if (!repeats && end > zeros && end < file.size) break;
+                        rowCodec.deserialize(bytes, row);
+                    }
+                    ++rows;
+                    file.end = end;
+                }
+            } catch (const std::runtime_error&) {
+                // the row that was cut
+            }
+            return rows;
+        }
+
+        /**
+         * Finds the complete data without the help of the footer, and sets footer and end to it.
+         *
+         * The end of an interrupted recording is not damage: nothing valid follows it, and what is
+         * incomplete there needs more bytes than the file has, or the file ends with zero bytes, which
+         * a file system leaves where it had not written the data yet.
+         *
+         * @return false if the data is damaged; the rows before the damage are found then
+         */
+        inline bool findData(StoredFile& file) {
+            const uint64_t zeros = file.zeros = startOfZeros(file), start = file.header.headerSize(), dataEnd = file.end;
+            if (isStream(file.fileCodec())) {
+                const StreamScan scan = scanStreamRows(file.stream, file.header, start, file.layout.columnCount());
+                file.footer.setIndex({}, scan.rows);
+                file.end = scan.end;
+                if (scan.end >= zeros) return true;
+                uint64_t length = 0;
+                file.stream.clear();
+                file.stream.seekg(static_cast<std::streamoff>(scan.end));
+                try {
+                    const uint64_t rowStart = scan.end + vleDecode<uint64_t, true>(file.stream, length);
+                    return length > 0 && length <= MAX_COMPRESSED_ROW_LENGTH && rowStart + length + sizeof(uint32_t) > zeros;
+                } catch (const std::runtime_error&) {
+                    return true;   // the length is cut
+                }
+            }
+
+            PacketScanReport scan = scanPackets(file.stream, file.header, start, /*verifyAll=*/true);
+            if (!scan.error.empty()) throw std::runtime_error(scan.error);
+            file.end = scan.end;
+            bool cut = false;
+            if (!file.has_footer && !hasPacketFrom(file, scan.end + (scan.has_tail ? 1 : 0))) {
+                uint32_t magic = 0;
+                file.stream.clear();
+                file.stream.seekg(static_cast<std::streamoff>(scan.end));
+                file.stream.read(reinterpret_cast<char*>(&magic), sizeof(magic));
+                cut = zeros < file.size || file.size - scan.end < sizeof(PacketHeader) || isFooterMagic(magic) ||
+                      (scan.has_tail && scan.tail.truncated);
+            }
+            const bool rowFramed = file.fileCodec() == FileCodecId::PACKET_001 || file.fileCodec() == FileCodecId::PACKET_LZ4_001;
+            if (cut && scan.has_tail && rowFramed) {
+                if (const uint64_t rows = readUnfinishedPacket(file, scan.tail_offset, zeros)) {
+                    scan.index.emplace_back(scan.tail_offset, scan.rows);
+                    scan.rows += rows;
+                    file.open_packet = scan.tail_offset + sizeof(PacketHeader);
+                }
+            }
+            file.footer.setIndex(file.header.hasFlag(FileFlags::NO_FILE_INDEX) ? PacketIndex() : std::move(scan.index), scan.rows);
+            return cut || file.end == dataEnd;
+        }
+
+        inline void writeHeader1_5(std::ostream& os, const FileHeader& header, const Layout& layout) {
+            const FileHeader::ConstSection fixed{
+                BCSV_MAGIC, header.getCreationTime(), 1, 5, 0, header.getCompressionLevel(),
+                static_cast<uint16_t>(header.getFlags() & FILE_FLAGS_1_5),
+                static_cast<uint16_t>(layout.columnCount()), header.getPacketSize()};
+            const ByteBuffer schema = encodeSchemaBlock(layout);
+            os.write(reinterpret_cast<const char*>(&fixed), sizeof(fixed));
+            os.write(reinterpret_cast<const char*>(schema.data()), static_cast<std::streamsize>(schema.size()));
         }
 
         /// Writes `file` with the packets of `source` between a new header and a new footer, and reads it back.
@@ -121,6 +243,17 @@ namespace bcsv {
             const uint64_t oldStart = source.header.headerSize();
             const uint64_t shift = size - oldStart;   // may wrap around
             forEachPiece(source.stream, oldStart, source.end - oldStart, put);
+            if (source.open_packet != 0) {   // finish it: end marker and checksum
+                Checksum::Streaming packet;
+                char marker[sizeof(uint64_t)];
+                const size_t markerSize = vleEncode<uint64_t, true>(PCKT_TERMINATOR, marker, sizeof(marker));
+                forEachPiece(source.stream, source.open_packet, source.end - source.open_packet,
+                             [&](const char* data, size_t count) { packet.update(data, count); });
+                packet.update(marker, markerSize);
+                const uint64_t checksum = packet.finalize();
+                put(marker, markerSize);
+                put(reinterpret_cast<const char*>(&checksum), sizeof(checksum));
+            }
             if (!isStream(source.fileCodec())) {
                 PacketIndex index = source.footer.packetIndex();
                 for (PacketIndexEntry& entry : index) entry.byte_offset += shift;
@@ -295,38 +428,30 @@ namespace bcsv {
         const bool recode = rowCodec != oldRowCodec || fileCodec != oldFileCodec || level != oldLevel ||
                             packetSize != oldPacketSize || widen;
         report.packets_copied = !recode;
-        const auto salvage = [&](const std::string& problem, const std::string& kept, uint64_t rows, uint64_t end) {
-            if (!options.salvage) {
-                throw std::runtime_error(in.string() + " " + problem + "; use salvage (--salvage) to convert " + kept);
+        const bool stream = isStream(oldFileCodec);
+        bool damaged = false;
+        if (stream ? recode : !source.has_footer || options.salvage) {
+            const uint64_t dataEnd = source.end;
+            damaged = !findData(source);
+            const std::string rows = std::to_string(source.footer.rowCount());
+            if (damaged && !options.salvage) {
+                throw std::runtime_error(in.string() + " is damaged after row " + rows + "; use salvage (--salvage) to convert the rows before");
             }
-            report.rows = rows;
-            report.changes.push_back("salvaged: " + kept + ", " + std::to_string(rows) + " rows; left out: the " +
-                                     std::to_string(source.size - end) + " bytes after them");
-            source.end = end;
-        };
-        if (isStream(oldFileCodec)) {
-            report.rows_known = recode;
-            if (recode) {
-                const StreamScan scan = scanStreamRows(source.stream, source.header, source.header.headerSize(), source.layout.columnCount());
-                report.rows = scan.rows;
-                if (scan.end != source.size) salvage("is cut or damaged", "the rows before the damage", scan.rows, scan.end);
+            if (!stream && !source.has_footer) {
+                report.changes.push_back("the input has no valid footer: it was not closed, and data may be missing at its end");
             }
-        } else if (source.has_footer) {
-            report.rows = source.footer.rowCount();
-        } else {
-            PacketScanReport scan;
-            if (options.salvage) scan = scanPackets(source.stream, source.header, source.header.headerSize(), /*verifyAll=*/true);
-            if (!scan.error.empty()) throw std::runtime_error(scan.error);
-            if (options.salvage && scan.index.empty() && scan.end != source.size) {
-                throw std::runtime_error(in.string() + " has no complete packet to convert" +
-                                         (scan.tail.rows > 0 ? "; bcsvRepair can keep rows of the incomplete one" : ""));
+            constexpr uint64_t MANY_REPEATS = 512;
+            if (oldRowCodec == RowCodecId::ZOH001 && source.end >= source.zeros + MANY_REPEATS) {
+                report.changes.push_back("check: the last " + std::to_string(source.end - source.zeros) +
+                                         " rows only repeat the row before; they are zero bytes, which a crash can leave too");
             }
-            salvage("has no valid footer: it was not closed, or it is damaged", "the complete packets", scan.rows, scan.end);
-            if (scan.tail.rows > 0) {
-                report.changes.push_back("left out: " + std::to_string(scan.tail.rows) + " rows of an incomplete packet, which bcsvRepair can keep");
+            if (source.end != dataEnd) {
+                report.changes.push_back("left out: the last " + std::to_string(dataEnd - source.end) + " bytes, after row " + rows +
+                                         (damaged ? ", from the first damage on" : ", which are incomplete"));
             }
-            source.footer.setIndex(source.header.hasFlag(FileFlags::NO_FILE_INDEX) ? PacketIndex() : std::move(scan.index), scan.rows);
         }
+        report.rows = source.footer.rowCount();
+        report.rows_known = !stream || recode;
 
         // ── Write ──
         const TemporaryFile result(out);
@@ -342,7 +467,7 @@ namespace bcsv {
                 writer.setFooterMetadata(footerMetadata);
                 const size_t kb = packetSize == 0 ? DEFAULT_PACKET_SIZE_KB : (size_t{packetSize} + 1023) / 1024;
                 if (!writer.open(target, true, static_cast<size_t>(level), kb, flags)) throw std::runtime_error(writer.getErrorMsg());
-                forEachRow(in, report.rows, source.has_footer, [&](const Row& row) {
+                forEachRow(in, report.rows, source.has_footer && !damaged, [&](const Row& row) {
                     if (widen) widenRow(row, writer.row());
                     else       writer.row() = row;
                     writer.writeRow();

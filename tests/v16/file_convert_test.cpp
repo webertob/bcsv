@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <bit>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -187,6 +188,14 @@ bool reports(const ConvertReport& report, const std::string& change) {
     return std::find(report.changes.begin(), report.changes.end(), change) != report.changes.end();
 }
 
+const std::string NO_FOOTER = "the input has no valid footer: it was not closed, and data may be missing at its end";
+
+bool leftOut(const ConvertReport& report, const std::string& what) {
+    return std::any_of(report.changes.begin(), report.changes.end(), [&](const std::string& change) {
+        return change.rfind("left out: ", 0) == 0 && change.find(what) != std::string::npos;
+    });
+}
+
 // ── Files of all releases ───────────────────────────────────────────────────
 
 std::vector<std::string> goldenFiles(bool readable) {
@@ -218,23 +227,13 @@ TEST_P(ConvertGolden, To1_6AndTo1_5AndBack) {
     std::vector<std::string> rows = rowsOf(file());
     ConvertOptions options;
     const bool stream = isStream(before.fileCodec());
-    if (!stream && !before.footer) {   // crashed
-        fs::copy_file(file(), in_);
-        expectRefused(options, "salvage");
-        options.salvage = true;
-        if (GetParam().rfind("1.2.0/", 0) == 0) {   // flush() does not end a packet there, so none is complete
-            expectRefused(options, "bcsvRepair can keep rows");
-            return;
-        }
-    }
 
     ConvertReport report = convertFile(file(), out_, options);
     EXPECT_TRUE(report.packets_copied);
     EXPECT_EQ(report.rows_known, !stream);
     if (!stream) {
-        ASSERT_LE(report.rows, rows.size());
-        EXPECT_GE(report.rows, before.footer ? rows.size() : 1);
-        rows.resize(report.rows);
+        EXPECT_EQ(report.rows, rows.size());   // all that the reader delivers, also from a crashed file
+        EXPECT_EQ(!before.footer, reports(report, NO_FOOTER));
     }
     EXPECT_EQ(rowsOf(out_), rows);
     const Facts after(out_);
@@ -582,7 +581,7 @@ TEST_F(FileConvert, OutputPath) {
 
     writeFile(out_, {'o', 'l', 'd'});
     EXPECT_NE(errorOf([&] { convertFile(in_, out_); }).find("--overwrite"), std::string::npos);
-    writeFile(in_, truncate(good, good.size() - 1));
+    writeFile(in_, truncate(good, 30));
     EXPECT_NE(errorOf([&] { convertFile(in_, out_, {.overwrite = true}); }), "");
     EXPECT_EQ(readFile(out_), (Bytes{'o', 'l', 'd'}));
     writeFile(in_, good);
@@ -591,62 +590,168 @@ TEST_F(FileConvert, OutputPath) {
     EXPECT_EQ(filesInDirectory(), 2u);
 }
 
-/// Every cut: refused, or with salvage the rows of the complete packets; the same whether copied or recoded.
+/// Where each row of a file with 70 rows is complete: behind the row, or in batch files behind its packet.
+std::vector<uint64_t> rowEnds(const fs::path& file) {
+    std::vector<uint64_t> ends;
+    const Facts facts(file);
+    const FileCodecId codec = facts.fileCodec();
+    PacketIndex index;
+    uint64_t end = fs::file_size(file);
+    if (isStream(codec)) {
+        index = {{facts.header.headerSize(), 0}};
+    } else {
+        ReaderDirectAccess<Layout> direct;
+        EXPECT_TRUE(direct.open(file)) << direct.getErrorMsg();
+        index = direct.fileFooter().packetIndex();
+        end -= direct.fileFooter().encodedSize();
+        EXPECT_EQ(index.size(), 2u);
+    }
+    std::ifstream is(file, std::ios::binary);
+    for (size_t p = 0; p < index.size(); ++p) {
+        const uint64_t packetEnd = p + 1 < index.size() ? index[p + 1].byte_offset : end;
+        const uint64_t rows = (p + 1 < index.size() ? index[p + 1].first_row : 70) - index[p].first_row;
+        uint64_t at = index[p].byte_offset + (isStream(codec) ? 0 : sizeof(PacketHeader));
+        for (uint64_t r = 0; r < rows; ++r) {
+            if (codec == FileCodecId::PACKET_LZ4_BATCH_001 || codec == FileCodecId::PACKET_ZSTD_BATCH_001) {
+                ends.push_back(packetEnd);
+                continue;
+            }
+            uint64_t length = 0;
+            is.seekg(static_cast<std::streamoff>(at));
+            at += vleDecode<uint64_t, true>(is, length);
+            at += length + (isStream(codec) && length > 0 ? sizeof(uint32_t) : 0);
+            ends.push_back(at);
+        }
+    }
+    return ends;
+}
+
+const Layout& cutLayout() {
+    static const Layout layout({{"a", ColumnType::INT32}, {"b", ColumnType::STRING}, {"c", ColumnType::BOOL}});
+    return layout;
+}
+
+/// Interrupted recordings: every cut gives all complete rows, without any option and without an error.
 TEST_F(FileConvert, CutFiles) {
     for (const FileCodecId file : FILE_CODECS) {
-        SCOPED_TRACE(toString(file));
-        write(in_, {.file_codec = file, .rows = 70, .metadata = true}, Layout({{"a", ColumnType::INT32}, {"b", ColumnType::STRING}, {"c", ColumnType::BOOL}}));
-        const Bytes good = readFile(in_);
-        const auto rows = rowsOf(in_);
-        const size_t headerSize = Facts(in_).header.headerSize();
-        std::vector<std::pair<uint64_t, uint64_t>> packetEnds;
-        if (!isStream(file)) {
-            ReaderDirectAccess<Layout> direct;
-            ASSERT_TRUE(direct.open(in_)) << direct.getErrorMsg();
-            const FileFooter& footer = direct.fileFooter();
-            ASSERT_EQ(footer.packetIndex().size(), 2u);
-            packetEnds = {{footer.packetIndex()[1].byte_offset, footer.packetIndex()[1].first_row},
-                          {good.size() - footer.encodedSize(), footer.rowCount()}};
-        }
-        for (size_t length = 0; length < good.size(); length = length < headerSize ? std::min(length + 5, headerSize) : length + 23) {
-            SCOPED_TRACE(length);
-            writeFile(in_, truncate(good, length));
-            fs::remove(out_);
-            if (length < headerSize) {
-                expectRefused({.salvage = true}, "");
-                continue;
-            }
-            const ConvertOptions recode{.row_codec = "flat", .salvage = true};
-            uint64_t complete = 0;   // rows in the packets before the cut
-            for (const auto& [end, count] : packetEnds) if (end <= length) complete = count;
-            if (!isStream(file) && complete == 0 && length > headerSize) {
-                expectRefused(recode, "no complete packet");
-                expectRefused({.salvage = true}, "no complete packet");
-                continue;
-            }
-            const auto salvaged = convertFile(in_, out_, recode);
-            if (!isStream(file)) {
-                EXPECT_EQ(salvaged.rows, complete);
-            }
-            const auto kept = rowsOf(out_);
-            ASSERT_EQ(kept.size(), salvaged.rows);
-            EXPECT_TRUE(std::equal(kept.begin(), kept.end(), rows.begin()));
-            fs::remove(out_);
-            if (isStream(file)) {
-                convertFile(in_, out_);   // the same rows and the same cut one
-                EXPECT_TRUE(readFile(out_) == truncate(good, length));
-            } else {
-                expectRefused({}, "no valid footer");
-                expectRefused({.row_codec = "flat"}, "no valid footer");
-                EXPECT_EQ(convertFile(in_, out_, {.salvage = true}).rows, salvaged.rows);
-                EXPECT_EQ(rowsOf(out_), kept);
-                EXPECT_TRUE(Facts(out_).footer);
+        for (const RowCodecId row : {RowCodecId::DELTA003, RowCodecId::ZOH001}) {
+            SCOPED_TRACE(std::string(toString(row)) + " " + std::string(toString(file)));
+            write(in_, {.row_codec = row, .file_codec = file, .rows = 70, .metadata = true}, cutLayout());
+            const Bytes good = readFile(in_);
+            const auto rows = rowsOf(in_);
+            const auto ends = rowEnds(in_);
+            const size_t headerSize = Facts(in_).header.headerSize();
+            for (size_t length = 0; length < good.size(); ++length) {
+                SCOPED_TRACE(length);
+                writeFile(in_, truncate(good, length));
+                if (length < headerSize) {   // the columns are not known
+                    fs::remove(out_);
+                    if (length % 8 == 0) expectRefused({.salvage = true}, "");
+                    continue;
+                }
+                const size_t complete = static_cast<size_t>(std::count_if(ends.begin(), ends.end(), [&](uint64_t end) { return end <= length; }));
+                const std::vector<std::string> expected(rows.begin(), rows.begin() + static_cast<std::ptrdiff_t>(complete));
+                const ConvertReport recoded = convertFile(in_, out_, {.row_codec = "flat", .overwrite = true});
+                ASSERT_EQ(recoded.rows, complete);
+                ASSERT_EQ(rowsOf(out_), expected);
+                const ConvertReport copied = convertFile(in_, out_, {.overwrite = true});
+                EXPECT_TRUE(copied.packets_copied);
+                if (isStream(file)) {   // the same bytes, with the cut row
+                    EXPECT_TRUE(readFile(out_) == truncate(good, length));
+                    EXPECT_EQ(leftOut(recoded, "incomplete"), length != (complete == 0 ? headerSize : ends[complete - 1]));
+                    continue;
+                }
+                ASSERT_EQ(copied.rows, complete);
+                ASSERT_EQ(rowsOf(out_), expected);
+                EXPECT_TRUE(reports(copied, NO_FOOTER));
+                EXPECT_EQ(copied.changes.size(), leftOut(copied, "incomplete") ? 2u : 1u);
+                ReaderDirectAccess<Layout> direct;   // checks the end and the checksum of a packet
+                ASSERT_TRUE(direct.open(out_)) << direct.getErrorMsg();
+                for (size_t r = 0; r < complete; r += 9) ASSERT_TRUE(direct.read(r)) << direct.getErrorMsg();
+                ASSERT_TRUE(complete == 0 || direct.read(complete - 1)) << direct.getErrorMsg();
             }
         }
     }
 }
 
-/// A damaged file is refused, or no value changes silently.
+/// A file system can leave zeros where it had not written the data: behind the cut, or instead of the last bytes.
+TEST_F(FileConvert, ZerosAtTheEnd) {
+    for (const FileCodecId file : FILE_CODECS) {
+        for (const RowCodecId row : {RowCodecId::DELTA002, RowCodecId::DELTA003, RowCodecId::FLAT001, RowCodecId::ZOH001}) {
+            SCOPED_TRACE(std::string(toString(row)) + " " + std::string(toString(file)));
+            write(in_, {.row_codec = row, .file_codec = file, .rows = 70}, cutLayout());
+            const Bytes good = readFile(in_);
+            const auto rows = rowsOf(in_);
+            const auto ends = rowEnds(in_);
+            const size_t headerSize = Facts(in_).header.headerSize();
+            for (size_t length = headerSize; length < good.size(); length += 3) {
+                for (const size_t zeros : {1, 20, 5000}) {
+                    SCOPED_TRACE(std::to_string(length) + " + " + std::to_string(zeros));
+                    Bytes bytes = truncate(good, length);
+                    bytes.resize(length + zeros);
+                    // Zeros that fill a row exactly up to the end of the file cannot be told from its own bytes.
+                    if (!isStream(file) && std::find(ends.begin(), ends.end(), length + zeros) != ends.end()) continue;
+                    writeFile(in_, bytes);
+                    const size_t complete = static_cast<size_t>(std::count_if(ends.begin(), ends.end(), [&](uint64_t end) { return end <= length; }));
+                    for (const char* codec : {"", "delta"}) {
+                        const ConvertReport report = convertFile(in_, out_, {.row_codec = codec, .overwrite = true});
+                        if (!report.rows_known) continue;
+                        const auto kept = rowsOf(out_);
+                        ASSERT_EQ(kept.size(), report.rows);
+                        // A row that ends with a zero byte cannot be told from one that lost its end.
+                        ASSERT_GE(kept.size() + (row == RowCodecId::ZOH001 ? 0 : 1), complete);
+                        for (size_t r = 0; r < kept.size(); ++r) {
+                            if (r >= complete && row == RowCodecId::ZOH001) break;   // repeats
+                            ASSERT_TRUE(r < rows.size() && kept[r] == rows[r]) << r;
+                        }
+                        EXPECT_EQ(std::any_of(report.changes.begin(), report.changes.end(), [](const std::string& c) { return c.rfind("check: ", 0) == 0; }),
+                                  report.rows > 70 + 512) << report.rows;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Without a footer, damage is told from the end of a recording by what follows it.
+TEST_F(FileConvert, DamageInsideAFileWithoutFooter) {
+    for (const FileCodecId file : FILE_CODECS) {
+        SCOPED_TRACE(toString(file));
+        write(in_, {.file_codec = file, .rows = 70}, cutLayout());
+        const auto rows = rowsOf(in_);
+        const auto ends = rowEnds(in_);
+        const size_t headerSize = Facts(in_).header.headerSize();
+        const Bytes good = truncate(readFile(in_), ends.back());   // in row-framed packets: before the end marker
+        // The first packet has 64 rows. In a stream every row has its own checksum.
+        for (size_t offset = headerSize; offset < ends[63]; ++offset) {
+            SCOPED_TRACE(offset);
+            writeFile(in_, flipBit(good, offset, offset % 8));
+            fs::remove(out_);
+            const std::string error = errorOf([&] { convertFile(in_, out_, {.row_codec = "flat"}); });
+            if (error.empty()) {
+                if (file == FileCodecId::PACKET_LZ4_BATCH_001 || file == FileCodecId::PACKET_ZSTD_BATCH_001) {
+                    ASSERT_EQ(rowsOf(out_), rows);   // some bits of a block do not change what it decompresses to
+                    continue;
+                }
+                // Only a length that now reaches behind the end of a stream looks like a cut row.
+                ASSERT_TRUE(isStream(file)) << "damage was not noticed";
+                ConvertOptions again{.row_codec = "flat", .overwrite = true};
+                ASSERT_TRUE(leftOut(convertFile(in_, out_, again), "incomplete"));
+            } else {
+                ASSERT_NE(error.find("--salvage"), std::string::npos) << error;
+                ASSERT_EQ(filesInDirectory(), 1u);
+                if (!isStream(file)) expectRefused({}, "--salvage");
+                const ConvertReport report = convertFile(in_, out_, {.row_codec = "flat", .salvage = true});
+                ASSERT_TRUE(leftOut(report, "from the first damage on"));
+            }
+            const auto kept = rowsOf(out_);
+            ASSERT_LT(kept.size(), 70u);
+            ASSERT_TRUE(std::equal(kept.begin(), kept.end(), rows.begin()));
+        }
+    }
+}
+
+/// A damaged file is refused, or no value changes, and lost rows are reported.
 TEST_F(FileConvert, DamagedFiles) {
     for (const FileCodecId file : FILE_CODECS) {
         SCOPED_TRACE(toString(file));
@@ -658,14 +763,16 @@ TEST_F(FileConvert, DamagedFiles) {
             writeFile(in_, flipBit(good, offset, offset % 8));
             for (const bool salvage : {false, true}) {
                 fs::remove(out_);
-                const std::string error = errorOf([&] { convertFile(in_, out_, {.row_codec = "flat", .salvage = salvage}); });
+                ConvertReport report;
+                const std::string error = errorOf([&] { report = convertFile(in_, out_, {.row_codec = "flat", .salvage = salvage}); });
                 ASSERT_EQ(fs::exists(out_), error.empty()) << error;
                 ASSERT_EQ(filesInDirectory(), error.empty() ? 2u : 1u);
                 if (!error.empty()) continue;
                 const auto kept = rowsOf(out_);
                 ASSERT_LE(kept.size(), rows.size());
                 EXPECT_TRUE(std::equal(kept.begin(), kept.end(), rows.begin()));
-                EXPECT_TRUE(salvage || kept.size() == rows.size());
+                EXPECT_TRUE(kept.size() == rows.size() || leftOut(report, isStream(file) ? "" : "from the first damage on"));
+                EXPECT_TRUE(salvage || isStream(file) || kept.size() == rows.size());
             }
         }
     }

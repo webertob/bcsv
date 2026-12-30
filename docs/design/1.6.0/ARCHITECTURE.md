@@ -427,15 +427,15 @@ struct ConvertOptions {
     std::optional<Metadata> header_metadata, footer_metadata;       // empty: keep
     bool                    drop_metadata = false;                  // V1_5 only
     bool                    widen_small_floats = false;             // V1_5 only: FLOAT16 and FLOAT8 become FLOAT
-    bool                    salvage = false;                        // accept a packet file without a valid footer, or a cut stream file when recoding
+    bool                    salvage = false;                        // accept damage inside the data: convert the rows before it
     bool                    overwrite = false;                      // replace an existing output file
 };
 struct ConvertReport { uint64_t rows; bool rows_known; bool packets_copied; std::vector<std::string> changes; };
 ConvertReport convertFile(const std::filesystem::path& in, const std::filesystem::path& out, const ConvertOptions& = {});
 ```
 
-1. Read the header. Packet files: read the footer; if it is missing or damaged, refuse unless `salvage`, then use `scanPackets()`. Stream files never have a footer. If they are recoded, `scanStreamRows()` counts
-   their rows first; a cut or damaged one is refused unless `salvage`.
+1. Read the header. Packet files: read the footer; if it is missing or damaged, use `scanPackets()`. Stream files never have a footer. If they are recoded, `scanStreamRows()` counts
+   their rows first. An interrupted recording is converted without an option; damage is refused unless `salvage` (see below).
 2. Compare the input with the target and the options. Refuse here, before the output is created, if something cannot be held (8.2).
 3. **Copy**, if row codec, file codec, level, packet size and column types stay the same: write the new header with the old creation time; copy the bytes from `headerSize()` to the end of the last packet in 1 MiB
    pieces, hashing them (stream files: to the end of the file, a cut last row included); write a footer whose offsets are shifted by the difference of the header sizes. Packets contain no file offsets.
@@ -447,6 +447,15 @@ The output is written to a temporary file next to it, which gets its name after 
 
 Memory use is a few packets plus the index. The output is a different path; in-place use is the caller's temp file and rename (`overwrite` accepts a temp file that exists). `changes` lists in words what is different, for example `row codec: delta_sparse -> delta`.
 Converting a file of the same version without options gives identical bytes.
+
+**Interrupted or damaged.** In a file without a valid footer, what stops the scan is the end of an interrupted recording if no valid packet header follows it, and one of these holds:
+the packet or row needs more bytes than the file has; the file ends with zero bytes; less than a packet header is left; the rest is a cut footer. Everything else is damage, also every
+incomplete packet of a file whose footer is valid.
+
+- The complete rows of a cut row-framed packet are kept, as the readers do; the copy adds the end marker and the checksum. A cut batch packet has no readable rows. Without any complete row the output has none.
+- With zeros at the end, a row whose last bytes are part of them is left out, because the zeros may have replaced its end, unless it ends exactly with the file. In ZOH001 zero bytes are repeats of the row before and are kept;
+  from 512 on `changes` has a hint, as `bcsvRepair` gives it.
+- A stream has no packet headers. A damaged row length that reaches behind the end of the file looks like a cut row there; `changes` has the number of bytes that were left out.
 
 ### 8.2 Downgrade to a 1.5-compatible file (K5)
 
