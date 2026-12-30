@@ -248,7 +248,7 @@ which it changes.
 
 A row head is never larger than in Delta002. A row can still be larger: by 2–4 bytes, once per packet, for each column that becomes active (plus 1–3 bytes for their number), and by one byte for a new string of 8192 bytes or more.
 
-**Not measured: speed.** Expectation: decoding gets faster with idle columns; encoding costs one compare per idle column, as in Delta002.
+**Speed.** Measured by package 2.2 against Delta002: recordings with 114 to 680 columns encode about twice as fast and decode 24–42 % faster; some narrow rows are 1–10 ns slower. Table: `changes/2.2.md`.
 
 **Code structure.**
 
@@ -570,7 +570,7 @@ Decided: new file magic instead of carriers. Explicit downgrade. FP8 ships with 
 | F1 metadata | large | medium: five surfaces at once | strong: three consumers | The core of the release |
 | F2 attributes | small | low | good for `unit`/`description` | Hints ship as data only |
 | F3 nullability | small | low | one requester, not blocking | Cheap after F1 |
-| F4 idle columns | large: about 600 lines with F6 | medium: new hot path, speed unmeasured | good for uncompressed packets, small with LZ4 (0–6 %) | |
+| F4 idle columns | large: about 600 lines with F6 | medium: new hot path | good for uncompressed packets, small with LZ4 (0–6 %) | |
 | F5 zstd | small code, 2 MB vendored source | medium: every native build changes | good: 3–15 % smaller than LZ4 HC (ToDo.md, levels 1–9) | The thread code stays shared |
 | F6 dictionary | small on top of F4 | low | strong for categorical strings | Generalisation to numbers is not justified |
 | F7 small floats | medium, touches about 40 places and all bindings | medium | **weak**: no consumer; not a size gain (ToDo.md, E9) | Kept by the owner. Adding a type later would need another minor |

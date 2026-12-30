@@ -19,170 +19,12 @@
 
 #include "row_codec_delta002.h"
 #include "../row.hpp"
-#include "../vle.hpp"
 
 #include <algorithm>
-#include <bit>
 #include <cassert>
-#include <cmath>
 #include <cstring>
-#include <type_traits>
 
 namespace bcsv {
-
-namespace delta002_detail {
-
-/// Copy a decoded string into a row cell. Compiled in one piece, because GCC
-/// otherwise inlines std::string's replace code only in some programs, and
-/// reading string-heavy files took up to 15 % longer in the others.
-BCSV_SELF_CONTAINED inline void assignCell(std::string& cell, const std::byte* src, size_t len) {
-    cell.assign(reinterpret_cast<const char*>(src), len);
-}
-
-} // namespace delta002_detail
-
-// ════════════════════════════════════════════════════════════════════════════
-// Static helpers
-// ════════════════════════════════════════════════════════════════════════════
-
-template<typename LayoutType>
-size_t RowCodecDelta002<LayoutType>::vleByteCount(uint64_t absValue) {
-    if (absValue == 0) return 1;
-    size_t bits = std::bit_width(absValue);
-    return (bits + 7) / 8;
-}
-
-template<typename LayoutType>
-size_t RowCodecDelta002<LayoutType>::encodeDelta(std::byte* dst, uint64_t value, size_t byteCount) {
-    for (size_t i = 0; i < byteCount; ++i)
-        dst[i] = static_cast<std::byte>((value >> (i * 8)) & 0xFF);
-    return byteCount;
-}
-
-template<typename LayoutType>
-uint64_t RowCodecDelta002<LayoutType>::decodeDelta(const std::byte* src, size_t byteCount) {
-    uint64_t result = 0;
-    // Clamp the loop bound: makes the function total (no shift past the
-    // 64-bit width for any input) and, importantly, gives the compiler a
-    // provable max trip count — the byte-assembly loop unrolls fully,
-    // which measures FASTER than the unclamped loop (see docs/archive/
-    // B2_VALIDATION_COST_INVESTIGATION.md).  For valid inputs (encoder
-    // clamps to sizeof(T) <= 8) the clamp is an identity.
-    const size_t n = byteCount <= sizeof(uint64_t) ? byteCount : sizeof(uint64_t);
-    for (size_t i = 0; i < n; ++i)
-        result |= static_cast<uint64_t>(static_cast<uint8_t>(src[i])) << (i * 8);
-    return result;
-}
-
-// ── Integer delta helpers ─────────────────────────────────────────────────
-
-template<typename LayoutType>
-template<typename T>
-uint64_t RowCodecDelta002<LayoutType>::computeIntDelta(const std::byte* curr, const std::byte* prev) {
-    T c, p;
-    std::memcpy(&c, curr, sizeof(T));
-    std::memcpy(&p, prev, sizeof(T));
-    using U = std::make_unsigned_t<T>;
-    using S = std::make_signed_t<T>;
-    U delta_u = static_cast<U>(c) - static_cast<U>(p);
-    S delta;
-    std::memcpy(&delta, &delta_u, sizeof(S));
-    return static_cast<uint64_t>(zigzagEncode(delta));
-}
-
-template<typename LayoutType>
-template<typename T>
-void RowCodecDelta002<LayoutType>::applyIntDelta(std::byte* dst, const std::byte* prev, uint64_t zigzag) {
-    T p;
-    std::memcpy(&p, prev, sizeof(T));
-    using U = std::make_unsigned_t<T>;
-    U delta_u;
-    { auto decoded = zigzagDecode(static_cast<U>(zigzag)); std::memcpy(&delta_u, &decoded, sizeof(U)); }
-    T result = static_cast<T>(static_cast<U>(p) + delta_u);
-    std::memcpy(dst, &result, sizeof(T));
-}
-
-template<typename LayoutType>
-template<typename T>
-void RowCodecDelta002<LayoutType>::computeIntGradient(std::byte* grad, const std::byte* curr, const std::byte* prev) {
-    T c, p;
-    std::memcpy(&c, curr, sizeof(T));
-    std::memcpy(&p, prev, sizeof(T));
-    using U = std::make_unsigned_t<T>;
-    using S = std::make_signed_t<T>;
-    U g_u = static_cast<U>(c) - static_cast<U>(p);
-    S g;
-    std::memcpy(&g, &g_u, sizeof(S));
-    std::memcpy(grad, &g, sizeof(T));
-}
-
-template<typename LayoutType>
-template<typename T>
-bool RowCodecDelta002<LayoutType>::checkIntFoC(const std::byte* curr, const std::byte* prev, const std::byte* grad) {
-    T c, p;
-    std::memcpy(&c, curr, sizeof(T));
-    std::memcpy(&p, prev, sizeof(T));
-    using U = std::make_unsigned_t<T>;
-    using S = std::make_signed_t<T>;
-    S g;
-    std::memcpy(&g, grad, sizeof(T));
-    U g_u;
-    std::memcpy(&g_u, &g, sizeof(U));
-    T predicted = static_cast<T>(static_cast<U>(p) + g_u);
-    return (c == predicted);
-}
-
-// ── Float/double XOR delta helpers ────────────────────────────────────────
-
-template<typename LayoutType>
-template<typename T>
-uint64_t RowCodecDelta002<LayoutType>::computeFloatXorDelta(const std::byte* curr, const std::byte* prev) {
-    static_assert(std::is_floating_point_v<T>);
-    using U = std::conditional_t<sizeof(T) == 4, uint32_t, uint64_t>;
-    U c_bits, p_bits;
-    std::memcpy(&c_bits, curr, sizeof(T));
-    std::memcpy(&p_bits, prev, sizeof(T));
-    return static_cast<uint64_t>(c_bits ^ p_bits);
-}
-
-template<typename LayoutType>
-template<typename T>
-void RowCodecDelta002<LayoutType>::applyFloatXorDelta(std::byte* dst, const std::byte* prev, uint64_t xor_delta) {
-    static_assert(std::is_floating_point_v<T>);
-    using U = std::conditional_t<sizeof(T) == 4, uint32_t, uint64_t>;
-    U p_bits;
-    std::memcpy(&p_bits, prev, sizeof(T));
-    U result_bits = p_bits ^ static_cast<U>(xor_delta);
-    std::memcpy(dst, &result_bits, sizeof(T));
-}
-
-template<typename LayoutType>
-template<typename T>
-void RowCodecDelta002<LayoutType>::computeFloatGradient(std::byte* grad, const std::byte* curr, const std::byte* prev) {
-    T c, p;
-    std::memcpy(&c, curr, sizeof(T));
-    std::memcpy(&p, prev, sizeof(T));
-    T g = c - p;
-    std::memcpy(grad, &g, sizeof(T));
-}
-
-template<typename LayoutType>
-template<typename T>
-bool RowCodecDelta002<LayoutType>::checkFloatFoC(const std::byte* curr, const std::byte* prev, const std::byte* grad) {
-    T c, p, g;
-    std::memcpy(&c, curr, sizeof(T));
-    std::memcpy(&p, prev, sizeof(T));
-    std::memcpy(&g, grad, sizeof(T));
-    T predicted = p + g;
-    // Never emit FoC for a NaN prediction: the decoder reconstructs the
-    // value as prev + grad, and NaN *payload* propagation through
-    // arithmetic is implementation-defined — the XOR-delta path is
-    // bit-exact on every platform.  (Encoder-only guard; wire unchanged.)
-    if (std::isnan(predicted)) {
-        return false;
-    }
-    return std::memcmp(&c, &predicted, sizeof(T)) == 0;
-}
 
 // ════════════════════════════════════════════════════════════════════════════
 // forEachScalarType — dispatch over all 10 scalar ColumnTypes
@@ -227,7 +69,7 @@ void RowCodecDelta002<LayoutType>::setup(const LayoutType& layout) {
     str_offsets_.clear();
 
     // Build per-type ColMeta vectors in ColumnType enum order.
-    // Each numeric column gets headerBitsForSize(sizeof(T)) bits in the header.
+    // Each numeric column gets codeBits(sizeof(T)) bits in the header.
     static constexpr ColumnType TYPE_ORDER[] = {
         ColumnType::UINT8,  ColumnType::UINT16, ColumnType::UINT32, ColumnType::UINT64,
         ColumnType::INT8,   ColumnType::INT16,  ColumnType::INT32,  ColumnType::INT64,
@@ -237,7 +79,7 @@ void RowCodecDelta002<LayoutType>::setup(const LayoutType& layout) {
     size_t headPos = bool_count_;  // bools occupy bits [0, bool_count_)
 
     for (auto type : TYPE_ORDER) {
-        const size_t hbits = headerBitsForSize(sizeOf(type));
+        const size_t hbits = delta_detail::codeBits(sizeOf(type));
         for (size_t i = 0; i < colCount; ++i) {
             if (types[i] != type) continue;
 
@@ -293,6 +135,7 @@ template<typename LayoutType>
 std::span<std::byte> RowCodecDelta002<LayoutType>::serialize(
     const RowType& row, ByteBuffer& buffer)
 {
+    using namespace delta_detail;
     const size_t headBytes  = row_header_.sizeBytes();
     const size_t numStrCols = str_offsets_.size();
 
@@ -324,56 +167,39 @@ std::span<std::byte> RowCodecDelta002<LayoutType>::serialize(
 
     // ── Numeric columns (type-grouped, zero runtime dispatch) ────────────
     forEachScalarType([&]<typename T>(const std::vector<ColMeta>& cols) {
-        constexpr size_t HB = headerBits<T>();
+        constexpr size_t HB = codeBits(sizeof(T));
 
         for (const auto& col : cols) {
             const uint32_t off = col.dataOffset;
 
             // ── ZoH check ────────────────────────────────────────────────
+            // memcmp: with bitEqual() clang moves FLOAT and DOUBLE through a
+            // vector register first, which cost up to 20 %.
             if (std::memcmp(&row.data_[off], &prev_data_[off], sizeof(T)) == 0) {
                 row_header_.encode(col.headOffset, HB, 0);         // code 0 = ZoH
-                std::memset(&grad_data_[off], 0, sizeof(T));
+                store(&grad_data_[off], T{});
                 continue;
             }
 
+            const T curr = load<T>(&row.data_[off]);
+            const T prev = load<T>(&prev_data_[off]);
             // ── FoC check (valid from row ≥ 2) ──────────────────────────
-            if (rows_seen_ >= 2) {
-                bool foc;
-                if constexpr (std::is_floating_point_v<T>)
-                    foc = checkFloatFoC<T>(&row.data_[off], &prev_data_[off], &grad_data_[off]);
-                else
-                    foc = checkIntFoC<T>(&row.data_[off], &prev_data_[off], &grad_data_[off]);
-
-                if (foc) {
-                    row_header_.encode(col.headOffset, HB, 1);     // code 1 = FoC
-                    std::memcpy(&prev_data_[off], &row.data_[off], sizeof(T));
-                    // Gradient unchanged — prediction is consistent
-                    continue;
-                }
+            if (rows_seen_ >= 2 && isPredicted(curr, prev, load<T>(&grad_data_[off]))) {
+                row_header_.encode(col.headOffset, HB, 1);         // code 1 = FoC
+                store(&prev_data_[off], curr);
+                // Gradient unchanged — prediction is consistent
+                continue;
             }
 
             // ── Delta encoding ───────────────────────────────────────────
-            uint64_t delta;
-            if constexpr (std::is_floating_point_v<T>)
-                delta = computeFloatXorDelta<T>(&row.data_[off], &prev_data_[off]);
-            else
-                delta = computeIntDelta<T>(&row.data_[off], &prev_data_[off]);
-
-            size_t deltaBytes = vleByteCount(delta);
-            if (deltaBytes > sizeof(T)) deltaBytes = sizeof(T);  // safety clamp
-
-            const uint8_t code = static_cast<uint8_t>(deltaBytes + 1);  // code 2..sizeof(T)+1
-            row_header_.encode(col.headOffset, HB, code);
-            encodeDelta(&buffer[bufIdx], delta, deltaBytes);
+            const uint64_t delta      = computeDelta(curr, prev);
+            const size_t   deltaBytes = deltaByteCount(delta);
+            row_header_.encode(col.headOffset, HB, static_cast<uint8_t>(deltaBytes + 1));
+            writeDelta(&buffer[bufIdx], delta, deltaBytes);
             bufIdx += deltaBytes;
 
-            // ── Update gradient & prev ───────────────────────────────────
-            if constexpr (std::is_floating_point_v<T>)
-                computeFloatGradient<T>(&grad_data_[off], &row.data_[off], &prev_data_[off]);
-            else
-                computeIntGradient<T>(&grad_data_[off], &row.data_[off], &prev_data_[off]);
-
-            std::memcpy(&prev_data_[off], &row.data_[off], sizeof(T));
+            store(&grad_data_[off], computeGradient(curr, prev));
+            store(&prev_data_[off], curr);
         }
     });
 
@@ -412,6 +238,7 @@ template<typename LayoutType>
 void RowCodecDelta002<LayoutType>::deserialize(
     std::span<const std::byte> buffer, RowType& row)
 {
+    using namespace delta_detail;
     const size_t headBytes  = row_header_.sizeBytes();
     const size_t numStrCols = str_offsets_.size();
 
@@ -440,8 +267,7 @@ void RowCodecDelta002<LayoutType>::deserialize(
     // out of line, and a call per empty type and row cost bool-heavy rows (8
     // of the 10 types empty) more than decoding their 4 numeric columns.
     auto decodeGroup = [&]<typename T>(const std::vector<ColMeta>& cols) {
-        constexpr size_t   HB   = headerBits<T>();
-        constexpr uint64_t MASK = (uint64_t{1} << HB) - 1;
+        constexpr size_t HB = codeBits(sizeof(T));
 
         // Hot-loop state in locals of the lambda. Every store below goes
         // through std::byte*, which may alias anything, so the compiler
@@ -460,26 +286,7 @@ void RowCodecDelta002<LayoutType>::deserialize(
         for (const auto& col : cols) {
             const uint32_t off = col.dataOffset;
 
-            // The header code, read in place from the row's header bytes: at
-            // most 4 bits at a bit offset < 8 (same bits as row_header_.decode();
-            // little-endian within bytes, ADR 0003). One 8-byte load where it
-            // stays inside the row, else the at most two bytes the code spans
-            // (a short row, often the header alone). Not from a copy of the
-            // header: a load that covers the end of a store just made is not
-            // forwarded from the store buffer and waits until the store
-            // reaches the cache - bool-heavy rows, whose codes all sit at the
-            // header's end, paid that on every code.
-            const size_t   headByte = col.headOffset >> 3;
-            const unsigned headBit  = col.headOffset & 7u;
-            uint64_t bits;
-            if (headByte + sizeof(uint64_t) <= srcSize) {
-                std::memcpy(&bits, src + headByte, sizeof(bits));
-            } else {
-                bits = static_cast<uint8_t>(src[headByte]);
-                if (headBit + HB > 8)
-                    bits |= uint64_t{static_cast<uint8_t>(src[headByte + 1])} << 8;
-            }
-            const uint8_t code = static_cast<uint8_t>((bits >> headBit) & MASK);
+            const size_t code = readCode<HB>(src, srcSize, col.headOffset);
 
             // ── code 0: ZoH ──────────────────────────────────────────────
             if (code == 0) {
@@ -492,25 +299,9 @@ void RowCodecDelta002<LayoutType>::deserialize(
 
             // ── code 1: FoC ──────────────────────────────────────────────
             if (code == 1) {
-                if constexpr (std::is_floating_point_v<T>) {
-                    T p, g;
-                    std::memcpy(&p, prevData + off, sizeof(T));
-                    std::memcpy(&g, gradData + off, sizeof(T));
-                    T result = p + g;
-                    std::memcpy(rowData + off, &result, sizeof(T));
-                    std::memcpy(prevData + off, &result, sizeof(T));
-                } else {
-                    using U = std::make_unsigned_t<T>;
-                    using S = std::make_signed_t<T>;
-                    T p; S g;
-                    std::memcpy(&p, prevData + off, sizeof(T));
-                    std::memcpy(&g, gradData + off, sizeof(T));
-                    U g_u;
-                    std::memcpy(&g_u, &g, sizeof(U));
-                    T r = static_cast<T>(static_cast<U>(p) + g_u);
-                    std::memcpy(rowData + off, &r, sizeof(T));
-                    std::memcpy(prevData + off, &r, sizeof(T));
-                }
+                const T next = predict(load<T>(prevData + off), load<T>(gradData + off));
+                store(rowData + off, next);
+                store(prevData + off, next);
                 // Gradient unchanged
                 continue;
             }
@@ -523,29 +314,10 @@ void RowCodecDelta002<LayoutType>::deserialize(
                 throw std::runtime_error(
                     "RowCodecDelta002::deserialize() failed! Buffer too small for delta.");
 
-            // One unaligned 8-byte load + mask where 8 bytes are in the
-            // buffer (all but the row's last few bytes), else byte by byte.
-            uint64_t deltaValue;
-            if (dataPos + sizeof(uint64_t) <= srcSize) [[likely]] {
-                std::memcpy(&deltaValue, src + dataPos, sizeof(uint64_t));
-                if (deltaBytes < sizeof(uint64_t))
-                    deltaValue &= (uint64_t{1} << (deltaBytes * 8)) - 1;
-            } else {
-                deltaValue = decodeDelta(src + dataPos, deltaBytes);
-            }
-
-            if constexpr (std::is_floating_point_v<T>)
-                applyFloatXorDelta<T>(rowData + off, prevData + off, deltaValue);
-            else
-                applyIntDelta<T>(rowData + off, prevData + off, deltaValue);
-
-            // Update gradient
-            if constexpr (std::is_floating_point_v<T>)
-                computeFloatGradient<T>(gradData + off, rowData + off, prevData + off);
-            else
-                computeIntGradient<T>(gradData + off, rowData + off, prevData + off);
-
-            std::memcpy(prevData + off, rowData + off, sizeof(T));
+            const T next = applyDelta(load<T>(prevData + off), readDelta(src, srcSize, dataPos, deltaBytes));
+            store(rowData + off, next);
+            store(gradData + off, computeGradient(next, load<T>(prevData + off)));
+            store(prevData + off, next);
             dataPos += deltaBytes;
         }
         dataOff = dataPos;
@@ -570,7 +342,7 @@ void RowCodecDelta002<LayoutType>::deserialize(
                 if (dataOff + len > buffer.size())
                     throw std::runtime_error(
                         "RowCodecDelta002::deserialize() failed! Buffer too small for string payload.");
-                delta002_detail::assignCell(row.strg_[strIdx], &buffer[dataOff], len);
+                assignCell(row.strg_[strIdx], &buffer[dataOff], len);
                 dataOff += len;
             } else {
                 row.strg_[strIdx].clear();
@@ -609,109 +381,6 @@ void RowCodecDelta002<LayoutStatic<ColumnTypes...>>::forEachScalarType(Fn&& fn) 
     if constexpr (N_DOUBLE > 0) fn.template operator()<double,   IDX_DOUBLE, N_DOUBLE>();
 }
 
-// ── Delta encoding helpers (typed — no byte-pointer indirection) ─────────
-
-template<typename... ColumnTypes>
-template<typename T>
-uint64_t RowCodecDelta002<LayoutStatic<ColumnTypes...>>::computeIntDelta(
-    const T& curr, const T& prev)
-{
-    using U = std::make_unsigned_t<T>;
-    using S = std::make_signed_t<T>;
-    U delta_u = static_cast<U>(curr) - static_cast<U>(prev);
-    S delta;
-    std::memcpy(&delta, &delta_u, sizeof(S));
-    return static_cast<uint64_t>(zigzagEncode(delta));
-}
-
-template<typename... ColumnTypes>
-template<typename T>
-T RowCodecDelta002<LayoutStatic<ColumnTypes...>>::applyIntDelta(
-    const T& prev, uint64_t zigzag)
-{
-    using U = std::make_unsigned_t<T>;
-    U delta_u;
-    { auto decoded = zigzagDecode(static_cast<U>(zigzag)); std::memcpy(&delta_u, &decoded, sizeof(U)); }
-    return static_cast<T>(static_cast<U>(prev) + delta_u);
-}
-
-template<typename... ColumnTypes>
-template<typename T>
-T RowCodecDelta002<LayoutStatic<ColumnTypes...>>::computeIntGradient(
-    const T& curr, const T& prev)
-{
-    using U = std::make_unsigned_t<T>;
-    using S = std::make_signed_t<T>;
-    U g_u = static_cast<U>(curr) - static_cast<U>(prev);
-    S g;
-    std::memcpy(&g, &g_u, sizeof(S));
-    return g;
-}
-
-template<typename... ColumnTypes>
-template<typename T>
-bool RowCodecDelta002<LayoutStatic<ColumnTypes...>>::checkIntFoC(
-    const T& curr, const T& prev, const T& grad)
-{
-    using U = std::make_unsigned_t<T>;
-    using S = std::make_signed_t<T>;
-    S g;
-    std::memcpy(&g, &grad, sizeof(S));
-    U g_u;
-    std::memcpy(&g_u, &g, sizeof(U));
-    T predicted = static_cast<T>(static_cast<U>(prev) + g_u);
-    return (curr == predicted);
-}
-
-template<typename... ColumnTypes>
-template<typename T>
-uint64_t RowCodecDelta002<LayoutStatic<ColumnTypes...>>::computeFloatXorDelta(
-    const T& curr, const T& prev)
-{
-    static_assert(std::is_floating_point_v<T>);
-    using U = std::conditional_t<sizeof(T) == 4, uint32_t, uint64_t>;
-    U c_bits, p_bits;
-    std::memcpy(&c_bits, &curr, sizeof(T));
-    std::memcpy(&p_bits, &prev, sizeof(T));
-    return static_cast<uint64_t>(c_bits ^ p_bits);
-}
-
-template<typename... ColumnTypes>
-template<typename T>
-T RowCodecDelta002<LayoutStatic<ColumnTypes...>>::applyFloatXorDelta(
-    const T& prev, uint64_t xor_delta)
-{
-    static_assert(std::is_floating_point_v<T>);
-    using U = std::conditional_t<sizeof(T) == 4, uint32_t, uint64_t>;
-    U p_bits;
-    std::memcpy(&p_bits, &prev, sizeof(T));
-    U result_bits = p_bits ^ static_cast<U>(xor_delta);
-    T result;
-    std::memcpy(&result, &result_bits, sizeof(T));
-    return result;
-}
-
-template<typename... ColumnTypes>
-template<typename T>
-T RowCodecDelta002<LayoutStatic<ColumnTypes...>>::computeFloatGradient(
-    const T& curr, const T& prev)
-{
-    return curr - prev;
-}
-
-template<typename... ColumnTypes>
-template<typename T>
-bool RowCodecDelta002<LayoutStatic<ColumnTypes...>>::checkFloatFoC(
-    const T& curr, const T& prev, const T& grad)
-{
-    T predicted = prev + grad;
-    // See the dynamic-layout checkFloatFoC: no FoC for NaN predictions.
-    if (std::isnan(predicted)) {
-        return false;
-    }
-    return std::memcmp(&curr, &predicted, sizeof(T)) == 0;
-}
-
 // ── setup / reset ────────────────────────────────────────────────────────
 
 template<typename... ColumnTypes>
@@ -734,6 +403,7 @@ std::span<std::byte>
 RowCodecDelta002<LayoutStatic<ColumnTypes...>>::serialize(
     const RowType& row, ByteBuffer& buffer)
 {
+    using namespace delta_detail;
     const size_t headBytes = row_header_.sizeBytes();
 
     // Reset header to all zeros
@@ -767,13 +437,13 @@ RowCodecDelta002<LayoutStatic<ColumnTypes...>>::serialize(
 
     // ── Numeric columns (type-grouped fold expansion) ────────────────────
     forEachScalarType([&]<typename T, const auto& Indices, size_t N>() {
-        [[maybe_unused]] constexpr size_t HB = headerBits<T>();
+        [[maybe_unused]] constexpr size_t HB = codeBits(sizeof(T));
 
         [&]<size_t... S>(std::index_sequence<S...>) {
             ([&] {
                 constexpr size_t ColIdx = Indices[S];
                 const T& curr = std::get<ColIdx>(row.data_);
-                T& prev = std::get<ColIdx>(prev_data_);
+                const T& prev = std::get<ColIdx>(prev_data_);
                 T& grad = std::get<ColIdx>(grad_data_);
 
                 // ── ZoH check ────────────────────────────────────────────
@@ -786,39 +456,19 @@ RowCodecDelta002<LayoutStatic<ColumnTypes...>>::serialize(
                 }
 
                 // ── FoC check (valid from row ≥ 2) ──────────────────────
-                if (rows_seen_ >= 2) {
-                    bool foc;
-                    if constexpr (std::is_floating_point_v<T>)
-                        foc = checkFloatFoC(curr, prev, grad);
-                    else
-                        foc = checkIntFoC(curr, prev, grad);
-
-                    if (foc) {
-                        row_header_.encode(ROW_HEADER_BIT_INDEX[ColIdx], HB, 1);
-                        return;
-                    }
+                if (rows_seen_ >= 2 && isPredicted(curr, prev, grad)) {
+                    row_header_.encode(ROW_HEADER_BIT_INDEX[ColIdx], HB, 1);
+                    return;
                 }
 
                 // ── Delta encoding ───────────────────────────────────────
-                uint64_t delta;
-                if constexpr (std::is_floating_point_v<T>)
-                    delta = computeFloatXorDelta(curr, prev);
-                else
-                    delta = computeIntDelta(curr, prev);
-
-                size_t deltaBytes = vleByteCount(delta);
-                if (deltaBytes > sizeof(T)) deltaBytes = sizeof(T);
-
-                const uint8_t code = static_cast<uint8_t>(deltaBytes + 1);
-                row_header_.encode(ROW_HEADER_BIT_INDEX[ColIdx], HB, code);
-                encodeDelta(&buffer[bufIdx], delta, deltaBytes);
+                const uint64_t delta      = computeDelta(curr, prev);
+                const size_t   deltaBytes = deltaByteCount(delta);
+                row_header_.encode(ROW_HEADER_BIT_INDEX[ColIdx], HB, static_cast<uint8_t>(deltaBytes + 1));
+                writeDelta(&buffer[bufIdx], delta, deltaBytes);
                 bufIdx += deltaBytes;
 
-                // Update gradient
-                if constexpr (std::is_floating_point_v<T>)
-                    grad = computeFloatGradient(curr, prev);
-                else
-                    grad = computeIntGradient(curr, prev);
+                grad = computeGradient(curr, prev);
             }(), ...);
         }(std::make_index_sequence<N>{});
     });
@@ -871,6 +521,7 @@ template<typename... ColumnTypes>
 void RowCodecDelta002<LayoutStatic<ColumnTypes...>>::deserialize(
     std::span<const std::byte> buffer, RowType& row)
 {
+    using namespace delta_detail;
     const size_t headBytes = row_header_.sizeBytes();
 
     if (buffer.size() < headBytes)
@@ -897,7 +548,7 @@ void RowCodecDelta002<LayoutStatic<ColumnTypes...>>::deserialize(
 
     // ── Numeric columns (type-grouped fold expansion) ────────────────────
     forEachScalarType([&]<typename T, const auto& Indices, size_t N>() {
-        [[maybe_unused]] constexpr size_t HB = headerBits<T>();
+        [[maybe_unused]] constexpr size_t HB = codeBits(sizeof(T));
 
         [&]<size_t... S>(std::index_sequence<S...>) {
             ([&] {
@@ -915,17 +566,7 @@ void RowCodecDelta002<LayoutStatic<ColumnTypes...>>::deserialize(
 
                 // ── code 1: FoC ──────────────────────────────────────────
                 if (code == 1) {
-                    if constexpr (std::is_floating_point_v<T>) {
-                        prev = prev + grad;
-                    } else {
-                        using U = std::make_unsigned_t<T>;
-                        using Signed = std::make_signed_t<T>;
-                        Signed g;
-                        std::memcpy(&g, &grad, sizeof(Signed));
-                        U g_u;
-                        std::memcpy(&g_u, &g, sizeof(U));
-                        prev = static_cast<T>(static_cast<U>(prev) + g_u);
-                    }
+                    prev = predict(prev, grad);
                     return;
                 }
 
@@ -937,20 +578,9 @@ void RowCodecDelta002<LayoutStatic<ColumnTypes...>>::deserialize(
                     throw std::runtime_error(
                         "RowCodecDelta002::deserialize() failed! Buffer too small for delta.");
 
-                uint64_t deltaValue = decodeDelta(&buffer[dataOff], deltaBytes);
-
-                T old_prev = prev;
-                if constexpr (std::is_floating_point_v<T>)
-                    prev = applyFloatXorDelta(prev, deltaValue);
-                else
-                    prev = applyIntDelta(prev, deltaValue);
-
-                // Update gradient
-                if constexpr (std::is_floating_point_v<T>)
-                    grad = computeFloatGradient(prev, old_prev);
-                else
-                    grad = computeIntGradient(prev, old_prev);
-
+                const T next = applyDelta(prev, readDeltaBytes(&buffer[dataOff], deltaBytes));
+                grad = computeGradient(next, prev);
+                prev = next;
                 dataOff += deltaBytes;
             }(), ...);
         }(std::make_index_sequence<N>{});

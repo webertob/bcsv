@@ -302,9 +302,6 @@ Learnings captured from the 1.5.10 release gate (2026-07-12):
 - **bench_macro exit-code wart**: results with `mode == "ERROR"` (per-profile
   exceptions) are excluded from the failure check in main() — an exception
   during a profile does not fail the run. Decide intended semantics.
-- **encode/decodeDelta duplication**: now that `delta002ValidateLengthCode`
-  is a shared free function, hoisting the (duplicated) encode/decodeDelta
-  helpers out of the two Delta002 classes is the natural follow-up.
 
 - Sampler: conditional assignments, wildcards, index-based conditions (was item 25/28);
   performance phase 2 (was item 21, phase 1 complete).

@@ -55,9 +55,9 @@
 #include "../byte_buffer.h"
 #include "../layout.h"
 #include "../layout_guard.h"
+#include "delta_primitives.h"
 
 #include <array>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -80,9 +80,9 @@ namespace bcsv {
 }
 
 /// Reject a delta header code that implies more payload bytes than the
-/// column type holds.  Reachable only from corrupt/hostile input (the
-/// encoder clamps to sizeof(T)); without this check decodeDelta() would
-/// shift past the 64-bit width (UB) and desync all following column
+/// column type holds.  Reachable only from corrupt/hostile input (a delta
+/// never needs more bytes than its type); without this check the decoder
+/// would shift past the 64-bit width (UB) and desync all following column
 /// offsets.  Shared by the dynamic and static Delta002 decoders.
 inline void delta002ValidateLengthCode(size_t deltaBytes, size_t typeSize) {
     if (deltaBytes > typeSize) [[unlikely]] {
@@ -211,50 +211,9 @@ private:
 
     size_t rows_seen_{0};                    ///< 0=first row, >=2 means FoC valid
 
-    // ── Compile-time helpers ─────────────────────────────────────────────
-
-    /// Number of header bits for a column of type T.
-    ///   1B → 2 bits (codes 0-2)   2B → 2 bits (codes 0-3)
-    ///   4B → 3 bits (codes 0-5)   8B → 4 bits (codes 0-9)
-    template<typename T>
-    static constexpr size_t headerBits() noexcept {
-        if constexpr (sizeof(T) <= 2) return 2;
-        else if constexpr (sizeof(T) <= 4) return 3;
-        else return 4;
-    }
-
-    /// Runtime variant for setup().
-    static constexpr size_t headerBitsForSize(size_t typeSize) noexcept {
-        switch (typeSize) {
-            case 1: return 2;  case 2: return 2;
-            case 4: return 3;  case 8: return 4;
-            default: return 0;
-        }
-    }
-
     /// Invoke fn.template operator()<T>(cols_T) for each scalar ColumnType.
     template<typename Fn>
     void forEachScalarType(Fn&& fn) const;
-
-    // ── Delta encoding helpers (static) ────────────────────────────────
-
-    /// Byte count needed for a VLE-encoded value.
-    static size_t vleByteCount(uint64_t absValue);
-
-    /// Little-endian encode of delta bytes.  Returns byteCount.
-    static size_t encodeDelta(std::byte* dst, uint64_t value, size_t byteCount);
-
-    /// Little-endian decode of delta bytes.
-    static uint64_t decodeDelta(const std::byte* src, size_t byteCount);
-
-    template<typename T> static uint64_t computeIntDelta(const std::byte* curr, const std::byte* prev);
-    template<typename T> static uint64_t computeFloatXorDelta(const std::byte* curr, const std::byte* prev);
-    template<typename T> static void applyIntDelta(std::byte* dst, const std::byte* prev, uint64_t zigzag);
-    template<typename T> static void applyFloatXorDelta(std::byte* dst, const std::byte* prev, uint64_t xor_delta);
-    template<typename T> static void computeIntGradient(std::byte* grad, const std::byte* curr, const std::byte* prev);
-    template<typename T> static void computeFloatGradient(std::byte* grad, const std::byte* curr, const std::byte* prev);
-    template<typename T> static bool checkIntFoC(const std::byte* curr, const std::byte* prev, const std::byte* grad);
-    template<typename T> static bool checkFloatFoC(const std::byte* curr, const std::byte* prev, const std::byte* grad);
 };
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -279,23 +238,6 @@ public:
     static constexpr size_t STRING_COUNT  = LayoutType::COLUMN_COUNT_STRINGS;
     static constexpr size_t NUMERIC_COUNT = COLUMN_COUNT - BOOL_COUNT - STRING_COUNT;
 
-    // ── Header sizing ────────────────────────────────────────────────────
-
-    static constexpr size_t headerBitsForSize(size_t typeSize) noexcept {
-        switch (typeSize) {
-            case 1: return 2;  case 2: return 2;
-            case 4: return 3;  case 8: return 4;
-            default: return 0;
-        }
-    }
-
-    template<typename T>
-    static constexpr size_t headerBits() noexcept {
-        if constexpr (sizeof(T) <= 2) return 2;
-        else if constexpr (sizeof(T) <= 4) return 3;
-        else return 4;
-    }
-
     static constexpr size_t TOTAL_HEADER_BITS = []() {
         constexpr auto& types = LayoutType::COLUMN_TYPES;
         size_t total = 0;
@@ -304,7 +246,7 @@ public:
         }
         for (size_t i = 0; i < COLUMN_COUNT; ++i) {
             if (types[i] != ColumnType::BOOL && types[i] != ColumnType::STRING)
-                total += headerBitsForSize(sizeOf(types[i]));
+                total += delta_detail::codeBits(sizeOf(types[i]));
         }
         for (size_t i = 0; i < COLUMN_COUNT; ++i) {
             if (types[i] == ColumnType::STRING) ++total;
@@ -326,7 +268,7 @@ public:
             for (size_t i = 0; i < COLUMN_COUNT; ++i) {
                 if (static_cast<uint8_t>(types[i]) == ct) {
                     r[i] = numericBitPos;
-                    numericBitPos += headerBitsForSize(sizeOf(types[i]));
+                    numericBitPos += delta_detail::codeBits(sizeOf(types[i]));
                 }
             }
         }
@@ -432,61 +374,6 @@ private:
     /// std::make_index_sequence<N> internally to fold over columns.
     template<typename Fn>
     static void forEachScalarType(Fn&& fn);
-
-    // ── Delta encoding helpers (typed, no byte-pointer indirection) ──────
-
-    static size_t vleByteCount(uint64_t absValue) {
-        if (absValue == 0) return 1;
-        return (std::bit_width(absValue) + 7) / 8;
-    }
-
-    static size_t encodeDelta(std::byte* dst, uint64_t value, size_t byteCount) {
-        for (size_t i = 0; i < byteCount; ++i)
-            dst[i] = static_cast<std::byte>((value >> (i * 8)) & 0xFF);
-        return byteCount;
-    }
-
-    static uint64_t decodeDelta(const std::byte* src, size_t byteCount) {
-        uint64_t result = 0;
-        // Clamped loop bound: total for all inputs + full unrolling.
-        // See the dynamic-layout decodeDelta in row_codec_delta002.hpp.
-        const size_t n = byteCount <= sizeof(uint64_t) ? byteCount : sizeof(uint64_t);
-        for (size_t i = 0; i < n; ++i)
-            result |= static_cast<uint64_t>(static_cast<uint8_t>(src[i])) << (i * 8);
-        return result;
-    }
-
-    /// Compute zigzag-encoded signed delta for integer types.
-    template<typename T>
-    static uint64_t computeIntDelta(const T& curr, const T& prev);
-
-    /// Compute XOR delta for float/double types.
-    template<typename T>
-    static uint64_t computeFloatXorDelta(const T& curr, const T& prev);
-
-    /// Apply zigzag-decoded delta to reconstruct integer value.
-    template<typename T>
-    static T applyIntDelta(const T& prev, uint64_t zigzag);
-
-    /// Apply XOR delta to reconstruct float/double value.
-    template<typename T>
-    static T applyFloatXorDelta(const T& prev, uint64_t xor_delta);
-
-    /// Compute integer gradient (curr - prev as signed).
-    template<typename T>
-    static T computeIntGradient(const T& curr, const T& prev);
-
-    /// Compute float gradient (curr - prev).
-    template<typename T>
-    static T computeFloatGradient(const T& curr, const T& prev);
-
-    /// Check integer first-order-constant prediction.
-    template<typename T>
-    static bool checkIntFoC(const T& curr, const T& prev, const T& grad);
-
-    /// Check float first-order-constant prediction.
-    template<typename T>
-    static bool checkFloatFoC(const T& curr, const T& prev, const T& grad);
 };
 
 } // namespace bcsv

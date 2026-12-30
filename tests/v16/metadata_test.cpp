@@ -17,46 +17,15 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <limits>
-#include <new>
 
+#include "support/allocations.hpp"
 #include "support/byte_strings.hpp"
-
-// Counts what the current thread allocates with new, for the tests of hostile input. (ByteBuffer
-// uses malloc and is not counted.) Sanitizers bring their own operator new and must keep it: the
-// count then stays 0, and the fuzz target checks the memory with -rss_limit_mb.
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define BCSV_TEST_SANITIZED
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
-#define BCSV_TEST_SANITIZED
-#endif
-#endif
-namespace {
-thread_local size_t allocated_bytes = 0;
-}
-#ifndef BCSV_TEST_SANITIZED
-// Not inlined: GCC otherwise sees free() meet a pointer from new and, in a
-// Release build, rejects it as mismatched (-Werror=mismatched-new-delete).
-// MSVC has no such warning and would object to the attribute here.
-#ifdef __GNUC__
-#define BCSV_TEST_NOINLINE __attribute__((noinline))
-#else
-#define BCSV_TEST_NOINLINE
-#endif
-BCSV_TEST_NOINLINE void* operator new(size_t size) {
-    allocated_bytes += size;
-    if (void* p = std::malloc(size ? size : 1)) return p;
-    throw std::bad_alloc();
-}
-BCSV_TEST_NOINLINE void operator delete(void* p) noexcept { std::free(p); }
-BCSV_TEST_NOINLINE void operator delete(void* p, size_t) noexcept { std::free(p); }
-#endif
 
 namespace {
 
 using namespace bcsv;
+using bcsv_test::allocated_bytes;
 using bcsv_test::errorOf;
 using bcsv_test::hex;
 using bcsv_test::toHex;
