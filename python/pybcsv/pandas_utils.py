@@ -119,7 +119,7 @@ def write_dataframe(df,
     Args:
         df: The pandas DataFrame to write
         filename: Output BCSV filename (str or pathlib.Path)
-        compression_level: Compression level (0=no compression, 1-9=LZ4; 6+ selects
+        compression_level: Compression level (0=no compression, 1-9 of the file codec; 6+ selects
             LZ4HC on the default batch codec, default: 6)
         row_codec: Row codec to use ('flat', 'zoh', or 'delta', default: 'delta')
         type_hints: Optional dictionary mapping column names to specific BCSV types
@@ -443,7 +443,7 @@ def from_csv(csv_filename: str,
     Args:
         csv_filename: Input CSV file (str or pathlib.Path)
         bcsv_filename: Output BCSV file (str or pathlib.Path)
-        compression_level: Compression level (0=no compression, 1-9=LZ4; 6+ selects
+        compression_level: Compression level (0=no compression, 1-9 of the file codec; 6+ selects
             LZ4HC on the default batch codec, default: 6)
         type_hints: Optional dictionary mapping column names to specific BCSV types
         **csv_kwargs: Additional arguments passed to pandas.read_csv()

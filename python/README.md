@@ -4,7 +4,7 @@ High-performance Python bindings for the [BCSV](https://github.com/webertob/bcsv
 
 ## Features
 
-- **High Performance**: Binary format with optional LZ4 compression and delta encoding
+- **High Performance**: Binary format with optional LZ4 or zstd compression and delta encoding
 - **Pandas Integration**: Columnar DataFrame read/write via numpy zero-copy
 - **Type Safety**: Preserves column types and data integrity (10 numeric types + strings)
 - **Cross-platform**: Linux (x86_64, ARM64), macOS (x86_64, ARM64), Windows (AMD64, ARM64)
@@ -185,7 +185,7 @@ they handle files larger than memory.
 # Parquet → BCSV
 parquet2bcsv input.parquet -o output.bcsv
 #   --row-codec {delta,zoh,flat}          row codec (default: delta)
-#   --file-codec {packet_lz4_batch,...}   file codec (default: packet_lz4_batch)
+#   --file-codec {packet_lz4_batch,...}   file codec (default: packet_lz4_batch; packet_zstd_batch is smaller)
 #   --chunk-size N                        rows per streamed batch (default: 512000)
 #   --null-policy {reject,nan,zero}       Parquet nulls (default: reject)
 #   --no-metadata2json                    skip <output>.meta.json

@@ -10,13 +10,14 @@
 #pragma once
 
 /**
- * @file file_codec_packet_lz4_batch001.h
- * @brief FileCodecPacketLZ4Batch001 — async double-buffered batch-LZ4 file codec.
+ * @file file_codec_packet_batch001.h
+ * @brief FileCodecPacketBatch001 — async double-buffered file codec that compresses whole packets.
  *
- * Packet-structured file codec with batch LZ4 compression and asynchronous
- * double-buffered I/O.  A dedicated background thread owns the stream and
- * performs all compression/decompression and I/O, yielding a flat call-time
- * profile for writeRow() and readRow() on the main thread.
+ * Packet-structured file codec with one compressed block per packet (LZ4, or zstd
+ * with FileFlags::ZSTD_COMPRESS) and asynchronous double-buffered I/O.  A dedicated
+ * background thread owns the stream and performs all compression/decompression
+ * and I/O, yielding a flat call-time profile for writeRow() and readRow() on the
+ * main thread.
  *
  * Main-thread cost:
  *   writeRow()  = O(memcpy)     — append BLE(len) + data to active raw buffer
@@ -29,7 +30,7 @@
  *   PacketHeader (16 bytes)
  *   uint32_t uncompressed_size
  *   uint32_t compressed_size
- *   LZ4_block (compressed_size bytes)
+ *   compressed block (compressed_size bytes)
  *   uint64_t payload_checksum        ← xxHash64 of uncompressed payload
  *
  * Inner uncompressed payload (before compression):
@@ -53,12 +54,12 @@
  */
 
 #include "file_codec_concept.h"
+#include "../block_codec.hpp"
 #include "../byte_buffer.h"
 #include "../checksum.hpp"
 #include "../definitions.h"
 #include "../file_header.h"
 #include "../file_footer.h"
-#include "../lz4_block.hpp"
 #include "../packet_header.h"
 #include "../vle.hpp"
 
@@ -80,19 +81,19 @@
 
 namespace bcsv {
 
-class FileCodecPacketLZ4Batch001 {
+class FileCodecPacketBatch001 {
 public:
-    FileCodecPacketLZ4Batch001() = default;
+    FileCodecPacketBatch001() = default;
 
-    ~FileCodecPacketLZ4Batch001() {
+    ~FileCodecPacketBatch001() {
         shutdownBgThread();
     }
 
     // Non-copyable, non-movable — owns a thread + mutex/CV.
-    FileCodecPacketLZ4Batch001(const FileCodecPacketLZ4Batch001&) = delete;
-    FileCodecPacketLZ4Batch001& operator=(const FileCodecPacketLZ4Batch001&) = delete;
-    FileCodecPacketLZ4Batch001(FileCodecPacketLZ4Batch001&&) = delete;
-    FileCodecPacketLZ4Batch001& operator=(FileCodecPacketLZ4Batch001&&) = delete;
+    FileCodecPacketBatch001(const FileCodecPacketBatch001&) = delete;
+    FileCodecPacketBatch001& operator=(const FileCodecPacketBatch001&) = delete;
+    FileCodecPacketBatch001(FileCodecPacketBatch001&&) = delete;
+    FileCodecPacketBatch001& operator=(FileCodecPacketBatch001&&) = delete;
 
     // ── Setup ────────────────────────────────────────────────────────────
 
@@ -104,7 +105,7 @@ public:
         build_index_ = !header.hasFlag(FileFlags::NO_FILE_INDEX);
         packet_index_.clear();
 
-        compressor_.init(static_cast<int>(header.getCompressionLevel()));
+        compressor_.init(blockAlgorithm(header), header.getCompressionLevel());
 
         raw_a_.clear();
         raw_b_.clear();
@@ -121,6 +122,7 @@ public:
 
         is_ptr_ = &is;
         packet_size_limit_ = header.getPacketSize();
+        algorithm_ = blockAlgorithm(header);
         single_packet_ = false;
 
         read_a_.clear();
@@ -218,7 +220,7 @@ public:
         footer.write(*os_ptr_);
         if (!os_ptr_->good()) {
             throw std::runtime_error(
-                "FileCodecPacketLZ4Batch001: footer write failed");
+                "FileCodecPacketBatch001: footer write failed");
         }
     }
 
@@ -348,7 +350,7 @@ public:
     }
 
     void reset() noexcept {
-        // No streaming LZ4 context to reset — block mode is stateless.
+        // No compression context to reset: each packet is a block of its own.
         // Individual packet checksums are handled per-packet in the BG thread.
     }
 
@@ -395,11 +397,11 @@ public:
         }
         if (remaining == 0 || rowLen != PCKT_TERMINATOR) {
             throw std::runtime_error(
-                "FileCodecPacketLZ4Batch001::finishPacketRead: packet holds more rows than the file index says");
+                "FileCodecPacketBatch001::finishPacketRead: packet holds more rows than the file index says");
         }
         if (consumed != remaining) {
             throw std::runtime_error(
-                "FileCodecPacketLZ4Batch001::finishPacketRead: trailing bytes after packet terminator");
+                "FileCodecPacketBatch001::finishPacketRead: trailing bytes after packet terminator");
         }
     }
 
@@ -411,7 +413,7 @@ public:
     /// Never throws on damaged data; nothing is allocated beyond what the file
     /// holds.
     static PacketScan scanPacket(std::istream& is, uint64_t payloadStart, uint64_t fileSize,
-                                 size_t packetSizeLimit, bool verify) {
+                                 const FileHeader& header, bool verify) {
         PacketScan scan;
         scan.end = payloadStart;
 
@@ -424,15 +426,9 @@ public:
         }
         const uint64_t uncompressed = sizes[0];
         const uint64_t compressed   = sizes[1];
-        const uint64_t max_uncompressed = static_cast<uint64_t>(packetSizeLimit) + MAX_ROW_LENGTH + 16;
-        if (uncompressed > max_uncompressed ||
-            compressed > max_uncompressed + max_uncompressed / 255 + 16) {
-            scan.error = "declared packet size exceeds header packet size limit";
-            return scan;
-        }
-        if (compressed > static_cast<uint64_t>(INT_MAX) ||
-            uncompressed > static_cast<uint64_t>(INT_MAX)) {
-            scan.error = "declared packet size exceeds LZ4 API int range";
+        const BlockAlgorithm algorithm = blockAlgorithm(header);
+        if (const char* error = packetSizeError(algorithm, uncompressed, compressed, header.getPacketSize())) {
+            scan.error = error;
             return scan;
         }
         const uint64_t blockStart = payloadStart + sizeof(sizes);
@@ -443,10 +439,6 @@ public:
             return scan;
         }
         const uint64_t packetEnd = blockStart + compressed + sizeof(uint64_t);
-        if (uncompressed > lz4MaxExpansionBound(compressed)) {
-            scan.error = "declared uncompressed size exceeds LZ4 expansion bound";
-            return scan;
-        }
         if (!verify) {
             scan.complete = true;
             scan.end      = packetEnd;
@@ -464,11 +456,9 @@ public:
             return scan;
         }
         ByteBuffer payload(static_cast<size_t>(uncompressed));
-        const int got = LZ4_decompress_safe(reinterpret_cast<const char*>(block.data()),
-                                            reinterpret_cast<char*>(payload.data()),
-                                            static_cast<int>(compressed),
-                                            static_cast<int>(uncompressed));
-        if (got < 0 || static_cast<uint64_t>(got) != uncompressed) {
+        try {
+            BlockCodec::decompress(algorithm, block, payload);
+        } catch (const std::runtime_error&) {   // damage; bad_alloc is not
             scan.error = "packet decompression failed";
             return scan;
         }
@@ -508,6 +498,30 @@ public:
     }
 
 private:
+
+    static BlockAlgorithm blockAlgorithm(const FileHeader& header) {
+        return header.hasFlag(FileFlags::ZSTD_COMPRESS) ? BlockAlgorithm::ZSTD : BlockAlgorithm::LZ4;
+    }
+
+    /// Why no packet of a file can declare these sizes; nullptr if one can.
+    /// Checked before anything is allocated, so that a small damaged or hostile
+    /// file cannot cause a huge allocation.
+    static const char* packetSizeError(BlockAlgorithm algorithm, uint64_t uncompressed,
+                                       uint64_t compressed, uint64_t packetSizeLimit) {
+        if (uncompressed == 0) return "packet declares 0 bytes, but every packet has a terminator";
+        // A payload exceeds the packet size limit by at most one row with its
+        // length and the terminator. LZ4 and zstd add at most 1/255 + 16 bytes
+        // to a payload of that size.
+        const uint64_t max_uncompressed = packetSizeLimit + MAX_ROW_LENGTH + 16;
+        if (uncompressed > max_uncompressed ||
+            compressed > max_uncompressed + max_uncompressed / 255 + 16) {
+            return "declared packet size exceeds header packet size limit";
+        }
+        if (uncompressed > BlockCodec::maxExpanded(algorithm, compressed)) {
+            return "declared uncompressed size exceeds the expansion bound of the compressed block";
+        }
+        return nullptr;
+    }
 
     // ── Background task types ───────────────────────────────────────────
 
@@ -625,12 +639,12 @@ private:
             const std::streampos pos = os_ptr_->tellp();
             if (pos == std::streampos(-1) || !os_ptr_->good()) {
                 throw std::runtime_error(
-                    "FileCodecPacketLZ4Batch001: failed to determine packet offset");
+                    "FileCodecPacketBatch001: failed to determine packet offset");
             }
             const auto offset = static_cast<std::streamoff>(pos);
             if (offset < 0) {
                 throw std::runtime_error(
-                    "FileCodecPacketLZ4Batch001: negative packet offset");
+                    "FileCodecPacketBatch001: negative packet offset");
             }
             packet_index_.emplace_back(static_cast<uint64_t>(offset), bg_first_row_);
         }
@@ -661,7 +675,7 @@ private:
         os_ptr_->write(reinterpret_cast<const char*>(&checksum), sizeof(checksum));
 
         if (!os_ptr_->good()) {
-            throw std::runtime_error("FileCodecPacketLZ4Batch001: stream write failed");
+            throw std::runtime_error("FileCodecPacketBatch001: stream write failed");
         }
 
         // 8. Clear the background buffer for reuse.
@@ -673,7 +687,7 @@ private:
             bg_os_flush_ = false;
             os_ptr_->flush();
             if (!os_ptr_->good()) {
-                throw std::runtime_error("FileCodecPacketLZ4Batch001: stream flush failed");
+                throw std::runtime_error("FileCodecPacketBatch001: stream flush failed");
             }
         }
     }
@@ -710,7 +724,7 @@ private:
                 is.clear();
                 is.seekg(pos);
                 throw std::runtime_error(
-                    "FileCodecPacketLZ4Batch001: failed to read packet header");
+                    "FileCodecPacketBatch001: failed to read packet header");
             }
         }
 
@@ -720,49 +734,31 @@ private:
         is.read(reinterpret_cast<char*>(&uncompressed_size), sizeof(uncompressed_size));
         if (!is || is.gcount() != sizeof(uncompressed_size)) {
             throw std::runtime_error(
-                "FileCodecPacketLZ4Batch001: failed to read uncompressed_size");
+                "FileCodecPacketBatch001: failed to read uncompressed_size");
         }
         is.read(reinterpret_cast<char*>(&compressed_size),   sizeof(compressed_size));
         if (!is || is.gcount() != sizeof(compressed_size)) {
             throw std::runtime_error(
-                "FileCodecPacketLZ4Batch001: failed to read compressed_size");
+                "FileCodecPacketBatch001: failed to read compressed_size");
         }
 
-        // Bound declared sizes by what this file's header allows, not by the
-        // absolute 1 GiB format limit: a packet payload can exceed the
-        // header packet size by at most one row (+ VLE framing + terminator).
-        // This stops tiny corrupt/hostile files from triggering huge
-        // allocations before checksum validation gets a chance to reject them.
-        const uint64_t max_uncompressed =
-            static_cast<uint64_t>(packet_size_limit_) + MAX_ROW_LENGTH + 16;
-        // LZ4 worst-case bound (LZ4_COMPRESSBOUND formula) inlined in 64-bit:
-        // the macro/API take int and would overflow for large packet sizes.
-        const uint64_t max_compressed = max_uncompressed + max_uncompressed / 255 + 16;
-        if (uncompressed_size > max_uncompressed || compressed_size > max_compressed) {
-            throw std::runtime_error(
-                "FileCodecPacketLZ4Batch001: declared packet size exceeds header packet size limit");
-        }
-        if (compressed_size > static_cast<uint64_t>(INT_MAX) ||
-            uncompressed_size > static_cast<uint64_t>(INT_MAX)) {
-            throw std::runtime_error(
-                "FileCodecPacketLZ4Batch001: declared packet size exceeds LZ4 API int range");
+        if (const char* error = packetSizeError(algorithm_, uncompressed_size, compressed_size, packet_size_limit_)) {
+            throw std::runtime_error(std::string("FileCodecPacketBatch001: ") + error);
         }
 
-        // Validate the declared compressed block against the actual bytes
-        // remaining in the file BEFORE resizing / reading the block, and the
-        // declared uncompressed size against LZ4's maximum expansion from the
-        // compressed size — a tiny crafted file must not cause a huge allocation.
+        // The compressed block must lie within the file: a tiny crafted file
+        // must not cause a huge allocation.
         const std::streampos block_pos = is.tellg();
         if (block_pos == std::streampos(-1)) {
             throw std::runtime_error(
-                "FileCodecPacketLZ4Batch001: failed to determine compressed data position");
+                "FileCodecPacketBatch001: failed to determine compressed data position");
         }
         is.clear();
         is.seekg(0, std::ios::end);
         const std::streampos end_pos = is.tellg();
         if (end_pos == std::streampos(-1)) {
             throw std::runtime_error(
-                "FileCodecPacketLZ4Batch001: failed to determine file size");
+                "FileCodecPacketBatch001: failed to determine file size");
         }
         const std::streamoff block_off = static_cast<std::streamoff>(block_pos);
         const std::streamoff end_off   = static_cast<std::streamoff>(end_pos);
@@ -772,16 +768,12 @@ private:
         is.seekg(block_pos);
         if (!is.good()) {
             throw std::runtime_error(
-                "FileCodecPacketLZ4Batch001: failed to seek to compressed data");
+                "FileCodecPacketBatch001: failed to seek to compressed data");
         }
         if (compressed_size > remaining_bytes ||
             remaining_bytes - compressed_size < sizeof(uint64_t)) {
             throw std::runtime_error(
-                "FileCodecPacketLZ4Batch001: packet truncated (compressed block exceeds file size)");
-        }
-        if (uncompressed_size > lz4MaxExpansionBound(compressed_size)) {
-            throw std::runtime_error(
-                "FileCodecPacketLZ4Batch001: declared uncompressed size exceeds LZ4 expansion bound");
+                "FileCodecPacketBatch001: packet truncated (compressed block exceeds file size)");
         }
 
         // 3. Read compressed block.
@@ -790,7 +782,7 @@ private:
                 static_cast<std::streamsize>(compressed_size));
         if (!is || is.gcount() != static_cast<std::streamsize>(compressed_size)) {
             throw std::runtime_error(
-                "FileCodecPacketLZ4Batch001: failed to read compressed data");
+                "FileCodecPacketBatch001: failed to read compressed data");
         }
 
         // 4. Read expected checksum.
@@ -798,19 +790,12 @@ private:
         is.read(reinterpret_cast<char*>(&expected_checksum), sizeof(expected_checksum));
         if (!is || is.gcount() != sizeof(expected_checksum)) {
             throw std::runtime_error(
-                "FileCodecPacketLZ4Batch001: failed to read packet checksum");
+                "FileCodecPacketBatch001: failed to read packet checksum");
         }
 
-        // 5. Decompress — to exactly the declared size: the checksum below
-        //    covers uncompressed_size bytes of dst.
-        const auto out = decompressor_.decompress(
-            {compressed_read_buf_.data(), compressed_size},
-            dst,
-            uncompressed_size);
-        if (out.size() != uncompressed_size) {
-            throw std::runtime_error(
-                "FileCodecPacketLZ4Batch001: decompressed size differs from the declared size");
-        }
+        // 5. Decompress — to exactly the declared size.
+        dst.resize(uncompressed_size);
+        BlockCodec::decompress(algorithm_, compressed_read_buf_, dst);
 
         // 6. Verify checksum of uncompressed data.
         Checksum::Streaming hash;
@@ -818,7 +803,7 @@ private:
         uint64_t actual_checksum = hash.finalize();
         if (actual_checksum != expected_checksum) {
             throw std::runtime_error(
-                "FileCodecPacketLZ4Batch001: packet checksum mismatch");
+                "FileCodecPacketBatch001: packet checksum mismatch");
         }
 
         return true;
@@ -847,7 +832,7 @@ private:
             // The decompressed payload ends exactly at the terminator.
             if (read_cursor_ != read_current_->size()) {
                 throw std::runtime_error(
-                    "FileCodecPacketLZ4Batch001::readRow: trailing bytes after packet terminator");
+                    "FileCodecPacketBatch001::readRow: trailing bytes after packet terminator");
             }
             if (single_packet_) {          // direct access: this packet only
                 packet_open_ = false;
@@ -902,7 +887,7 @@ private:
 
         if (rowLen > MAX_ROW_LENGTH) [[unlikely]] {
             throw std::runtime_error(
-                "FileCodecPacketLZ4Batch001::readRow: row length exceeds MAX_ROW_LENGTH ("
+                "FileCodecPacketBatch001::readRow: row length exceeds MAX_ROW_LENGTH ("
                 + std::to_string(rowLen) + " > " + std::to_string(MAX_ROW_LENGTH) + ")");
         }
 
@@ -910,7 +895,7 @@ private:
         remaining = read_current_->size() - read_cursor_;
         if (rowLen > remaining) {
             throw std::runtime_error(
-                "FileCodecPacketLZ4Batch001::readRow: row data truncated in decompressed buffer");
+                "FileCodecPacketBatch001::readRow: row data truncated in decompressed buffer");
         }
 
         const std::byte* rowPtr = read_current_->data() + read_cursor_;
@@ -969,7 +954,7 @@ private:
     ByteBuffer* raw_bg_{&raw_b_};
 
     // Compression — used exclusively by BG thread during COMPRESS_WRITE.
-    LZ4BlockCompressor compressor_;
+    BlockCodec compressor_;
     ByteBuffer compressed_buf_;
 
     // Double-buffered decompressed payload (read side).
@@ -980,7 +965,6 @@ private:
     ByteBuffer* read_current_{&read_a_};
     ByteBuffer* read_next_{&read_b_};
     size_t read_cursor_{0};               ///< Main-thread only: decode position.
-    LZ4BlockDecompressor decompressor_;   ///< Used by BG thread (and once synchronously in setupRead).
     ByteBuffer compressed_read_buf_;      ///< Used by BG thread (and once synchronously in setupRead).
     bool bg_has_next_packet_{false};       ///< BG→main via sync protocol: true if read_next_ is valid.
 
@@ -991,6 +975,7 @@ private:
 
     // Packet bookkeeping.
     size_t   packet_size_limit_{MIN_PACKET_SIZE};
+    BlockAlgorithm algorithm_{BlockAlgorithm::LZ4}; ///< Of the file being read (set in setupRead).
     bool     build_index_{true};          ///< Main-thread only (set in setupWrite).
     PacketIndex packet_index_;            ///< BG appends entries; main reads after join().
     uint64_t current_packet_first_row_{0};///< Main-thread only.
@@ -1008,7 +993,10 @@ private:
     std::exception_ptr       bg_exception_;///< Guarded by mutex_ (see protocol above).
 };
 
-static_assert(FileCodecConcept<FileCodecPacketLZ4Batch001>,
-              "FileCodecPacketLZ4Batch001 must satisfy FileCodecConcept");
+static_assert(FileCodecConcept<FileCodecPacketBatch001>,
+              "FileCodecPacketBatch001 must satisfy FileCodecConcept");
+
+/// The name up to 1.5, when LZ4 was the only algorithm.
+using FileCodecPacketLZ4Batch001 = FileCodecPacketBatch001;
 
 } // namespace bcsv

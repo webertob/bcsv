@@ -153,9 +153,9 @@ TEST_F(VersionGateTest, NewerMinorIsRefused) {
 TEST_F(VersionGateTest, UnknownFlagBitsAreIgnoredIn1_5AndRefusedIn1_6) {
     fs::path path = writeFile("unknown_flag.bcsv");
     const uint16_t good = storedFlags(path);
-    for (int bit = 5; bit < 16; ++bit) {
+    for (int bit = 9; bit < 16; ++bit) {   // registry_test.cpp: every combination of the known ones
         storeFlags(path, static_cast<uint16_t>(good | (1u << bit)));
-        expectRefused(path, "Invalid file flags");
+        expectRefused(path, "unknown bits");
     }
 
     stampAs1_5(path);

@@ -12,9 +12,9 @@
  * @brief CLI tool to repair BCSV files from interrupted write processes
  *
  * Recovers data from BCSV files where the writer was interrupted before
- * completing the write. Supports all five file codecs:
+ * completing the write. Supports all file codecs:
  *
- *   Packet-based (packet, packet_lz4, packet_lz4_batch):
+ *   Packet-based (packet, packet_lz4, packet_lz4_batch, packet_zstd_batch):
  *     Keeps the complete packets bcsv::scanPackets() finds (the walk
  *     ReaderDirectAccess uses to rebuild a footer), salvages the complete
  *     rows of a row-framed packet cut by the end of the file, and writes a
@@ -31,9 +31,9 @@
  *                              still readable through a valid footer are not
  *                              dropped without a --backup.
  *
- * Note on LZ4 batch codec: The packet_lz4_batch codec wraps the entire packet
- * payload in a single LZ4 frame. If the frame is truncated, decompression fails
- * and zero rows can be recovered from that packet.
+ * Note on the batch codecs: packet_lz4_batch and packet_zstd_batch compress the
+ * entire packet payload as one block. If the block is truncated, decompression
+ * fails and zero rows can be recovered from that packet.
  */
 
 #include <algorithm>
@@ -719,7 +719,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
         if (salvage.rows > 0) {
             // Row-framed packet cut by the end of the file: keep its complete
             // rows and close it with a terminator and a checksum over them.
-            // (A batch packet is one LZ4 block — nothing of it is recoverable.
+            // (A batch packet is one compressed block — nothing of it is recoverable.
             //  A packet whose checksum fails is damaged, not cut: discarded.)
             need_partial_write = true;
             partial_data_start = scan.tail_offset + sizeof(bcsv::PacketHeader);
@@ -1005,7 +1005,7 @@ int main(int argc, char* argv[]) {
     app.add_option("-o,--output", cfg.output_file, "Write repaired file to OUTPUT (copy mode)");
     app.add_flag("--in-place", cfg.in_place, "Modify input file directly (replace its damaged end)");
     app.add_flag("--backup", cfg.backup, "With --in-place: copy original to FILE.bak first (FILE.bak.1, ... if that exists)");
-    app.add_flag("--deep", cfg.deep, "Also decompress and checksum every batch-LZ4 packet, not only the last (slower)");
+    app.add_flag("--deep", cfg.deep, "Also decompress and checksum every batch packet, not only the last (slower)");
     app.add_flag("--dry-run", cfg.dry_run, "Analyze only - report what the repair would write, modify nothing");
     app.add_flag("--json", cfg.json, "Machine-readable JSON output to stdout");
     app.add_flag("-v,--verbose", cfg.verbose, "Print progress (packets scanned, rows counted)");

@@ -95,6 +95,9 @@ const FileCodecCase kFileCodecs[] = {
     {"packet",           0, FileFlags::NONE},
     {"packet_lz4",       1, FileFlags::NONE},
     {"packet_lz4_batch", 1, FileFlags::BATCH_COMPRESS},
+#ifdef BCSV_HAS_ZSTD
+    {"packet_zstd_batch", 1, FileFlags::BATCH_COMPRESS | FileFlags::ZSTD_COMPRESS},
+#endif
 };
 bool isStream(const FileCodecCase& c) { return (c.flags & FileFlags::STREAM_MODE) != FileFlags::NONE; }
 

@@ -87,18 +87,20 @@ class TestCsv2Bcsv:
         assert csv_rows(out) == CANON_ROWS
 
     @pytest.mark.parametrize("fcodec", [
-        "stream", "stream_lz4", "packet", "packet_lz4", "packet_lz4_batch",
+        "stream", "stream_lz4", "packet", "packet_lz4", "packet_lz4_batch", "packet_zstd_batch",
     ])
     def test_file_codec_roundtrip(self, tools, canon_csv, tmp_path, fcodec):
         bcsv = tmp_path / f"fc_{fcodec}.bcsv"
         out = tmp_path / f"rt_{fcodec}.csv"
         run_tool(tools["csv2bcsv"], "--file-codec", fcodec, "-f", canon_csv["csv"], bcsv)
+        # The codec really used, not only a file with the right values.
+        assert f"File codec: {fcodec}\n" in run_tool(tools["bcsvHeader"], "-v", bcsv).stdout
         run_tool(tools["bcsv2csv"], bcsv, "-o", out)
         assert csv_rows(out) == CANON_ROWS
 
     @pytest.mark.parametrize("rcodec", ["flat", "zoh", "delta"])
     @pytest.mark.parametrize("fcodec", [
-        "stream", "stream_lz4", "packet", "packet_lz4", "packet_lz4_batch",
+        "stream", "stream_lz4", "packet", "packet_lz4", "packet_lz4_batch", "packet_zstd_batch",
     ])
     def test_codec_matrix_parity(self, tools, canon_csv, tmp_path, rcodec, fcodec):
         bcsv = tmp_path / f"matrix_{rcodec}_{fcodec}.bcsv"
@@ -430,6 +432,17 @@ class TestBcsvGenerator:
 
     def test_help_exits_zero(self, tools):
         run_tool(tools["bcsvGenerator"], "--help")
+
+    @pytest.mark.parametrize("tool", ["bcsvGenerator", "bcsvSampler"])
+    def test_writer_open_error_is_reported(self, tools, canon_csv, tmp_path, tool):
+        out = tmp_path / "bad.bcsv"
+        args = (["-o", out, "-n", "10"] if tool == "bcsvGenerator"
+                else ["-c", "true", canon_csv["bcsv"], out])
+        r = run_tool(tools[tool], *args, "--file-codec", "packet_zstd_batch",
+                     "--compression-level", "0", check=False)
+        assert r.returncode != 0
+        assert "File is not open" not in r.stderr
+        assert "zstd" in r.stderr.lower()
 
     def test_overwrite_protection(self, tools, tmp_path):
         out = tmp_path / "prot.bcsv"

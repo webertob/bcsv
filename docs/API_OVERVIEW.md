@@ -426,8 +426,8 @@ outputs, and passing them to a writer does nothing.**
 A combination that no file can have, or a bit without a meaning, makes `open()` fail, before an
 existing file is overwritten. (1.5 ignored such bits.)
 
-> **Development state:** the four flags of 1.6 are registered but not implemented. Writers refuse
-> `ZSTD_COMPRESS`, and readers refuse files that have one of the four.
+> **Development state:** `DELTA_SPARSE`, `SCHEMA_SECTION` and `HEADER_METADATA` are registered but not
+> implemented. Readers refuse files that have one of them.
 
 The row-codec bits describe how the rows in a file were actually encoded, so
 they cannot be a request. A writer strips them from whatever the caller passed
@@ -485,7 +485,7 @@ The reader has always reported the same thing for a file it has open
 ### Flushing without waiting (1.5.23)
 
 A flush closes the current packet, which makes every row written so far
-readable after a crash. With the batch-LZ4 codec (the default) the caller used
+readable after a crash. With the batch codec (the default) the caller used
 to wait for that packet's compression and write — milliseconds at level 6, and
 hundreds of milliseconds when the disk stalls. The non-blocking variant closes
 the same packet, so the file is byte-for-byte identical, and returns once the
@@ -530,7 +530,7 @@ See [INTEROPERABILITY.md](INTEROPERABILITY.md) for cross-language examples and b
 | Sequential write | ✅ | ✅ | ✅ | ✅ |
 | Sequential read | ✅ | ✅ | ✅ | ✅ |
 | Random access | ✅ | ✅ | ✅ | ✅ |
-| Compression (LZ4) | ✅ | ✅ | ✅ | ✅ |
+| Compression (LZ4, zstd) | ✅ | ✅ | ✅ | ✅ |
 | Zero-Order Hold | ✅ | ✅ | ✅ | ✅ |
 | Delta encoding | ✅ | ✅ | ✅ | ✅ |
 | CSV read/write | ✅ | ✅ | ✅ | ✅ |

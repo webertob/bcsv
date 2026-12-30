@@ -426,7 +426,8 @@ include/bcsv/           C++20 headers (generated version_generated.h lives in bu
   codec_file/            File codec headers: concept, dispatch, stream/packet/LZ4/batch, packet_scan.h
   sampler/               Sampler API (compiler, parser, tokenizer, VM, window)
   lz4_stream.hpp         LZ4CompressionStream, LZ4DecompressionStream (non-movable)
-  lz4_block.hpp          Stateless LZ4 block compressor/decompressor (batch codec)
+  lz4_block.hpp          Stateless LZ4 block compressor
+  block_codec.hpp        BlockCodec: one LZ4 or zstd block (batch codec)
   vle.hpp                Variable-Length / Block-Length Encoding
   bitset.h / bitset.hpp  Dynamic & static bitset with SOO
   byte_buffer.h          ByteBuffer utility
@@ -529,11 +530,12 @@ Clamped to `MIN_PACKET_SIZE` (64 KB) – `MAX_PACKET_SIZE` (1 GB).
 - `Packet-Raw` — packet framing + checksums, no compression
 - `Packet-LZ4-Streaming` — packet framing + streaming LZ4 (used when `BATCH_COMPRESS` is off)
 - `Packet-LZ4-Batch` — packet framing + batch LZ4, async double-buffered I/O (selected by `BATCH_COMPRESS` + level > 0; default in `Writer::open`)
+- `Packet-Zstd-Batch` (v1.6.0) — the same with zstd, selected by `ZSTD_COMPRESS` in addition
 
 **Batch codec wire format** (per packet):
 ```
 PacketHeader (16 B) | uint32_t uncompressed_size | uint32_t compressed_size
-                    | LZ4_block (compressed_size B)
+                    | LZ4 or zstd block (compressed_size B)
                     | uint64_t payload_checksum (xxHash64 of uncompressed payload)
 ```
 
@@ -627,12 +629,12 @@ tool. 1.6 readers read 1.5.x files; 1.5 readers reject 1.6 files under Rule B.
 | Compressor | Speed | Ratio | Embedded | Decision |
 |------------|-------|-------|----------|----------|
 | **LZ4** | ✅ Very fast | ✅ Good | ✅ Yes | **Selected** |
-| zstd | ⚠️ Medium | ✅ Excellent | ⚠️ Maybe | Future option |
+| zstd | ⚠️ Medium | ✅ Excellent | ⚠️ Maybe | Option of the batch codec since 1.6.0 ([ADR-0013](docs/adr/0013-zstd-as-block-compressor.md)) |
 | gzip | ❌ Slow | ✅ Good | ✅ Yes | Too slow |
 | bzip2 | ❌ Very slow | ✅ Excellent | ❌ No | Too slow |
 | Snappy | ✅ Fast | ⚠️ Fair | ✅ Yes | Similar to LZ4 |
 
-**Decision**: LZ4 for v1.x, consider zstd as option in v2.0+
+**Decision**: LZ4 is the default, zstd an option
 
 ---
 
@@ -799,8 +801,8 @@ BCSV requires a C++20 compiler **and** standard library with the following heade
 | `<span>` | `std::span` | Row codecs, file codecs, LZ4, reader/writer interfaces |
 | `<bit>` | `std::popcount`, `std::bit_cast` | Bitset, definitions, packet header, delta codec |
 | `<concepts>` | `concept` keyword | Reader/Writer/FileCodec/Layout concepts, row visitors |
-| `<stop_token>` | `std::jthread`, `std::stop_token` | Background thread in `packet_lz4_batch` file codec |
-| `<thread>`, `<mutex>`, `<condition_variable>` | Threading primitives | Only `packet_lz4_batch` file codec |
+| `<stop_token>` | `std::jthread`, `std::stop_token` | Background thread of the batch file codec |
+| `<thread>`, `<mutex>`, `<condition_variable>` | Threading primitives | Only the batch file codec |
 | `<fstream>` | `std::ifstream`, `std::ofstream` | Reader and Writer I/O (core dependency) |
 
 ### Desktop / Server Platforms
@@ -849,7 +851,7 @@ architectural, not compiler-version-related:
 | **`std::fstream`** | No filesystem on baremetal; `newlib`/`newlib-nano` lacks `<fstream>` | Reader, Writer, CsvReader, CsvWriter |
 | **`<iostream>`** | Pulls 60–100 KB code + ~10 KB RAM on Cortex-M | Included in core headers for error output |
 | **C++ exceptions** | Many embedded projects use `-fno-exceptions` | Logic errors throw `std::out_of_range`, `std::runtime_error` |
-| **`<thread>`** | `newlib` has no POSIX threads; no threading on baremetal Cortex-M | `packet_lz4_batch` file codec (single file) |
+| **`<thread>`** | `newlib` has no POSIX threads; no threading on baremetal Cortex-M | Batch file codec (single file) |
 | **Dynamic allocation** | `std::vector`, `std::string` throughout; heap fragmentation risk | Row, Layout, codecs |
 
 **Affected targets:**

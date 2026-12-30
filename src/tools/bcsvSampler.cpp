@@ -213,9 +213,11 @@ int main(int argc, char* argv[]) {
         size_t rows_out = 0;
 
         auto do_write = [&](auto& writer) {
-            writer.open(cfg.output_file, cfg.overwrite,
-                        codec_settings.comp_level,
-                        cfg.block_size_kb, codec_settings.flags);
+            if (!writer.open(cfg.output_file, cfg.overwrite,
+                             codec_settings.comp_level,
+                             cfg.block_size_kb, codec_settings.flags)) {
+                throw std::runtime_error(writer.getErrorMsg());
+            }
 
             while (sampler.next()) {
                 const auto& src_row = sampler.row();

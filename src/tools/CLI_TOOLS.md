@@ -147,8 +147,8 @@ csv2bcsv --benchmark data.csv output.bcsv             # Measure throughput
 | `--skip-partial-rows` | Skip rows whose field count mismatches (default: abort) | |
 | `--pad-partial-rows` | Pad short rows with empty cells (default: abort) | |
 | `--row-codec CODEC` | Row codec: `delta`, `zoh`, `flat` | `delta` |
-| `--file-codec CODEC` | File codec: `packet_lz4_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | `packet_lz4_batch` |
-| `--compression-level N` | LZ4 compression level, 0-9 (6+ = LZ4HC on the batch codec) | `6` |
+| `--file-codec CODEC` | File codec: `packet_lz4_batch`, `packet_zstd_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | `packet_lz4_batch` |
+| `--compression-level N` | Compression level, 0-9 (`packet_lz4_batch`: 6+ = LZ4HC; `packet_zstd_batch`: the zstd level, at least 1) | `6` |
 | `--block-size N` | Block size in KB | `8192` |
 | `-f, --overwrite` | Overwrite an existing output file | |
 | `-v, --verbose` | Verbose output | |
@@ -443,8 +443,8 @@ bcsvSampler -c 'X[0][1] > 0' -s 'X[0][0], X[0][1]' data.bcsv out.bcsv  # Both
 | `-s, --selection EXPR` | Column projection (comma-separated) | none (all) |
 | `-m, --mode MODE` | Boundary mode: `truncate` or `expand` | `truncate` |
 | `--row-codec CODEC` | Row codec: `delta`, `zoh`, `flat` | `delta` |
-| `--file-codec CODEC` | File codec: `packet_lz4_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | `packet_lz4_batch` |
-| `--compression-level N` | LZ4 compression level, 0-9 (6+ = LZ4HC on the batch codec) | `6` |
+| `--file-codec CODEC` | File codec: `packet_lz4_batch`, `packet_zstd_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | `packet_lz4_batch` |
+| `--compression-level N` | Compression level, 0-9 (`packet_lz4_batch`: 6+ = LZ4HC; `packet_zstd_batch`: the zstd level, at least 1) | `6` |
 | `--block-size N` | Block size in KB | `8192` |
 | `-f, --overwrite` | Overwrite output file | |
 | `--disassemble` | Print compiled bytecode and exit | |
@@ -505,7 +505,7 @@ bcsvGenerator -p weather_timeseries -d random -o stress.bcsv  # Random (stress t
 | `-d, --data-mode MODE` | `timeseries` or `random` | `timeseries` |
 | `--row-codec CODEC` | Row codec: `delta`, `zoh`, `flat` | `delta` |
 | `--file-codec CODEC` | File codec (see below) | `packet_lz4_batch` |
-| `--compression-level N` | LZ4 compression level, 0-9 (6+ = LZ4HC on the batch codec) | `6` |
+| `--compression-level N` | Compression level, 0-9 (`packet_lz4_batch`: 6+ = LZ4HC; `packet_zstd_batch`: the zstd level, at least 1) | `6` |
 | `--block-size N` | Block size in KB | `8192` |
 | `-f, --overwrite` | Overwrite output file | |
 | `-v, --verbose` | Verbose output | |
@@ -518,7 +518,8 @@ Exit codes: 0 = success, 1 = runtime error, 2 = argument error.
 
 | Value | Description |
 |-------|-------------|
-| `packet_lz4_batch` | Async double-buffered LZ4 (default, best throughput) |
+| `packet_lz4_batch` | One LZ4 block per packet, written by a background thread (default, best throughput) |
+| `packet_zstd_batch` | The same with zstd: smaller files; readable from 1.6 on |
 | `packet_lz4` | Packet LZ4 |
 | `packet` | Packet, no compression |
 | `stream_lz4` | Streaming LZ4 |
@@ -595,9 +596,9 @@ file that ends inside a row. The rows it holds are still counted and readable;
 
 ## bcsvRepair — Repair Damaged BCSV Files
 
-Recover data from BCSV files where the writer was interrupted before completing the write (crash, power loss, killed process). Supports all five file codecs and all three row codecs.
+Recover data from BCSV files where the writer was interrupted before completing the write (crash, power loss, killed process). Supports all file codecs and all row codecs.
 
-**Packet-mode** files (packet, packet_lz4, packet_lz4_batch): walks the packet chain at the exact offsets its framing gives, keeps every complete packet, salvages the complete rows of a cut `packet`/`packet_lz4` packet, and writes a footer. It is the same walk `ReaderDirectAccess` uses to rebuild a missing footer (`open(path, rebuild_footer=True)`, Python `Reader.count_rows()`), so after a repair the footer's row count, the rows the sequential reader delivers and the `--dry-run` count are the same number. The last complete packet is always decompressed and checksummed; `--deep` does the same for every batch packet (`packet`/`packet_lz4` packets are always checksummed). A file without any complete packet gets an empty footer, as if its writer had closed with zero rows.
+**Packet-mode** files (packet, packet_lz4, packet_lz4_batch, packet_zstd_batch): walks the packet chain at the exact offsets its framing gives, keeps every complete packet, salvages the complete rows of a cut `packet`/`packet_lz4` packet, and writes a footer. It is the same walk `ReaderDirectAccess` uses to rebuild a missing footer (`open(path, rebuild_footer=True)`, Python `Reader.count_rows()`), so after a repair the footer's row count, the rows the sequential reader delivers and the `--dry-run` count are the same number. The last complete packet is always decompressed and checksummed; `--deep` does the same for every batch packet (`packet`/`packet_lz4` packets are always checksummed). A file without any complete packet gets an empty footer, as if its writer had closed with zero rows.
 
 **Stream-mode** files (stream, stream_lz4): walks row-by-row using per-row XXH32 checksums, truncates at the last valid row.
 
@@ -635,7 +636,7 @@ bcsvRepair -i broken.bcsv --in-place --backup            # Replace the damaged e
 
 ### Notes
 
-- The `packet_lz4_batch` codec (the default) wraps entire packets in a single LZ4 block; if the block is cut, zero rows can be recovered from that packet. `packet`/`packet_lz4` recover the complete rows of a cut packet. A packet whose checksum fails is discarded together with everything after it.
+- The batch codecs (`packet_lz4_batch`, the default, and `packet_zstd_batch`) compress an entire packet as one block; if the block is cut, zero rows can be recovered from that packet. `packet`/`packet_lz4` recover the complete rows of a cut packet. A packet whose checksum fails is discarded together with everything after it.
 - A writer ended by a crash or `SIGKILL` leaves no footer and a cut last packet. Without a repair, the sequential reader delivers the rows of the complete packets and then fails at the cut one, and `ReaderDirectAccess` with `rebuild_footer=True` indexes the complete packets. Repair the file to give it a footer, so that random access, the bulk readers (`read_to_arrow`, `read_columns`, `read_dataframe`) and other tools read it without an error.
 - Files repaired by bcsvRepair 1.5.24 or older can carry a footer one batch packet short; repair them again. Direct access refuses a packet that disagrees with the footer (`footer inconsistent with the packets`) instead of serving wrong rows.
 - Use `--dry-run --json` in CI pipelines to detect interrupted writes.
