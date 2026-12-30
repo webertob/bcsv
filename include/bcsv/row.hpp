@@ -329,6 +329,8 @@ namespace bcsv {
     template<typename T>
     inline bool Row::get(size_t index, T &dst) const {
         bool success = false;
+        if (index < layout_.columnCount() && layout_.columnType(index) == ColumnType::VOID) [[unlikely]]
+            detail::throwNoCppType("Row::get", ColumnType::VOID);
         
         visitConst(index, [&dst, &success](size_t, const auto& value) {
             using SrcType = std::decay_t<decltype(value)>;
@@ -516,7 +518,7 @@ namespace bcsv {
                 } else {
                     visitor(i, *reinterpret_cast<const T*>(&data_[offset]));
                 }
-            });
+            }, "Row::visitConst");
         }
     }
 
@@ -561,7 +563,7 @@ namespace bcsv {
                 } else {
                     visitor(i, *reinterpret_cast<T*>(&data_[offset]));
                 }
-            });
+            }, "Row::visit");
         }
     }
 

@@ -406,8 +406,9 @@ struct WriteResult {
 // Policy for a cell that parseCell() did not take as it is; `row` already holds
 // the rounded value (INEXACT) or the default (OUT_OF_RANGE, INVALID). Within
 // --tolerance the nearest value of the column type is accepted. Otherwise it is a
-// misfit of an inferred column (returns false: the column gets widened), and a
-// forced column stores the saturated value and counts it.
+// misfit of an inferred column (returns false: the column gets widened). A
+// forced column counts it and stores: saturated (integers), as the type rounds it
+// (floats: infinity or, in FLOAT8_E4M3, NaN if too large) or the default (INVALID).
 template<typename RowType>
 static bool acceptMisfit(bcsv::CellStatus status, bcsv::ColumnType t, std::string_view raw_cell,
                          char decimal_sep, double tol, RowType& row, size_t out_col,

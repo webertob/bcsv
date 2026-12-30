@@ -422,7 +422,7 @@ They only store: calculate with `float` or `double`. Reading is exact, writing r
 | Python | `float` | `FLOAT16`: `numpy.float16`, Arrow `halffloat`. FLOAT8: `float32`, because neither has an 8-bit float |
 
 pybcsv raises an error for a value that is too large, as for all types. In CSV files they are written like a `float`; a cell that is too
-large counts as a parse error. The CLI tools name them `float16` (or `f16`, `half`), `float8_e4m3` and `float8_e5m2`; `csv2bcsv` and
+large, or nonzero but rounds to 0, counts as a parse error. The CLI tools name them `float16` (or `f16`, `half`), `float8_e4m3` and `float8_e5m2`; `csv2bcsv` and
 `bcsvCast` use them only on request.
 
 ## File Flags, and those that are output-only

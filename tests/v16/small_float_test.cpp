@@ -415,6 +415,27 @@ TYPED_TEST(SmallFloats, CompareFindsEachChangedBit) {
     }
 }
 
+TEST(SmallFloatTools, ToleranceKeepsInfinitiesEqual) {
+    const Layout layout({{"h", ColumnType::FLOAT16}, {"f", ColumnType::FLOAT}});
+    Row inf(layout), negative(layout);
+    inf.set(0, float16(INF));
+    inf.set(1, static_cast<float>(INF));
+    negative.set(0, float16(-INF));
+    negative.set(1, static_cast<float>(-INF));
+    for (const double tol : {0.0, 0.1}) {
+        for (size_t col = 0; col < 2; ++col) {
+            const ColumnType type = layout.columnType(col);
+            EXPECT_TRUE(bcsv_compare::compareCellStrict(inf, inf, col, type, tol)) << col << " " << tol;
+            EXPECT_FALSE(bcsv_compare::compareCellStrict(inf, negative, col, type, tol)) << col << " " << tol;
+        }
+        EXPECT_TRUE(bcsv_compare::cmpFloats(inf, 0, inf, 1, tol)) << tol;
+        EXPECT_FALSE(bcsv_compare::cmpFloats(inf, 0, negative, 1, tol)) << tol;
+        bcsv_validation::RoundTripValidator same(10, tol), other(10, tol);
+        EXPECT_TRUE(same.compareRow(0, inf, inf, layout)) << tol;
+        EXPECT_FALSE(other.compareRow(0, inf, negative, layout)) << tol;
+    }
+}
+
 TEST(SmallFloatTools, CompareAcrossTypes) {
     using bcsv_compare::compareCellWithStrategy, bcsv_compare::promoteType;
     const Layout layout({{"h", ColumnType::FLOAT16}, {"e", ColumnType::FLOAT8_E4M3}, {"d", ColumnType::DOUBLE}, {"i", ColumnType::INT8}, {"s", ColumnType::STRING}});

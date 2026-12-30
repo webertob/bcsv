@@ -77,26 +77,27 @@ namespace bcsv_compare {
 
     // ── helpers ─────────────────────────────────────────────────────
 
+    using bcsv_validation::equalWithin;
     using bcsv_validation::stringifyCell;
 
     // ── type predicates ─────────────────────────────────────────────
 
+    /// The predicate on the C++ type of a column; false for VOID.
+    template<typename Predicate>
+    inline bool typeIs(bcsv::ColumnType t, Predicate predicate) noexcept {
+        return t != bcsv::ColumnType::VOID && bcsv::visitColumnType(t, predicate);
+    }
+
     inline bool isInteger(bcsv::ColumnType t) noexcept {
-        return t == bcsv::ColumnType::BOOL || t == bcsv::ColumnType::UINT8 ||
-               t == bcsv::ColumnType::UINT16 || t == bcsv::ColumnType::UINT32 ||
-               t == bcsv::ColumnType::UINT64 || t == bcsv::ColumnType::INT8 ||
-               t == bcsv::ColumnType::INT16 || t == bcsv::ColumnType::INT32 ||
-               t == bcsv::ColumnType::INT64;
+        return typeIs(t, []<typename T>() { return std::is_integral_v<T>; });
     }
 
     inline bool isSignedInt(bcsv::ColumnType t) noexcept {
-        return t == bcsv::ColumnType::INT8 || t == bcsv::ColumnType::INT16 ||
-               t == bcsv::ColumnType::INT32 || t == bcsv::ColumnType::INT64;
+        return typeIs(t, []<typename T>() { return std::is_integral_v<T> && std::is_signed_v<T>; });
     }
 
     inline bool isFloat(bcsv::ColumnType t) noexcept {
-        return t == bcsv::ColumnType::FLOAT || t == bcsv::ColumnType::DOUBLE || t == bcsv::ColumnType::FLOAT16 ||
-               t == bcsv::ColumnType::FLOAT8_E4M3 || t == bcsv::ColumnType::FLOAT8_E5M2;
+        return typeIs(t, []<typename T>() { return bcsv::detail::is_float_v<T>; });
     }
 
     // ── integer extraction helper ───────────────────────────────────
@@ -104,23 +105,12 @@ namespace bcsv_compare {
     inline void extractIntVal(const bcsv::Row& row, size_t col, bcsv::ColumnType intType,
                               int64_t& sVal, uint64_t& uVal) {
         assert(isInteger(intType) && "extractIntVal called on non-integer column");
-        switch (intType) {
-            case bcsv::ColumnType::INT8: (void)row.get(col, sVal); break;
-            case bcsv::ColumnType::INT16: (void)row.get(col, sVal); break;
-            case bcsv::ColumnType::INT32: (void)row.get(col, sVal); break;
-            case bcsv::ColumnType::INT64: (void)row.get(col, sVal); break;
-            case bcsv::ColumnType::UINT8: (void)row.get(col, uVal); break;
-            case bcsv::ColumnType::UINT16: (void)row.get(col, uVal); break;
-            case bcsv::ColumnType::UINT32: (void)row.get(col, uVal); break;
-            case bcsv::ColumnType::UINT64: (void)row.get(col, uVal); break;
-            case bcsv::ColumnType::BOOL: {
-                bool b = false;
-                (void)row.get(col, b);
-                uVal = b ? 1 : 0;
-                break;
-            }
-            default: break;
-        }
+        bcsv::visitColumnType(intType, [&]<typename T>() {
+            if constexpr (std::is_integral_v<T> && std::is_signed_v<T>)
+                (void)row.get(col, sVal);
+            else if constexpr (std::is_integral_v<T>)
+                (void)row.get(col, uVal);
+        });
     }
 
     // ── CompareTarget enum + promoteType ────────────────────────────
@@ -173,7 +163,7 @@ namespace bcsv_compare {
                 const auto b = static_cast<double>(rowB.get<T>(col));
                 if (std::isnan(a))
                     return std::isnan(b);
-                return tolerance > 0.0 ? std::fabs(a - b) <= tolerance : a == b;
+                return equalWithin(a, b, tolerance);
             } else {
                 return rowA.get<T>(col) == rowB.get<T>(col);
             }
@@ -196,25 +186,9 @@ namespace bcsv_compare {
         // to produce a common type (uint64_t), which silently converts a_s to
         // uint64_t — turning a negative value into a huge unsigned and breaking
         // signed-vs-signed cross-type comparisons.
-        switch (ta) {
-            case bcsv::ColumnType::INT8:
-            case bcsv::ColumnType::INT16:
-            case bcsv::ColumnType::INT32:
-            case bcsv::ColumnType::INT64:
-                return isSignedInt(tb) ? std::cmp_equal(a_s, b_s) : std::cmp_equal(a_s, b_u);
-            case bcsv::ColumnType::UINT8:
-            case bcsv::ColumnType::UINT16:
-            case bcsv::ColumnType::UINT32:
-            case bcsv::ColumnType::UINT64:
-                return isSignedInt(tb) ? std::cmp_equal(a_u, b_s) : std::cmp_equal(a_u, b_u);
-            case bcsv::ColumnType::BOOL: {
-                int64_t as = static_cast<int64_t>(a_u);
-                return isSignedInt(tb)
-                           ? std::cmp_equal(as, b_s)
-                           : std::cmp_equal(as, static_cast<int64_t>(b_u));
-            }
-            default: return false;
-        }
+        if (isSignedInt(ta))
+            return isSignedInt(tb) ? std::cmp_equal(a_s, b_s) : std::cmp_equal(a_s, b_u);
+        return isSignedInt(tb) ? std::cmp_equal(a_u, b_s) : std::cmp_equal(a_u, b_u);   // BOOL is 0 or 1 in a_u
     }
 
     /// Int vs float/double with precision guard.
@@ -240,9 +214,7 @@ namespace bcsv_compare {
         (void)rowFlt.get(colFlt, dFlt);
         if (std::isnan(dFlt))
             return false;
-        return tolerance > 0.0
-                   ? std::fabs(dInt - dFlt) <= tolerance
-                   : dInt == dFlt;
+        return equalWithin(dInt, dFlt, tolerance);
     }
 
     /// Two floating-point types — widen to double.
@@ -253,9 +225,7 @@ namespace bcsv_compare {
         (void)rowB.get(colB, db);
         if (std::isnan(da))
             return std::isnan(db);
-        return tolerance > 0.0
-                   ? std::fabs(da - db) <= tolerance
-                   : da == db;
+        return equalWithin(da, db, tolerance);
     }
 
     /// Parse string to number with whitespace trimming.
@@ -326,9 +296,7 @@ namespace bcsv_compare {
             (void)numRow.get(numCol, numVal);
         }
 
-        return tolerance > 0.0
-                   ? std::fabs(parsed.value() - numVal) <= tolerance
-                   : parsed.value() == numVal;
+        return equalWithin(parsed.value(), numVal, tolerance);
     }
 
     /// Hot-loop dispatcher.

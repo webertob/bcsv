@@ -196,6 +196,18 @@ TEST(ColumnTypes, VisitGivesTheCppType) {
     }
 }
 
+TEST(ColumnTypes, VoidCellErrorsNameTheCaller) {
+    Row row(Layout({{"v", ColumnType::VOID}}));
+    const auto message = [](const auto& call) {
+        try { call(); } catch (const std::runtime_error& e) { return std::string(e.what()); }
+        return std::string();
+    };
+    double value = 0;
+    EXPECT_EQ(message([&] { row.visit([](size_t, auto&) {}); }), "Row::visit: a VOID column has no value");
+    EXPECT_EQ(message([&] { row.visitConst([](size_t, const auto&) {}); }), "Row::visitConst: a VOID column has no value");
+    EXPECT_EQ(message([&] { (void)row.get(0, value); }), "Row::get: a VOID column has no value");
+}
+
 // ── Footer ──────────────────────────────────────────────────────────────────
 
 /// Both footers end the packets for a sequential reader.

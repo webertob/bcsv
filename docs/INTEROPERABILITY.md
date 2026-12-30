@@ -251,6 +251,7 @@ Caveats at the boundaries:
 - **CSV bridge** (`csv2bcsv`/`bcsv2csv`, `CsvWriter`/`CsvReader`): special
   *values* are preserved (`nan`, `inf`, `-inf`, `-0`), NaN payload bits are
   not (text has no representation for them).
+- **Sampler**: a sampler expression may change the payload of a signalling `NaN`.
 - **pandas** (`pybcsv.write_dataframe`): float `NaN` is preserved by default
   (`nan_policy="preserve"`). pandas cannot distinguish `None` from `NaN` in
   float columns — both are written as `NaN`. Non-float columns cannot
