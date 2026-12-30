@@ -104,12 +104,14 @@ namespace BCSV
         public void RemoveColumn(int index)
         {
             NativeMethods.bcsv_layout_remove_column(Handle, (nuint)index);
+            NativeMethods.ThrowIfError("RemoveColumn failed");
             GC.KeepAlive(this);
         }
 
         public void Clear()
         {
             NativeMethods.bcsv_layout_clear(Handle);
+            NativeMethods.ThrowIfError("Clear failed");
             GC.KeepAlive(this);
         }
 
