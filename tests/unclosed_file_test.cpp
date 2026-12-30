@@ -661,10 +661,7 @@ protected:
         }
         EXPECT_TRUE(threw) << "damage was not reported, " << n << " rows";
         EXPECT_GE(n, before);
-        // The checksum of a packet/packet_lz4 packet comes behind its rows.
-        if (isStream() || isBatch()) {
-            EXPECT_LT(n, rows_);
-        }
+        EXPECT_LE(n, rows_);
     }
 
     fs::path     dir_;
@@ -685,43 +682,116 @@ TEST_P(InterruptedFileTest, CutAnywhere) {
     }
 }
 
-// After a power loss a file can end with bytes that were never written.
+// After a power loss a file can end with bytes that were never written. Zero bytes
+// behind the last complete packet or row are the end of the data. A packet or row
+// that is filled up with them is all there and wrong: an error.
 TEST_P(InterruptedFileTest, ZeroBytesAtTheEnd) {
-    const std::vector<uint64_t> all = cuts();
-    for (size_t k = 0; k < all.size(); k += 5) {
-        const uint64_t bytes = all[k];
-        SCOPED_TRACE("zero bytes from " + std::to_string(bytes));
-        put(data_.substr(0, bytes) + std::string(5000, '\0'));
-        const size_t complete = completeRows(bytes);
-        const size_t n = readAll(complete);
-        ASSERT_NE(n, SIZE_MAX);
+    std::vector<uint64_t> all = cuts();
+    all.insert(all.end(), {row_end_[rows_ / 3], row_end_.back(), packets_end_});
+    if (!index_.empty()) all.push_back(index_[2].byte_offset);
+    const bool zoh = GetParam().row == RowKind::ZoH;
+    size_t quiet = 0, errors = 0;
+    for (size_t k = 0; k < all.size(); k += k + 7 < all.size() - 4 ? 7 : 1) {
+        SCOPED_TRACE("zero bytes from " + std::to_string(all[k]));
+        const std::string bytes = data_.substr(0, all[k]) + std::string(70000, '\0');
+        put(bytes);
+        // The data may have zero bytes there itself.
+        const uint64_t same = static_cast<uint64_t>(
+            std::mismatch(data_.begin(), data_.end(), bytes.begin(), bytes.end()).first - data_.begin());
+        const size_t complete = completeRows(same);
+        const bool at_row    = !isBatch() && std::binary_search(row_end_.begin(), row_end_.end(), all[k]);
+        const bool at_packet = same == header_ || all[k] == packets_end_ ||
+            std::any_of(index_.begin(), index_.end(), [&](const auto& e) { return e.byte_offset == all[k]; });
+
+        Reader<Layout> r;
+        size_t n = 0;
+        bool threw = false;
+        try {
+            if (!r.open(cut_)) threw = true;
+            else for (; r.readNext(); ++n) {
+                if (n < complete) { ASSERT_TRUE(rowMatches(r.row(), n)) << n; }
+            }
+        } catch (const std::exception&) { threw = true; }
         ASSERT_GE(n, complete);
-        // A zero is a repeated row in a zero-order-hold file. packet and packet_lz4
-        // rows have no checksum of their own: one that is cut may pass for complete.
-        if (GetParam().row != RowKind::ZoH || isBatch()) {
-            ASSERT_LE(n, complete + (isStream() || isBatch() ? 0 : 1));
+        if (at_row || at_packet) {
+            ASSERT_FALSE(threw);
+            // Zero bytes behind a row are repeats in a zero-order-hold file.
+            if (!zoh || (at_packet && !isStream())) { ASSERT_EQ(n, complete); }
+            ASSERT_EQ(readAll(complete), n);
+        } else if (isStream() && !std::binary_search(row_end_.begin(), row_end_.end(), same)) {
+            ASSERT_TRUE(threw) << "a row filled up with zero bytes";
+        }
+        // packet and packet_lz4 rows have no checksum of their own: one that is
+        // filled up may pass for complete until the checksum of its packet.
+        if (!zoh) { ASSERT_LE(n, complete + (isStream() || isBatch() ? 0 : 1)); }
+        ReaderDirectAccess<Layout> da;
+        EXPECT_EQ(da.open(cut_), !threw) << da.getErrorMsg();
+        ++(threw ? errors : quiet);
+    }
+    EXPECT_GT(quiet, 0u);
+    EXPECT_GT(errors, 0u);
+}
+
+// The last packet or row is all there but wrong. That is damage, whatever follows:
+// nothing, zero bytes or other bytes.
+TEST_P(InterruptedFileTest, DamagedLastUnit) {
+    const uint64_t last = isStream() ? row_end_[rows_ - 2] : index_.back().byte_offset;
+    const size_t before = completeRows(last);
+    std::vector<uint64_t> spots{(last + packets_end_) / 2, packets_end_ - 1, packets_end_ - 4};
+    if (!isStream()) spots.insert(spots.end(), {last, last + 5, last + 13, packets_end_ - 8});
+    for (uint64_t spot : spots) {
+        for (const std::string& tail : {std::string(), std::string(1, '\0'), std::string(5000, '\0'), std::string(300, '\x7f')}) {
+            SCOPED_TRACE("byte " + std::to_string(spot) + " changed, then " + std::to_string(tail.size()) + " bytes");
+            std::string bytes = data_.substr(0, packets_end_);
+            bytes[spot] ^= 0x55;
+            put(bytes + tail);
+            expectDamage(before);
+            ReaderDirectAccess<Layout> da;
+            EXPECT_FALSE(da.open(cut_));
+            EXPECT_NE(da.getErrorMsg().find("damaged after row"), std::string::npos) << da.getErrorMsg();
+        }
+    }
+    // Bytes that are no packet or row
+    put(data_.substr(0, last) + std::string(300, '\x7f'));
+    expectDamage(before);
+}
+
+// One changed byte anywhere in a file is an error, not a short or wrong result.
+TEST_P(InterruptedFileTest, ChangedByteAnywhere) {
+    // In the last rows of a stream file a wrong length looks like the end of the file.
+    const uint64_t end = isStream() ? row_end_[rows_ - 200] : data_.size();
+    for (uint64_t at = header_; at < end; at += at + 80 < packets_end_ ? data_.size() / 150 + 1 : 1) {
+        SCOPED_TRACE("byte " + std::to_string(at) + " of " + std::to_string(data_.size()));
+        std::string bytes = data_;
+        bytes[at] ^= 0x55;
+        put(bytes);
+        expectDamage(isBatch() ? completeRows(at) : 0);
+        if (HasFailure()) return;
+        if (!isStream() && at < index_.back().byte_offset) {   // and without the footer
+            put(bytes.substr(0, packets_end_));
+            expectDamage(0);
+            if (HasFailure()) return;
         }
     }
 }
 
-TEST_P(InterruptedFileTest, NothingValidBehindTheFailure) {
-    const uint64_t last = isStream() ? row_end_[rows_ - 2] : index_.back().byte_offset;
-    std::string bytes = data_.substr(0, packets_end_);
-    // The last packet or row is wrong, and no footer says that it was finished.
-    bytes[(last + packets_end_) / 2] ^= 0x55;
-    put(bytes);
-    const size_t before = completeRows(last);
-    if (isStream()) {
-        // It ends exactly behind a row, as a complete stream file does.
-        expectDamage(before);
-        put(bytes.substr(0, bytes.size() - 4) + std::string(4, '\0'));   // checksum never written
+// A cut footer is the end of an interrupted file, a changed one is damage - also if
+// it is not complete.
+TEST_P(InterruptedFileTest, Footer) {
+    if (isStream()) GTEST_SKIP() << "stream files have no footer";
+    put(data_ + std::string(100, '\0'));
+    EXPECT_EQ(readAll(rows_), rows_);
+    std::string bytes = data_;
+    bytes[packets_end_ + 4 + 16 + 2] ^= 0x55;     // offset of the second packet
+    for (size_t size : {data_.size(), data_.size() - 1, data_.size() - 23}) {
+        SCOPED_TRACE(size);
+        put(bytes.substr(0, size));
+        expectDamage(rows_);
+        ReaderDirectAccess<Layout> da;
+        EXPECT_FALSE(da.open(cut_));
+        ASSERT_TRUE(da.open(cut_, true)) << da.getErrorMsg();
+        EXPECT_EQ(da.rowCount(), rows_);
     }
-    const size_t n = readAll(before);
-    ASSERT_NE(n, SIZE_MAX);
-    EXPECT_GE(n, before);
-    // Bytes that are no packet or row
-    put(data_.substr(0, last) + std::string(300, '\x7f'));
-    EXPECT_EQ(readAll(before), before);
 }
 
 TEST_P(InterruptedFileTest, DamageIsStillAnError) {
@@ -737,9 +807,12 @@ TEST_P(InterruptedFileTest, DamageIsStillAnError) {
     // An interrupted one: valid data follows the damage
     put(bytes.substr(0, packets_end_ - 3));
     expectDamage(middle);
-    if (isStream()) return;
-
     ReaderDirectAccess<Layout> da;
+    if (isStream()) {
+        EXPECT_FALSE(da.open(cut_));
+        return;
+    }
+
     if (!isBatch()) {   // an open does not read all of a batch file
         EXPECT_FALSE(da.open(cut_));
         EXPECT_NE(da.getErrorMsg().find("damaged after row"), std::string::npos) << da.getErrorMsg();

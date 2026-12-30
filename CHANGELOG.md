@@ -25,10 +25,15 @@ the API stays compatible.
   a file cut in its first packet did not open, and `ReaderDirectAccess::open()`,
   `bcsv_reader_open()` and C#'s `Open()` refused a file without a footer.
   `rowCount()` and `read(index)` include the complete rows of a cut
-  `packet`/`packet_lz4` packet. Damage is still an error: data that cannot be read
-  in a file with a valid footer, or with valid packets or rows behind it, and a
-  wrong checksum in the last row of a stream file that ends right behind that row.
-  The tools print one line on stderr; `bcsvValidate` reports the file as before.
+  `packet`/`packet_lz4` packet. This applies to a file that simply ends, or has zero
+  bytes behind its last complete packet or row.
+- **Damage is an error:** a packet, row or footer that is all there but
+  does not match its checksum or is malformed. New errors: a damaged footer (a row
+  loop ignored it), a wrong row length in a stream file with valid rows behind it (it
+  looked like the end), pybcsv `count_rows()` on a damaged file without a valid
+  footer (it counted the rows before the damage), and Unity's `BcsvPlayer`, which plays no damaged recording.
+- **Tools:** the reading tools print one line on stderr for an interrupted file;
+  `bcsvValidate` reports it as before.
 - **`bcsvRepair --in-place`** without `--backup` refuses a repair that drops rows,
   or that cannot tell whether it does: exit code 1, the file is not touched. With
   one damaged bit in the file header it replaced an intact file by an empty one

@@ -35,6 +35,7 @@
  */
 
 #include "file_codec_packet001.h"
+#include "file_end.h"
 #ifdef BCSV_HAS_BATCH_CODEC
 #include "file_codec_packet_lz4_batch001.h"
 #endif
@@ -91,133 +92,6 @@ namespace detail {
         is.clear();
         is.seekg(static_cast<std::streamoff>(offset));
         return is.good() && header.read(is);
-    }
-
-    // ── Interrupted or damaged? ─────────────────────────────────────────
-    //
-    // A writer that is interrupted leaves a file without a footer, in which
-    // nothing valid follows the spot where reading fails. That is the normal end
-    // of such a file. Reading reports an error only if the file has a valid
-    // footer, or if a valid packet or row follows: then something in between is
-    // damaged. The footer is checked by the caller.
-
-    /// Whether the file ends with the trailer of a footer. If FileFooter::read()
-    /// fails then, the footer is damaged; else the file has none, or only its start.
-    inline bool endsLikeFooter(std::istream& is) {
-        uint32_t magic = 0;
-        is.clear();
-        is.seekg(-static_cast<std::streamoff>(sizeof(FileFooter::ConstSection)), std::ios::end);
-        is.read(reinterpret_cast<char*>(&magic), sizeof(magic));
-        const bool found = is.good() && magic == FOOTER_EIDX_MAGIC;
-        is.clear();
-        return found;
-    }
-
-    /// Whether a packet header (of row `minFirstRow` or a later one) or the start
-    /// of a footer is found from offset `from` on. Also true if that cannot be
-    /// read. Position and state of `is` are not restored.
-    inline bool packetOrFooterFollows(std::istream& is, uint64_t from, uint64_t minFirstRow,
-                                      uint64_t firstPacketOffset) {
-        // A footer starts with BIDX and the entry of the first packet, or (without
-        // an index) with BIDX EIDX. The four letters alone may be data.
-        constexpr size_t NEED = 4 + sizeof(PacketIndexEntry);
-        std::vector<char> buf(64 * 1024);
-        size_t held = 0;
-        is.clear();
-        is.seekg(static_cast<std::streamoff>(from));
-        while (is.good()) {
-            is.read(buf.data() + held, static_cast<std::streamsize>(buf.size() - held));
-            held += static_cast<size_t>(is.gcount());
-            const std::string_view view(buf.data(), held);
-            for (const bool footer : {false, true}) {
-                const std::string_view name = footer ? "BIDX" : "PKCT";
-                for (size_t at = view.find(name); at != view.npos; at = view.find(name, at + 1)) {
-                    const char* p = buf.data() + at;
-                    if (!footer) {
-                        PacketHeader header;
-                        if (held - at < sizeof(header)) break;
-                        std::memcpy(static_cast<void*>(&header), p, sizeof(header));
-                        if (header.validate() && header.first_row_index >= minFirstRow) return true;
-                    } else {
-                        uint32_t next = 0;
-                        PacketIndexEntry first;
-                        if (held - at < 4 + sizeof(next)) break;
-                        std::memcpy(&next, p + 4, sizeof(next));
-                        if (next == FOOTER_EIDX_MAGIC) return true;
-                        if (held - at < NEED) break;
-                        std::memcpy(static_cast<void*>(&first), p + 4, sizeof(first));
-                        if (first.byte_offset == firstPacketOffset && first.first_row == 0) return true;
-                    }
-                }
-            }
-            // What starts in the last bytes is looked at again with the next block.
-            const size_t keep = std::min(held, NEED - 1);
-            std::memmove(buf.data(), buf.data() + held - keep, keep);
-            held = keep;
-        }
-        return is.bad();
-    }
-
-    /// Whether a stream-mode row with a valid checksum starts at offset `from` or
-    /// anywhere behind it. Zero bytes are no evidence of a row. Also true if that
-    /// cannot be told with reasonable effort. Position and state of `is` are not
-    /// restored.
-    inline bool streamRowFollows(std::istream& is, uint64_t from, size_t maxRowLength) {
-        uint64_t effort = 64 * 1024 * 1024;   // bytes to checksum
-        is.clear();
-        is.seekg(0, std::ios::end);
-        const std::streamoff end = is.tellg();
-        if (!is || end < 0) return true;
-        const uint64_t fileSize = static_cast<uint64_t>(end);
-
-        std::vector<char> block(64 * 1024);
-        ByteBuffer row;
-        for (uint64_t start = from; start < fileSize; start += block.size()) {
-            is.clear();
-            is.seekg(static_cast<std::streamoff>(start));
-            is.read(block.data(), static_cast<std::streamsize>(block.size()));
-            const size_t held = static_cast<size_t>(is.gcount());
-            if (is.bad() || held == 0) return true;
-            for (size_t i = 0; i < held; ++i) {
-                if (block[i] == 0) continue;
-                const uint64_t at = start + i;
-                // The length may continue behind the block.
-                char prefix[sizeof(uint64_t)] = {};
-                const size_t inBlock = std::min(sizeof(prefix), held - i);
-                std::memcpy(prefix, block.data() + i, inBlock);
-                if (inBlock < sizeof(prefix) && at + inBlock < fileSize) {
-                    is.clear();
-                    is.seekg(static_cast<std::streamoff>(at));
-                    is.read(prefix, sizeof(prefix));
-                }
-                uint64_t length = 0;
-                size_t   size   = 0;
-                try {
-                    size = vleDecode<uint64_t, true>(length, prefix, sizeof(prefix));
-                } catch (const std::exception&) {
-                    continue;
-                }
-                uint32_t expected = 0;
-                const uint64_t rest = fileSize - at;
-                if (length == 0 || length > maxRowLength || rest < size + length + sizeof(expected)) continue;
-                if (length > effort) return true;
-                effort -= length;
-                const std::byte* data = nullptr;
-                const size_t total = static_cast<size_t>(length) + sizeof(expected);
-                if (i + size + total <= held) {
-                    data = reinterpret_cast<const std::byte*>(block.data() + i + size);
-                } else {
-                    row.resize(total);
-                    is.clear();
-                    is.seekg(static_cast<std::streamoff>(at + size));
-                    if (!is.read(reinterpret_cast<char*>(row.data()), static_cast<std::streamsize>(total))) return true;
-                    data = row.data();
-                }
-                std::memcpy(&expected, data + length, sizeof(expected));
-                if (Checksum::compute32(data, static_cast<size_t>(length)) == expected) return true;
-            }
-        }
-        return false;
     }
 } // namespace detail
 
@@ -329,6 +203,7 @@ inline PacketScanReport scanPackets(std::istream& is, const FileHeader& header,
 struct StreamScan {
     uint64_t rows = 0;   ///< rows the sequential reader delivers before the end or the first damage
     uint64_t end  = 0;   ///< offset just past the last of them; the file size if the file is complete
+    bool     damaged = false;   ///< it stopped at a damaged row, not at the end of the data (see file_end.h)
 };
 
 /**
@@ -354,19 +229,37 @@ inline StreamScan scanStreamRows(std::istream& is, const FileHeader& header,
         try {
             size = vleDecode<uint64_t, true>(is, rowLen);
         } catch (const std::exception&) {
+            scan.damaged = !detail::fileEndsInRow(is, is.gcount() > 0 ? 1 : 0, maxRowLength);
             return scan;
         }
         if (rowLen == 0) {   // repeats the row before
             const bool valid = columnCount == 0 ||
                                (header.hasFlag(FileFlags::ZERO_ORDER_HOLD) && scan.rows > 0);
-            if (!valid) return scan;
+            if (!valid) {
+                scan.damaged = !detail::onlyZerosFollow(is, scan.end);
+                return scan;
+            }
         } else {
-            if (rowLen > maxRowLength) return scan;
+            if (rowLen > maxRowLength) {
+                scan.damaged = true;
+                return scan;
+            }
             uint32_t expected = 0;
             row.resize(static_cast<size_t>(rowLen));
             is.read(reinterpret_cast<char*>(row.data()), static_cast<std::streamsize>(rowLen));
-            is.read(reinterpret_cast<char*>(&expected), sizeof(expected));
-            if (!is || Checksum::compute32(row.data(), row.size()) != expected) return scan;
+            uint64_t consumed = size;
+            if (is) {
+                consumed += rowLen;
+                is.read(reinterpret_cast<char*>(&expected), sizeof(expected));
+            }
+            if (!is) {
+                scan.damaged = !detail::fileEndsInRow(is, consumed, maxRowLength);
+                return scan;
+            }
+            if (Checksum::compute32(row.data(), row.size()) != expected) {
+                scan.damaged = true;
+                return scan;
+            }
             size += rowLen + sizeof(expected);
         }
         ++scan.rows;

@@ -50,13 +50,6 @@ namespace bcsv {
         size_t                  row_pos_;                // postion of current row in file (0-based row counter)
         RowType                 row_;                   // current row, decoded data
         bool                    position_moved_ = false; // ReaderDirectAccess::read() took the stream elsewhere: readNext() cannot go on
-        std::streamoff          damaged_at_ = -1;        // packet found to be damaged, not merely the last one of an interrupted file
-        enum class Failure : uint8_t {
-            READING,    // the file codec could not deliver a row
-            ZERO_ROW,   // a row of length 0 where no repeat is possible
-            DECODING    // the row was read, but is not valid
-        };
-        Failure                 failure_ = Failure::READING;    // for endOrRethrow(); set on the error paths only
         bool                    row_failed_ = false;     // the last row could not be read: what follows it in the packet cannot be decoded
 
         
@@ -80,8 +73,8 @@ namespace bcsv {
         /// interrupted: behind its last complete row. False with an error
         /// message right after a failed row, or after ReaderDirectAccess::read();
         /// false when not open. Throws on damaged data, and then for every row
-        /// until the next packet starts. Data that cannot be read is damaged if
-        /// the file has a valid footer or valid data follows, else interrupted.
+        /// until the next packet starts. A packet, row or footer that is all there
+        /// but wrong is damage; a file that simply ends, or ends in zero bytes, is not.
         bool                    readNext();
         const RowType&          row() const                 { return row_; }
         size_t                  rowPos() const              { return row_pos_; } // sequential: rows consumed (1 after first row); direct: 0-based index of last read()
@@ -91,8 +84,7 @@ namespace bcsv {
         // Out of line: rare, and not in the way of the row-by-row path.
         BCSV_NOINLINE void      setEndMessage();
         BCSV_NOINLINE void      resumeAfterFailedRow();
-        BCSV_NOINLINE bool      endOrRethrow();
-        bool                    interruptedHere(bool zeroRow = false);
+        BCSV_NOINLINE bool      endsInZeros();
     };
 
     /**
@@ -148,8 +140,8 @@ namespace bcsv {
         void    close();
         /// Without a footer the file is interrupted (or stream mode, which has
         /// none): its rows are counted and indexed by walking the file once.
-        /// Fails if the footer is damaged, or packets before valid ones;
-        /// rebuildFooter = true then indexes the packets before the damage.
+        /// Fails if the footer or the data is damaged; rebuildFooter = true then
+        /// opens the file with the rows before the damage.
         bool    open(const FilePath& filepath, bool rebuildFooter = false);
         bool    read(size_t index);
         size_t  rowCount()const             { return file_footer_.rowCount(); }
@@ -158,7 +150,7 @@ namespace bcsv {
     protected:
         void    buildFileFooter();
         bool    indexInterruptedFile();
-        uint64_t countCutPacketRows(uint64_t packetOffset);
+        bool    countCutPacketRows(uint64_t packetOffset, uint64_t firstPacketOffset, uint64_t& rows);
         bool    buildMissingIndex();
         bool    loadPacket(size_t packetIdx);
         bool    deserializeCachedRow(size_t rowInPacket, size_t index);

@@ -316,10 +316,9 @@ namespace BCSV
 
             _reader = new BcsvReader();
 
-            // rebuildFooter: a recording whose writer never reached Close() has no
-            // packet index, and addressing rows by index needs one. Rebuilding costs
-            // a scan at open and nothing afterwards.
-            if (!_reader.TryOpen(resolved, rebuildFooter: true))
+            // A recording whose writer never reached Close() has no packet index: it
+            // is indexed here by one scan. A damaged recording is refused.
+            if (!_reader.TryOpen(resolved))
             {
                 Debug.LogError(name + " (BcsvPlayer): could not open " + resolved + " — " +
                                _reader.ErrorMessage, this);

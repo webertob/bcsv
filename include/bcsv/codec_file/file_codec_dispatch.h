@@ -62,7 +62,6 @@ public:
     using ReadGoodFn             = bool (*)(const void* ctx, std::istream& is);
     using FinishPacketReadFn     = void (*)(void* ctx, std::istream& is);
     using WaitForStreamFn        = void (*)(void* ctx);
-    using FailedPacketOffsetFn   = std::streamoff (*)(const void* ctx);
     using PacketBoundaryCrossedFn = bool (*)(const void* ctx);
     using ResetFn                = void (*)(void* ctx);
     using SeekToPacketFn         = bool (*)(void* ctx, std::istream& is, std::streamoff offset);
@@ -210,13 +209,6 @@ public:
         return packet_boundary_crossed_fn_(ctx_);
     }
 
-    /// After an exception of setupRead() or readRow(): where the packet starts
-    /// that could not be read. -1 if the codec has no packets, or if the packet
-    /// itself is intact (batch: its checksum is right, its content is not).
-    std::streamoff failedPacketOffset() const {
-        return ctx_ && failed_packet_offset_fn_ ? failed_packet_offset_fn_(ctx_) : std::streamoff(-1);
-    }
-
     void reset() {
         assert(ctx_ && reset_fn_);
         reset_fn_(ctx_);
@@ -269,7 +261,6 @@ private:
     FinishPacketReadFn      finish_packet_read_fn_{nullptr};
     WaitForStreamFn         wait_for_stream_fn_{nullptr};
     PacketBoundaryCrossedFn packet_boundary_crossed_fn_{nullptr};
-    FailedPacketOffsetFn    failed_packet_offset_fn_{nullptr};
     ResetFn                 reset_fn_{nullptr};
     SeekToPacketFn          seek_to_packet_fn_{nullptr};
     FlushPacketFn           flush_packet_fn_{nullptr};
@@ -288,7 +279,6 @@ private:
         finish_packet_read_fn_ = nullptr;
         wait_for_stream_fn_ = nullptr;
         packet_boundary_crossed_fn_ = nullptr;
-        failed_packet_offset_fn_ = nullptr;
         reset_fn_ = nullptr;
         seek_to_packet_fn_ = nullptr;
         flush_packet_fn_ = nullptr;
@@ -310,7 +300,6 @@ private:
         finish_packet_read_fn_ = other.finish_packet_read_fn_;
         wait_for_stream_fn_ = other.wait_for_stream_fn_;
         packet_boundary_crossed_fn_ = other.packet_boundary_crossed_fn_;
-        failed_packet_offset_fn_ = other.failed_packet_offset_fn_;
         reset_fn_ = other.reset_fn_;
         seek_to_packet_fn_ = other.seek_to_packet_fn_;
         flush_packet_fn_ = other.flush_packet_fn_;
@@ -383,13 +372,6 @@ private:
             };
         } else {
             wait_for_stream_fn_ = nullptr;
-        }
-        if constexpr (requires(const ConcreteCodec& c) { c.failedPacketOffset(); }) {
-            failed_packet_offset_fn_ = [](const void* ctx) -> std::streamoff {
-                return static_cast<const ConcreteCodec*>(ctx)->failedPacketOffset();
-            };
-        } else {
-            failed_packet_offset_fn_ = nullptr;
         }
         reset_fn_ = [](void* ctx) {
             static_cast<ConcreteCodec*>(ctx)->reset();

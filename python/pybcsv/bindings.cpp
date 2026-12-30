@@ -1474,8 +1474,8 @@ NB_MODULE(_bcsv, m) {
              size_t count;
              {
                  nb::gil_scoped_release release;
-                 if (!da.open(reader.filePath(), true))
-                     throw std::runtime_error("Failed to open file for row counting: " + reader.filePath().string());
+                 if (!da.open(reader.filePath()))
+                     throw std::runtime_error("Cannot count the rows of " + reader.filePath().string() + ": " + da.getErrorMsg());
                  count = da.rowCount();
                  da.close();
              }

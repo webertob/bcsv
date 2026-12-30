@@ -210,3 +210,27 @@ def test_damage_is_still_an_error(recording, tmp_path):
         for read in (loop, by_columns, by_dataframe, by_arrow):
             with pytest.raises(RuntimeError):
                 read(path)
+
+
+def test_damage_in_the_last_unit_or_the_footer_is_an_error(recording, tmp_path):
+    file_codec, data = recording
+    stream = file_codec.startswith('stream')
+    footer = len(data) if stream else data.rindex(b'BIDX')
+    path = str(tmp_path / 'bad.bcsv')
+    cases = {'last checksum, no footer': (footer - 2, data[:footer]),
+             'last checksum, zero bytes behind': (footer - 2, data[:footer] + bytes(5000))}
+    if not stream:
+        cases['last checksum, closed'] = (footer - 2, data)
+        cases['footer'] = (len(data) - 3, data)
+    for name, (at, content) in cases.items():
+        bad = bytearray(content)
+        bad[at] ^= 0x55
+        with open(path, 'wb') as f:
+            f.write(bad)
+        for read in (by_loop, by_read_all, by_count_rows, by_columns, by_dataframe, by_arrow, by_index):
+            if read is by_count_rows and name == 'last checksum, closed':
+                assert read(path) == N_ROWS     # from the intact footer, without reading a packet
+                continue
+            with pytest.raises(RuntimeError):
+                read(path)
+                pytest.fail(f'{read.__name__}: {name} not reported')

@@ -30,6 +30,7 @@
  */
 
 #include "file_codec_concept.h"
+#include "file_end.h"
 #include "../byte_buffer.h"
 #include "../checksum.hpp"
 #include "../definitions.h"
@@ -101,14 +102,13 @@ public:
 
     std::span<const std::byte> readRow(std::istream& is) {
         uint64_t rowLen = 0;
+        size_t   lengthSize = 0;
         try {
-            vleDecode<uint64_t, true>(is, rowLen, nullptr);
+            lengthSize = vleDecode<uint64_t, true>(is, rowLen, nullptr);
         } catch (const std::exception& ex) {
-            // Clean end-of-stream → EOF.  Any other failure is a real error
-            // and must not be silently swallowed as EOF.
-            if (is.eof()) {
-                return EOF_SENTINEL;
-            }
+            // The end of the file, also inside a row → EOF.  Any other failure is
+            // a real error and must not be silently swallowed as EOF.
+            if (detail::fileEndsInRow(is, is.gcount() > 0 ? 1 : 0, MAX_ROW_LENGTH)) return endOfFile(is);
             throw std::runtime_error(
                 std::string("FileCodecStream001::readRow: VLE decode failed: ") + ex.what());
         }
@@ -128,14 +128,17 @@ public:
         is.read(reinterpret_cast<char*>(read_buffer_.data()),
                 static_cast<std::streamsize>(rowLen));
         if (!is || is.gcount() != static_cast<std::streamsize>(rowLen)) {
-            return EOF_SENTINEL;
+            if (detail::fileEndsInRow(is, lengthSize, MAX_ROW_LENGTH)) return endOfFile(is);
+            is.setstate(std::ios::eofbit);
+            throw std::runtime_error("FileCodecStream001::readRow: failed to read row data");
         }
 
         // Read and verify per-row XXH32 checksum
         uint32_t expectedHash = 0;
         is.read(reinterpret_cast<char*>(&expectedHash), sizeof(expectedHash));
         if (!is || is.gcount() != static_cast<std::streamsize>(sizeof(expectedHash))) {
-            if (is.eof()) return EOF_SENTINEL;   // the file ends inside this row
+            if (detail::fileEndsInRow(is, lengthSize + rowLen, MAX_ROW_LENGTH)) return endOfFile(is);
+            is.setstate(std::ios::eofbit);
             throw std::runtime_error("FileCodecStream001::readRow: failed to read row checksum");
         }
         uint32_t actualHash = Checksum::compute32(read_buffer_.data(), static_cast<size_t>(rowLen));
@@ -158,6 +161,12 @@ public:
         size_t numBytes = vleEncode<uint64_t, true>(length, &tempBuf, sizeof(tempBuf));
         os.write(reinterpret_cast<const char*>(&tempBuf),
                  static_cast<std::streamsize>(numBytes));
+    }
+
+    /// The state in which Reader finds every further call at the end.
+    static std::span<const std::byte> endOfFile(std::istream& is) {
+        is.setstate(std::ios::eofbit);
+        return EOF_SENTINEL;
     }
 
 private:

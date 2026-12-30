@@ -668,6 +668,31 @@ public class BcsvTests : IDisposable
         }
     }
 
+    // The last packet is all there but wrong: an error, with and without a footer.
+    [Theory]
+    [InlineData(FileFlags.BatchCompress)]
+    [InlineData(FileFlags.None)]
+    public void DamagedLastPacket_IsAnError(FileFlags flags)
+    {
+        var path = TmpFile("damaged_last.bcsv");
+        using var layout = new BcsvLayout();
+        layout.AddColumn("id", ColumnType.Int64);
+        var ids = new long[1000];
+        for (int i = 0; i < ids.Length; i++) ids[i] = i;
+        BcsvColumns.WriteColumns(path, layout, new Dictionary<int, Array> { { 0, ids } }, ids.Length, flags: flags);
+        var bytes = File.ReadAllBytes(path);
+        const int footerSize = 28 + 16;   // one packet
+        bytes[bytes.Length - footerSize - 2] ^= 0x55;
+        foreach (int size in new[] { bytes.Length, bytes.Length - footerSize })
+        {
+            File.WriteAllBytes(path, bytes[..size]);
+            Assert.Throws<BcsvException>(() => BcsvColumns.ReadColumns(path));
+            using var reader = new BcsvReader();
+            if (reader.TryOpen(path)) { while (reader.ReadNext()) { } }
+            Assert.NotEqual("", reader.ErrorMessage);
+        }
+    }
+
     [Fact]
     public void Columnar_NumericOnly()
     {
