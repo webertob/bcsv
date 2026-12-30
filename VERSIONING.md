@@ -366,12 +366,12 @@ Implemented in `FileHeader::readFromBinary()`, before anything behind the fixed
    damage. In a `BCSV` file the bits 5 to 15 are ignored, because writers up to
    1.5.26 stored whatever the caller passed.
 
-Files of releases 1.0 to 1.2 have a shorter fixed header without the creation time
-and are not supported; they are recognised by it, not by their version bytes, and
-refused with a message that says so. Every later 1.x version keeps the magic
-`BCS1` and the version bytes at their offsets (12, 13, 14); then every 1.5.27+
-reader names its version. The exact rules are in [docs/FORMAT.md](docs/FORMAT.md),
-section 2.
+Files of releases 1.0 to 1.2 have a shorter fixed header without the creation time.
+They are recognised by it, not by their version bytes, which are not reliable. Those
+of 1.2 are read; those of 1.0 and 1.1 are refused with a message that says so.
+Every later 1.x version keeps the magic `BCS1` and the version bytes at their
+offsets (12, 13, 14); then every 1.5.27+ reader names its version. The exact rules
+are in [docs/FORMAT.md](docs/FORMAT.md), section 2 and appendix A.
 
 All of this is covered by `tests/version_gate_test.cpp`, which patches real files, and by
 `tests/compat/`, which runs released readers.  **This gate is what makes a MINOR safe.**
@@ -379,10 +379,8 @@ A new header section or feature bit may move the packet stream precisely because
 every older reader refuses the file outright rather than parsing the prefix it
 recognises and then reading packets from the wrong offset.
 
-One function must be kept in sync with any header change:
-`FileHeader::getBinarySize(layout)` is a layout-only first-packet offset used by
-`bcsvRepair` and `ReaderDirectAccess::buildFileFooter()` (`packet_scan`). Update
-it with any new header section or header-size API.
+The packets start at `FileHeader::headerSize()`, which counts what was really read or
+written. Nothing may compute that offset from the layout.
 
 ## Codec Registry
 

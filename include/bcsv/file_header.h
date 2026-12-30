@@ -12,23 +12,34 @@
 #include <string>
 #include <istream>
 #include <ostream>
+#include <span>
 #include <stdexcept>
 #include <cstdint>
+#include <vector>
 
+#include "byte_buffer.h"
 #include "definitions.h"
 #include "layout.h"
 
 namespace bcsv {
-    // Forward declarations
-    class Layout;
-    template<typename... ColumnTypes>
-    class LayoutStatic;
-
     namespace detail {
         /// FileHeader::readFromBinary() on a file of a version this library must not read.
         struct IncompatibleVersionError : std::runtime_error {
             using std::runtime_error::runtime_error;
         };
+
+        /// The columns as they are stored in a file.
+        struct Schema {
+            std::vector<ColumnType>  types;
+            std::vector<std::string> names;
+        };
+
+        /// Reads the bytes of a plain schema block (docs/FORMAT.md 3).
+        ByteBuffer readSchemaBlock(std::istream& stream, size_t columnCount);
+
+        /// Parses a schema block, which must have exactly the size that its name lengths state.
+        /// @param magic  of the file: decides which column types there are
+        Schema parseSchemaBlock(std::span<const std::byte> block, size_t columnCount, uint32_t magic);
     }
 
     /**
@@ -63,13 +74,8 @@ namespace bcsv {
         #pragma pack(pop)
         static_assert(sizeof(ConstSection) == 24, "BinaryHeader must be exactly 24 bytes");
 
-        /**
-         * @brief File format constants and limits
-         */
         static constexpr size_t FIXED_HEADER_SIZE  = sizeof(ConstSection);  ///< Size of fixed header: 24 bytes
-        static constexpr size_t COLUMN_TYPE_SIZE   = sizeof(uint8_t);       ///< Size per column type: 1 byte  
-        static constexpr size_t COLUMN_LENGTH_SIZE = sizeof(uint16_t);      ///< Size per name length: 2 bytes
-        
+
         // Constructors
         FileHeader(size_t columnCount = 0, size_t compressionLevel = 9);
         ~FileHeader() = default;
@@ -112,69 +118,38 @@ namespace bcsv {
                    const_section_.version_minor <= static_cast<uint8_t>(version::MINOR);
         }
 
-        /**
-         * @brief Binary I/O operations for complete file headers
-         * 
-         * These methods handle serialization and deserialization of the complete
-         * file header including both the fixed-size portion and variable-length
-         * column schema information.
-         */
-        
-        /**
-         * @brief Calculate total binary size of header including column schema
-         * @param columnLayout The column layout to include in size calculation
-         * @return Total size in bytes needed for complete header
-         */
-        template<LayoutConcept LayoutType>
-        static size_t getBinarySize(const LayoutType& layout);
+        /// Size of the whole header, which is the offset of the first packet, or of the first
+        /// row of a stream-mode file. Valid after readFromBinary() or writeToBinary().
+        size_t      headerSize() const                  { return header_size_; }
 
         /**
-         * @brief Read complete header from binary stream
-         * @param stream Input stream to read from
-         * @param columnLayout Column layout to populate from stream
-         * @throws std::runtime_error on error or invalid data; a file of an incompatible
+         * @brief Read the header; the stream is then at the first packet or row
+         * @param layout  Layout: gets the columns of the file, or none if reading fails.
+         *                LayoutStatic: must have the column types of the file and gets its names.
+         * @throws std::runtime_error on error or invalid data; a file of a newer
          *         version is refused before anything behind the fixed header is read
          */
-        void readFromBinary(std::istream& stream, Layout& columnLayout);
+        template<LayoutConcept LayoutType>
+        void readFromBinary(std::istream& stream, LayoutType& layout);
 
         /**
-         * @brief Read complete header from binary stream
-         * @param stream Input stream to read from
-         * @param columnLayout Column layout to validate and populate from stream
-         * @throws std::runtime_error on error or invalid data
-         */
-        template<typename... ColumnTypes>
-        void readFromBinary(std::istream& stream, LayoutStatic<ColumnTypes...>& columnLayout);
-        
-        /**
-         * @brief Write complete header to binary stream, always with the magic and version of this library
-         * @param stream Output stream to write to
-         * @param columnLayout Column layout to serialize with header
-         * @throws std::runtime_error on invalid flags (before anything is written) or write error
+         * @brief Write the header, always with the magic and version of this library
+         * @throws std::runtime_error on invalid flags or column names (before anything is written) or write error
          */
         template<LayoutConcept LayoutType>
-        void writeToBinary(std::ostream& stream, const LayoutType& columnLayout);
-
-        /**
-         * @brief Print detailed binary layout information for debugging
-         * @param columnLayout Column layout to analyze
-         */
-        template<LayoutConcept LayoutType>
-        void printBinaryLayout(const LayoutType& columnLayout) const;
+        void writeToBinary(std::ostream& stream, const LayoutType& layout);
 
     private:
-        static constexpr size_t SHORT_HEADER_SIZE = 12;   ///< Fixed header of releases 1.0-1.2, no longer read
-
         /// Sets magic and version to those of this library.
         void stampVersion();
-        /// Reads the 24 fixed bytes and makes the checks of docs/FORMAT.md 2.1.
-        void readFixedHeader(std::istream& stream);
+        /// Reads the whole header, with the checks of docs/FORMAT.md 2.1 before the schema.
+        detail::Schema readHeader(std::istream& stream);
         /// Magic and version gate. Uses only the magic and the version bytes, which newer
         /// versions keep in place; the rest of a newer header may mean anything.
         void requireReadable() const;
-        void refuseShortHeader() const;
 
         ConstSection const_section_;
+        size_t       header_size_ = 0;
     };
 
 } // namespace bcsv

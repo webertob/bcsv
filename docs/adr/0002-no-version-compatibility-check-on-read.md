@@ -18,9 +18,8 @@ and [ADR-0011](0011-version-gate-inside-the-header-reader.md).
 - The gate is what makes a MINOR release safe to extend the format: every older
   reader rejects a newer-minor file outright before parsing its schema or packets
   instead of misinterpreting a moved header/packet stream.
-- `FileHeader::getBinarySize()` gives `bcsvRepair` and
-  `ReaderDirectAccess::buildFileFooter()` the first-packet offset and must be
-  updated with any header change; see VERSIONING.md.
+- `FileHeader::headerSize()` gives `bcsvRepair` and
+  `ReaderDirectAccess::buildFileFooter()` the first-packet offset; see VERSIONING.md.
 
 The rationale below explains the original pre-gate design and is superseded by
 the current gate and tests.

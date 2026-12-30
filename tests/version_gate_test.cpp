@@ -247,7 +247,8 @@ TEST_F(VersionGateTest, OtherMajorSaysWhichVersionToUse) {
 
 // The fixed header of releases 1.0 to 1.2 had no creation time. 1.5.26 took the
 // column count for a part of it: such a file opened with a wrong layout and no
-// rows, or gave errors like "Invalid column type (99)".
+// rows, or gave errors like "Invalid column type (99)". Files of 1.2 are read
+// (golden_legacy_test.cpp, v16/legacy_header_test.cpp), unless they are damaged.
 TEST_F(VersionGateTest, ShortHeaderOfTheFirstReleasesIsRefused) {
     const auto bytes = [](std::initializer_list<int> list) {
         std::string s;
@@ -258,10 +259,10 @@ TEST_F(VersionGateTest, ShortHeaderOfTheFirstReleasesIsRefused) {
         // 1.0.0: version, level, flags, 7 columns, their types (the first UINT8), name lengths
         bytes({'B','C','S','V', 1,0,1,0, 1,0, 7,0, 1,0,9,0, 7,0,2,0, 0x0b,0,9,0}),
         bytes({'B','C','S','V', 0,0,0,0, 1,0, 24,0, 1,0,2,0, 3,0,4,0, 5,0,6,0}),       // built without git
-        // 1.2.0: the packet size follows the column count
+        // 1.2.0: the packet size follows the column count. The names are damaged.
         bytes({'B','C','S','V', 1,3,0,1, 5,0, 24,0, 0,0,1,0, 0,1,2,3, 4,5,6,7}),
-        // One column, no rows: shorter than today's fixed header
-        bytes({'B','C','S','V', 1,3,0,0, 4,0, 1,0, 0,0,1,0, 8,1,0,'a'}).substr(0, 20),
+        // The same with one column: cut inside the name, shorter than today's fixed header
+        bytes({'B','C','S','V', 1,3,0,0, 4,0, 1,0, 0,0,1,0, 8,2,0,'a'}).substr(0, 20),
     };
     for (const std::string& content : files) {
         const fs::path path = dir_ / "old.bcsv";
@@ -270,7 +271,7 @@ TEST_F(VersionGateTest, ShortHeaderOfTheFirstReleasesIsRefused) {
             ReaderT reader;
             EXPECT_FALSE(reader.open(path));
             const std::string& msg = reader.getErrorMsg();
-            EXPECT_EQ(msg.rfind("Error: Incompatible file version: the file was written by a bcsv release from 1.0 to 1.2.", 0), 0u) << msg;
+            EXPECT_EQ(msg.rfind("Error: Incompatible file version: the file was written by bcsv 1.0 or 1.1,", 0), 0u) << msg;
             EXPECT_NE(msg.find("not supported"), std::string::npos) << msg;
         };
         check.operator()<bcsv::Reader<bcsv::Layout>>();

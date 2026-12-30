@@ -12,19 +12,20 @@
  * @brief Files of the releases before 1.5.0, and of 1.5.0 built without git
  *        (tests/golden/data/, see golden/golden_legacy_spec.hpp).
  *
- * 1.2.0 and later must be read; 1.0 and 1.1 must be refused. What today's library
- * does not do yet is listed in the two tables below and skipped. The files are
- * frozen: whoever implements it removes the entry and nothing else.
+ * 1.2.0 and later must be read; 1.0 and 1.1 must be refused. The files are frozen:
+ * if a test here fails, the reader changed.
  */
 
 #include "golden/golden_legacy_spec.hpp"
+#include "test_temp_utils.h"
+#include "v16/support/corruption.hpp"
+#include "v16/support/run_program.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
-#include <map>
 #include <set>
 #include <string>
 #include <tuple>
@@ -36,14 +37,6 @@ using golden::Release;
 namespace {
 
 const fs::path DATA_DIR = BCSV_GOLDEN_DATA_DIR;
-
-/// Directories whose files must be read but cannot be yet.
-const std::map<std::string, std::string> NOT_YET_READABLE{
-    {"1.2.0", "1.2.0 wrote a 16-byte header without creation time, which the reader refuses; "
-              "needs the legacy reader of ADR-0016. Parsing the header is not "
-              "enough: FileHeader::getBinarySize() is 8 bytes too large for these files, and the "
-              "footer check and the index rebuild of ReaderDirectAccess start from it"},
-};
 
 /// (directory, case) of every file of `releases`.
 std::vector<std::tuple<std::string, std::string>> filesOf(const std::vector<Release>& releases) {
@@ -116,15 +109,13 @@ TEST(GoldenLegacyCorpus, FilesMatchSpec) {
 
 class GoldenLegacy : public GoldenFile {};
 
-/// Proves which release wrote the file, whether or not the library can read it.
+/// Proves which release wrote the file.
 TEST_P(GoldenLegacy, VersionBytes) {
     const bool has_creation_time = dir() != "1.2.0";
     EXPECT_EQ(versionBytes(has_creation_time ? 12 : 4), release().header_version);
 }
 
 TEST_P(GoldenLegacy, HeaderAndLayout) {
-    if (NOT_YET_READABLE.count(dir())) GTEST_SKIP() << NOT_YET_READABLE.at(dir());
-
     const Case& c = testCase();
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(file())) << reader.getErrorMsg();
@@ -141,8 +132,6 @@ TEST_P(GoldenLegacy, HeaderAndLayout) {
 }
 
 TEST_P(GoldenLegacy, Values) {
-    if (NOT_YET_READABLE.count(dir())) GTEST_SKIP() << NOT_YET_READABLE.at(dir());
-
     const Case& c = testCase();
     const auto cols = golden::columns(c.schema);
 
@@ -203,6 +192,97 @@ TEST_P(GoldenLegacy, Values) {
 INSTANTIATE_TEST_SUITE_P(Release, GoldenLegacy,
                          ::testing::ValuesIn(filesOf(golden::readableReleases())), paramName);
 
+// ── Every tool on the files of 1.2.0 ────────────────────────────────────────
+
+#ifdef BCSV_TOOL_DIR
+using bcsv_test::quoted;
+using bcsv_test::runTool;
+using bcsv_test::corrupt::readFile;
+
+/// A file of today with the first `rows` rows of the case.
+void writeToday(const fs::path& file, const Case& c, uint64_t rows) {
+    const auto cols = golden::columns(c.schema);
+    bcsv::Layout layout;
+    for (const auto& col : cols) layout.addColumn({col.name, col.type});
+    bcsv::Writer<bcsv::Layout> writer(layout);
+    ASSERT_TRUE(writer.open(file, true)) << writer.getErrorMsg();
+    for (uint64_t r = 0; r < rows; ++r) {
+        golden::fillRow(writer.row(), c.schema, cols, r);
+        writer.writeRow();
+    }
+    writer.close();
+}
+
+class GoldenLegacyTools : public GoldenFile {};
+
+/// Each tool gives for the file what it gives for a file of today with the same rows.
+TEST_P(GoldenLegacyTools, ReadLikeAFileOfToday) {
+    const Case& c = testCase();
+    const bcsv_test::ScopedTempDir dir("golden_legacy_tools");
+    const fs::path old = dir.path() / "old.bcsv", today = dir.path() / "today.bcsv", input = dir.path() / "input.bcsv";
+    uint64_t rows = c.rows;
+    if (c.crash) {
+        if (!c.isStream()) {   // a stream file that was cut after a whole row is complete
+            EXPECT_NE(runTool("bcsvValidate", quoted(file())), 0);
+        }
+        ASSERT_EQ(runTool("bcsvRepair", "-i " + quoted(file()) + " -o " + quoted(old)), 0);
+        rows = 0;
+        const auto cols = golden::columns(c.schema);
+        bcsv::Reader<bcsv::Layout> reader;
+        ASSERT_TRUE(reader.open(old)) << reader.getErrorMsg();
+        while (reader.readNext()) {
+            ASSERT_EQ(golden::checkRow(reader.row(), c.schema, cols, rows), "") << "repaired";
+            ++rows;
+        }
+        EXPECT_GE(rows, c.durable);
+        // Only the end changes: it stays a file of 1.2.0.
+        const auto before = readFile(file()), after = readFile(old);
+        EXPECT_TRUE(std::equal(before.begin(), before.begin() + 1024, after.begin()));
+        if (!c.isStream()) {
+            bcsv::ReaderDirectAccess<bcsv::Layout> direct;
+            ASSERT_TRUE(direct.open(old)) << direct.getErrorMsg();
+            EXPECT_EQ(direct.rowCount(), rows);
+        }
+    } else {
+        fs::copy_file(file(), old);
+    }
+    ASSERT_NO_FATAL_FAILURE(writeToday(today, c, rows));
+
+    EXPECT_EQ(runTool("bcsvValidate", quoted(old) + " --deep"), 0);
+    // It takes no NaN for equal, not even within one file.
+    const auto validateAgainstToday = [&](const fs::path& f) { return runTool("bcsvValidate", quoted(f) + " --compare " + quoted(today)); };
+    EXPECT_EQ(validateAgainstToday(old), validateAgainstToday(today));
+    if (!c.isStream()) {   // needs a footer, which stream files never have
+        EXPECT_EQ(runTool("bcsvCompare", quoted(old) + " " + quoted(today)), 0);
+    }
+
+    // The same path for both, because the tools print it.
+    const auto outputs = [&](const fs::path& source, const std::string& name) {
+        fs::copy_file(source, input, fs::copy_options::overwrite_existing);
+        std::vector<bcsv_test::corrupt::Bytes> texts;
+        for (const char* tool : {"bcsvHeader", "bcsvHead", "bcsvTail"}) {
+            const fs::path text = dir.path() / "output.txt";
+            EXPECT_EQ(runTool(tool, quoted(input), text), 0) << tool << " " << name;
+            texts.push_back(readFile(text));
+        }
+        const fs::path sampled = dir.path() / (name + "_sampled.bcsv"), cast = dir.path() / (name + "_cast.bcsv");
+        EXPECT_EQ(runTool("bcsvSampler", quoted(input) + " " + quoted(sampled) + " -c true"), 0) << name;
+        EXPECT_EQ(runTool("bcsvCompare", quoted(sampled) + " " + quoted(today)), 0) << name;
+        EXPECT_EQ(runTool("bcsvCast", quoted(input) + " " + quoted(cast)), 0) << name;
+        for (const fs::path& converted : {input, cast}) {
+            const fs::path csv = dir.path() / "output.csv";
+            EXPECT_EQ(runTool("bcsv2csv", quoted(converted) + " " + quoted(csv)), 0) << name;
+            texts.push_back(readFile(csv));
+        }
+        return texts;
+    };
+    EXPECT_TRUE(outputs(old, "a") == outputs(today, "b"));
+}
+
+INSTANTIATE_TEST_SUITE_P(Release, GoldenLegacyTools,
+                         ::testing::ValuesIn(filesOf({releaseOf("1.2.0")})), paramName);
+#endif  // BCSV_TOOL_DIR
+
 // ── 1.0 and 1.1: refuse ─────────────────────────────────────────────────────
 
 class GoldenRefused : public GoldenFile {};
@@ -215,7 +295,8 @@ TEST_P(GoldenRefused, ReaderRefuses) {
     bcsv::Reader<bcsv::Layout> reader;
     EXPECT_FALSE(reader.open(file()));
     EXPECT_FALSE(reader.isOpen());
-    EXPECT_NE(reader.getErrorMsg(), "");
+    EXPECT_NE(reader.getErrorMsg().find("the file was written by bcsv 1.0 or 1.1, whose file format is not supported"),
+              std::string::npos) << reader.getErrorMsg();
 
     for (const bool rebuild : {false, true}) {
         bcsv::ReaderDirectAccess<bcsv::Layout> direct;

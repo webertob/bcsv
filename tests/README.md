@@ -51,8 +51,9 @@ Notable contracts pinned by these files:
 - **Releases before 1.5.0** (`golden_legacy_test.cpp`, cases in
   `golden/golden_legacy_spec.hpp`): files of 1.2.0, 1.3.0, 1.4.0, 1.4.3 and of
   1.5.0 built without git must be read; files of 1.0 and 1.1 must be refused.
-  What the library cannot do yet is skipped through two tables at the top of the
-  test. `golden/generate_golden_legacy.sh` regenerates the files.
+  Every reading tool must give for a file of 1.2.0 what it gives for a file of
+  today with the same rows, after `bcsvRepair` for the crashed ones.
+  `golden/generate_golden_legacy.sh` regenerates the files.
 - **Version gate** (`version_gate_test.cpp`): Rule A (major must match), Rule B
   (newer minor refused before anything behind the version is read), Rule C (patch
   accepted in both directions); magic and version must fit together; which flags
@@ -112,12 +113,17 @@ include them.) Shared helpers are headers in `v16/support/`:
   `errorOf(call)`, the text of the exception that `call` throws.
 - `corruption.hpp`: reads a file into bytes and flips a bit, truncates, or
   overwrites a little-endian length field with `hostileValues()`.
+- `run_program.hpp`: runs a program, with its exit code and output.
 - `old_reader.hpp`: `readWithOldReader("1.5.27", file)` gives what a **released
   reader** (`Reader` and `ReaderDirectAccess`) says about a file: opened, its
-  exact message, rows read. Use it to prove that 1.5 refuses a 1.6 file.
+  exact message, rows and all values (as text, see `compat/row_text.hpp`, which
+  prints them for today's reader too). `repairWithOldTool("1.5.27", file)` runs
+  the released `bcsvRepair`. Use them to prove that 1.5 refuses a 1.6 file, or
+  that it reads a downgraded one correctly.
 
-`compat/CMakeLists.txt` lists the releases (1.5.26, 1.5.27) and builds each reader
-from `git archive` of its tag into `build/<preset>/bin/bcsv_old_reader_<version>`,
+`compat/CMakeLists.txt` lists the releases (readers 1.5.0, 1.5.26, 1.5.27; repair
+1.5.25, 1.5.27) and builds each program from `git archive` of its tag into
+`build/<preset>/bin/bcsv_old_<reader|repair>_<version>`,
 so it runs in its own process and sees the old headers only. Without the tags (the default
 shallow checkout of `actions/checkout`, a source archive) none is built and the tests that start with
 `SKIP_WITHOUT_OLD_READER()` are reported as skipped. CI needs `fetch-depth: 0`

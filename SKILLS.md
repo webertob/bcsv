@@ -88,6 +88,7 @@ manual builds must supply both (see `README.md` § Installation).
 | `csv_reader.h` / `csv_reader.hpp` | `CsvReader` |
 | `csv_writer.h` / `csv_writer.hpp` | `CsvWriter` |
 | `file_header.h` / `file_header.hpp` | `FileHeader` — fixed 24-byte header + variable schema section |
+| `legacy_1x.h` | Header of files of release 1.2; refuses those of 1.0 and 1.1 (internal) |
 | `file_footer.h` | `FileFooter`, `PacketIndexEntry` — EOF index (declarations + inline implementation) |
 | `section.h` | `SectionHead`, `encodeSection()`, `decodeSection()` — framed block with checksum and optional LZ4 (internal) |
 | `metadata.h` / `metadata.hpp` | `Metadata`, `MetadataValue`, `Json` — typed key/value pairs and column attributes |

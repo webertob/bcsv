@@ -316,7 +316,7 @@ Delta003 is about 600 lines, the largest single piece. If moving the primitives 
 copy (A§6.2); that adds about 100 lines and is no reason to stop. The decoder of 2.2 must reject references until 2.3 is merged.
 **2.3 must be merged before the freeze:** the dictionary cannot be added to Delta003 later.
 
-- **2.1a** Every rule of F§3 and A§4.3 has a test. The header bytes of F§9 are written and read exactly. **The schema section is really used:** 200 columns
+- **2.1a** `Writer::open()` closes the stream when writing the header fails (today `isOpen()` stays true). Every rule of F§3 and A§4.3 has a test. The header bytes of F§9 are written and read exactly. **The schema section is really used:** 200 columns
   with similar names give `SCHEMA_SECTION` with LZ4 and a header smaller than the plain one, and `Layout`, `LayoutStatic`, `ReaderDirectAccess`, `bcsvRepair` and every reading
   tool read the file; two short names give the plain form. File cut after every byte of the header. A reused writer starts without metadata. K1 and K2 again, with schema
   section and metadata. Gates B1, B3, B4.

@@ -160,20 +160,6 @@ TEST_F(FileHeaderTest, WritesOnlyItsOwnVersion) {
     EXPECT_EQ(again.str(), own);
 }
 
-TEST_F(FileHeaderTest, BinarySize_MatchesOutput) {
-    Layout layout;
-    layout.addColumn(ColumnDefinition("a", ColumnType::BOOL));
-    layout.addColumn(ColumnDefinition("longer_name", ColumnType::FLOAT));
-
-    size_t expected = FileHeader::getBinarySize(layout);
-
-    FileHeader hdr(layout.columnCount(), 0);
-    std::ostringstream oss(std::ios::binary);
-    hdr.writeToBinary(oss, layout);
-
-    EXPECT_EQ(oss.str().size(), expected);
-}
-
 TEST_F(FileHeaderTest, ReadFromBinary_InvalidMagic) {
     // Create a stream with garbage data
     std::string garbage(64, '\0');

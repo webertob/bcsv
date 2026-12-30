@@ -12,7 +12,7 @@ if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "BCSV_BUILD_FUZZERS needs Clang")
 endif()
 
-foreach(_target section_fuzz)
+foreach(_target section_fuzz header_fuzz)
     add_executable(${_target} ${_target}.cpp)
     target_link_libraries(${_target} PRIVATE bcsv)
     target_compile_options(${_target} PRIVATE

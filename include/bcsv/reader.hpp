@@ -344,7 +344,7 @@ namespace bcsv {
                     footerValid = false;
                     footerProblem = "cannot determine file size";
                 } else {
-                    const uint64_t headerSize = FileHeader::getBinarySize(Base::layout());
+                    const uint64_t headerSize = Base::file_header_.headerSize();
                     const uint64_t footerSize = file_footer_.encodedSize();
                     if (footerSize > fileSize || headerSize > fileSize - footerSize) {
                         footerValid = false;
@@ -704,13 +704,13 @@ namespace bcsv {
         if (Base::file_header_.hasFlag(FileFlags::STREAM_MODE)) {
             // No packets, so no index: rowCount() and readNext() work, read(index) cannot.
             const StreamScan scan = scanStreamRows(Base::stream_, Base::file_header_,
-                                                   Base::file_header_.getBinarySize(Base::layout()),
+                                                   Base::file_header_.headerSize(),
                                                    Base::layout().columnCount());
             file_footer_ = FileFooter(PacketIndex{}, scan.rows);
             return;
         }
         PacketScanReport report = scanPackets(Base::stream_, Base::file_header_,
-                                              Base::file_header_.getBinarySize(Base::layout()),
+                                              Base::file_header_.headerSize(),
                                               /*verifyAll=*/false);
         if (!report.error.empty()) {
             throw std::runtime_error(report.error);

@@ -52,6 +52,7 @@ if (!reader.open("data.bcsv")) {
     // - "Invalid magic number in BCSV header: this is not a BCSV file"
     // - "Error: Incompatible file version: X.Y (Expected: A.B or earlier). The file was written by ..."
     //   (checked first: nothing else of such a file is looked at)
+    // - "Error: Incompatible file version: the file was written by bcsv 1.0 or 1.1, ..."
     // - "Column type mismatch at index N..."
     // - "Error: Failed to read file header"
     std::cerr << reader.getErrorMsg() << "\n";
@@ -247,8 +248,7 @@ constexpr bool DEBUG_OUTPUTS = false;  // Disable stderr, zero overhead
 
 **Implementation details:**
 - Uses `if constexpr (DEBUG_OUTPUTS)` for compile-time branching
-- All diagnostic output in reader.hpp, writer.hpp, file_header.hpp wrapped
-- User-facing functions (like `printBinaryLayout()`) intentionally unwrapped
+- All diagnostic output in reader.hpp and writer.hpp wrapped
 - Complete code elimination when false (verified with compiler output)
 
 ### Key Source Files

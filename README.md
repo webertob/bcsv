@@ -280,7 +280,7 @@ BCSV requires **C++20** with full library support for `<span>`, `<bit>`, `<conce
 
 - **v1.6.0** (planned): additive/breaking wire-format and API release as
   scoped in [DevelopmentTask_1.6.0.md](DevelopmentTask_1.6.0.md) and
-  [ToDo.md](ToDo.md) — 1.6 readers read 1.5.x files; 1.5 readers reject 1.6
+  [ToDo.md](ToDo.md) — 1.6 readers read the files of release 1.2 and later; 1.5 readers reject 1.6
   files cleanly under VERSIONING Rule B.
 - **v2.0.0**: reserved for a future structural format revision (e.g. Packet002
   / new magic); **not scheduled** — see [ARCHITECTURE.md](ARCHITECTURE.md) and
