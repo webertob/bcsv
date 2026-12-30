@@ -16,6 +16,8 @@
 name: CI
 
 on:
+  push:
+    branches: ['ci/**']
   schedule:
     - cron: '0 3 * * 1'   # Weekly Monday 3 AM UTC — Release builds
   workflow_dispatch:
