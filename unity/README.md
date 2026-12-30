@@ -254,6 +254,50 @@ once, not one per run.
 source, so everything consuming its values must run after it. The two bracket a
 `FixedUpdate` step between them.
 
+## Metadata and Converting Files (1.6)
+
+A file carries typed key/value pairs in its header (set before `Open`, survives a crash)
+and in its footer (set any time before `Close`).
+
+```csharp
+var header = new BcsvMetadata { ["operator"] = "anna" };
+header.SetColumn(0, "unit", "s");
+
+writer.SetMetadata(header);
+writer.Open("data.bcsv");
+// ... rows ...
+writer.SetFooterMetadata(new BcsvMetadata { ["passed"] = true });
+writer.Close();
+
+reader.Open("data.bcsv");
+var all = reader.Metadata;                       // both, without the reserved "bcsv." keys
+reader.HeaderMetadata.TryGetColumn(0, "unit", out string unit);
+bool complete = reader.HasFooter;                // false: interrupted or stream-mode file
+long written = reader.CreationTime;              // seconds since 1970, 0 = unknown
+```
+
+`writer.CopyMetadata(otherReader, columns)` takes over the header metadata of another file.
+`BcsvFile.Convert` writes a file again with other codecs or metadata, or for programs of bcsv 1.5:
+
+```csharp
+var report = BcsvFile.Convert("data.bcsv", "old.bcsv", new BcsvConvertOptions
+{
+    Target = BcsvFormat.V1_5,
+    DropMetadata = true,          // 1.5 has none: without this the call fails
+    WidenSmallFloats = true,      // Float16/Float8 columns become Float
+});
+foreach (var change in report.Changes) Debug.Log(change);
+```
+
+An interrupted recording is converted like any other, and `Changes` says that data may be missing.
+A damaged file is refused unless `Salvage` is set.
+
+**Read-only rows.** The rows of `BcsvReader`, `BcsvCsvReader` and `BcsvSampler` cannot be changed:
+their setters and `Clear()` throw `InvalidOperationException`. A reader reuses the cells that did not
+change, so a value set there would reappear in later rows. Set values on `writer.Row`.
+
+`BcsvRecorder` takes the same objects in its `Metadata` (header) and `FooterMetadata` properties.
+
 ## Package Structure
 
 ```
@@ -276,7 +320,8 @@ unity/
 │   │   ├── BcsvCsvWriter.cs     # CSV text writer
 │   │   ├── BcsvSampler.cs       # Expression filter/projection
 │   │   ├── BcsvColumns.cs       # Columnar bulk I/O
-│   │   ├── BcsvMetadata.cs      # Transitional .meta.json companion reader (replaced/retired with 1.6.0 in-format metadata)
+│   │   ├── BcsvMetadata.cs      # Key/value metadata of header and footer
+│   │   ├── BcsvFile.cs          # Converting files (other codecs, downgrade to 1.5)
 │   │   ├── BcsvDefaults.cs      # Shared writer defaults
 │   │   ├── BcsvSampleClock.cs   # Decides when a row is written
 │   │   ├── BcsvRecorder.cs      # Recording component
@@ -313,6 +358,8 @@ unity/
 | `FLOAT` | `float` | 32-bit floating point |
 | `DOUBLE` | `double` | 64-bit floating point |
 | `STRING` | `string` | UTF-8 encoded strings |
+| `FLOAT16` | `float` | IEEE binary16 (since 1.6) |
+| `FLOAT8_E4M3`, `FLOAT8_E5M2` | `float` | 8-bit floats (since 1.6) |
 
 ## Features
 

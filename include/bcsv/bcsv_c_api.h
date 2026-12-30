@@ -28,6 +28,7 @@ typedef void* bcsv_layout_t;
 typedef void* bcsv_csv_reader_t;
 typedef void* bcsv_csv_writer_t;
 typedef void* bcsv_sampler_t;
+typedef void* bcsv_metadata_t;
 typedef const void* const_bcsv_reader_t;
 typedef const void* const_bcsv_writer_t;
 typedef const void* const_bcsv_row_t;
@@ -35,6 +36,7 @@ typedef const void* const_bcsv_layout_t;
 typedef const void* const_bcsv_csv_reader_t;
 typedef const void* const_bcsv_csv_writer_t;
 typedef const void* const_bcsv_sampler_t;
+typedef const void* const_bcsv_metadata_t;
 
 // ============================================================================
 // Enums
@@ -81,6 +83,24 @@ typedef enum {
     BCSV_SAMPLER_EXPAND   = 1,  // Clamp out-of-bounds references to edge row
 } bcsv_sampler_mode_t;
 
+// Type of a metadata value: the type code in the file. Since 1.6.
+typedef enum {
+    BCSV_META_NULL   = 0,
+    BCSV_META_BOOL   = 1,
+    BCSV_META_INT64  = 2,
+    BCSV_META_UINT64 = 3,
+    BCSV_META_DOUBLE = 4,
+    BCSV_META_STRING = 5,  // UTF-8
+    BCSV_META_JSON   = 6,  // UTF-8; stored as text, not parsed
+    BCSV_META_BYTES  = 7
+} bcsv_meta_type_t;
+
+// Which programs can read the output of bcsv_convert_file. Since 1.6.
+typedef enum {
+    BCSV_FORMAT_1_6 = 0,  // bcsv 1.6 and later
+    BCSV_FORMAT_1_5 = 1   // every program of bcsv 1.5, too
+} bcsv_format_t;
+
 // ============================================================================
 // Visitor callback type
 // ============================================================================
@@ -112,7 +132,7 @@ void                bcsv_clear_last_error(void);                        // expli
 // ============================================================================
 // Deterministic bulk teardown: closes every open writer, then destroys all
 // handles created by this API (writers, csv writers, samplers, readers, rows,
-// layouts) on the calling thread. Call once from the host's last exit hook —
+// metadata, layouts) on the calling thread. Call once from the host's last exit hook —
 // after quit callbacks, before the runtime starts tearing down — so file
 // footers are written and natives freed while everything is alive. After the
 // call any *_destroy — and any close/flush on a handle this API created — is
@@ -152,6 +172,60 @@ size_t          bcsv_layout_column_count_by_type(const_bcsv_layout_t layout, bcs
 const char*     bcsv_layout_to_string       (const_bcsv_layout_t layout);                       // debug string (thread-local buffer, valid until next call)
 
 // ============================================================================
+// Metadata API (since 1.6)
+// ============================================================================
+// Typed key/value pairs, sorted by key, for the header or the footer of a file.
+// The caller owns every bcsv_metadata_t, also those that the bcsv_reader_copy_*
+// functions return, and frees it with bcsv_metadata_destroy. It is independent of
+// readers and writers: bcsv_writer_set_* and bcsv_convert_file copy it.
+//
+// Keys are 1 to 1024 bytes of UTF-8 without NUL. Keys that start with "bcsv." are
+// reserved: column attributes are "bcsv.col.<index>.unit" and ".description" (STRING),
+// ".index", ".volatile", ".monotonic", ".ordered" and ".source_nullable" (BOOL) and
+// ".nulls_filled" (UINT64); provenance is "bcsv.provenance.source_path", ".source_sha256",
+// ".converter" and ".null_policy" (STRING).
+// The setters refuse other reserved keys and other types. A file of a newer release can
+// have some: copy metadata as a whole, or with bcsv_metadata_select_columns, not key by key.
+// All entries together have at most 32 MiB, where each counts 64 bytes and its key and value.
+//
+// Lengths are in bytes, without a final NUL. Pointers to keys and values are valid until the
+// metadata is changed or destroyed. Entries are addressed by index, 0 to count - 1; adding or
+// removing a key changes the index of others.
+bcsv_metadata_t     bcsv_metadata_create        (void);                 // empty
+void                bcsv_metadata_destroy       (bcsv_metadata_t metadata);
+size_t              bcsv_metadata_count         (const_bcsv_metadata_t metadata);
+size_t              bcsv_metadata_find          (const_bcsv_metadata_t metadata, const char* key, size_t key_len); // index, or SIZE_MAX if absent (no error)
+
+const char*         bcsv_metadata_key           (const_bcsv_metadata_t metadata, size_t index, size_t* len); // NUL-terminated; len may be NULL; NULL on bad handle/index
+bcsv_meta_type_t    bcsv_metadata_type          (const_bcsv_metadata_t metadata, size_t index);              // (bcsv_meta_type_t)255 on bad handle/index
+// true + *out on success; false + bcsv_last_error() on a bad index or if the value has
+// another type (*out untouched). There is no conversion, not even from INT64 to UINT64.
+bool                bcsv_metadata_get_bool      (const_bcsv_metadata_t metadata, size_t index, bool*     out);
+bool                bcsv_metadata_get_int64     (const_bcsv_metadata_t metadata, size_t index, int64_t*  out);
+bool                bcsv_metadata_get_uint64    (const_bcsv_metadata_t metadata, size_t index, uint64_t* out);
+bool                bcsv_metadata_get_double    (const_bcsv_metadata_t metadata, size_t index, double*   out);
+// STRING, JSON and BYTES; NULL only on error (*len untouched), also not for an empty value.
+// STRING and JSON end with a NUL that *len does not count, but can contain others.
+const void*         bcsv_metadata_get_data      (const_bcsv_metadata_t metadata, size_t index, size_t* len);
+
+// Add or replace; the arguments are copied. False + bcsv_last_error() if a file cannot
+// hold the key or value; the metadata is then unchanged.
+bool                bcsv_metadata_set_null      (bcsv_metadata_t metadata, const char* key, size_t key_len);
+bool                bcsv_metadata_set_bool      (bcsv_metadata_t metadata, const char* key, size_t key_len, bool     value);
+bool                bcsv_metadata_set_int64     (bcsv_metadata_t metadata, const char* key, size_t key_len, int64_t  value);
+bool                bcsv_metadata_set_uint64    (bcsv_metadata_t metadata, const char* key, size_t key_len, uint64_t value);
+bool                bcsv_metadata_set_double    (bcsv_metadata_t metadata, const char* key, size_t key_len, double   value);
+// type: BCSV_META_STRING, BCSV_META_JSON or BCSV_META_BYTES. data may be NULL if len is 0.
+bool                bcsv_metadata_set_data      (bcsv_metadata_t metadata, const char* key, size_t key_len,
+                                                 bcsv_meta_type_t type, const void* data, size_t len);
+bool                bcsv_metadata_remove        (bcsv_metadata_t metadata, const char* key, size_t key_len); // false if absent (no error)
+
+// For a file with other columns: afterwards column k has the attributes that column
+// sources[k] had, or none for SIZE_MAX. Attributes of all other columns are removed, all
+// other keys stay. On failure the metadata is unchanged.
+bool                bcsv_metadata_select_columns(bcsv_metadata_t metadata, const size_t* sources, size_t count);
+
+// ============================================================================
 // Reader API (BCSV binary files)
 // ============================================================================
 bcsv_reader_t       bcsv_reader_create  (void);
@@ -179,6 +253,16 @@ size_t              bcsv_reader_count_rows(const_bcsv_reader_t reader);  // tota
 
 const char*         bcsv_reader_error_msg       (const_bcsv_reader_t reader);    // per-handle error message
 uint8_t             bcsv_reader_compression_level(const_bcsv_reader_t reader);   // compression level of opened file
+
+// Since 1.6. False for stream-mode files, for interrupted files (the writer never reached
+// close(), so rows can be missing at the end) and if the footer is damaged.
+bool                bcsv_reader_has_footer      (const_bcsv_reader_t reader);
+uint64_t            bcsv_reader_creation_time   (const_bcsv_reader_t reader);    // seconds since 1970; 0 = unknown
+// Metadata of the open file as a new object, which the caller frees with bcsv_metadata_destroy.
+// Empty if there is none or no file is open; NULL on error.
+bcsv_metadata_t     bcsv_reader_copy_metadata       (const_bcsv_reader_t reader); // the user's pairs of header and footer, without the reserved keys
+bcsv_metadata_t     bcsv_reader_copy_header_metadata(const_bcsv_reader_t reader); // all pairs of the header
+bcsv_metadata_t     bcsv_reader_copy_footer_metadata(const_bcsv_reader_t reader); // all pairs of the footer; empty without a valid one
 
 // ============================================================================
 // Writer API (BCSV binary files)
@@ -232,6 +316,18 @@ uint8_t             bcsv_writer_compression_level(const_bcsv_writer_t writer);  
  * so the header can never disagree with what it wrote. Check here rather than assuming. Since 1.5.17. */
 int                 bcsv_writer_file_flags      (const_bcsv_writer_t writer);
 
+// Settings for the next file, since 1.6. Each call replaces what was set before; close
+// forgets them, a failed open keeps them. The writer copies the metadata, which stays the
+// caller's. False + bcsv_last_error() for an attribute of a column that the layout does not
+// have, and for a key that is in both header and footer.
+// Header metadata: before open. It survives a crash and works in every file.
+bool                bcsv_writer_set_metadata        (bcsv_writer_t writer, const_bcsv_metadata_t metadata);
+// Footer metadata: any time before close, which writes it. A stream-mode file has no
+// footer: open fails if there is any, and while such a file is open this call fails.
+bool                bcsv_writer_set_footer_metadata (bcsv_writer_t writer, const_bcsv_metadata_t metadata);
+// Before open: seconds since 1970, 0 = unknown. Without it open takes the current time.
+bool                bcsv_writer_set_creation_time   (bcsv_writer_t writer, uint64_t epoch_seconds);
+
 // ============================================================================
 // CSV Reader API
 // ============================================================================
@@ -252,6 +348,7 @@ bool                    bcsv_csv_reader_next     (bcsv_csv_reader_t reader);    
 const_bcsv_row_t        bcsv_csv_reader_row      (const_bcsv_csv_reader_t reader); // current row
 size_t                  bcsv_csv_reader_index    (const_bcsv_csv_reader_t reader);  // rows read so far
 size_t                  bcsv_csv_reader_file_line(const_bcsv_csv_reader_t reader);  // current file line number (1-based)
+size_t                  bcsv_csv_reader_parse_error_count(const_bcsv_csv_reader_t reader); // since open: cells that do not fit their column (read as 0 or false), and lines skipped for their number of cells; since 1.6
 const char*             bcsv_csv_reader_error_msg(const_bcsv_csv_reader_t reader);  // per-handle error message
 
 // ============================================================================
@@ -467,6 +564,48 @@ size_t              bcsv_layout_row_data_size   (const_bcsv_layout_t layout);
 
 // Retrieve file flags as reported by the reader (only valid after open).
 int                 bcsv_reader_file_flags      (const_bcsv_reader_t reader);
+
+// ============================================================================
+// Conversion API (since 1.6)
+// ============================================================================
+// Zero-initialise the structs and set struct_size to sizeof: zero means the default for
+// every field. Later releases add fields at the end. The library accepts smaller structs of
+// older programs, and larger ones of newer programs if the options it does not know are zero.
+typedef struct {
+    size_t                struct_size;         // sizeof(bcsv_convert_options_t)
+    const char*           row_codec;           // "flat", "zoh", "delta", "delta_sparse"; NULL: as in the input
+    const char*           file_codec;          // "stream", "stream_lz4", "packet", "packet_lz4", "packet_lz4_batch",
+                                               // "packet_zstd_batch"; NULL: as in the input
+    const_bcsv_metadata_t header_metadata;     // replaces that of the input; NULL: keep it. Copied, stays the caller's
+    const_bcsv_metadata_t footer_metadata;     // likewise
+    bcsv_format_t         target;              // for 1.5, NULL codecs that 1.5 lacks become "delta" and "packet_lz4_batch"
+    int                   compression_level;   // 1 to 9; 0: as in the input, or the default if the compression changes
+    int                   block_size_kb;       // packet size, 64 to 1048576; 0: as in the input
+    bool                  drop_metadata;       // only for 1.5, which has none: leave it out instead of failing
+    bool                  widen_small_floats;  // only for 1.5: store FLOAT16 and FLOAT8 columns as FLOAT instead of failing
+    bool                  salvage;             // convert the rows before the first damage instead of failing
+    bool                  overwrite;           // replace an existing output file
+} bcsv_convert_options_t;
+
+typedef struct {
+    size_t                struct_size;         // sizeof(bcsv_convert_report_t)
+    uint64_t              rows;                // rows in the output
+    const char* const*    changes;             // what differs from the input, in words, e.g. "row codec: delta_sparse -> delta".
+                                               // Owned by the library, do not free: valid until the next bcsv_convert_file on this thread
+    size_t                change_count;        // number of texts in changes
+    bool                  packets_copied;      // the data was copied, not decoded and written again
+} bcsv_convert_report_t;
+
+// Write a file of any readable version to another path, with other codecs or metadata, or so
+// that programs of bcsv 1.5 can read it. in_filename stays unchanged. The output is read back
+// and compared before it gets its name. options may be NULL (defaults), report too.
+// An interrupted recording (no footer, the last packet or row may be cut) is no error: all
+// complete rows are converted, and changes says that data may be missing. Damage is an error,
+// unless salvage is set; a damaged file header always is.
+// False + bcsv_last_error() on failure: there is no output then, an existing one and
+// *report are unchanged.
+bool                bcsv_convert_file           (const char* in_filename, const char* out_filename,
+                                                 const bcsv_convert_options_t* options, bcsv_convert_report_t* report);
 
 #ifdef __cplusplus
 }

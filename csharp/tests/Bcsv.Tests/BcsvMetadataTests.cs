@@ -3,18 +3,14 @@ using Xunit;
 
 namespace Bcsv.Tests;
 
-/// <summary>
-/// Tests for the transitional <see cref="BcsvMetadata"/> companion reader.
-/// Retire alongside the class when 1.6.0's in-format metadata lands (ToDo E12).
-/// </summary>
+/// <summary>Metadata, creation time and footer state of files (1.6).</summary>
 public class BcsvMetadataTests : IDisposable
 {
     private readonly string _tmpDir;
 
     public BcsvMetadataTests()
     {
-        _tmpDir = Path.Combine(Path.GetTempPath(),
-            "bcsv_meta_tests_" + Guid.NewGuid().ToString("N")[..8]);
+        _tmpDir = Path.Combine(Path.GetTempPath(), "bcsv_meta_tests_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tmpDir);
     }
 
@@ -24,301 +20,332 @@ public class BcsvMetadataTests : IDisposable
         GC.SuppressFinalize(this);
     }
 
-    private string Path_(string name) => Path.Combine(_tmpDir, name);
+    private string TmpFile(string name) => Path.Combine(_tmpDir, name);
 
-    /// <summary>Writes a .bcsv stand-in plus a companion describing it.</summary>
-    private string WritePair(string name, string body, string json, bool patchSize = true)
+    private static BcsvLayout IdValue()
     {
-        string bcsv = Path_(name);
-        File.WriteAllText(bcsv, body);
-        // Always substitute: theory cases embed __BYTES__ to mean "the correct
-        // size", so each case isolates the one field it is corrupting.
-        json = json.Replace("__BYTES__",
-            patchSize ? new FileInfo(bcsv).Length.ToString() : "999999");
-        File.WriteAllText(bcsv + BcsvMetadata.CompanionSuffix, json);
-        return bcsv;
+        var layout = new BcsvLayout();
+        layout.AddColumn("id", ColumnType.Int32).AddColumn("value", ColumnType.Double);
+        return layout;
     }
 
-    private const string TenPairs = """
+    private static void Rows(BcsvWriter writer, int rows)
     {
-      "metadata_json_version": 1,
-      "source_path": "rec.parquet",
-      "source_sha256": "aa841aee",
-      "bcsv_bytes": __BYTES__,
-      "bcsv_rows": 42,
-      "key_value_metadata": {
-        "rotation_contract": "unit_xyzw_v1",
-        "release_id": "rotation-xyzw-v1",
-        "producer_commit": "c7671383e9e865e97459ac9bd2e08fa7b6a97cb6",
-        "producer_code_sha256": "497e3acf",
-        "source_sha256": "aa841aee",
-        "calibration_period": "period_1",
-        "calibration_sha256": "e4ee24d9",
-        "baseline_sha256": "3165192a",
-        "time_alignment": "recomputed_from_raw",
-        "coordinate_alignment": "period_calibration"
-      }
-    }
-    """;
-
-    [Fact]
-    public void CompanionPath_AppendsSuffix()
-        => Assert.Equal("a/b.bcsv.meta.json", BcsvMetadata.CompanionPath("a/b.bcsv"));
-
-    [Fact]
-    public void ReadCompanion_ReturnsNull_WhenAbsent()
-    {
-        string bcsv = Path_("lonely.bcsv");
-        File.WriteAllText(bcsv, "data");
-        Assert.Null(BcsvMetadata.ReadCompanion(bcsv));
+        for (int i = 0; i < rows; i++)
+        {
+            writer.Row.SetInt32(0, i);
+            writer.Row.SetDouble(1, i * 0.5);
+            writer.WriteRow();
+        }
     }
 
-    [Fact]
-    public void ReadCompanion_ReturnsAllTenPairs()
+    private static BcsvMetadata EveryType() => new()
     {
-        string bcsv = WritePair("ok.bcsv", "some data", TenPairs);
-        var meta = BcsvMetadata.ReadCompanion(bcsv);
+        ["null"] = null,
+        ["bool"] = true,
+        ["int64"] = long.MinValue,
+        ["uint64"] = ulong.MaxValue,
+        ["double"] = -0.125,
+        ["string"] = "Grüße\0 after a NUL, \U0001F600",
+        ["empty"] = "",
+        ["json"] = new BcsvJson("{\"a\": [1, 2]}"),
+        ["bytes"] = new byte[] { 0, 1, 0, 255 },
+        ["no bytes"] = Array.Empty<byte>(),
+        ["ключ"] = 1,
+    };
 
-        Assert.NotNull(meta);
-        Assert.Equal(10, meta!.Count);
-        // The clause T13's acceptance check actually asks for.
-        Assert.Equal("unit_xyzw_v1", meta["rotation_contract"]);
-        Assert.Equal("rotation-xyzw-v1", meta["release_id"]);
+    private static void AssertSame(BcsvMetadata expected, BcsvMetadata actual)
+    {
+        Assert.Equal(expected.Count, actual.Count);
+        foreach (var (key, value) in expected)
+        {
+            Assert.True(actual.ContainsKey(key), key);
+            Assert.Equal(value?.GetType(), actual[key]?.GetType());
+            Assert.Equal(value, actual[key]);
+        }
     }
 
-    [Fact]
-    public void ReadCompanion_AcceptsMatchingRowCount()
-    {
-        string bcsv = WritePair("rows.bcsv", "some data", TenPairs);
-        var meta = BcsvMetadata.ReadCompanion(bcsv, expectedRows: 42);
-        Assert.Equal("unit_xyzw_v1", meta!["rotation_contract"]);
-    }
+    // ── The managed dictionary ─────────────────────────────────────────
 
     [Fact]
-    public void ReadCompanion_RejectsMismatchedRowCount()
+    public void Values_AreStoredAsTheTypesOfAFile()
     {
-        string bcsv = WritePair("rows2.bcsv", "some data", TenPairs);
-        var ex = Assert.Throws<BcsvException>(
-            () => BcsvMetadata.ReadCompanion(bcsv, expectedRows: 99));
-        Assert.Contains("does not describe", ex.Message);
+        var m = new BcsvMetadata
+        {
+            ["a"] = (sbyte)-1, ["b"] = (byte)2, ["c"] = (short)-3, ["d"] = (ushort)4,
+            ["e"] = -5, ["f"] = 6u, ["g"] = 7f, ["h"] = 8ul,
+        };
+        foreach (var key in new[] { "a", "b", "c", "d", "e", "f" }) Assert.IsType<long>(m[key]);
+        Assert.IsType<double>(m["g"]);
+        Assert.IsType<ulong>(m["h"]);
+
+        Assert.True(m.TryGet("e", out long e));
+        Assert.Equal(-5, e);
+        Assert.False(m.TryGet("e", out int _));       // strict, like the native getters
+        Assert.False(m.TryGet("h", out long _));
+        Assert.False(m.TryGet("absent", out long _));
+        Assert.Throws<KeyNotFoundException>(() => m["absent"]);
+        Assert.Throws<ArgumentException>(() => m["x"] = 1.5m);
+        Assert.Throws<ArgumentException>(() => m["x"] = new object());
+        Assert.False(m.ContainsKey("x"));
+        Assert.True(m.Remove("a"));
+        Assert.Equal(7, m.Count);
+
+        m.SetColumn(3, "unit", "m/s");
+        Assert.Equal("m/s", m["bcsv.col.3.unit"]);
+        Assert.True(m.TryGetColumn(3, "unit", out string? unit));
+        Assert.Equal("m/s", unit);
+        Assert.False(m.TryGetColumn(2, "unit", out string? _));
     }
 
-    [Fact]
-    public void ReadCompanion_RejectsMismatchedByteSize()
+    // ── Write and read ─────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData("flat", FileFlags.None)]
+    [InlineData("zoh", FileFlags.BatchCompress)]
+    [InlineData("delta", FileFlags.BatchCompress | FileFlags.ZstdCompress)]
+    [InlineData("delta_sparse", FileFlags.BatchCompress)]
+    [InlineData("delta_sparse", FileFlags.BatchCompress | FileFlags.ZstdCompress)]
+    public void HeaderAndFooter_RoundTrip(string rowCodec, FileFlags flags)
     {
-        // Companion claims a size the file does not have: the stale-companion case.
-        string bcsv = WritePair("stale.bcsv", "some data",
-            TenPairs.Replace("__BYTES__", "999999"), patchSize: false);
-        var ex = Assert.Throws<BcsvException>(() => BcsvMetadata.ReadCompanion(bcsv));
-        Assert.Contains("does not describe", ex.Message);
-        Assert.Contains("earlier conversion", ex.Message);
+        var path = TmpFile("meta.bcsv");
+        var header = EveryType();
+        header.SetColumn(0, "unit", "1");
+        header.SetColumn(1, "monotonic", true);
+        var footer = new BcsvMetadata { ["rows"] = 50 };
+        footer.SetColumn(1, "nulls_filled", 3ul);
+
+        using (var layout = IdValue())
+        using (var writer = new BcsvWriter(layout, rowCodec))
+        {
+            writer.SetMetadata(header);
+            writer.Open(path, flags: flags);
+            writer.SetFooterMetadata(footer);   // any time before Close
+            Rows(writer, 50);
+            Assert.True(writer.FileFlags.HasFlag(FileFlags.HeaderMetadata));
+            writer.Close();
+        }
+
+        using var reader = new BcsvReader();
+        reader.Open(path);
+        Assert.True(reader.FileFlags.HasFlag(FileFlags.HeaderMetadata));
+        Assert.Equal(flags.HasFlag(FileFlags.ZstdCompress), reader.FileFlags.HasFlag(FileFlags.ZstdCompress));
+        Assert.Equal(rowCodec == "delta_sparse", reader.FileFlags.HasFlag(FileFlags.DeltaSparse));
+        Assert.True(reader.HasFooter);
+
+        AssertSame(header, reader.HeaderMetadata);
+        AssertSame(footer, reader.FooterMetadata);
+
+        var user = reader.Metadata;   // both, without "bcsv."
+        Assert.Equal(EveryType().Count + 1, user.Count);
+        Assert.Equal(50L, user["rows"]);
+        Assert.DoesNotContain(user, pair => pair.Key.StartsWith("bcsv."));
+        user["rows"] = 0;             // a copy
+        Assert.Equal(50L, reader.Metadata["rows"]);
+        Assert.True(reader.FooterMetadata.TryGetColumn(1, "nulls_filled", out ulong filled));
+        Assert.Equal(3ul, filled);
+
+        int count = 0;
+        while (reader.ReadNext()) Assert.Equal(count++, reader.Row.GetInt32(0));
+        Assert.Equal(50, count);
     }
 
     [Theory]
-    [InlineData("\"bcsv_bytes\": \"invalid\"")]
-    [InlineData("\"bcsv_bytes\": -1")]
-    [InlineData("\"bcsv_bytes\": 12.5")]
-    [InlineData("\"bcsv_bytes\": true")]
-    [InlineData("\"bcsv_bytes\": {}")]
-    [InlineData("\"bcsv_bytes\": __BYTES__, \"bcsv_rows\": \"12\"")]
-    [InlineData("\"bcsv_bytes\": __BYTES__, \"bcsv_rows\": -3")]
-    [InlineData("\"bcsv_bytes\": __BYTES__, \"bcsv_sha256\": \"nothex\"")]
-    [InlineData("\"bcsv_bytes\": __BYTES__, \"bcsv_sha256\": 42")]
-    public void ReadCompanion_RejectsMalformedBindingFields(string binding)
+    [InlineData("delta_sparse", FileFlags.BatchCompress | FileFlags.ZstdCompress)]
+    [InlineData("delta_sparse", FileFlags.None)]
+    public void SmallFloats_WithSparseRowsAndZstd(string rowCodec, FileFlags flags)
     {
-        // A binding field that is present but corrupt must not silently skip
-        // its check: the API promises to throw for a malformed companion.
-        string bcsv = WritePair("mal.bcsv", "some data",
-            "{" + binding + ", \"key_value_metadata\": {\"k\": \"v\"}}");
-        Assert.Throws<BcsvException>(() => BcsvMetadata.ReadCompanion(bcsv, expectedRows: 42));
-    }
-
-    [Fact]
-    public void ReadCompanion_TreatsNullBindingFieldsAsAbsent()
-    {
-        // null is how --no-source-hash / --no-bcsv-hash record "not computed".
-        string bcsv = WritePair("nullbind.bcsv", "some data",
-            "{\"bcsv_bytes\": null, \"bcsv_rows\": null, \"bcsv_sha256\": null, " +
-            "\"key_value_metadata\": {\"k\": \"v\"}}", patchSize: false);
-        Assert.Equal("v", BcsvMetadata.ReadCompanion(bcsv, expectedRows: 7)!["k"]);
-    }
-
-    [Fact]
-    public void ReadCompanion_VerifiesSha256_AndAcceptsAMatch()
-    {
-        string bcsv = Path_("digest.bcsv");
-        File.WriteAllText(bcsv, "payload bytes");
-        string digest = Convert.ToHexString(
-            System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(bcsv)))
-            .ToLowerInvariant();
-        File.WriteAllText(bcsv + BcsvMetadata.CompanionSuffix,
-            "{\"bcsv_sha256\": \"" + digest + "\", \"key_value_metadata\": {\"k\": \"v\"}}");
-        Assert.Equal("v", BcsvMetadata.ReadCompanion(bcsv)!["k"]);
-    }
-
-    [Fact]
-    public void ReadCompanion_RejectsMismatchedSha256()
-    {
-        // The case size-and-rows cannot catch: same shape, different data.
-        string bcsv = Path_("digest2.bcsv");
-        File.WriteAllText(bcsv, "payload bytes");
-        string wrong = new string('a', 64);
-        File.WriteAllText(bcsv + BcsvMetadata.CompanionSuffix,
-            "{\"bcsv_sha256\": \"" + wrong + "\", \"key_value_metadata\": {\"k\": \"v\"}}");
-        var ex = Assert.Throws<BcsvException>(() => BcsvMetadata.ReadCompanion(bcsv));
-        Assert.Contains("SHA-256", ex.Message);
-        Assert.Contains("belongs to different data", ex.Message);
-    }
-
-    /// <summary>Writes a file whose companion records a digest that is valid
-    /// hex but belongs to different data.</summary>
-    private string WriteWrongDigestPair(string name, string extraFields = "")
-    {
-        string bcsv = Path_(name);
-        File.WriteAllText(bcsv, "payload bytes");
-        string wrong = new string('a', 64);
-        File.WriteAllText(bcsv + BcsvMetadata.CompanionSuffix,
-            "{\"bcsv_sha256\": \"" + wrong + "\"" + extraFields +
-            ", \"key_value_metadata\": {\"k\": \"v\"}}");
-        return bcsv;
-    }
-
-    [Fact]
-    public void ReadCompanion_SkipsDigest_WhenVerifyDigestIsFalse()
-    {
-        // The caller that cannot afford to read the file it is about to open
-        // through direct access: the digest is wrong, and is never consulted.
-        string bcsv = WriteWrongDigestPair("skipdigest.bcsv");
-        Assert.Equal("v", BcsvMetadata.ReadCompanion(bcsv, -1, verifyDigest: false)!["k"]);
-        Assert.Throws<BcsvException>(() => BcsvMetadata.ReadCompanion(bcsv, -1, verifyDigest: true));
-    }
-
-    [Fact]
-    public void ReadCompanion_KeepsCheapChecks_WhenVerifyDigestIsFalse()
-    {
-        // Skipping the digest must not turn ReadCompanion into a no-op: the
-        // stale-companion case that bcsv_bytes catches still has to fail.
-        string bcsv = WriteWrongDigestPair("skipdigest_bytes.bcsv", ", \"bcsv_bytes\": 999999");
-        var ex = Assert.Throws<BcsvException>(
-            () => BcsvMetadata.ReadCompanion(bcsv, -1, verifyDigest: false));
-        Assert.Contains("999999-byte file", ex.Message);
-    }
-
-    [Fact]
-    public void ReadCompanion_KeepsRowCheck_WhenVerifyDigestIsFalse()
-    {
-        string bcsv = WriteWrongDigestPair("skipdigest_rows.bcsv", ", \"bcsv_rows\": 42");
-        var ex = Assert.Throws<BcsvException>(
-            () => BcsvMetadata.ReadCompanion(bcsv, expectedRows: 41, verifyDigest: false));
-        Assert.Contains("42 rows", ex.Message);
-    }
-
-    [Fact]
-    public void ReadCompanion_RejectsMalformedDigestField_EvenWhenNotVerifying()
-    {
-        // A present-but-malformed field is a corrupt document either way, and
-        // refusing it costs no I/O.
-        string bcsv = Path_("baddigest.bcsv");
-        File.WriteAllText(bcsv, "payload bytes");
-        File.WriteAllText(bcsv + BcsvMetadata.CompanionSuffix,
-            """{"bcsv_sha256": "not-a-digest", "key_value_metadata": {"k": "v"}}""");
-        var ex = Assert.Throws<BcsvException>(
-            () => BcsvMetadata.ReadCompanion(bcsv, -1, verifyDigest: false));
-        Assert.Contains("not a SHA-256 hex digest", ex.Message);
-    }
-
-    [Fact]
-    public void ReadCompanion_DefaultOverloadStillVerifies()
-    {
-        // The two-argument overload keeps 1.5.16 behaviour exactly.
-        string bcsv = WriteWrongDigestPair("default_verifies.bcsv");
-        Assert.Throws<BcsvException>(() => BcsvMetadata.ReadCompanion(bcsv));
-        Assert.Throws<BcsvException>(() => BcsvMetadata.ReadCompanion(bcsv, -1));
-    }
-
-    [Fact]
-    public void ReadCompanion_ThrowsOnMalformedJson()
-    {
-        string bcsv = WritePair("bad.bcsv", "d", "{not json");
-        var ex = Assert.Throws<BcsvException>(() => BcsvMetadata.ReadCompanion(bcsv));
-        Assert.Contains("not valid JSON", ex.Message);
-    }
-
-    [Fact]
-    public void ReadCompanion_ThrowsWhenSectionMissing()
-    {
-        string bcsv = WritePair("nosec.bcsv", "d", """{"bcsv_bytes": __BYTES__}""");
-        var ex = Assert.Throws<BcsvException>(() => BcsvMetadata.ReadCompanion(bcsv));
-        Assert.Contains("key_value_metadata", ex.Message);
-    }
-
-    [Fact]
-    public void ReadCompanion_ThrowsOnNonStringValue()
-    {
-        string bcsv = WritePair("nonstr.bcsv", "d",
-            """{"bcsv_bytes": __BYTES__, "key_value_metadata": {"n": 5}}""");
-        var ex = Assert.Throws<BcsvException>(() => BcsvMetadata.ReadCompanion(bcsv));
-        Assert.Contains("does not hold a string", ex.Message);
-    }
-
-    [Fact]
-    public void ReadCompanion_HandlesEscapesAndUnicode()
-    {
-        string bcsv = WritePair("esc.bcsv", "d", """
+        var path = TmpFile("small.bcsv");
+        using (var layout = new BcsvLayout())
         {
-          "bcsv_bytes": __BYTES__,
-          "key_value_metadata": {
-            "quote": "a\"b",
-            "backslash": "a\\b",
-            "newline": "a\nb",
-            "tab": "a\tb",
-            "unicode": "世界",
-            "solidus": "a\/b"
-          }
+            layout.AddColumn("h", ColumnType.Float16).AddColumn("a", ColumnType.Float8E4M3)
+                  .AddColumn("b", ColumnType.Float8E5M2);
+            using var writer = new BcsvWriter(layout, rowCodec);
+            writer.Open(path, flags: flags);
+            for (int i = 0; i < 100; i++)
+            {
+                writer.Row.SetFloat16(0, i);
+                writer.Row.SetFloat8(1, i % 8);
+                writer.Row.SetFloat8(2, -(i % 4));
+                writer.WriteRow();
+            }
+            writer.Close();
         }
-        """);
-        var meta = BcsvMetadata.ReadCompanion(bcsv)!;
-        Assert.Equal("a\"b", meta["quote"]);
-        Assert.Equal("a\\b", meta["backslash"]);
-        Assert.Equal("a\nb", meta["newline"]);
-        Assert.Equal("a\tb", meta["tab"]);
-        Assert.Equal("世界", meta["unicode"]);
-        Assert.Equal("a/b", meta["solidus"]);
-    }
 
-    [Fact]
-    public void ReadCompanion_HandlesEmptyMetadataObject()
-    {
-        string bcsv = WritePair("empty.bcsv", "d",
-            """{"bcsv_bytes": __BYTES__, "key_value_metadata": {}}""");
-        var meta = BcsvMetadata.ReadCompanion(bcsv);
-        Assert.NotNull(meta);
-        Assert.Empty(meta!);
-    }
-
-    [Fact]
-    public void ReadCompanion_TolerantOfNullAndUnknownFields()
-    {
-        // source_sha256 is null when --no-source-hash was used; unknown keys
-        // must not break a reader written against an older schema version.
-        string bcsv = WritePair("nulls.bcsv", "d", """
+        using var reader = new BcsvReader();
+        reader.Open(path);
+        Assert.True(reader.FileFlags.HasFlag(FileFlags.DeltaSparse));
+        Assert.Equal(flags.HasFlag(FileFlags.ZstdCompress), reader.FileFlags.HasFlag(FileFlags.ZstdCompress));
+        int rows = 0;
+        while (reader.ReadNext())
         {
-          "bcsv_bytes": __BYTES__,
-          "source_sha256": null,
-          "future_field": ["a", 1, true, null],
-          "key_value_metadata": {"k": "v"}
+            Assert.Equal((float)rows, reader.Row.GetFloat16(0));
+            Assert.Equal((float)(rows % 8), reader.Row.GetFloat8(1));
+            Assert.Equal((float)-(rows % 4), reader.Row.GetFloat8(2));
+            rows++;
         }
-        """);
-        Assert.Equal("v", BcsvMetadata.ReadCompanion(bcsv)!["k"]);
+        Assert.Equal(100, rows);
     }
 
     [Fact]
-    public void ReadCompanion_SkipsBindingCheckWhenFieldsAbsent()
+    public void CreationTime_SetUnknownAndDefault()
     {
-        // A hand-written companion with no binding fields still reads, so the
-        // format stays usable for callers who generate it themselves.
-        string bcsv = WritePair("nobind.bcsv", "d",
-            """{"key_value_metadata": {"k": "v"}}""", patchSize: false);
-        Assert.Equal("v", BcsvMetadata.ReadCompanion(bcsv, expectedRows: 7)!["k"]);
+        using var layout = IdValue();
+        long before = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        foreach (var (time, name) in new (long?, string)[] { (1234567890L, "set"), (0L, "unknown"), (null, "now") })
+        {
+            var path = TmpFile(name);
+            using (var writer = new BcsvWriter(layout))
+            {
+                if (time != null) writer.SetCreationTime(time.Value);
+                writer.Open(path);
+                Rows(writer, 1);
+                writer.Close();
+            }
+            using var reader = new BcsvReader();
+            reader.Open(path);
+            if (time != null) Assert.Equal(time.Value, reader.CreationTime);
+            else Assert.InRange(reader.CreationTime, before, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1);
+        }
+    }
+
+    [Fact]
+    public void Writer_RefusesWhatItCannotStore()
+    {
+        using var layout = IdValue();
+        using var writer = new BcsvWriter(layout);
+        Assert.Throws<ArgumentNullException>(() => writer.SetMetadata(null!));
+        Assert.Throws<ArgumentOutOfRangeException>(() => writer.SetCreationTime(-1));
+        Assert.Throws<BcsvException>(() => writer.SetMetadata(new BcsvMetadata { ["bcsv.new"] = 1 }));
+        Assert.Throws<BcsvException>(() => writer.SetMetadata(new BcsvMetadata { ["bcsv.col.0.unit"] = 1 }));
+        var attribute = new BcsvMetadata();
+        attribute.SetColumn(2, "unit", "m");   // the layout has two columns
+        Assert.Throws<BcsvException>(() => writer.SetMetadata(attribute));
+        Assert.Contains("bcsv_writer_set_metadata", writer.ErrorMessage);
+        // A lone surrogate is not silently replaced.
+        Assert.ThrowsAny<ArgumentException>(() => writer.SetMetadata(new BcsvMetadata { ["k"] = "\uD800" }));
+        writer.SetMetadata(new BcsvMetadata { ["twice"] = 1 });
+        Assert.Throws<BcsvException>(() => writer.SetFooterMetadata(new BcsvMetadata { ["twice"] = 2 }));
+
+        writer.Open(TmpFile("open.bcsv"));
+        Assert.Throws<BcsvException>(() => writer.SetMetadata(new BcsvMetadata()));
+        Assert.Throws<BcsvException>(() => writer.SetCreationTime(1));
+        writer.Close();
+
+        writer.SetFooterMetadata(new BcsvMetadata { ["k"] = 1 });
+        Assert.False(writer.TryOpen(TmpFile("stream.bcsv"), flags: FileFlags.StreamMode));
+
+        writer.Dispose();
+        Assert.Throws<BcsvException>(() => writer.SetMetadata(new BcsvMetadata()));
+    }
+
+    // ── CopyMetadata ───────────────────────────────────────────────────
+
+    [Fact]
+    public void CopyMetadata_TakesTheHeaderAndSelectsColumns()
+    {
+        var source = TmpFile("source.bcsv");
+        var header = new BcsvMetadata { ["name"] = "run 1" };
+        header.SetColumn(0, "unit", "s");
+        header.SetColumn(1, "unit", "V");
+        using (var layout = IdValue())
+        using (var writer = new BcsvWriter(layout))
+        {
+            writer.SetMetadata(header);
+            writer.SetFooterMetadata(new BcsvMetadata { ["footer only"] = 1 });
+            writer.Open(source);
+            writer.Close();
+        }
+
+        using var reader = new BcsvReader();
+        reader.Open(source);
+
+        var same = TmpFile("same.bcsv");
+        using (var layout = IdValue())
+        using (var writer = new BcsvWriter(layout))
+        {
+            writer.CopyMetadata(reader);
+            writer.Open(same);
+            writer.Close();
+        }
+        using var check = new BcsvReader();
+        check.Open(same);
+        AssertSame(header, check.HeaderMetadata);
+        Assert.Equal(0, check.FooterMetadata.Count);
+        check.Close();
+
+        var other = TmpFile("other.bcsv");
+        using (var layout = new BcsvLayout())
+        {
+            layout.AddColumn("volts", ColumnType.Double).AddColumn("new", ColumnType.Int32);
+            using var writer = new BcsvWriter(layout);
+            writer.CopyMetadata(reader, new[] { 1, -1 });
+            writer.Open(other);
+            writer.Close();
+        }
+        check.Open(other);
+        var copied = check.HeaderMetadata;
+        Assert.Equal(2, copied.Count);
+        Assert.Equal("run 1", copied["name"]);
+        Assert.Equal("V", copied["bcsv.col.0.unit"]);
+
+        reader.Close();
+        using var layout2 = IdValue();
+        using var third = new BcsvWriter(layout2);
+        Assert.Throws<BcsvException>(() => third.CopyMetadata(reader));
+        reader.Dispose();
+        Assert.Throws<BcsvException>(() => third.CopyMetadata(reader));
+        Assert.Throws<ArgumentNullException>(() => third.CopyMetadata(null!));
+    }
+
+    // ── Footer and interrupted files ───────────────────────────────────
+
+    [Fact]
+    public void HasFooter_IsFalseForStreamAndInterruptedFiles()
+    {
+        var stream = TmpFile("stream.bcsv");
+        var cut = TmpFile("cut.bcsv");
+        using (var layout = IdValue())
+        using (var writer = new BcsvWriter(layout))
+        {
+            writer.SetMetadata(new BcsvMetadata { ["k"] = "survives" });
+            writer.Open(stream, flags: FileFlags.StreamMode);
+            Rows(writer, 5);
+            writer.Close();
+            writer.SetMetadata(new BcsvMetadata { ["k"] = "survives" });
+            writer.Open(cut);
+            Rows(writer, 5);
+            writer.Close();
+        }
+        var bytes = File.ReadAllBytes(cut);
+        File.WriteAllBytes(cut, bytes[..^1]);   // the footer is cut, all rows are there
+
+        foreach (var (path, rebuild) in new[] { (stream, false), (cut, true) })
+        {
+            using var reader = new BcsvReader();
+            if (rebuild) reader.Open(path, rebuildFooter: true);
+            else reader.Open(path);
+            Assert.False(reader.HasFooter);
+            Assert.Equal("survives", reader.Metadata["k"]);
+            Assert.Equal(0, reader.FooterMetadata.Count);
+            int rows = 0;
+            while (reader.ReadNext()) rows++;
+            Assert.Equal(5, rows);
+        }
+    }
+
+    [Fact]
+    public void ParseErrorCount_CountsCellsAndLines()
+    {
+        var path = TmpFile("bad.csv");
+        File.WriteAllText(path, "id,value\n1,2.5\nx,1\n3\n4,5\n");
+        using var layout = IdValue();
+        using var reader = new BcsvCsvReader(layout);
+        reader.Open(path);
+        Assert.Equal(0, reader.ParseErrorCount);
+        int rows = 0;
+        while (reader.ReadNext()) rows++;
+        Assert.Equal(3, rows);
+        Assert.Equal(2, reader.ParseErrorCount);
     }
 }

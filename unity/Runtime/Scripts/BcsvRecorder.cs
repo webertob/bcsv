@@ -190,6 +190,18 @@ namespace BCSV
                  "it off.")]
         public int autoFlushRows = 0;
 
+        /// <summary>
+        /// Metadata for the header of the next recording, or null. Column numbers in it
+        /// count the channels in the order they were subscribed.
+        /// </summary>
+        public BcsvMetadata Metadata { get; set; }
+
+        /// <summary>
+        /// Metadata for the footer, or null: read by <see cref="EndRecording"/>, so it
+        /// can be set while recording. A recording that is not ended has no footer.
+        /// </summary>
+        public BcsvMetadata FooterMetadata { get; set; }
+
         // ── Observable state ────────────────────────────────────────────────
 
         /// <summary>True between a successful <see cref="BeginRecording"/> and <see cref="EndRecording"/>.</summary>
@@ -648,11 +660,13 @@ namespace BCSV
             try
             {
                 _writer = new BcsvWriter(_layout, rowCodec);
+                if (Metadata != null) _writer.SetMetadata(Metadata);
             }
             catch (Exception ex)
             {
                 Debug.LogError(name + " (BcsvRecorder): could not create the writer — " +
                                ex.Message, this);
+                if (_writer != null) { _writer.Dispose(); _writer = null; }
                 _layout.Dispose(); _layout = null;
                 return false;
             }
@@ -704,6 +718,15 @@ namespace BCSV
             string closeProblem = null;
             if (_writer != null)
             {
+                if (FooterMetadata != null)
+                {
+                    try { _writer.SetFooterMetadata(FooterMetadata); }
+                    catch (Exception ex)
+                    {
+                        Debug.LogError(name + " (BcsvRecorder): the footer metadata is not in " +
+                                       path + " — " + ex.Message, this);
+                    }
+                }
                 // The last rows and the footer are written here, so this is where a
                 // full disk shows. Dispose() alone would not say so.
                 try { _writer.Close(); }

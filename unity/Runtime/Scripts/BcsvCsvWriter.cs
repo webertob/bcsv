@@ -24,7 +24,7 @@ namespace BCSV
         ~BcsvCsvWriter() => Dispose(false);
 
         private NativeLease _lease;   // taken on the first loan of a row or layout
-        internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open() : _lease;
+        internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open(writable: true) : _lease;
 
         public void Dispose()
         {

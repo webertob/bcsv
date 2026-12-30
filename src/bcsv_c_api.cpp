@@ -9,7 +9,10 @@
 
 #include "bcsv/bcsv_c_api.h"
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <functional>
 #include <limits>
 #include <span>
 #include <stdexcept>
@@ -21,6 +24,7 @@
 #include <mutex>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 // Include full implementations (headers + .hpp files)
@@ -34,7 +38,7 @@
 // initial-exec: the hot getters read/write g_has_error on every successful
 // call; without this, a shared library gets global-dynamic TLS and pays a
 // __tls_get_addr PLT call per getter. glibc's static-TLS surplus covers this
-// image (~96 B of TLS segment) even under dlopen. MSVC's TLS is already
+// image (~130 B of TLS segment) even under dlopen. MSVC's TLS is already
 // IE-equivalent.
 #define BCSV_TLS_FAST __attribute__((tls_model("initial-exec")))
 #else
@@ -127,6 +131,9 @@ struct WriterHandle {
     const char* (*filePath_fn)(const void*);
 #endif
     bool (*open_fn)(void*, const char*, bool, size_t, size_t, bcsv::FileFlags);
+    void (*setMetadata_fn)(void*, const bcsv::Metadata&);
+    void (*setFooterMetadata_fn)(void*, const bcsv::Metadata&);
+    void (*setCreationTime_fn)(void*, uint64_t);
 };
 
 /// Factory: wires all function pointers once for a concrete Writer type W.
@@ -152,6 +159,9 @@ WriterHandle* createWriterHandle(W* writer) {
     h->open_fn     = [](void* p, const char* fn, bool ow, size_t cl, size_t bs, bcsv::FileFlags ff) -> bool {
         return static_cast<W*>(p)->open(fn, ow, cl, bs, ff);
     };
+    h->setMetadata_fn       = [](void* p, const bcsv::Metadata& m) { static_cast<W*>(p)->setMetadata(m); };
+    h->setFooterMetadata_fn = [](void* p, const bcsv::Metadata& m) { static_cast<W*>(p)->setFooterMetadata(m); };
+    h->setCreationTime_fn   = [](void* p, uint64_t seconds) { static_cast<W*>(p)->setCreationTime(seconds); };
     return h;
 }
 
@@ -218,7 +228,7 @@ inline const ColumnarReadState* columnar_find(const void* reader) {
 // the correct trade. Create/destroy are cold lifecycle calls (rows are
 // obtained from a writer/reader without allocation), so the mutex never sits
 // on a per-row hot path.
-enum class HandleKind : uint8_t { Row, Sampler, Reader, CsvReader, CsvWriter, Writer, Layout };
+enum class HandleKind : uint8_t { Row, Sampler, Reader, CsvReader, CsvWriter, Writer, Layout, Metadata };
 
 struct HandleRegistry {
     std::mutex mtx;
@@ -421,6 +431,109 @@ Enum checked_enum(const char* what, CEnum value) {
     return static_cast<Enum>(number);
 }
 
+// ---- Metadata (1.6) --------------------------------------------------------
+static_assert(std::variant_size_v<bcsv::MetadataValue> == size_t{BCSV_META_BYTES} + 1 &&
+              std::is_same_v<std::variant_alternative_t<BCSV_META_UINT64, bcsv::MetadataValue>, uint64_t> &&
+              std::is_same_v<std::variant_alternative_t<BCSV_META_JSON, bcsv::MetadataValue>, bcsv::Json>,
+              "bcsv_meta_type_t must match bcsv::MetadataValue");
+
+bcsv_metadata_t new_metadata(bcsv::Metadata metadata) {
+    return reg_register(new bcsv::Metadata(std::move(metadata)), HandleKind::Metadata);
+}
+
+const bcsv::Metadata::Entry& metadata_entry(const_bcsv_metadata_t metadata, size_t index) {
+    const auto& m = *static_cast<const bcsv::Metadata*>(metadata);
+    if (index >= m.size()) throw std::out_of_range("metadata index " + std::to_string(index) + " out of range");
+    return m[index];
+}
+
+[[noreturn]] void metadata_type_error(const bcsv::Metadata::Entry& entry) {
+    static constexpr const char* NAMES[] = {"null", "bool", "int64", "uint64", "double", "string", "json", "bytes"};
+    throw std::runtime_error("the value of '" + entry.first + "' has the type " + NAMES[entry.second.index()]);
+}
+
+/// The value as T, which must be its exact type.
+template<typename T>
+T metadata_value(const_bcsv_metadata_t metadata, size_t index) {
+    const auto& entry = metadata_entry(metadata, index);
+    if (const T* value = std::get_if<T>(&entry.second)) return *value;
+    metadata_type_error(entry);
+}
+
+/// The bytes of a STRING, JSON or BYTES value; never a null pointer.
+std::span<const std::byte> metadata_data(const_bcsv_metadata_t metadata, size_t index) {
+    const auto& entry = metadata_entry(metadata, index);
+    if (const auto* text = std::get_if<std::string>(&entry.second)) return std::as_bytes(std::span(*text));
+    if (const auto* json = std::get_if<bcsv::Json>(&entry.second))  return std::as_bytes(std::span(json->text));
+    const auto* bytes = std::get_if<std::vector<std::byte>>(&entry.second);
+    if (!bytes) metadata_type_error(entry);
+    static constexpr std::byte NOTHING{};
+    return bytes->empty() ? std::span(&NOTHING, 0) : std::span(*bytes);
+}
+
+/// Lengths are checked before anything is copied: a wrong one can reach beyond the caller's memory.
+std::string make_metadata_key(const char* key, size_t len) {
+    if (len > bcsv::MAX_METADATA_KEY_LENGTH) throw std::invalid_argument("the key is longer than 1024 bytes");
+    return std::string(key, len);
+}
+
+bcsv::MetadataValue make_metadata_value(bcsv_meta_type_t type, const void* data, size_t len) {
+    if (!data && len != 0) throw std::invalid_argument("data is NULL");
+    if (len > bcsv::MAX_METADATA_BYTES) throw std::invalid_argument("the value is larger than 32 MiB");
+    const auto* text = data ? static_cast<const char*>(data) : "";
+    switch (type) {
+        case BCSV_META_STRING: return std::string(text, len);
+        case BCSV_META_JSON:   return bcsv::Json{std::string(text, len)};
+        case BCSV_META_BYTES: {
+            const auto bytes = std::as_bytes(std::span(text, len));
+            return std::vector<std::byte>(bytes.begin(), bytes.end());
+        }
+        default: throw std::invalid_argument("type is not STRING, JSON or BYTES");
+    }
+}
+
+// ---- Structs that grow (1.6) ------------------------------------------------
+/// The caller's struct as this release knows it: fields that an older caller lacks are zero.
+/// What a newer caller sets beyond them would be ignored, so it is an error.
+template<typename Struct>
+Struct read_sized_struct(const Struct* from) {
+    const size_t size = from->struct_size;
+    if (size < sizeof(size_t) || size > 4096) throw std::invalid_argument("struct_size is not set");
+    const auto* bytes = reinterpret_cast<const unsigned char*>(from);
+    for (size_t i = sizeof(Struct); i < size; ++i) {
+        if (bytes[i] != 0) throw std::invalid_argument("an option is set that this version of the library does not have");
+    }
+    Struct known{};
+    std::memcpy(&known, from, std::min(size, sizeof(Struct)));
+    return known;
+}
+// A field that is added later must not lie in what is padding for callers of today.
+static_assert(offsetof(bcsv_convert_options_t, overwrite) + sizeof(bool) == sizeof(bcsv_convert_options_t));
+
+bcsv::ConvertOptions convert_options(const bcsv_convert_options_t& from) {
+    if (from.target != BCSV_FORMAT_1_6 && from.target != BCSV_FORMAT_1_5) throw std::invalid_argument("Invalid target");
+    bcsv::ConvertOptions to;
+    to.target = from.target == BCSV_FORMAT_1_5 ? bcsv::FormatTarget::V1_5 : bcsv::FormatTarget::V1_6;
+    if (from.row_codec)  to.row_codec  = from.row_codec;
+    if (from.file_codec) to.file_codec = from.file_codec;
+    if (from.compression_level != 0) to.compression_level = from.compression_level;
+    if (from.block_size_kb != 0)     to.block_size_kb     = from.block_size_kb;
+    if (from.header_metadata) to.header_metadata = *static_cast<const bcsv::Metadata*>(from.header_metadata);
+    if (from.footer_metadata) to.footer_metadata = *static_cast<const bcsv::Metadata*>(from.footer_metadata);
+    to.drop_metadata      = from.drop_metadata;
+    to.widen_small_floats = from.widen_small_floats;
+    to.salvage            = from.salvage;
+    to.overwrite          = from.overwrite;
+    return to;
+}
+
+/// What bcsv_convert_report_t::changes points to.
+struct ConvertChanges {
+    std::vector<std::string> texts;
+    std::vector<const char*> pointers;
+};
+thread_local ConvertChanges g_convert_changes;
+
 /// Validate a contiguous array operation before handing it to Row: negative
 /// start column, missing buffer, and the column range. The range must be checked
 /// here, before the caller builds a std::span: a span over (buf, count) with a
@@ -576,6 +689,9 @@ void bcsv_shutdown(void) {
                         break;
                     case HandleKind::Row:
                         swallow([&]{ delete static_cast<bcsv::Row*>(ptr); });
+                        break;
+                    case HandleKind::Metadata:
+                        swallow([&]{ delete static_cast<bcsv::Metadata*>(ptr); });
                         break;
                     default: break;
                 }
@@ -746,6 +862,96 @@ const char* bcsv_layout_to_string(const_bcsv_layout_t layout) {
 }
 
 // ============================================================================
+// Metadata API
+// ============================================================================
+bcsv_metadata_t bcsv_metadata_create(void) {
+    BCSV_CAPI_TRY_RETURN(__func__, nullptr, new_metadata({}))
+}
+
+void bcsv_metadata_destroy(bcsv_metadata_t metadata) {
+    if (!metadata) return;
+    if (!reg_take(__func__, metadata)) [[unlikely]] return;
+    BCSV_CAPI_TRY_VOID(__func__, delete static_cast<bcsv::Metadata*>(metadata))
+}
+
+size_t bcsv_metadata_count(const_bcsv_metadata_t metadata) {
+    if (null_handle(__func__, metadata)) return 0u;
+    BCSV_CAPI_TRY_RETURN(__func__, 0u, static_cast<const bcsv::Metadata*>(metadata)->size())
+}
+
+size_t bcsv_metadata_find(const_bcsv_metadata_t metadata, const char* key, size_t key_len) {
+    if (null_handle(__func__, metadata) || null_arg(__func__, "key", key)) return SIZE_MAX;
+    BCSV_CAPI_TRY_RETURN(__func__, SIZE_MAX, ([&]() -> size_t {
+        const auto& m = *static_cast<const bcsv::Metadata*>(metadata);
+        const std::string_view wanted(key, key_len);
+        const auto it = std::ranges::lower_bound(m, wanted, std::less<>{}, &bcsv::Metadata::Entry::first);
+        return it != m.end() && it->first == wanted ? static_cast<size_t>(it - m.begin()) : SIZE_MAX;
+    })())
+}
+
+const char* bcsv_metadata_key(const_bcsv_metadata_t metadata, size_t index, size_t* len) {
+    if (null_handle(__func__, metadata)) return nullptr;
+    BCSV_CAPI_TRY_RETURN(__func__, static_cast<const char*>(nullptr), ([&]() {
+        const std::string& key = metadata_entry(metadata, index).first;
+        if (len) *len = key.size();
+        return key.c_str();
+    })())
+}
+
+bcsv_meta_type_t bcsv_metadata_type(const_bcsv_metadata_t metadata, size_t index) {
+    if (null_handle(__func__, metadata)) return (bcsv_meta_type_t)255;
+    BCSV_CAPI_TRY_RETURN(__func__, (bcsv_meta_type_t)255,
+        static_cast<bcsv_meta_type_t>(metadata_entry(metadata, index).second.index()))
+}
+
+#define BCSV_METADATA_GET(T) \
+    if (null_handle(__func__, metadata) || null_arg(__func__, "out", out)) return false; \
+    BCSV_CAPI_TRY_RETURN(__func__, false, (*out = metadata_value<T>(metadata, index), true))
+
+bool bcsv_metadata_get_bool(const_bcsv_metadata_t metadata, size_t index, bool* out) { BCSV_METADATA_GET(bool) }
+bool bcsv_metadata_get_int64(const_bcsv_metadata_t metadata, size_t index, int64_t* out) { BCSV_METADATA_GET(int64_t) }
+bool bcsv_metadata_get_uint64(const_bcsv_metadata_t metadata, size_t index, uint64_t* out) { BCSV_METADATA_GET(uint64_t) }
+bool bcsv_metadata_get_double(const_bcsv_metadata_t metadata, size_t index, double* out) { BCSV_METADATA_GET(double) }
+
+const void* bcsv_metadata_get_data(const_bcsv_metadata_t metadata, size_t index, size_t* len) {
+    if (null_handle(__func__, metadata) || null_arg(__func__, "len", len)) return nullptr;
+    BCSV_CAPI_TRY_RETURN(__func__, static_cast<const void*>(nullptr), ([&]() -> const void* {
+        const auto data = metadata_data(metadata, index);
+        *len = data.size();
+        return data.data();
+    })())
+}
+
+#define BCSV_METADATA_SET(value) \
+    if (null_handle(__func__, metadata) || null_arg(__func__, "key", key)) return false; \
+    BCSV_CAPI_TRY_RETURN(__func__, false, \
+        (static_cast<bcsv::Metadata*>(metadata)->set(make_metadata_key(key, key_len), value), true))
+
+bool bcsv_metadata_set_null(bcsv_metadata_t metadata, const char* key, size_t key_len) { BCSV_METADATA_SET(std::monostate{}) }
+bool bcsv_metadata_set_bool(bcsv_metadata_t metadata, const char* key, size_t key_len, bool value) { BCSV_METADATA_SET(value) }
+bool bcsv_metadata_set_int64(bcsv_metadata_t metadata, const char* key, size_t key_len, int64_t value) { BCSV_METADATA_SET(value) }
+bool bcsv_metadata_set_uint64(bcsv_metadata_t metadata, const char* key, size_t key_len, uint64_t value) { BCSV_METADATA_SET(value) }
+bool bcsv_metadata_set_double(bcsv_metadata_t metadata, const char* key, size_t key_len, double value) { BCSV_METADATA_SET(value) }
+bool bcsv_metadata_set_data(bcsv_metadata_t metadata, const char* key, size_t key_len,
+                            bcsv_meta_type_t type, const void* data, size_t len) {
+    BCSV_METADATA_SET(make_metadata_value(type, data, len))
+}
+
+bool bcsv_metadata_remove(bcsv_metadata_t metadata, const char* key, size_t key_len) {
+    if (null_handle(__func__, metadata) || null_arg(__func__, "key", key)) return false;
+    BCSV_CAPI_TRY_RETURN(__func__, false, static_cast<bcsv::Metadata*>(metadata)->erase({key, key_len}))
+}
+
+bool bcsv_metadata_select_columns(bcsv_metadata_t metadata, const size_t* sources, size_t count) {
+    if (null_handle(__func__, metadata) || (count != 0 && null_arg(__func__, "sources", sources))) return false;
+    BCSV_CAPI_TRY_RETURN(__func__, false, ([&]() {
+        auto& m = *static_cast<bcsv::Metadata*>(metadata);
+        m = m.selectColumns({sources, count});
+        return true;
+    })())
+}
+
+// ============================================================================
 // Reader API
 // ============================================================================
 bcsv_reader_t bcsv_reader_create(void) {
@@ -901,6 +1107,31 @@ const char* bcsv_reader_error_msg(const_bcsv_reader_t reader) {
 uint8_t bcsv_reader_compression_level(const_bcsv_reader_t reader) {
     if (null_handle("bcsv_reader_compression_level", reader)) return 0u;
     BCSV_CAPI_TRY_RETURN("bcsv_reader_compression_level", 0u, static_cast<const bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader)->compressionLevel())
+}
+
+bool bcsv_reader_has_footer(const_bcsv_reader_t reader) {
+    if (null_handle(__func__, reader)) return false;
+    BCSV_CAPI_TRY_RETURN(__func__, false, static_cast<const bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader)->hasFooter())
+}
+
+uint64_t bcsv_reader_creation_time(const_bcsv_reader_t reader) {
+    if (null_handle(__func__, reader)) return 0u;
+    BCSV_CAPI_TRY_RETURN(__func__, 0u, static_cast<const bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader)->fileHeader().getCreationTime())
+}
+
+bcsv_metadata_t bcsv_reader_copy_metadata(const_bcsv_reader_t reader) {
+    if (null_handle(__func__, reader)) return nullptr;
+    BCSV_CAPI_TRY_RETURN(__func__, nullptr, new_metadata(static_cast<const bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader)->metadata()))
+}
+
+bcsv_metadata_t bcsv_reader_copy_header_metadata(const_bcsv_reader_t reader) {
+    if (null_handle(__func__, reader)) return nullptr;
+    BCSV_CAPI_TRY_RETURN(__func__, nullptr, new_metadata(static_cast<const bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader)->headerMetadata()))
+}
+
+bcsv_metadata_t bcsv_reader_copy_footer_metadata(const_bcsv_reader_t reader) {
+    if (null_handle(__func__, reader)) return nullptr;
+    BCSV_CAPI_TRY_RETURN(__func__, nullptr, new_metadata(static_cast<const bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader)->footerMetadata()))
 }
 
 // ============================================================================
@@ -1071,6 +1302,24 @@ int bcsv_writer_file_flags(const_bcsv_writer_t writer) {
     BCSV_CAPI_TRY_RETURN("bcsv_writer_file_flags", 0, h->fileFlags_fn(h->ptr))
 }
 
+bool bcsv_writer_set_metadata(bcsv_writer_t writer, const_bcsv_metadata_t metadata) {
+    if (null_handle(__func__, writer) || null_arg(__func__, "metadata", metadata)) return false;
+    auto* h = static_cast<WriterHandle*>(writer);
+    BCSV_CAPI_TRY_RETURN(__func__, false, (h->setMetadata_fn(h->ptr, *static_cast<const bcsv::Metadata*>(metadata)), true))
+}
+
+bool bcsv_writer_set_footer_metadata(bcsv_writer_t writer, const_bcsv_metadata_t metadata) {
+    if (null_handle(__func__, writer) || null_arg(__func__, "metadata", metadata)) return false;
+    auto* h = static_cast<WriterHandle*>(writer);
+    BCSV_CAPI_TRY_RETURN(__func__, false, (h->setFooterMetadata_fn(h->ptr, *static_cast<const bcsv::Metadata*>(metadata)), true))
+}
+
+bool bcsv_writer_set_creation_time(bcsv_writer_t writer, uint64_t epoch_seconds) {
+    if (null_handle(__func__, writer)) return false;
+    auto* h = static_cast<WriterHandle*>(writer);
+    BCSV_CAPI_TRY_RETURN(__func__, false, (h->setCreationTime_fn(h->ptr, epoch_seconds), true))
+}
+
 // ============================================================================
 // CSV Reader API
 // ============================================================================
@@ -1170,6 +1419,11 @@ size_t bcsv_csv_reader_index(const_bcsv_csv_reader_t reader) {
 size_t bcsv_csv_reader_file_line(const_bcsv_csv_reader_t reader) {
     if (null_handle("bcsv_csv_reader_file_line", reader)) return 0u;
     BCSV_CAPI_TRY_RETURN("bcsv_csv_reader_file_line", 0u, static_cast<const bcsv::CsvReader<bcsv::Layout>*>(reader)->fileLine())
+}
+
+size_t bcsv_csv_reader_parse_error_count(const_bcsv_csv_reader_t reader) {
+    if (null_handle(__func__, reader)) return 0u;
+    BCSV_CAPI_TRY_RETURN(__func__, 0u, static_cast<const bcsv::CsvReader<bcsv::Layout>*>(reader)->parseErrorCount())
 }
 
 const char* bcsv_csv_reader_error_msg(const_bcsv_csv_reader_t reader) {
@@ -2164,6 +2418,28 @@ int bcsv_reader_file_flags(const_bcsv_reader_t reader) {
     if (null_handle("bcsv_reader_file_flags", reader)) return 0;
     BCSV_CAPI_TRY_RETURN("bcsv_reader_file_flags", 0,
         static_cast<int>(static_cast<const bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader)->fileFlags()))
+}
+
+// ============================================================================
+// Conversion API
+// ============================================================================
+bool bcsv_convert_file(const char* in_filename, const char* out_filename,
+                       const bcsv_convert_options_t* options, bcsv_convert_report_t* report) {
+    if (null_arg(__func__, "in_filename", in_filename) || null_arg(__func__, "out_filename", out_filename)) return false;
+    BCSV_CAPI_TRY_RETURN(__func__, false, ([&]() {
+        const size_t report_size = report ? report->struct_size : 0;
+        if (report && report_size < sizeof(size_t)) throw std::invalid_argument("struct_size of the report is not set");
+        auto result = bcsv::convertFile(in_filename, out_filename,
+                                        options ? convert_options(read_sized_struct(options)) : bcsv::ConvertOptions{});
+        if (!report) return true;
+        auto& changes = g_convert_changes;
+        changes.texts = std::move(result.changes);
+        changes.pointers.clear();
+        for (const auto& text : changes.texts) changes.pointers.push_back(text.c_str());
+        const bcsv_convert_report_t known{report_size, result.rows, changes.pointers.data(), changes.pointers.size(), result.packets_copied};
+        std::memcpy(report, &known, std::min(report_size, sizeof(known)));
+        return true;
+    })())
 }
 
 } // extern "C" (columnar)

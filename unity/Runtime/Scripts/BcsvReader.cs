@@ -164,7 +164,7 @@ namespace BCSV
         }
 
         /// <summary>
-        /// Current row (reference — data changes on ReadNext/Read). Do not call its setters:
+        /// Current row (reference — data changes on ReadNext/Read). It is read-only, because
         /// the next row reuses the cells that did not change.
         /// </summary>
         public BcsvRow Row => _row;
@@ -180,6 +180,30 @@ namespace BCSV
         public long CurrentIndex => (long)NativeMethods.bcsv_reader_index(_handle);
         public byte CompressionLevel => NativeMethods.bcsv_reader_compression_level(_handle);
         public FileFlags FileFlags => (FileFlags)NativeMethods.bcsv_reader_file_flags(_handle);
+
+        /// <summary>
+        /// False for stream-mode files, for interrupted files (the writer never reached Close(),
+        /// so rows can be missing at the end) and if the footer is damaged.
+        /// </summary>
+        public bool HasFooter => NativeMethods.bcsv_reader_has_footer(_handle);
+
+        /// <summary>When the file was written, in seconds since 1970; 0 = unknown.</summary>
+        public long CreationTime => (long)NativeMethods.bcsv_reader_creation_time(_handle);
+
+        /// <summary>
+        /// The user's pairs of header and footer, without the reserved "bcsv." keys. Like the two
+        /// below, a new copy on each call, and empty if there is none or no file is open.
+        /// </summary>
+        public BcsvMetadata Metadata =>
+            BcsvMetadata.Take(NativeMethods.bcsv_reader_copy_metadata(_handle), "Metadata");
+
+        /// <summary>All pairs of the header, with column attributes and provenance.</summary>
+        public BcsvMetadata HeaderMetadata =>
+            BcsvMetadata.Take(NativeMethods.bcsv_reader_copy_header_metadata(_handle), "HeaderMetadata");
+
+        /// <summary>All pairs of the footer; empty without a valid one.</summary>
+        public BcsvMetadata FooterMetadata =>
+            BcsvMetadata.Take(NativeMethods.bcsv_reader_copy_footer_metadata(_handle), "FooterMetadata");
 
         /// <summary>
         /// Why the last open or read that returned false or threw did so; empty if that
