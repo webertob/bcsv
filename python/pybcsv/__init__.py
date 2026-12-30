@@ -149,6 +149,8 @@ __all__ = [
     "SamplerMode",
     "SamplerErrorPolicy",
     "SamplerCompileResult",
+    # Conversion
+    "convert_file",
     # Columnar I/O
     "read_columns",
     "write_columns",

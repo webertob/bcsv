@@ -114,7 +114,8 @@ def write_dataframe(df,
                     row_codec: str = "delta",
                     type_hints: Optional[Dict[str, ColumnType]] = None,
                     strict: bool = False,
-                    nan_policy: str = "preserve") -> None:
+                    nan_policy: str = "preserve",
+                    metadata: Optional[Dict[str, Any]] = None) -> None:
     """
     Write a pandas DataFrame to a BCSV file via the C++ columnar path.
 
@@ -140,6 +141,7 @@ def write_dataframe(df,
               replaced with zero/False/empty-string (float NaN becomes 0.0),
               with a warning.
             - "raise": raise ValueError when any column contains NaN/None.
+        metadata: Pairs for the file header, as for Writer.open().
 
     Note: pandas cannot distinguish float NaN from missing (None becomes NaN
     in float columns), so with "preserve" both are written as NaN. Reading
@@ -221,7 +223,7 @@ def write_dataframe(df,
             columns[col_name] = np.ascontiguousarray(col.values)
 
     _write_columns(filename, columns, col_order, col_types,
-                   row_codec, compression_level)
+                   row_codec, compression_level, metadata=metadata)
 
 
 def _widen_to_inferred_types(table):
