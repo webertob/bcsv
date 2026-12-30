@@ -10,7 +10,7 @@
 /** @file file_header_test.cpp  Damaged and cut headers, for every kind of layout. */
 
 #include "support/byte_strings.hpp"
-#include "support/corruption.hpp"
+#include "support/header_bytes.hpp"
 
 #include <bcsv/bcsv.h>
 
@@ -39,7 +39,7 @@ Bytes header() {
     for (const char c : os.str()) bytes.push_back(static_cast<uint8_t>(c));
     bytes = storeLE(bytes, LENGTHS_AT + 2, 2, 0);
     bytes.erase(bytes.begin() + NAMES_AT + 4);
-    return bytes;
+    return bcsv_test::withHeaderChecksum(bytes);
 }
 
 template<typename LayoutType>
@@ -87,7 +87,8 @@ TEST(FileHeaderSchema, CutAfterEveryByte) {
     ASSERT_EQ(readErrorOfAll(good), "");
     for (size_t size = 0; size < good.size(); ++size) {
         const char* reason = size < TYPES_AT ? "Failed to read BCSV header" :
-                             size < NAMES_AT ? "Failed to read column types and name lengths" : "Failed to read column names";
+                             size < NAMES_AT ? "Failed to read column types and name lengths" :
+                             size < good.size() - 4 ? "Failed to read column names" : "Failed to read the header checksum";
         EXPECT_EQ(readErrorOfAll(truncate(good, size)).rfind(reason, 0), 0u) << size;
     }
 }
@@ -96,9 +97,12 @@ TEST(FileHeaderSchema, DamagedLengthsAndTypes) {
     const Bytes good = header();
     for (const uint64_t length : hostileValues(2, good.size(), 4)) {
         const std::string error = readErrorOfAll(storeLE(good, LENGTHS_AT, 2, length));
-        EXPECT_EQ(error.empty(), length < 4) << length << ": " << error;
+        // A shorter name is one that ends earlier: only the checksum can tell.
+        EXPECT_EQ(error.rfind(length < 4 ? "Header checksum failed" : "Failed to read", 0), 0u) << length << ": " << error;
     }
-    EXPECT_NE(readErrorOfAll(storeLE(good, TYPES_AT + 1, 1, 99)).find("Invalid column type (99) at column index 1"), std::string::npos);
+    const Bytes badType = storeLE(good, TYPES_AT + 1, 1, 99);
+    EXPECT_EQ(readErrorOfAll(badType).rfind("Header checksum failed", 0), 0u);
+    EXPECT_NE(readErrorOfAll(bcsv_test::withHeaderChecksum(badType)).find("Invalid column type (99) at column index 1"), std::string::npos);
 }
 
 TEST(FileHeaderSchema, AFailedReadLeavesTheLayoutWithoutColumns) {
@@ -118,8 +122,8 @@ TEST(FileHeaderSchema, StaticLayoutMustFit) {
 
 TEST(FileHeaderSchema, ABlockMustHaveExactlyTheSizeItStates) {
     const Bytes good = header();
-    const auto block = std::as_bytes(std::span(good)).subspan(TYPES_AT);
-    EXPECT_EQ(detail::parseSchemaBlock(block, N, BCSV_MAGIC_1_6).names[2], "text");
+    const auto block = std::as_bytes(std::span(good)).subspan(TYPES_AT, good.size() - TYPES_AT - 4);
+    EXPECT_EQ(detail::parseSchemaBlock(block, N, BCSV_MAGIC_1_6)[2].name, "text");
     std::vector<std::byte> longer(block.begin(), block.end());
     longer.push_back({});
     for (const auto bad : {block.first(block.size() - 1), block.first(N), block.first(0), std::span<const std::byte>(longer)}) {

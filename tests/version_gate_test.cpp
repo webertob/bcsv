@@ -23,13 +23,12 @@
  * reason that is safe, so it is tested here.
  *
  * Files start with the magic BCS1 since 1.6, before with BCSV; magic and version
- * must fit together. A closed file without 1.6 features differs from one of 1.5 in
- * nothing else, so stampAs1_5() makes one.
+ * must fit together. asFileOf1_5() makes a file of 1.5 from one without 1.6 features.
  *
  * The version fields sit at fixed offsets in the 24-byte header
  * (12 = major, 13 = minor, 14 = patch), so each case writes a real file and
- * patches one byte — no checksum covers the header, and the footer's offsets
- * are unaffected because the header's size does not change.
+ * patches one byte. The checksum at the end of the header is only looked at
+ * after all of this, and is made right where the file must be read.
  */
 
 #include <gtest/gtest.h>
@@ -42,7 +41,7 @@
 #include <string>
 #include <utility>
 #include "test_temp_utils.h"
-#include "v16/support/corruption.hpp"
+#include "v16/support/header_bytes.hpp"
 
 namespace {
 
@@ -93,9 +92,12 @@ protected:
         ASSERT_TRUE(f.good());
     }
 
-    static void stampAs1_5(const fs::path& path) {
-        patchByte(path, kMagicEnd, 'V');
-        patchByte(path, kMinorOffset, 5);
+    static void makeFileOf1_5(const fs::path& path) {
+        bcsv_test::corrupt::writeFile(path, bcsv_test::asFileOf1_5(bcsv_test::corrupt::readFile(path)));
+    }
+
+    static void repairHeaderChecksum(const fs::path& path) {
+        bcsv_test::corrupt::writeFile(path, bcsv_test::withHeaderChecksum(bcsv_test::corrupt::readFile(path)));
     }
 
     static uint16_t storedFlags(const fs::path& path) {
@@ -158,7 +160,8 @@ TEST_F(VersionGateTest, UnknownFlagBitsAreIgnoredIn1_5AndRefusedIn1_6) {
         expectRefused(path, "unknown bits");
     }
 
-    stampAs1_5(path);
+    path = writeFile("unknown_flag.bcsv");
+    makeFileOf1_5(path);
     storeFlags(path, static_cast<uint16_t>(good | 0xFFE0));
     expectReadsBack(path);
     bcsv::Reader<bcsv::Layout> reader;
@@ -168,15 +171,18 @@ TEST_F(VersionGateTest, UnknownFlagBitsAreIgnoredIn1_5AndRefusedIn1_6) {
 
 TEST_F(VersionGateTest, TwoRowCodecs) {
     fs::path path = writeFile("two_codecs.bcsv");
-    storeFlags(path, static_cast<uint16_t>(storedFlags(path) | 0x0001));   // DELTA_ENCODING is set already
+    const auto addZeroOrderHold = [&] { storeFlags(path, static_cast<uint16_t>(storedFlags(path) | 0x0001)); };
+    addZeroOrderHold();   // DELTA_ENCODING is set already
     expectRefused(path, "more than one row codec");
-    stampAs1_5(path);   // there DELTA_ENCODING wins
+    path = writeFile("two_codecs.bcsv");
+    makeFileOf1_5(path);
+    addZeroOrderHold();   // there DELTA_ENCODING wins
     expectReadsBack(path);
 }
 
 TEST_F(VersionGateTest, OlderMinorIsAccepted) {
     fs::path path = writeFile("older_minor.bcsv");
-    stampAs1_5(path);
+    makeFileOf1_5(path);
     expectReadsBack(path);
 }
 
@@ -284,7 +290,7 @@ TEST_F(VersionGateTest, ShortHeaderOfTheFirstReleasesIsRefused) {
 // whatever the creation time.
 TEST_F(VersionGateTest, TodaysHeaderStampedAsAnOldVersionIsRead) {
     fs::path path = writeFile("stamped.bcsv");
-    stampAs1_5(path);
+    makeFileOf1_5(path);
     patchByte(path, kMinorOffset, 0);
     patchByte(path, kPatchOffset, 3);
     for (uint8_t low : {uint8_t{0}, uint8_t{1}, uint8_t{2}}) {
@@ -343,12 +349,14 @@ TEST_F(VersionGateTest, NewerPatchIsAccepted) {
     ASSERT_LT(bcsv::version::PATCH, 255) << "patch cannot be incremented in a uint8";
     fs::path path = writeFile("newer_patch.bcsv");
     patchByte(path, kPatchOffset, static_cast<uint8_t>(bcsv::version::PATCH + 1));
+    repairHeaderChecksum(path);
     expectReadsBack(path);
 }
 
 TEST_F(VersionGateTest, OlderPatchIsAccepted) {
     fs::path path = writeFile("older_patch.bcsv");
     patchByte(path, kPatchOffset, 0);
+    repairHeaderChecksum(path);
     expectReadsBack(path);
 }
 

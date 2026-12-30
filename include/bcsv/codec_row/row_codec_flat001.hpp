@@ -128,7 +128,7 @@ inline std::span<std::byte> RowCodecFlat001<LayoutType>::serialize(
         }
     }
 
-    return {&buffer[off_row], buffer.size() - off_row};
+    return {buffer.data() + off_row, buffer.size() - off_row};
 }
 
 

@@ -14,9 +14,14 @@
 #include <algorithm>
 #include <istream>
 #include <ostream>
-#include <cstring>
+#include <stdexcept>
+#include <utility>
 #include "definitions.h"
+#include "byte_buffer.h"
 #include "checksum.hpp"
+#include "metadata.h"
+#include "packet_header.h"
+#include "section.h"
 
 namespace bcsv {
 
@@ -46,44 +51,19 @@ namespace bcsv {
     using PacketIndex = std::vector<PacketIndexEntry>;
 
     /**
-     * @brief File index structure for BCSV v1.3.0 streaming format
-     * 
-     * The file index is written at EOF when the file is closed. It provides:
-     * - Fast random access to any packet
-     * - Instant row count lookup
-     * - Last packet payload checksum validation
-     * - Integrity validation via index checksum
-     * 
-     * File Index Layout:
-     * ```
-     * Offset            | Size      | Field
-     * ------------------|-----------|------------------------------------------
-     * indexStartOffset  | 4 bytes   | Magic: "BIDX"
-     * +4                | N×16 bytes| Packet index entries (headerOffset, firstRowIndex)
-     * +4+N×16           | 4 bytes   | Magic: "EIDX"
-     * +8+N×16           | 4 bytes   | startOffset (bytes from EOF to "BIDX")
-     * +12+N×16          | 8 bytes   | rowCount
-     * +20+N×16          | 8 bytes   | checksum (xxHash64 of entire index)
-     * ```
-     * 
-     * Footer is always at fixed offset from EOF: `-24 bytes`
-     * 
-     * Total size = 28 + N×16 bytes (where N = number of packets)
-     * Example: 1000 packets = 16,028 bytes (~16 KB)
-     * 
-     * Note: start_offset is uint32_t (max ~4GB footer = ~268M packets).
-     * This does NOT limit overall file size — PacketIndexEntry::byte_offset
-     * uses uint64_t for file-level addressing.
+     * @brief The end of a packet file: optional metadata, index of the packets, row count, checksum
+     *
+     * Format: docs/FORMAT.md section 8. It starts with "BIDX", or with "BID2" if it has
+     * metadata, and ends with the ConstSection, which is found at 24 bytes before the end of the file.
      */
-
     class FileFooter {
     public: 
         #pragma pack(push, 1)
         struct ConstSection {
             uint32_t start_magic;      ///< "EIDX" magic number
-            uint32_t start_offset;     ///< Bytes from EOF to "BIDX" (footer size)
+            uint32_t start_offset;     ///< Size of the whole footer
             uint64_t row_count;        ///< Total number of rows in file
-            uint64_t checksum;         ///< xxHash64 of entire index (from "BIDX" to totalRowCount)
+            uint64_t checksum;         ///< xxHash64 of the footer up to here
             
             ConstSection(uint32_t startOffset = 0, uint64_t totalRows = 0)
                 : start_magic(FOOTER_EIDX_MAGIC)
@@ -95,21 +75,12 @@ namespace bcsv {
         #pragma pack(pop)
         static_assert(sizeof(ConstSection) == 24, "FileFooter must be exactly 24 bytes");
 
-        /**
-         * @brief Default constructor
-         */
-        FileFooter(PacketIndex index = PacketIndex(), uint64_t totalRowCount = 0)
+        /// @param metadataSection  a complete METADATA section, or empty: written as it is
+        FileFooter(PacketIndex index = PacketIndex(), uint64_t totalRowCount = 0, ByteBuffer metadataSection = {})
             : packet_index_(std::move(index))
             , const_section_(0, totalRowCount)
-        {
-            const_section_.start_offset = static_cast<uint32_t>(encodedSize());
-        }
-        
-        bool hasValidIndex() const
-        {
-            // check if packeIndex size matches totalRowCount
-            return !packet_index_.empty() && const_section_.row_count > 0;
-        }
+            , metadata_section_(std::move(metadataSection))
+        {}
 
         /// A NO_FILE_INDEX file has a checksummed minimal footer with
         /// row_count > 0 and an empty packet index.  Direct access needs a
@@ -127,9 +98,8 @@ namespace bcsv {
         /// for every flush() with no row since the previous one (also at the
         /// start of a file, and in a file that ends with 0 rows). findPacket()
         /// returns the last entry with a given first_row, i.e. the packet that
-        /// holds the row.  (Byte offsets are additionally checked against the
-        /// file bounds by ReaderDirectAccess::open.)  An empty index with
-        /// rows > 0 is the legitimate NO_FILE_INDEX minimal footer.
+        /// holds the row.  An empty index with rows > 0 is the legitimate
+        /// NO_FILE_INDEX minimal footer.
         bool validateIndexInvariants() const {
             if (packet_index_.empty()) {
                 return true;
@@ -182,7 +152,19 @@ namespace bcsv {
         void addPacketEntry(uint64_t byteOffset, uint64_t firstRow) {
             packet_index_.emplace_back(byteOffset, firstRow);
         }
-                
+
+        /// Replace the index and the row count; the metadata stays.
+        void setIndex(PacketIndex index, uint64_t totalRowCount) {
+            packet_index_ = std::move(index);
+            const_section_.row_count = totalRowCount;
+        }
+
+        /// The metadata that read() found; empty if there is none.
+        const Metadata& metadata() const { return metadata_; }
+
+        /// The same as it is stored in the file, to pass it on to another footer.
+        const ByteBuffer& metadataSection() const { return metadata_section_; }
+
         /**
          * @brief Access to files total row count
          */
@@ -197,153 +179,109 @@ namespace bcsv {
             return const_section_.row_count;
         }
         
-        /**
-         * @brief Clear all index data
-         */
-        void clear() {
-            packet_index_.clear();
-            const_section_.start_offset = static_cast<uint32_t>(encodedSize());
-            const_section_.row_count = 0;
-            const_section_.checksum = 0;
-        }
-                
-        /**
-         * @brief Calculate total size of serialized index
-         * @return Size in bytes
-         */
+        /// Back to a footer without packets, rows and metadata.
+        void clear() { *this = FileFooter(); }
+
+        /// Size of the footer in the file.
         size_t encodedSize() const {
-            return  4                                                   // "BIDX" magic
-                    + packet_index_.size() * sizeof(PacketIndexEntry)    // Packet entries
-                    + sizeof(ConstSection);                             // Footer
+            return sizeof(uint32_t) + metadata_section_.size() +   // magic
+                   packet_index_.size() * sizeof(PacketIndexEntry) + sizeof(ConstSection);
         }
-        
-        /**
-         * @brief Write file index to stream
-         * 
-         * Writes the complete index structure with checksum validation.
-         * Format:
-         * 1. "BIDX" magic (4 bytes)
-         * 2. Packet entries (N × 16 bytes)
-         * 3. "EIDX" magic (4 bytes)
-         * 4. startOffset (4 bytes) - bytes from EOF to "BIDX" (footer size)
-         * 5. rowCount (8 bytes) - total number of rows in file
-         * 6. checksum (8 bytes) - xxHash64 of bytes 0 to rowCount
-         * 
-         * @param stream Output stream to write to
-         * @return true if write successful
-         */
+
+        /// @return false if the stream failed, or if the footer is larger than its 32-bit size field can say
         bool write(std::ostream& stream) {
-            // Checkstream state
-            if (!stream.good()) {
+            if (!stream.good() || encodedSize() > UINT32_MAX) {
                 return false;
             }
-            // Update indexStartOffset  
             const_section_.start_offset = static_cast<uint32_t>(encodedSize());
+            const uint32_t magic = metadata_section_.empty() ? FOOTER_BIDX_MAGIC : FOOTER_BID2_MAGIC;
 
-            // Calculate checksum
             Checksum::Streaming checksum;
-            checksum.update(MAGIC_BYTES_FOOTER_BIDX, 4);
-            checksum.update(packet_index_.data(), packet_index_.size() * sizeof(PacketIndexEntry));
-            checksum.update(&const_section_, sizeof(ConstSection) - sizeof(const_section_.checksum));
+            const auto put = [&](const void* data, size_t size) {
+                checksum.update(data, size);
+                stream.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
+            };
+            put(&magic, sizeof(magic));
+            put(metadata_section_.data(), metadata_section_.size());
+            put(packet_index_.data(), packet_index_.size() * sizeof(PacketIndexEntry));
+            put(&const_section_, sizeof(ConstSection) - sizeof(const_section_.checksum));
             const_section_.checksum = checksum.finalize();
-
-            // Write to stream
-            stream.write(MAGIC_BYTES_FOOTER_BIDX, 4);
-            stream.write(reinterpret_cast<const char*>(packet_index_.data()), packet_index_.size() * sizeof(PacketIndexEntry));
-            stream.write(reinterpret_cast<const char*>(&const_section_), sizeof(ConstSection));
+            put(&const_section_.checksum, sizeof(const_section_.checksum));
             return stream.good();
         }
-        
-        /**
-         * @brief Read file index from stream
-         * 
-         * Reads and validates the complete index structure.
-         * 
-         * @param stream Input stream positioned at footer (trailer is -24 bytes from EOF)
-         * @return true if read successful and checksums valid
-         */
-        bool read(std::istream& stream) {
-            // Check stream state
-            if (!stream.good()) {
-                return false;
+
+        /// Read and verify the whole footer at the end of the stream. Moves the position of the stream.
+        /// @param headerSize  FileHeader::headerSize(): the first packet must start there, and all must end
+        ///                    before the footer. 0: the packet offsets are not compared with the file.
+        /// @return false if the footer is missing or damaged in any way; it is empty then
+        bool read(std::istream& stream, uint64_t headerSize = 0) {
+            clear();
+            try {
+                if (readAndVerify(stream, headerSize)) return true;
+            } catch (const std::runtime_error&) {
+                // the metadata section is damaged
             }
+            clear();
+            return false;
+        }
 
-            // store current position
-            std::streampos originalPos = stream.tellg();
-
-            // Seek to footer position
-            stream.seekg(-static_cast<std::streamoff>(sizeof(ConstSection)), std::ios::end);
-
-            // read FileFooter's ConstSection
-            stream.read(reinterpret_cast<char*>(&const_section_), sizeof(ConstSection));
-            
-            if (!stream.good() || const_section_.start_magic != FOOTER_EIDX_MAGIC) {
-                stream.seekg(originalPos);
-                return false;
-            }
-
-            // Validate start_offset before any arithmetic on it: it must
-            // cover at least magic + ConstSection (or `indexSize` below
-            // underflows size_t), and it cannot reach past the start of the
-            // file (this also bounds the index allocation by the file size).
+    private:
+        bool readAndVerify(std::istream& stream, uint64_t headerSize) {
+            const auto read = [&stream](void* data, size_t size) {
+                stream.read(static_cast<char*>(data), static_cast<std::streamsize>(size));
+                return stream.good();
+            };
             stream.seekg(0, std::ios::end);
             const std::streamoff fileSize = stream.tellg();
-            if (const_section_.start_offset < sizeof(ConstSection) + 4 ||
-                static_cast<std::streamoff>(const_section_.start_offset) > fileSize) {
-                stream.seekg(originalPos);
+            stream.seekg(-static_cast<std::streamoff>(sizeof(ConstSection)), std::ios::end);
+            if (!read(&const_section_, sizeof(ConstSection)) || const_section_.start_magic != FOOTER_EIDX_MAGIC) {
                 return false;
             }
 
-            // Seek to index start
-            stream.seekg(-static_cast<int64_t>(const_section_.start_offset), std::ios::end);
-            
-            // Read start magic
-            char startMagic[4];
-            stream.read(startMagic, 4);
-            if (!stream.good() || std::memcmp(startMagic, "BIDX", 4) != 0) {
-                stream.seekg(originalPos);
+            // The size bounds everything below, also the memory for it, by what the file holds.
+            uint32_t magic = 0;
+            const uint64_t size = const_section_.start_offset;
+            if (size < sizeof(magic) + sizeof(ConstSection) ||
+                headerSize + size > static_cast<uint64_t>(fileSize)) {
+                return false;
+            }
+            const uint64_t start = static_cast<uint64_t>(fileSize) - size;
+            stream.seekg(static_cast<std::streamoff>(start));
+            if (!read(&magic, sizeof(magic)) || !detail::isFooterMagic(magic)) {
+                return false;
+            }
+            uint64_t left = size - sizeof(magic) - sizeof(ConstSection);
+            if (magic == FOOTER_BID2_MAGIC) {
+                metadata_section_ = readSection(stream, SectionId::METADATA, MAX_METADATA_BYTES, left);
+                metadata_ = Metadata::decode(decodeSection(metadata_section_, SectionId::METADATA));
+                left -= metadata_section_.size();
+            }
+            if (left % sizeof(PacketIndexEntry) != 0) {
+                return false;
+            }
+            packet_index_.resize(static_cast<size_t>(left / sizeof(PacketIndexEntry)));
+            if (!read(packet_index_.data(), static_cast<size_t>(left))) {
                 return false;
             }
 
-            // Calculate number of packet entries
-            size_t indexSize = const_section_.start_offset - sizeof(ConstSection) - sizeof(startMagic);
-            if (indexSize % sizeof(PacketIndexEntry) != 0) {
-                stream.seekg(originalPos);
-                return false;
-            }
-            size_t entryCount = indexSize / sizeof(PacketIndexEntry);
-
-            // Read packet entries
-            packet_index_.resize(entryCount);
-            stream.read(reinterpret_cast<char*>(packet_index_.data()), indexSize);
-            if (!stream.good()) {
-                stream.seekg(originalPos);
-                return false;
-            }
-
-            // validate checksum
             Checksum::Streaming checksum;
-            checksum.update(startMagic, 4);
-            checksum.update(packet_index_.data(), indexSize);
+            checksum.update(&magic, sizeof(magic));
+            checksum.update(metadata_section_);
+            checksum.update(packet_index_.data(), static_cast<size_t>(left));
             checksum.update(&const_section_, sizeof(ConstSection) - sizeof(const_section_.checksum));
-            uint64_t calculatedChecksum = checksum.finalize();
-            if (calculatedChecksum != const_section_.checksum) {
-                packet_index_.clear();
-                stream.seekg(originalPos);
+            if (checksum.finalize() != const_section_.checksum || !validateIndexInvariants()) {
                 return false;
             }
-            const_section_.checksum = calculatedChecksum;
-            if (!validateIndexInvariants()) {
-                packet_index_.clear();
-                stream.seekg(originalPos);
-                return false;
-            }
-            return true;
+            // The offsets increase, so the first and the last one stand for all.
+            return headerSize == 0 || packet_index_.empty() ||
+                   (packet_index_.front().byte_offset == headerSize &&
+                    packet_index_.back().byte_offset <= start - sizeof(PacketHeader));
         }
-                
-    private:
+
         PacketIndex   packet_index_;
         ConstSection  const_section_;
+        ByteBuffer    metadata_section_;   // complete, as it is stored
+        Metadata      metadata_;           // what read() decoded from it
     };
     
 } // namespace bcsv

@@ -37,9 +37,9 @@ namespace bcsv::detail {
 
     /// A short header as today's: fixed part, columns and size in the file.
     struct ShortHeader {
-        FileHeader::ConstSection fixed;
-        Schema                   schema;
-        size_t                   size;
+        FileHeader::ConstSection      fixed;
+        std::vector<ColumnDefinition> columns;
+        size_t                        size;
     };
 
     /// Reads a short header from the start of the stream. The version bytes in it are not
@@ -53,7 +53,7 @@ namespace bcsv::detail {
         fixed.flags &= static_cast<uint16_t>(FileFlags::ZERO_ORDER_HOLD | FileFlags::NO_FILE_INDEX | FileFlags::STREAM_MODE);
         try {
             const ByteBuffer block = readSchemaBlock(stream, fixed.column_count);
-            Schema schema = parseSchemaBlock(block, fixed.column_count, fixed.magic);
+            auto columns = parseSchemaBlock(block, fixed.column_count, fixed.magic);
 
             // The sizes alone also fit for some files of 1.0 and 1.1. Those have no footer, packets with
             // another header and no stream mode, whose rows have no mark. A file of 1.2 that ends here
@@ -66,7 +66,7 @@ namespace bcsv::detail {
             const bool fits = isPacket || next.magic == FOOTER_BIDX_MAGIC ||
                               hasFlag(static_cast<FileFlags>(fixed.flags), FileFlags::STREAM_MODE);
             if (fits && fixed.packet_size <= MAX_PACKET_SIZE) {
-                return {fixed, std::move(schema), 16 + block.size()};
+                return {fixed, std::move(columns), 16 + block.size()};
             }
         } catch (const std::runtime_error&) {
             // Refused below: the reason would describe a format that the file probably does not have.

@@ -363,6 +363,18 @@ TEST_F(FormatHardeningTest, HeaderCumulativeNameCapEnforcedOnWrite) {
     EXPECT_THROW(header.writeToBinary(os, layout), std::runtime_error);
 }
 
+/// A header with a plain schema block; the writer would compress one with many columns.
+template<typename LayoutType>
+static std::string plainHeader(const LayoutType& layout) {
+    std::ostringstream os(std::ios::binary);
+    bcsv::FileHeader(1, 1).writeToBinary(os, bcsv::Layout({{"x", bcsv::ColumnType::INT8}}));
+    std::string bytes = os.str().substr(0, bcsv::FileHeader::FIXED_HEADER_SIZE);
+    const uint16_t columns = static_cast<uint16_t>(layout.columnCount());
+    std::memcpy(&bytes[offsetof(bcsv::FileHeader::ConstSection, column_count)], &columns, sizeof(columns));
+    const bcsv::ByteBuffer schema = bcsv::detail::encodeSchemaBlock(layout);
+    return bytes.append(reinterpret_cast<const char*>(schema.data()), schema.size());
+}
+
 TEST_F(FormatHardeningTest, HeaderCumulativeNameCapEnforcedOnRead) {
     // Write a valid 300-column header with unique fixed-width (4-char)
     // names, then patch every name-length field to 65535 (cumulative
@@ -377,10 +389,7 @@ TEST_F(FormatHardeningTest, HeaderCumulativeNameCapEnforcedOnRead) {
     }
     bcsv::Layout layout(names, types);
 
-    bcsv::FileHeader header(layout.columnCount(), 1);
-    std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
-    header.writeToBinary(ss, layout);
-    std::string bytes = ss.str();
+    std::string bytes = plainHeader(layout);
 
     // The name-length array is the unique run of 300 consecutive uint16 == 4.
     std::string pattern(600, '\0');
@@ -652,10 +661,7 @@ TEST_F(FormatHardeningTest, StaticHeaderRejectsCumulativeNameCap) {
     for (size_t i = 0; i < kCols; ++i) names[i] = "c" + std::to_string(i);
     Static257Layout layout(names);
 
-    bcsv::FileHeader hdr(kCols, 1);
-    std::ostringstream os(std::ios::binary);
-    hdr.writeToBinary(os, layout);
-    std::string bytes = os.str();
+    std::string bytes = plainHeader(layout);
 
     // Name-length array starts after fixed header + column-type array.
     const size_t lengthsOffset = bcsv::FileHeader::FIXED_HEADER_SIZE + kCols;
@@ -962,7 +968,7 @@ TEST_F(FooterHardeningTest, CraftedFooterOutOfFileOffsetRejectedAndRebuildable) 
     bcsv::ReaderDirectAccess<bcsv::Layout> reader;
     EXPECT_FALSE(reader.open(path));
     EXPECT_FALSE(reader.isOpen());
-    EXPECT_NE(reader.getErrorMsg().find("offset"), std::string::npos)
+    EXPECT_NE(reader.getErrorMsg().find("FileFooter missing or invalid"), std::string::npos)
         << reader.getErrorMsg();
 
     // rebuildFooter=true rescans the packets and succeeds.
@@ -1050,6 +1056,49 @@ TEST_F(FormatHardeningTest, ZoHRepeatAsFirstRowOfPacketRejected) {
     EXPECT_EQ(reader.row().get<int32_t>(0), 42);
     EXPECT_THROW(reader.readNext(), std::runtime_error);
     reader.close();
+}
+
+// ── Row of length 0 where it cannot repeat a row: direct access rejects it too ──
+
+TEST_F(FormatHardeningTest, DirectAccessRejectsARowOfLengthZeroWithNothingToRepeat) {
+    const bcsv::Layout layout({"v"}, {bcsv::ColumnType::INT32});
+    const auto writeRows = [&](auto rowCodec, bcsv::FileFlags flags, const std::vector<bool>& lengthZero) {
+        const fs::path path = dir_ / "length_zero.bcsv";
+        std::ofstream os(path, std::ios::binary);
+        bcsv::FileHeader header(layout.columnCount(), 0);
+        header.setFlags(flags);
+        header.writeToBinary(os, layout);
+        rowCodec.setup(layout);
+        rowCodec.reset();
+        bcsv::FileCodecPacket001 fileCodec;
+        fileCodec.setupWrite(os, header);
+        fileCodec.beginWrite(os, 0);
+        bcsv::Row row(layout);
+        bcsv::ByteBuffer buf;
+        for (size_t r = 0; r < lengthZero.size(); ++r) {
+            row.set<int32_t>(0, static_cast<int32_t>(r) * 10 + 7);
+            fileCodec.writeRow(os, lengthZero[r] ? std::span<const std::byte>{} : rowCodec.serialize(row, buf));
+        }
+        fileCodec.finalize(os, lengthZero.size());
+        return path;
+    };
+    const auto expectRejected = [](const fs::path& path) {
+        bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+        ASSERT_TRUE(reader.open(path, true)) << reader.getErrorMsg();
+        ASSERT_EQ(reader.rowCount(), 3u);
+        for (size_t r = 0; r < 3; ++r) EXPECT_FALSE(reader.read(r)) << "row " << r;
+        EXPECT_NE(reader.getErrorMsg().find("has length 0"), std::string::npos) << reader.getErrorMsg();
+    };
+    using bcsv::FileFlags;
+    expectRejected(writeRows(bcsv::RowCodecDelta002<bcsv::Layout>(), FileFlags::DELTA_ENCODING, {false, true, false}));
+    expectRejected(writeRows(bcsv::RowCodecFlat001<bcsv::Layout>(), FileFlags::NONE, {false, true, false}));
+    expectRejected(writeRows(bcsv::RowCodecZoH001<bcsv::Layout>(), FileFlags::ZERO_ORDER_HOLD, {true, false, false}));
+
+    // In a ZoH file a later row may repeat the one before it.
+    bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+    ASSERT_TRUE(reader.open(writeRows(bcsv::RowCodecZoH001<bcsv::Layout>(), FileFlags::ZERO_ORDER_HOLD, {false, true, false}), true));
+    ASSERT_TRUE(reader.read(1)) << reader.getErrorMsg();
+    EXPECT_EQ(reader.row().get<int32_t>(0), 7);
 }
 
 }  // namespace

@@ -138,8 +138,6 @@ namespace bcsv {
     constexpr uint32_t FOOTER_BID2_MAGIC = 0x32444942;  // LE bytes: "BID2" - footer with metadata (1.6)
     constexpr uint32_t FOOTER_EIDX_MAGIC = 0x58444945;  // LE bytes: "EIDX"
     constexpr char MAGIC_BYTES_PCKT[4] = { 'P', 'K', 'C', 'T' };  // matches LE of PCKT_MAGIC
-    constexpr char MAGIC_BYTES_FOOTER_BIDX[4] = { 'B', 'I', 'D', 'X' };
-    constexpr char MAGIC_BYTES_FOOTER_EIDX[4] = { 'E', 'I', 'D', 'X' };
     namespace detail {
         /// True where the packets of a file end and its footer starts.
         constexpr bool isFooterMagic(uint32_t magic) { return magic == FOOTER_BIDX_MAGIC || magic == FOOTER_BID2_MAGIC; }
@@ -232,10 +230,6 @@ namespace bcsv {
             WRITER_OWNED_FLAGS | FileFlags::NO_FILE_INDEX | FileFlags::STREAM_MODE |
             FileFlags::BATCH_COMPRESS | FileFlags::ZSTD_COMPRESS;
 
-        /// Defined, but this library has no code for them yet. Whoever adds it removes the flag here.
-        inline constexpr FileFlags UNIMPLEMENTED_FILE_FLAGS =
-            FileFlags::SCHEMA_SECTION | FileFlags::HEADER_METADATA;
-
         /// The flags of files up to 1.5. Writers up to 1.5.26 also stored any other
         /// bit the caller passed, so readers ignore the rest in those files.
         inline constexpr FileFlags FILE_FLAGS_1_5 = static_cast<FileFlags>(0x001F);
@@ -255,8 +249,6 @@ namespace bcsv {
             if (hasFlag(flags, FileFlags::ZSTD_COMPRESS) &&
                 (!hasFlag(flags, FileFlags::BATCH_COMPRESS) || hasFlag(flags, FileFlags::STREAM_MODE) || compressionLevel == 0))
                 fail("ZSTD_COMPRESS needs BATCH_COMPRESS, a compression level of at least 1 and no STREAM_MODE");
-            if (hasFlag(flags, UNIMPLEMENTED_FILE_FLAGS))
-                fail("this version of bcsv does not implement all of these features yet");
         }
     }
 

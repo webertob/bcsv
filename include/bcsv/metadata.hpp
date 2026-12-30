@@ -19,6 +19,7 @@
 #include <charconv>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <system_error>
@@ -313,6 +314,33 @@ namespace bcsv {
         }
         std::ranges::sort(result.entries_, std::less<>{}, &Entry::first);
         return result;
+    }
+
+    // --- header and footer --------------------------------------------------------------------
+
+    inline Metadata Metadata::userPairs(const Metadata& header, const Metadata& footer) {
+        Metadata result;
+        auto& entries = result.entries_;
+        std::ranges::set_union(footer, header, std::back_inserter(entries), std::less<>{},   // equal keys: from the first
+                               &Entry::first, &Entry::first);
+        std::erase_if(entries, [](const Entry& entry) { return isReserved(entry.first); });
+        for (const auto& entry : entries) result.cost_ += detail::entryCost(entry);
+        return result;
+    }
+
+    inline void Metadata::requireStorable(const Metadata& other, size_t columnCount) const {
+        if (cost_ > MAX_METADATA_BYTES) {
+            throw std::invalid_argument("Metadata: the limit is 32 MiB for all entries of the header, and of the footer");
+        }
+        for (const auto& [key, value] : entries_) {
+            const auto column_key = detail::parseColumnKey(key);
+            if (column_key && column_key->column >= columnCount) {
+                throw std::invalid_argument("Metadata: '" + key + "' is for a column that the layout does not have");
+            }
+            if (other.find(key)) {
+                throw std::invalid_argument("Metadata: '" + key + "' can be in the header or in the footer, not in both");
+            }
+        }
     }
 
     // --- payload ------------------------------------------------------------------------------

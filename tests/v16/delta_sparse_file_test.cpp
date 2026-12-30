@@ -92,6 +92,7 @@ bool isRow(const RowT& row, size_t i) {
 template<typename LayoutT>
 void write(const fs::path& path, const FileCodecCase& codec, size_t rows, size_t rowsPerPacket = 0) {
     WriterDeltaSparse<LayoutT> writer(makeLayout<LayoutT>());
+    writer.setCreationTime(0);
     ASSERT_TRUE(writer.open(path, true, codec.level, 64, codec.flags)) << writer.getErrorMsg();
     for (size_t i = 0; i < rows; ++i) {
         writeRow(writer, i);
@@ -112,15 +113,6 @@ void expectRows(const fs::path& path, size_t rows) {
     EXPECT_EQ(reader.getErrorMsg(), "");
 }
 
-/// The file without its header, which holds the creation time.
-Bytes afterHeader(const fs::path& path) {
-    Reader<Layout> reader;
-    EXPECT_TRUE(reader.open(path)) << reader.getErrorMsg();
-    Bytes bytes = readFile(path);
-    bytes.erase(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(reader.fileHeader().headerSize()));
-    return bytes;
-}
-
 class DeltaSparseFileTest : public ::testing::Test {
 protected:
     bcsv_test::ScopedTempDir dir_{"delta_sparse_file"};
@@ -136,8 +128,9 @@ TEST_F(DeltaSparseFileTest, FlagsAndRowsWithEveryFileCodec) {
         write<Layout>(path_, codec, ROWS);
         write<StaticLayout>(static_path, codec, ROWS);
 
-        EXPECT_EQ(loadLE(readFile(path_), FLAGS_OFFSET, 2), static_cast<unsigned>(codec.flags) | 0x0040u);
-        EXPECT_EQ(afterHeader(path_), afterHeader(static_path));
+        const Bytes bytes = readFile(path_);
+        EXPECT_EQ(loadLE(bytes, FLAGS_OFFSET, 2), static_cast<unsigned>(codec.flags) | 0x0040u);
+        EXPECT_EQ(bytes, readFile(static_path));
 
         expectRows<Layout>(static_path, ROWS);
         expectRows<StaticLayout>(path_, ROWS);

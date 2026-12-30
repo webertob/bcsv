@@ -1716,3 +1716,20 @@ TEST_F(DirectAccessTest, NoFileIndex_EmptyFileAllowedWithoutRebuild) {
     EXPECT_FALSE(reader.read(0));
     reader.close();
 }
+
+/// Its rows have length 0 and are no repeats, see docs/FORMAT.md 6.
+TEST_F(DirectAccessTest, FileWithoutColumns) {
+    const auto check = [&]<typename WriterType>(WriterType writer) {
+        const auto path = testFile("no_columns.bcsv");
+        ASSERT_TRUE(writer.open(path, true)) << writer.getErrorMsg();
+        for (int i = 0; i < 3; ++i) writer.writeRow();
+        writer.close();
+        bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+        ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+        EXPECT_EQ(reader.rowCount(), 3u);
+        for (size_t r : {2u, 0u, 1u}) EXPECT_TRUE(reader.read(r)) << reader.getErrorMsg();
+    };
+    check(bcsv::WriterFlat<bcsv::Layout>(bcsv::Layout()));
+    check(bcsv::WriterZoH<bcsv::Layout>(bcsv::Layout()));
+    check(bcsv::WriterDelta<bcsv::Layout>(bcsv::Layout()));
+}

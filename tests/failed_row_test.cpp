@@ -373,7 +373,7 @@ TEST_F(FailedRowTest, FlatStreamLosesOnlyTheDamagedRow) {
     write<bcsv::WriterFlat<bcsv::Layout>, bcsv::Layout>(path, kFileCodecs[0]);
     std::vector<char> data = readFile(path);
     data[data.size() - 5] ^= 1;               // last payload byte of the last row
-    data[24 + 4 * 3 + 5 + 3] ^= 1;            // in the payload of the first row
+    data[24 + 4 * 3 + 5 + 4 + 3] ^= 1;        // in the payload of the first row
     writeFile(path, data);
 
     bcsv::Reader<bcsv::Layout> r;

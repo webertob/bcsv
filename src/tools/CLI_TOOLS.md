@@ -612,6 +612,7 @@ bcsvRepair -i broken.bcsv --dry-run --json               # Machine-readable dama
 bcsvRepair -i broken.bcsv -o repaired.bcsv               # Copy repaired data to new file
 bcsvRepair -i broken.bcsv -o repaired.bcsv --deep -v     # Checksum every packet + progress
 bcsvRepair -i broken.bcsv --in-place --backup            # Replace the damaged end of the file itself
+bcsvRepair -i broken.bcsv -o rows.bcsv --ignore-header-checksum   # Save the rows behind a damaged header
 ```
 
 ### Options
@@ -623,6 +624,7 @@ bcsvRepair -i broken.bcsv --in-place --backup            # Replace the damaged e
 | `--in-place` | Modify input file directly (replace its damaged end); see the notes | |
 | `--backup` | With `--in-place`: copy original to `FILE.bak` first, or to `FILE.bak.1`, `.2`, ... if that exists | |
 | `--deep` | Also decompress and checksum every batch packet, not only the last (slower) | |
+| `--ignore-header-checksum` | With `-o` or `--dry-run`: accept a damaged file header and write a new one; see the notes | |
 | `--dry-run` | Analyze only — report what the same command would write, modify nothing | |
 | `--json` | Machine-readable JSON output to stdout | |
 | `-v, --verbose` | Print progress (packets scanned, rows counted) | |
@@ -642,10 +644,14 @@ bcsvRepair -i broken.bcsv --in-place --backup            # Replace the damaged e
 - A writer ended by a crash or `SIGKILL` leaves no footer and a cut last packet. Without a repair, the sequential reader delivers the rows of the complete packets and then fails at the cut one, and `ReaderDirectAccess` with `rebuild_footer=True` indexes the complete packets. Repair the file to give it a footer, so that random access, the bulk readers (`read_to_arrow`, `read_columns`, `read_dataframe`) and other tools read it without an error.
 - Files repaired by bcsvRepair 1.5.24 or older can carry a footer one batch packet short; repair them again. Direct access refuses a packet that disagrees with the footer (`footer inconsistent with the packets`) instead of serving wrong rows.
 - Use `--dry-run --json` in CI pipelines to detect interrupted writes.
-- `rows_discarded` and `recovery_pct` in JSON output say how many rows the repair drops and what share it keeps. With a valid footer they are measured against the footer's row count. Without one they are `null` ("unknown" in the text output) when data follows that cannot be read, because nobody can tell how many rows it held. A row cut by the end of the file never was complete and does not count.
+- **Metadata.** The header with its metadata stays as it is. The metadata in the footer has its own checksum: it is kept unless it is damaged itself, or cannot be found because the end of the file is damaged too. A warning says so.
+- **Damaged header.** Files of 1.6 have a header checksum, and every reader refuses a file whose header is damaged. If the header can still be parsed, `--ignore-header-checksum` copies the rows to a new file with a new header. A warning says that column names, types and flags, and so all values, can be wrong: compare them with what you expect. Metadata in the header is left out if it is damaged. In files up to 1.5 only a contradiction with the footer shows such damage; the file is then refused.
+- `rows_discarded` and `recovery_pct` in JSON output say how many rows the repair drops and what share it keeps. With a valid footer they are measured against the footer's row count. Without one they are `null` ("unknown" in the text output) when data follows that cannot be read, for example a cut batch packet, because nobody can tell how many rows it held. A row cut by the end of the file never was complete and does not count.
 - `--in-place` writes the new end of the file first and changes the length last. If a write fails, for example because the disk is full, the file is put back as it was and the exit code is 1.
-- **Damage in front of readable data.** The sequential reader stops at the first damaged packet, and a repair keeps what it can read. But as long as the footer is valid, `ReaderDirectAccess` still reads the packets behind the damage by index. A repair lists such rows as a warning; `--in-place` without `--backup` refuses to drop them. Use `-o`, or `--backup`, and keep the original.
-- **Zero bytes behind the data.** After a power loss the end of a file can be filled with zero bytes. They are never counted as rows, except in a zero-order-hold file, where a zero byte means "same as the row before": there the rows are kept, and a warning gives their number if there are 512 or more.
+- **Damage in front of readable data.** The sequential reader stops at the first damaged packet, and a repair keeps what it can read. But as long as the footer is valid, `ReaderDirectAccess` still reads the packets behind the damage by index. A repair lists such rows as a warning.
+- **Interrupted recordings are a normal case.** A file that just ends early (no footer, a cut last packet or row, zero bytes at the end) is repaired with `--in-place` alone. Exception: zero bytes at the end of a flat file of 1.5, whose header has no checksum. If that header had lost its zero-order-hold flag, they would be rows.
+- **`--in-place` without `--backup` refuses** to cut off what may still be rows: behind damage that more packets, rows or a footer follow, all of the file (then the header may be damaged), or rows that can still be read by index. Use `-o`, or `--backup`, and keep the original.
+- **Zero bytes behind the data.** After a power loss the end of a file can be filled with zero bytes. They are never counted as rows, and a row that ends in them is dropped as incomplete, except in a zero-order-hold file, where a zero byte means "same as the row before": there the rows are kept, and a warning gives their number if there are 512 or more.
 - `backup` in JSON output is the path of the copy `--backup` made.
 
 ---

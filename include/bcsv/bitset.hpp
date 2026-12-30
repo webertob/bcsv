@@ -1191,7 +1191,7 @@ Bitset<N>& Bitset<N>::set() noexcept {
 }
 
 template<size_t N>
-Bitset<N>& Bitset<N>::set(size_t pos, bool val) {
+BCSV_ALWAYS_INLINE Bitset<N>& Bitset<N>::set(size_t pos, bool val) {   // per column and row in the ZoH codec
     if (pos >= size()) {
         throw std::out_of_range("Bitset::set: index out of range");
     }

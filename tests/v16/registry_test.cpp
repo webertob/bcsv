@@ -9,7 +9,7 @@
 
 /** @file registry_test.cpp  Flags, column types and codec ids of 1.6: what is accepted, what is refused, which codec they select. */
 
-#include "support/corruption.hpp"
+#include "support/header_bytes.hpp"
 #include "test_temp_utils.h"
 
 #include <bcsv/bcsv.h>
@@ -42,7 +42,6 @@ std::string errorOf(const std::function<void()>& action) {
 
 /// Every combination against docs/FORMAT.md 2.2, written down in numbers.
 TEST(FileFlagRules, EveryCombination) {
-    constexpr unsigned NOT_IMPLEMENTED_YET = 0x0120;
     for (const uint8_t level : {uint8_t{0}, uint8_t{1}, uint8_t{9}}) {
         for (unsigned flags = 0; flags <= 0xFFFF; ++flags) {
             const unsigned rowCodec = flags & 0x0051;
@@ -51,14 +50,9 @@ TEST(FileFlagRules, EveryCombination) {
             const bool valid = flags <= 0x01FF && oneRowCodec && (!zstd || ((flags & 0x000C) == 0x0008 && level > 0));
 
             const std::string error = errorOf([&] { detail::validateFlags(level, static_cast<FileFlags>(flags)); });
-            const std::string expected = !valid                       ? "Invalid file flags"
-                                       : flags & NOT_IMPLEMENTED_YET ? "does not implement"
-                                                                     : "";
-            if (expected.empty() ? !error.empty() : error.find(expected) == std::string::npos) {
-                FAIL() << "level " << int(level) << ", flags " << std::hex << flags << ": '" << error << "'";
-            }
-            if (valid) {
-                ASSERT_EQ(error.find("unknown"), std::string::npos) << std::hex << flags;
+            ASSERT_EQ(error.empty(), valid) << "level " << int(level) << ", flags " << std::hex << flags << ": '" << error << "'";
+            if (!valid) {
+                ASSERT_EQ(error.rfind("Invalid file flags", 0), 0u) << error;
             }
         }
     }
@@ -170,8 +164,9 @@ TEST(ColumnTypes, FileWithAnUnknownTypeIsRefused) {
         ASSERT_TRUE(writer.open(file, true)) << writer.getErrorMsg();
     }
     const Bytes good = readFile(file);
+    const auto withType = [](const Bytes& bytes, unsigned type) { return storeLE(bytes, FileHeader::FIXED_HEADER_SIZE + 1, 1, type); };
     const auto expectRefused = [&](const Bytes& bytes, unsigned type) {
-        writeFile(file, storeLE(bytes, FileHeader::FIXED_HEADER_SIZE + 1, 1, type));
+        writeFile(file, bytes);
         Reader<Layout> reader;
         EXPECT_FALSE(reader.open(file));
         const std::string message = "Invalid column type (" + std::to_string(type) + ") at column index 1";
@@ -179,9 +174,8 @@ TEST(ColumnTypes, FileWithAnUnknownTypeIsRefused) {
         Reader<LayoutStatic<bool, float16>> fixed;
         EXPECT_FALSE(fixed.open(file));
     };
-    expectRefused(good, 15);
-    const Bytes old = storeLE(storeLE(good, 0, 4, BCSV_MAGIC), 12, 3, 0x0501);   // version 1.5.0
-    for (const unsigned type : {12u, 13u, 14u}) expectRefused(old, type);
+    expectRefused(bcsv_test::withHeaderChecksum(withType(good, 15)), 15);
+    for (const unsigned type : {12u, 13u, 14u}) expectRefused(withType(bcsv_test::asFileOf1_5(good), type), type);
 }
 
 TEST(ColumnTypes, VisitGivesTheCppType) {

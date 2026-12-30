@@ -93,8 +93,8 @@ public:
         packet_.writeRow(os, compressed);
     }
 
-    void finalize(std::ostream& os, uint64_t totalRows) {
-        packet_.finalize(os, totalRows);
+    void finalize(std::ostream& os, uint64_t totalRows, const ByteBuffer& footerSection = {}) {
+        packet_.finalize(os, totalRows, footerSection);
     }
 
     /// Flush: close the current packet, flush stream, open new packet.

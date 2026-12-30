@@ -15,11 +15,13 @@
 #include <span>
 #include <stdexcept>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "byte_buffer.h"
 #include "definitions.h"
 #include "layout.h"
+#include "metadata.h"
 
 namespace bcsv {
     namespace detail {
@@ -28,22 +30,19 @@ namespace bcsv {
             using std::runtime_error::runtime_error;
         };
 
-        /// The columns as they are stored in a file.
-        struct Schema {
-            std::vector<ColumnType>  types;
-            std::vector<std::string> names;
-        };
-
         /// Reads the bytes of a plain schema block (docs/FORMAT.md 3).
         ByteBuffer readSchemaBlock(std::istream& stream, size_t columnCount);
 
         /// Parses a schema block, which must have exactly the size that its name lengths state.
         /// @param magic  of the file: decides which column types there are
-        Schema parseSchemaBlock(std::span<const std::byte> block, size_t columnCount, uint32_t magic);
+        std::vector<ColumnDefinition> parseSchemaBlock(std::span<const std::byte> block, size_t columnCount, uint32_t magic);
+
+        /// Appends a METADATA section, or nothing if there is no metadata.
+        void appendMetadataSection(const Metadata& metadata, ByteBuffer& out);
     }
 
     /**
-     * @brief The file header: 24 fixed bytes, then the names and types of the columns.
+     * @brief The file header: 24 fixed bytes, the names and types of the columns, the header metadata, a checksum.
      *
      * The format is described in docs/FORMAT.md, sections 2 and 3.
      */
@@ -118,6 +117,10 @@ namespace bcsv {
                    const_section_.version_minor <= static_cast<uint8_t>(version::MINOR);
         }
 
+        /// All pairs, with the reserved ones. Replaced by readFromBinary().
+        const Metadata& metadata() const                { return metadata_; }
+        void        setMetadata(Metadata metadata)      { metadata_ = std::move(metadata); }
+
         /// Size of the whole header, which is the offset of the first packet, or of the first
         /// row of a stream-mode file. Valid after readFromBinary() or writeToBinary().
         size_t      headerSize() const                  { return header_size_; }
@@ -126,14 +129,18 @@ namespace bcsv {
          * @brief Read the header; the stream is then at the first packet or row
          * @param layout  Layout: gets the columns of the file, or none if reading fails.
          *                LayoutStatic: must have the column types of the file and gets its names.
+         * @param ignoreDamage  Only for bcsvRepair, to save the rows: accept a wrong checksum, after
+         *                which any field can be wrong, and leave out metadata that is damaged.
          * @throws std::runtime_error on error or invalid data; a file of a newer
          *         version is refused before anything behind the fixed header is read
          */
         template<LayoutConcept LayoutType>
-        void readFromBinary(std::istream& stream, LayoutType& layout);
+        void readFromBinary(std::istream& stream, LayoutType& layout, bool ignoreDamage = false);
 
         /**
          * @brief Write the header, always with the magic and version of this library
+         *
+         * Sets the flags SCHEMA_SECTION, if that makes the header smaller, and HEADER_METADATA.
          * @throws std::runtime_error on invalid flags or column names (before anything is written) or write error
          */
         template<LayoutConcept LayoutType>
@@ -143,12 +150,13 @@ namespace bcsv {
         /// Sets magic and version to those of this library.
         void stampVersion();
         /// Reads the whole header, with the checks of docs/FORMAT.md 2.1 before the schema.
-        detail::Schema readHeader(std::istream& stream);
+        std::vector<ColumnDefinition> readHeader(std::istream& stream, bool ignoreDamage);
         /// Magic and version gate. Uses only the magic and the version bytes, which newer
         /// versions keep in place; the rest of a newer header may mean anything.
         void requireReadable() const;
 
         ConstSection const_section_;
+        Metadata     metadata_;
         size_t       header_size_ = 0;
     };
 

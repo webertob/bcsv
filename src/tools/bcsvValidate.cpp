@@ -80,7 +80,9 @@ using bcsv_cli::jsonStr;
 
 static std::string formatTimestamp(uint64_t epoch) {
     if (epoch == 0) return "(not set)";
-    auto tp = std::chrono::system_clock::from_time_t(static_cast<std::time_t>(epoch));
+    constexpr uint64_t YEAR_10000 = 253402300800;   // more is no date: another unit, or damage
+    if (epoch >= YEAR_10000) return std::to_string(epoch) + " (out of range)";
+    const std::chrono::sys_seconds tp{std::chrono::seconds{epoch}};
     auto dp = std::chrono::floor<std::chrono::days>(tp);
     std::chrono::year_month_day ymd{dp};
     std::chrono::hh_mm_ss hms{std::chrono::floor<std::chrono::seconds>(tp - dp)};

@@ -166,8 +166,8 @@ TEST_F(FileFooterTest, WriteReadWithPackets) {
     EXPECT_EQ(copy.packetIndex()[3].first_row, 3000);
 }
 
-// Test: hasValidIndex with valid index
-TEST_F(FileFooterTest, HasValidIndexTrue) {
+// Test: the stream may stand anywhere before read()
+TEST_F(FileFooterTest, ReadFromTheStartOfTheStream) {
     FileFooter index;
     index.addPacketEntry(100, 0);
     index.rowCount() = 1000;
@@ -182,18 +182,16 @@ TEST_F(FileFooterTest, HasValidIndexTrue) {
     // Read back
     FileFooter copy;
     EXPECT_TRUE(copy.read(stream));
-    EXPECT_TRUE(copy.hasValidIndex());
+    EXPECT_EQ(copy.packetIndex().size(), 1u);
 }
 
-// Test: hasValidIndex with no index
-TEST_F(FileFooterTest, HasValidIndexFalse) {
+TEST_F(FileFooterTest, StreamWithoutFooter) {
     std::stringstream stream;
     stream << "Some random data without an index";
     
     stream.seekg(0);
     FileFooter footer;
     EXPECT_FALSE(footer.read(stream));
-    EXPECT_FALSE(footer.hasValidIndex());
 }
 
 // Test: Read with corrupted start magic
@@ -364,7 +362,6 @@ TEST_F(FileFooterTest, EmptyIndexWithRowsNeedsRebuild) {
     EXPECT_EQ(copy.rowCount(), 1234u);
     EXPECT_TRUE(copy.packetIndex().empty());
     EXPECT_TRUE(copy.needsIndexRebuild());
-    EXPECT_FALSE(copy.hasValidIndex());
 }
 
 // Test: structurally invalid packet indexes are rejected by read() even when

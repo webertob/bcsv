@@ -72,7 +72,7 @@ public:
     using SetupReadFn            = void (*)(void* ctx, std::istream& is, const FileHeader& header);
     using BeginWriteFn           = bool (*)(void* ctx, std::ostream& os, uint64_t rowCnt);
     using WriteRowFn             = void (*)(void* ctx, std::ostream& os, std::span<const std::byte> rowData);
-    using FinalizeFn             = void (*)(void* ctx, std::ostream& os, uint64_t totalRows);
+    using FinalizeFn             = void (*)(void* ctx, std::ostream& os, uint64_t totalRows, const ByteBuffer& footerSection);
     using WriteBufferFn          = ByteBuffer& (*)(void* ctx);
     using ReadRowFn              = std::span<const std::byte> (*)(void* ctx, std::istream& is);
     using ReadGoodFn             = bool (*)(const void* ctx, std::istream& is);
@@ -172,9 +172,9 @@ public:
         write_row_fn_(ctx_, os, rowData);
     }
 
-    void finalize(std::ostream& os, uint64_t totalRows) {
+    void finalize(std::ostream& os, uint64_t totalRows, const ByteBuffer& footerSection = {}) {
         assert(ctx_ && finalize_fn_);
-        finalize_fn_(ctx_, os, totalRows);
+        finalize_fn_(ctx_, os, totalRows, footerSection);
     }
 
     ByteBuffer& writeBuffer() {
@@ -342,8 +342,8 @@ private:
         write_row_fn_ = [](void* ctx, std::ostream& os, std::span<const std::byte> d) {
             static_cast<ConcreteCodec*>(ctx)->writeRow(os, d);
         };
-        finalize_fn_ = [](void* ctx, std::ostream& os, uint64_t t) {
-            static_cast<ConcreteCodec*>(ctx)->finalize(os, t);
+        finalize_fn_ = [](void* ctx, std::ostream& os, uint64_t t, const ByteBuffer& f) {
+            static_cast<ConcreteCodec*>(ctx)->finalize(os, t, f);
         };
         write_buffer_fn_ = [](void* ctx) -> ByteBuffer& {
             return static_cast<ConcreteCodec*>(ctx)->writeBuffer();

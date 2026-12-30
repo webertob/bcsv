@@ -31,7 +31,7 @@ Declared in `include/bcsv/`:
 | `RowCodecDelta003<LayoutType>` | codec_row/row_codec_delta003.h | As Delta002, but a column costs nothing until it changes for the first time in a packet. |
 | `RowCodecDispatch<LayoutType>` | codec_row/row_codec_dispatch.h | Runtime codec selection for Reader — type-erased heap context + function pointers (not a union). |
 | `FileCodecDispatch` | codec_file/file_codec_dispatch.h | Runtime file-codec selection for Reader/Writer. |
-| `FileHeader` / `FileFooter` | file_header.h, file_footer.h | Fixed header + schema section; footer index + `ConstSection`. |
+| `FileHeader` / `FileFooter` | file_header.h, file_footer.h | Fixed header, schema, header metadata; footer metadata, index and row count. |
 | `Sampler<Layout>` | sampler/sampler.h | Bytecode VM for row filtering and column projection. |
 
 > Change tracking is internal to the row codecs. There is no public tracking API.
@@ -89,9 +89,9 @@ manual builds must supply both (see `README.md` § Installation).
 | `csv_cell.h` | `parseCell<T>()`, `CellStatus`: the rules for typed CSV cells (`CsvReader` and `csv2bcsv`) |
 | `csv_reader.h` / `csv_reader.hpp` | `CsvReader` |
 | `csv_writer.h` / `csv_writer.hpp` | `CsvWriter` |
-| `file_header.h` / `file_header.hpp` | `FileHeader` — fixed 24-byte header + variable schema section |
+| `file_header.h` / `file_header.hpp` | `FileHeader` — fixed 24-byte header, schema (plain or compressed), header metadata, checksum |
 | `legacy_1x.h` | Header of files of release 1.2; refuses those of 1.0 and 1.1 (internal) |
-| `file_footer.h` | `FileFooter`, `PacketIndexEntry` — EOF index (declarations + inline implementation) |
+| `file_footer.h` | `FileFooter`, `PacketIndexEntry` — packet index, row count, footer metadata (declarations + inline implementation) |
 | `section.h` | `SectionHead`, `encodeSection()`, `decodeSection()` — framed block with checksum and optional LZ4 (internal) |
 | `metadata.h` / `metadata.hpp` | `Metadata`, `MetadataValue`, `Json` — typed key/value pairs and column attributes |
 | `packet_header.h` | `PacketHeader` — per-packet header (magic, row index, checksum) |
@@ -228,8 +228,6 @@ needs a new minor version, which older programs refuse as a whole.
 2. **`definitions.h`**: the flag in `FileFlags`, `DEFINED_FILE_FLAGS` and, for a row codec,
    `ROW_CODEC_FLAGS_MASK`; the id in `RowCodecId` or `FileCodecId`; one line in
    `resolveRowCodecId()` or `resolveFileCodecId()`; the allowed combinations in `validateFlags()`.
-   A flag that is registered before its code exists is also in `UNIMPLEMENTED_FILE_FLAGS`, so
-   that files with it are refused.
 3. **Dispatch**: one line in `RowCodecDispatch::setup()` or `FileCodecDispatch::setup()`. The
    compiler warns if a codec id has no case there.
 4. **Row codec**: `RowCodecFileFlags` and the writer alias in `writer.h`. The writer sets the flag.

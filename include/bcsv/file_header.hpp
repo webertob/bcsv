@@ -18,8 +18,10 @@
 #include <ctime>
 #include <type_traits>
 #include <utility>
+#include "checksum.hpp"
 #include "file_header.h"
 #include "legacy_1x.h"
+#include "section.h"
 
 namespace bcsv {
 
@@ -102,14 +104,18 @@ namespace bcsv {
             return total;
         }
 
-        /// Whether the stream holds `count` more bytes. Those in its buffer cost no seek.
-        inline bool hasBytes(std::istream& stream, size_t count) {
-            if (std::cmp_less_equal(count, stream.rdbuf()->in_avail())) return true;
+        /// Number of bytes from the position of the stream to its end.
+        inline uint64_t bytesLeft(std::istream& stream) {
             const auto position = stream.tellg();
             stream.seekg(0, std::ios::end);
             const auto end = stream.tellg();
             stream.seekg(position);
-            return stream.good() && std::cmp_less_equal(count, end - position);
+            return stream.good() ? static_cast<uint64_t>(end - position) : 0;
+        }
+
+        /// Whether the stream holds `count` more bytes. Those in its buffer cost no seek.
+        inline bool hasBytes(std::istream& stream, size_t count) {
+            return std::cmp_less_equal(count, stream.rdbuf()->in_avail()) || count <= bytesLeft(stream);
         }
 
         inline ByteBuffer readSchemaBlock(std::istream& stream, size_t columnCount) {
@@ -130,21 +136,23 @@ namespace bcsv {
             throw std::runtime_error("Failed to read column names: the file ends inside its header");
         }
 
-        inline Schema parseSchemaBlock(std::span<const std::byte> block, size_t columnCount, uint32_t magic) {
+        inline std::vector<ColumnDefinition> parseSchemaBlock(std::span<const std::byte> block, size_t columnCount, uint32_t magic) {
             const size_t namesAt = schemaNamesOffset(columnCount);
             if (block.size() < namesAt || block.size() - namesAt != schemaNameBytes(block, columnCount)) {
                 throw std::runtime_error("Invalid schema: its size does not fit the column count and the name lengths");
             }
-            Schema schema{std::vector<ColumnType>(columnCount), std::vector<std::string>(columnCount)};
+            std::vector<ColumnDefinition> columns;
+            columns.reserve(columnCount);
             const char* name = reinterpret_cast<const char*>(block.data()) + namesAt;
             for (size_t i = 0; i < columnCount; ++i) {
-                schema.types[i] = static_cast<ColumnType>(block[i]);
-                requireKnownType(schema.types[i], i, magic);
+                const auto type = static_cast<ColumnType>(block[i]);
+                requireKnownType(type, i, magic);
                 const uint16_t length = schemaNameLength(block, columnCount, i);
-                schema.names[i] = length > 0 ? std::string(name, length) : "Column_" + std::to_string(i);
+                columns.emplace_back(std::string_view(name, length), type);
+                if (length == 0) columns.back().name = "Column_" + std::to_string(i);
                 name += length;
             }
-            return schema;
+            return columns;
         }
 
         /// The schema block of `layout`. Throws rather than build one that parseSchemaBlock() refuses.
@@ -176,9 +184,17 @@ namespace bcsv {
             }
             return block;
         }
+
+        inline void appendMetadataSection(const Metadata& metadata, ByteBuffer& out) {
+            if (metadata.empty()) return;
+            ByteBuffer payload;
+            metadata.encode(payload);
+            encodeSection(SectionId::METADATA, payload, out);
+        }
     } // namespace detail
 
-    inline detail::Schema FileHeader::readHeader(std::istream& stream) {
+    inline std::vector<ColumnDefinition> FileHeader::readHeader(std::istream& stream, bool ignoreDamage) {
+        metadata_ = {};
         stream.read(reinterpret_cast<char*>(&const_section_), sizeof(const_section_));
         if (const auto count = stream.gcount(); detail::isShortHeader(const_section_, count)) {
             stream.clear();
@@ -186,7 +202,7 @@ namespace bcsv {
             detail::ShortHeader old = detail::readShortHeader(stream);
             const_section_ = old.fixed;
             header_size_ = old.size;
-            return std::move(old.schema);
+            return std::move(old.columns);
         }
         if (!stream.good()) {
             throw std::runtime_error("Failed to read BCSV header from stream");
@@ -199,45 +215,98 @@ namespace bcsv {
         }
         detail::validateHeaderPacketSize(const_section_.packet_size);
 
-        const ByteBuffer block = detail::readSchemaBlock(stream, const_section_.column_count);
-        header_size_ = sizeof(const_section_) + block.size();
-        return detail::parseSchemaBlock(block, const_section_.column_count, const_section_.magic);
+        // All bytes first: their sizes are checked while they are read, their content after the checksum.
+        const size_t columnCount = const_section_.column_count;
+        const bool compressed = hasFlag(FileFlags::SCHEMA_SECTION);
+        ByteBuffer schema = compressed
+            ? readSection(stream, SectionId::SCHEMA, detail::schemaNamesOffset(columnCount) + MAX_HEADER_NAME_BYTES,
+                          detail::bytesLeft(stream))
+            : detail::readSchemaBlock(stream, columnCount);
+        ByteBuffer metadata;
+        if (hasFlag(FileFlags::HEADER_METADATA)) {
+            metadata = readSection(stream, SectionId::METADATA, MAX_METADATA_BYTES, detail::bytesLeft(stream));
+        }
+        header_size_ = sizeof(const_section_) + schema.size() + metadata.size();
+        if (const_section_.magic == BCSV_MAGIC_1_6) {
+            Checksum::hash32_t stored = 0;
+            stream.read(reinterpret_cast<char*>(&stored), sizeof(stored));
+            if (!stream.good()) {
+                throw std::runtime_error("Failed to read the header checksum: the file ends inside its header");
+            }
+            header_size_ += sizeof(stored);
+            const auto fixed = std::as_bytes(std::span(&const_section_, 1));
+            ByteBuffer bytes(fixed.begin(), fixed.end());
+            bytes.insert(bytes.end(), schema.begin(), schema.end());
+            bytes.insert(bytes.end(), metadata.begin(), metadata.end());
+            if (stored != Checksum::compute32(bytes.data(), bytes.size()) && !ignoreDamage) {
+                throw std::runtime_error(
+                    "Header checksum failed: the file header is damaged. bcsvRepair --ignore-header-checksum "
+                    "can copy the rows, but column names, types and so the values may be wrong");
+            }
+        }
+
+        if (compressed) schema = decodeSection(schema, SectionId::SCHEMA);
+        auto columns = detail::parseSchemaBlock(schema, columnCount, const_section_.magic);
+        if (!metadata.empty()) {
+            try {
+                metadata_ = Metadata::decode(decodeSection(metadata, SectionId::METADATA));
+            } catch (const std::runtime_error&) {
+                if (!ignoreDamage) throw;
+            }
+        }
+        return columns;
     }
 
     template<LayoutConcept LayoutType>
-    void FileHeader::readFromBinary(std::istream& stream, LayoutType& layout) {
+    void FileHeader::readFromBinary(std::istream& stream, LayoutType& layout, bool ignoreDamage) {
         if constexpr (std::is_same_v<LayoutType, Layout>) {
             layout.clear();
-            const detail::Schema schema = readHeader(stream);
-            layout.setColumns(schema.names, schema.types);
+            layout.setColumns(readHeader(stream, ignoreDamage));
         } else {
-            const detail::Schema schema = readHeader(stream);
-            if (schema.types.size() != layout.columnCount()) {
+            const auto columns = readHeader(stream, ignoreDamage);
+            if (columns.size() != layout.columnCount()) {
                 throw std::runtime_error("Column count mismatch. Static layout expects " +
                                          std::to_string(layout.columnCount()) + " columns, but binary has " +
-                                         std::to_string(schema.types.size()) + " columns");
+                                         std::to_string(columns.size()) + " columns");
             }
-            for (size_t i = 0; i < schema.types.size(); ++i) {
-                if (schema.types[i] != layout.columnType(i)) {
+            std::vector<std::string> names;
+            names.reserve(columns.size());
+            for (size_t i = 0; i < columns.size(); ++i) {
+                if (columns[i].type != layout.columnType(i)) {
                     throw std::runtime_error("Column type mismatch at index " + std::to_string(i) +
                                              ". Static layout expects " + std::string(toString(layout.columnType(i))) +
-                                             ", but binary has " + std::string(toString(schema.types[i])));
+                                             ", but binary has " + std::string(toString(columns[i].type)));
                 }
+                names.push_back(columns[i].name);
             }
-            layout.setColumnNames(schema.names);
+            layout.setColumnNames(names);
         }
     }
 
     template<LayoutConcept LayoutType>
     void FileHeader::writeToBinary(std::ostream& stream, const LayoutType& layout) {
-        detail::validateFlags(getCompressionLevel(), getFlags());
         const ByteBuffer block = detail::encodeSchemaBlock(layout);
+        ByteBuffer bytes(sizeof(const_section_));   // filled in last, when the flags are known
+        encodeSection(SectionId::SCHEMA, block, bytes);
+        const bool useSection = bytes.size() < sizeof(const_section_) + block.size();
+        if (!useSection) {
+            bytes.resize(sizeof(const_section_));
+            bytes.insert(bytes.end(), block.begin(), block.end());
+        }
+        detail::appendMetadataSection(metadata_, bytes);
+
+        setFlag(FileFlags::SCHEMA_SECTION, useSection);
+        setFlag(FileFlags::HEADER_METADATA, !metadata_.empty());
+        detail::validateFlags(getCompressionLevel(), getFlags());
         stampVersion();
         const_section_.column_count = static_cast<uint16_t>(layout.columnCount());
-        header_size_ = sizeof(const_section_) + block.size();
+        std::memcpy(bytes.data(), &const_section_, sizeof(const_section_));
+        const auto checksum = Checksum::compute32(bytes.data(), bytes.size());
+        const auto tail = std::as_bytes(std::span(&checksum, 1));
+        bytes.insert(bytes.end(), tail.begin(), tail.end());
+        header_size_ = bytes.size();
 
-        stream.write(reinterpret_cast<const char*>(&const_section_), sizeof(const_section_));
-        stream.write(reinterpret_cast<const char*>(block.data()), static_cast<std::streamsize>(block.size()));
+        stream.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
         if (!stream.good()) {
             throw std::runtime_error("Failed to write BCSV header to stream");
         }

@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <fstream>
 #include <filesystem>
+#include <optional>
 #include <string>
 
 #include "definitions.h"
@@ -22,6 +23,7 @@
 #include "codec_row/row_codec_delta002.h"
 #include "codec_row/row_codec_delta003.h"
 #include "file_header.h"
+#include "metadata.h"
 #include "codec_file/file_codec_dispatch.h"
 
 namespace bcsv {
@@ -72,7 +74,10 @@ namespace bcsv {
         using FilePath          = std::filesystem::path;
 
         std::string             err_msg_;                    // last error message description
-        FileHeader              file_header_;                // File header for accessing flags and metadata
+        FileHeader              file_header_;                // Also keeps the metadata set for the next open()
+        std::optional<uint64_t> creation_time_;              // Set for the next open()
+        Metadata                footer_metadata_;            // Set for the next close()
+        void                    forgetSettings();            // Of the three above
         FilePath                file_path_;                  // Always present
         std::ofstream           stream_;                     // Always binary file stream
 
@@ -123,6 +128,23 @@ namespace bcsv {
         /// packet-based file codecs, flush() starts a new packet, where both
         /// sides start anew. Stream files have no packets. See writeRow().
         bool                    isPoisoned() const              { return write_poisoned_; }
+
+        /// Metadata for the header of the next file, replacing what was set before. It is written by
+        /// open(), so it survives a crash; every file codec has it. A failed open() keeps it for the
+        /// next attempt, close() forgets it, also when no file is open.
+        /// Throws std::logic_error if the file is open, std::invalid_argument for an attribute of a
+        /// column that the layout does not have, a key that the footer metadata has, or more than 32 MiB.
+        /// Attributes belong to column numbers: if the layout changes before open(), they describe the
+        /// columns that have these numbers then, and open() fails if there are none.
+        void                    setMetadata(Metadata metadata);
+        /// Metadata for the footer, replacing what was set before: at any time before close(), which
+        /// writes it. It is lost if the writer crashes. Stream files have no footer: open() fails
+        /// with STREAM_MODE if there is any, and this throws std::logic_error while one is open.
+        /// Otherwise as setMetadata().
+        void                    setFooterMetadata(Metadata metadata);
+        /// Creation time for the header of the next file in seconds since 1970, 0 = unknown. Without
+        /// it open() takes the current time. close() forgets it. Throws std::logic_error if the file is open.
+        void                    setCreationTime(uint64_t epochSeconds);
         bool                    open(const FilePath& filepath, bool overwrite = false, size_t compressionLevel = DEFAULT_COMPRESSION_LEVEL, size_t blockSizeKB = DEFAULT_PACKET_SIZE_KB, FileFlags flags = FileFlags::BATCH_COMPRESS | FileFlags::DELTA_ENCODING);
         RowType&                row()                           { return row_; }
         const RowType&          row() const                     { return row_; }

@@ -72,7 +72,7 @@ inline constexpr size_t MAX_COMPRESSED_ROW_LENGTH =
  *   1. setupWrite(os, header)        — once after Writer::open()
  *   2. beginWrite(os, rowCnt)        — before each row; handles packet lifecycle internally
  *   3. writeRow(os, rowData)         — write one serialized row
- *   4. finalize(os, totalRows)       — in Writer::close(); closes last packet, writes footer
+ *   4. finalize(os, totalRows, footerSection) — in Writer::close(); closes last packet, writes footer
  *   5. flushPacket(os, rowCnt)       — in Writer::flush(); closes current packet + opens new one
  *
  * Lifecycle (read side):
@@ -90,6 +90,7 @@ concept FileCodecConcept = requires(T codec,
                                      std::istream& is,
                                      const FileHeader& header,
                                      std::span<const std::byte> rowData,
+                                     const ByteBuffer& footerSection,
                                      uint64_t rowIndex)
 {
     // ── Setup ───────────────────────────────────────────────────────────
@@ -111,8 +112,9 @@ concept FileCodecConcept = requires(T codec,
     { codec.writeRow(os, rowData) };
 
     /// Called once in Writer::close().  Closes any open packet and writes
-    /// the file footer.  Stream codecs are no-ops (no footer).
-    { codec.finalize(os, rowIndex) };
+    /// the file footer with a METADATA section, if there is one.
+    /// Stream codecs are no-ops (no footer).
+    { codec.finalize(os, rowIndex, footerSection) };
 
     /// Called by Writer::flush().  Close current packet (terminator + checksum),
     /// flush the OS stream, then open a new packet.  Stream codecs flush only.

@@ -66,6 +66,7 @@ set(TEST_SOURCES
 
 if(BCSV_ENABLE_STRESS_TESTS)
     list(APPEND TEST_SOURCES lz4_stress_test.cpp)
+    set_source_files_properties(v16/footer_metadata_test.cpp PROPERTIES COMPILE_DEFINITIONS BCSV_ENABLE_STRESS_TESTS)
 endif()
 
 # Tests of the 1.6 development go to v16/; new files there are picked up without
@@ -106,6 +107,11 @@ endif()
 # released versions, also with the tools.
 target_compile_definitions(bcsv_gtest PRIVATE
     BCSV_GOLDEN_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/data")
+
+# Prints hashes of files that must have the same bytes on every platform.
+add_executable(write_reference_files v16/support/write_reference_files.cpp)
+target_link_libraries(write_reference_files PRIVATE bcsv)
+set_target_properties(write_reference_files PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 # Readers of released versions for the tests in v16/ (skipped without the tags)
 add_subdirectory(compat)

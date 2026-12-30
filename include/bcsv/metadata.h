@@ -84,6 +84,14 @@ namespace bcsv {
 
         static bool          isReserved(std::string_view key) noexcept { return key.starts_with("bcsv."); }
 
+        /// The user's pairs of the header and of the footer, without the reserved ones. If a key is in
+        /// both, which no Writer allows, the footer wins. The result can exceed MAX_METADATA_BYTES.
+        static Metadata      userPairs(const Metadata& header, const Metadata& footer);
+
+        /// Throws std::invalid_argument if a file with `columnCount` columns cannot hold this
+        /// in its header or footer while the other one of them holds `other`.
+        void                 requireStorable(const Metadata& other, size_t columnCount) const;
+
         size_t       size() const noexcept { return entries_.size(); }
         bool         empty() const noexcept { return entries_.empty(); }
         auto         begin() const noexcept { return entries_.begin(); }
