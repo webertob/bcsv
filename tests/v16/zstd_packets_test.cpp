@@ -18,7 +18,7 @@
 #ifdef BCSV_HAS_BATCH_CODEC
 
 #include "support/byte_strings.hpp"
-#include "support/corruption.hpp"
+#include "support/header_bytes.hpp"
 #include "test_temp_utils.h"
 
 #include <bcsv/bcsv.h>
@@ -231,7 +231,7 @@ TEST_F(ZstdPacketsTest, TheFlagDecidesHowABlockIsRead) {
     const fs::path path = file("flag.bcsv");
     for (const FileFlags flags : {LZ4_BATCH, ZSTD_BATCH}) {
         write<WriterFlat<Layout>>(path, flags, 1, 10);
-        writeFile(path, flipBit(readFile(path), FLAGS_OFFSET, 7));   // ZSTD_COMPRESS
+        writeFile(path, bcsv_test::withHeaderChecksum(flipBit(readFile(path), FLAGS_OFFSET, 7)));   // ZSTD_COMPRESS
         const ReadResult read = readRows(path);
         EXPECT_EQ(read.rows, 0u);
         EXPECT_NE(read.error.find("damaged"), std::string::npos) << read.error;
@@ -260,7 +260,7 @@ TEST_F(ZstdPacketsTest, BuildWithoutZstdRefusesToRead) {
             ASSERT_TRUE(writer.open(path, true, 1, 64, LZ4_BATCH)) << writer.getErrorMsg();
             if (withRow) writer.writeRow();
         }
-        writeFile(path, flipBit(readFile(path), FLAGS_OFFSET, 7));   // ZSTD_COMPRESS
+        writeFile(path, bcsv_test::withHeaderChecksum(flipBit(readFile(path), FLAGS_OFFSET, 7)));   // ZSTD_COMPRESS
         Reader<Layout> reader;
         EXPECT_FALSE(reader.open(path));
         EXPECT_EQ(reader.getErrorMsg(), NO_ZSTD_IN_BUILD);

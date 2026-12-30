@@ -30,8 +30,8 @@ void require(bool ok) {
     if (!ok) std::abort();
 }
 
-/// Makes the checksums of the sections right that the flags announce.
-void repairSections(std::string& file) {
+/// Makes the checksums right: those of the sections that the flags announce, and the one of the header.
+void repairChecksums(std::string& file) {
     if (file.size() < FileHeader::FIXED_HEADER_SIZE) return;
     FileHeader::ConstSection fixed;
     std::memcpy(&fixed, file.data(), sizeof(fixed));
@@ -48,7 +48,10 @@ void repairSections(std::string& file) {
             end += length;
         }
     }
-    if (detail::hasFlag(flags, FileFlags::HEADER_METADATA)) repairSection(file, end);
+    if (detail::hasFlag(flags, FileFlags::HEADER_METADATA)) end = repairSection(file, end);
+    if (end > file.size() || file.size() - end < sizeof(Checksum::hash32_t)) return;
+    const auto checksum = Checksum::compute32(file.data(), end);
+    if (fixed.magic == BCSV_MAGIC_1_6) std::memcpy(&file[end], &checksum, sizeof(checksum));
 }
 
 std::string textOf(const Metadata& metadata) {
@@ -61,7 +64,7 @@ std::string textOf(const Metadata& metadata) {
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     std::string file(reinterpret_cast<const char*>(data), size);
-    repairSections(file);
+    repairChecksums(file);
     std::istringstream in(file, std::ios::binary);
     FileHeader header;
     Layout layout;

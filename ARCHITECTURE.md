@@ -234,7 +234,7 @@ the reference for writing a decoder.
 │ │   first_row_index (UINT64)          8 bytes each    │ │
 │ │ ─── ConstSection (24 bytes) ─────────────────────── │ │
 │ │ "EIDX" magic                         4 bytes        │ │
-│ │ start_offset (UINT32)                4 bytes        │ │
+│ │ start_offset (UINT32): footer size   4 bytes        │ │
 │ │ row_count (UINT64)                   8 bytes        │ │
 │ │ checksum (xxHash64)                  8 bytes        │ │
 │ └─────────────────────────────────────────────────────┘ │
@@ -250,8 +250,9 @@ the reference for writing a decoder.
 - **FileFooter**: Appended at EOF on `Writer::close()` for packet codecs (stream
   codecs write no footer). `NO_FILE_INDEX` skips packet-index entries but still
   writes the minimal 28-byte footer (BIDX + EIDX ConstSection, row count only);
-  the 24-byte ConstSection is always at `EOF - 24` when a footer exists.
-- **start_offset** is `uint32_t` — it measures the footer size (EOF to BIDX), not a
+  the 24-byte ConstSection is always at `EOF - 24` when a footer exists. In 1.6 a
+  footer with metadata starts with `BID2`, and the metadata precede the entries.
+- **start_offset** is `uint32_t` — it measures the footer size (from its start to EOF), not a
   file position. This allows ~4 GB footers (~268 M packets), well beyond practical limits.
   File-level addressing uses `PacketIndexEntry::byte_offset` (`uint64_t`).
 
@@ -517,7 +518,7 @@ Clamped to `MIN_PACKET_SIZE` (64 KB) – `MAX_PACKET_SIZE` (1 GB).
 - ✅ `FileFooter` with `PacketIndex` appended at EOF on `Writer::close()`
 - ✅ 24-byte `ConstSection`: EIDX magic + start_offset (uint32) + row_count (uint64) + checksum (xxHash64)
 - ✅ `PacketIndexEntry`: byte_offset (uint64) + first_row_index (uint64) = 16 bytes per packet
-- ✅ Total footer size = 28 + N×16 bytes
+- ✅ Total footer size = 28 + N×16 bytes; since 1.6 plus the metadata section of a `BID2` footer ([docs/FORMAT.md](docs/FORMAT.md), section 8)
 - ✅ O(log N) random access via binary search (`ReaderDirectAccess`)
 - ✅ Instant row count (no file scan)
 - ✅ `FileFlags::NO_FILE_INDEX` skips packet-index entries; packet codecs still write the minimal 28-byte footer (BIDX + EIDX ConstSection with row count; no random-access index entries); stream codecs write no footer

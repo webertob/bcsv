@@ -9,6 +9,7 @@
 
 /** @file header_sections_test.cpp  Compressed column names and metadata in the header (docs/FORMAT.md 3 to 5). */
 
+#include "support/header_bytes.hpp"
 #include "support/metadata_helpers.hpp"
 #include "support/run_program.hpp"
 #include "test_temp_utils.h"
@@ -49,9 +50,9 @@ std::string readError(const Bytes& bytes, FileHeader& header, LayoutType& layout
 }
 
 /// 200 columns "axis_<n>.position_actual_value".
-Layout wideLayout(size_t columns = 200) {
+Layout wideLayout() {
     Layout layout;
-    for (size_t i = 0; i < columns; ++i) {
+    for (size_t i = 0; i < 200; ++i) {
         layout.addColumn({"axis_" + std::to_string(i) + ".position_actual_value", i % 2 ? ColumnType::DOUBLE : ColumnType::INT32});
     }
     return layout;
@@ -64,8 +65,9 @@ std::vector<std::string> namesOf(const LayoutType& layout) {
     return names;
 }
 
+/// Of a header without sections, with its checksum.
 size_t plainSize(const Layout& layout) {
-    size_t size = BODY_AT;
+    size_t size = BODY_AT + 4;
     for (size_t i = 0; i < layout.columnCount(); ++i) size += 3 + layout.columnName(i).size();
     return size;
 }
@@ -74,7 +76,7 @@ size_t plainSize(const Layout& layout) {
 
 // The header of docs/FORMAT.md 9.
 TEST(HeaderSections, ExampleOfTheFormatDocument) {
-    const Bytes expected = storeLE(fileBytes(
+    Bytes expected = fileBytes(
         "42435331 0000000000000000 010600 00 4001 0400 00000100"
         "08000a0b 0100 0200 0100 0500 74 6f6e 76 7374617465"
         "02000000 35000000 35000000 04000000"
@@ -82,7 +84,9 @@ TEST(HeaderSections, ExampleOfTheFormatDocument) {
         "2418 322e756e6974 05 0c 6d2f73"
         "0008 6f6b 01 04 01"
         "000c 72756e 02 04 03"
-        "db5011a589a3a4e8"), 14, 1, version::PATCH);
+        "db5011a589a3a4e8"
+        "d66c5290");
+    if (version::PATCH != 0) expected = withHeaderChecksum(storeLE(expected, 14, 1, version::PATCH));
     const Layout layout({{"t", ColumnType::INT64}, {"on", ColumnType::BOOL}, {"v", ColumnType::DOUBLE}, {"state", ColumnType::STRING}});
 
     const ScopedTempDir dir("header_example");
@@ -96,7 +100,7 @@ TEST(HeaderSections, ExampleOfTheFormatDocument) {
 
     Reader<LayoutStatic<int64_t, bool, double, std::string>> reader;
     ASSERT_TRUE(reader.open(file)) << reader.getErrorMsg();
-    EXPECT_EQ(reader.fileHeader().headerSize(), 118u);
+    EXPECT_EQ(reader.fileHeader().headerSize(), 122u);
     EXPECT_EQ(reader.fileHeader().getCreationTime(), 0u);
     EXPECT_EQ(reader.layout().columnName(3), "state");
     EXPECT_EQ(*reader.headerMetadata().column(2, "unit"), MetadataValue("m/s"));
@@ -109,7 +113,8 @@ TEST(HeaderSections, CompressedSchemaOfTheFormatDocument) {
         "42435331 0000000000000000 010600 00 2000 0c00 00000100"
         "01010000a800000046000000170a01002f0b0002000 3b473656e736f725f3030"
         "5f780b0016310b0016320b0016330b0016340b0016350b0016360b0016370b00"
-        "16380b0015390b0015316e00505f31315f78089eb321f16c7180");
+        "16380b0015390b0015316e00505f31315f78089eb321f16c7180"
+        "d7b622c3");
     FileHeader header;
     Layout layout;
     ASSERT_EQ(readError(bytes, header, layout), "");
@@ -174,8 +179,7 @@ TEST(HeaderSections, AHeaderObjectCanBeReused) {
 /// A header with both sections, and the offset of the second one.
 Bytes headerWithSections(size_t& metadataAt) {
     FileHeader header;
-    const Bytes bytes = write(header, wideLayout());
-    metadataAt = bytes.size();
+    metadataAt = write(header, wideLayout()).size() - 4;
     header.setMetadata(exampleMetadata());
     return write(header, wideLayout());
 }
@@ -198,21 +202,38 @@ TEST(HeaderSections, CutAfterEveryByte) {
     const Bytes good = headerWithSections(metadataAt);
     ASSERT_EQ(refusal(good), "");
     for (size_t size = 0; size < good.size(); ++size) {
-        const char* reason = size < BODY_AT    ? "Failed to read BCSV header" :
-                             size < metadataAt ? "Invalid SCHEMA section: truncated" : "Invalid METADATA section: truncated";
+        const char* reason = size < BODY_AT         ? "Failed to read BCSV header" :
+                             size < metadataAt      ? "Invalid SCHEMA section: truncated" :
+                             size < good.size() - 4 ? "Invalid METADATA section: truncated" : "Failed to read the header checksum";
         ASSERT_EQ(refusal(truncate(good, size)).rfind(reason, 0), 0u) << size;
     }
 }
 
+// Without a header checksum a flipped bit in the type of a column gave wrong values without an error.
 TEST(HeaderSections, EveryFlippedBitIsFound) {
-    size_t metadataAt = 0;
-    const Bytes good = headerWithSections(metadataAt);
-    for (size_t at = BODY_AT; at < good.size(); ++at) {
-        for (unsigned bit = 0; bit < 8; ++bit) {
-            ASSERT_EQ(refusal(flipBit(good, at, bit)).rfind(at < metadataAt ? "Invalid SCHEMA section" : "Invalid METADATA section", 0), 0u)
-                << at << " bit " << bit;
+    const Layout small({{"t", ColumnType::INT32}, {"on", ColumnType::BOOL}, {"state", ColumnType::STRING}});
+    for (const Layout& layout : {small, wideLayout()}) {
+        for (const bool withMetadata : {false, true}) {
+            FileHeader header;
+            if (withMetadata) header.setMetadata(exampleMetadata());
+            const Bytes good = write(header, layout);
+            EXPECT_EQ(header.hasFlag(FileFlags::SCHEMA_SECTION), layout.columnCount() == 200);
+            ASSERT_EQ(refusal(good), "");
+            size_t byChecksum = 0;
+            for (size_t at = 0; at < good.size(); ++at) {
+                for (unsigned bit = 0; bit < 8; ++bit) {
+                    const std::string error = refusal(flipBit(good, at, bit));
+                    ASSERT_NE(error, "") << layout.columnCount() << " columns, byte " << at << " bit " << bit;
+                    byChecksum += error.rfind("Header checksum failed", 0) == 0;
+                }
+            }
+            EXPECT_GT(byChecksum, good.size() * 8 / 2);
         }
     }
+    // The type of a column: INT32 becomes INT16, which has the same names and the same header size.
+    FileHeader header;
+    const Bytes good = write(header, small);
+    EXPECT_EQ(refusal(flipBit(good, BODY_AT, 0)).rfind("Header checksum failed: the file header is damaged", 0), 0u);
 }
 
 TEST(HeaderSections, HostileSizes) {
@@ -238,13 +259,14 @@ TEST(HeaderSections, HostileSizes) {
 
 // A valid checksum around a wrong payload.
 TEST(HeaderSections, PayloadThatDoesNotFit) {
-    const Bytes fixed = truncate(fileBytes("42435331 0000000000000000 010600 00 2000 0200 00000100"), BODY_AT);
+    const Bytes fixed = fileBytes("42435331 0000000000000000 010600 00 2000 0200 00000100");
     const auto with = [&](std::string_view block) {
         ByteBuffer section;
         encodeSection(SectionId::SCHEMA, hex(block), section);
         Bytes bytes = fixed;
         for (const std::byte b : section) bytes.push_back(std::to_integer<uint8_t>(b));
-        return refusal(bytes);
+        bytes.resize(bytes.size() + 4);
+        return refusal(withHeaderChecksum(bytes));
     };
     EXPECT_EQ(with("0a0a 0100 0100 61 62"), "");
     EXPECT_EQ(with("0a0a 0100 0100 61 62 63").rfind("Invalid schema", 0), 0u);
@@ -258,7 +280,7 @@ TEST(HeaderSections, PayloadThatDoesNotFit) {
 TEST(HeaderSections, FilesOf1_5HaveNone) {
     FileHeader header;
     Bytes bytes = write(header, Layout({{"x", ColumnType::INT32}}));
-    bytes = storeLE(storeLE(storeLE(bytes, 3, 1, 'V'), 13, 1, 5), FLAGS_AT, 2, 0x0120);
+    bytes = storeLE(asFileOf1_5(bytes), FLAGS_AT, 2, 0x0120);
     EXPECT_EQ(refusal(bytes), "");
 }
 
@@ -423,6 +445,72 @@ TEST(WriterMetadata, KeptForTheNextAttemptButNotForTheNextFile) {
     EXPECT_GT(reader.fileHeader().getCreationTime(), 1700000000u);
 }
 
+// Attributes belong to column numbers, and the layout can change between the setter and open().
+TEST(WriterMetadata, TheLayoutIsCheckedAgainByOpen) {
+    const ScopedTempDir dir("writer_layout");
+    const fs::path file = dir.path() / "a.bcsv";
+    const Bytes before{'o', 'l', 'd'};
+    writeFile(file, before);
+    Metadata unit;
+    unit.setColumn(1, "unit", "V");
+    for (const bool inFooter : {false, true}) {
+        Layout layout({{"x", ColumnType::INT32}, {"y", ColumnType::INT32}});
+        Writer<Layout> writer(layout);
+        inFooter ? writer.setFooterMetadata(unit) : writer.setMetadata(unit);
+        layout.removeColumn(1);
+        EXPECT_FALSE(writer.open(file, true));
+        EXPECT_NE(writer.getErrorMsg().find("'bcsv.col.1.unit' is for a column that the layout does not have"), std::string::npos)
+            << writer.getErrorMsg();
+        EXPECT_EQ(readFile(file), before);
+        layout.addColumn({"z", ColumnType::INT32});
+        EXPECT_TRUE(writer.open(dir.path() / (inFooter ? "b.bcsv" : "c.bcsv"))) << writer.getErrorMsg();
+    }
+}
+
+TEST(WriterMetadata, CloseForgetsItAlsoAfterAFailedOpen) {
+    const ScopedTempDir dir("writer_forgets");
+    const fs::path file = dir.path() / "a.bcsv";
+    writeFile(file, {});
+    Metadata header, footer;
+    header.set("run", "A");
+    footer.set("result", "A");
+    Writer<Layout> writer(Layout({{"x", ColumnType::INT32}}));
+    writer.setMetadata(header);
+    writer.setFooterMetadata(footer);
+    writer.setCreationTime(1);
+    EXPECT_FALSE(writer.open(file));   // exists
+    writer.close();
+    ASSERT_TRUE(writer.open(file, true)) << writer.getErrorMsg();
+    writer.close();
+    Reader<Layout> reader;
+    ASSERT_TRUE(reader.open(file)) << reader.getErrorMsg();
+    EXPECT_TRUE(reader.headerMetadata().empty());
+    EXPECT_TRUE(reader.footerMetadata().empty());
+    EXPECT_NE(reader.fileHeader().getCreationTime(), 1u);
+}
+
+TEST(ReaderHeaderMetadata, EmptyWithoutAnOpenFile) {
+    const ScopedTempDir dir("reader_forgets");
+    const fs::path file = dir.path() / "a.bcsv";
+    Metadata metadata;
+    metadata.set("run", "A");
+    Writer<Layout> writer(Layout({{"x", ColumnType::INT32}}));
+    writer.setMetadata(metadata);
+    ASSERT_TRUE(writer.open(file, true)) << writer.getErrorMsg();
+    writer.close();
+
+    Reader<Layout> reader;
+    ASSERT_TRUE(reader.open(file)) << reader.getErrorMsg();
+    EXPECT_EQ(reader.metadata().size(), 1u);
+    reader.close();
+    EXPECT_TRUE(reader.headerMetadata().empty());
+    EXPECT_TRUE(reader.metadata().empty());
+
+    Reader<LayoutStatic<std::string>> other;   // the header is read, but does not fit
+    EXPECT_FALSE(other.open(file));
+    EXPECT_TRUE(other.headerMetadata().empty());
+}
+
 // A whole Metadata object can hold keys that set() refuses, for example those of a later release.
 TEST(WriterMetadata, UnknownReservedKeysAreCopied) {
     const Metadata later = Metadata::decode(hex("01000000 0040 626373762e636f6c2e302e6c61746572 03 04 05"));   // bcsv.col.0.later
@@ -437,18 +525,24 @@ TEST(WriterMetadata, UnknownReservedKeysAreCopied) {
     EXPECT_EQ(textOf(reader.headerMetadata()), textOf(later));
 }
 
-// Until 1.5.27 isOpen() stayed true and no other open() was possible.
-TEST(WriterMetadata, AHeaderThatCannotBeWrittenLeavesNothingOpen) {
+// Until 1.5.27 isOpen() stayed true and no other open() was possible, and the existing file was empty.
+TEST(WriterMetadata, AHeaderThatCannotBeWrittenLeavesNothingOpenAndTheFileAsItWas) {
     const ScopedTempDir dir("writer_header_fails");
+    const fs::path file = dir.path() / "a.bcsv";
+    const Bytes before{'o', 'l', 'd'};
+    writeFile(file, before);
     Layout layout;
     for (int i = 0; i < 300; ++i) layout.addColumn({std::to_string(i) + std::string(60000, 'n'), ColumnType::INT8});
     Writer<Layout> writer(layout);
     for (int attempt = 0; attempt < 2; ++attempt) {
-        EXPECT_FALSE(writer.open(dir.path() / "a.bcsv", true));
+        EXPECT_FALSE(writer.open(file, true));
         EXPECT_NE(writer.getErrorMsg().find("Cumulative column-name size"), std::string::npos) << writer.getErrorMsg();
         EXPECT_FALSE(writer.isOpen());
         EXPECT_TRUE(writer.filePath().empty());
+        EXPECT_EQ(readFile(file), before);
     }
+    EXPECT_FALSE(writer.open(dir.path() / "new" / "b.bcsv"));
+    EXPECT_FALSE(fs::exists(dir.path() / "new"));
 #ifdef __linux__
     if (!fs::exists("/dev/full")) return;
     Metadata large;

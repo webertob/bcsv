@@ -217,8 +217,7 @@ public:
 
         // Write file footer on main thread (BG is stopped).
         FileFooter footer(packet_index_, totalRows, footerSection);
-        footer.write(*os_ptr_);
-        if (!os_ptr_->good()) {
+        if (!footer.write(*os_ptr_)) {
             throw std::runtime_error(
                 "FileCodecPacketBatch001: footer write failed");
         }

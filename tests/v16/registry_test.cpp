@@ -9,7 +9,7 @@
 
 /** @file registry_test.cpp  Flags, column types and codec ids of 1.6: what is accepted, what is refused, which codec they select. */
 
-#include "support/corruption.hpp"
+#include "support/header_bytes.hpp"
 #include "test_temp_utils.h"
 
 #include <bcsv/bcsv.h>
@@ -167,7 +167,7 @@ TEST(ColumnTypes, FileWithATypeWithoutImplementationIsRefused) {
         {12, "float16 at column index 1 is not implemented"}, {14, "float8_e5m2 at column index 1 is not implemented"},
         {15, "Invalid column type (15) at column index 1"}};
     for (const auto& [type, message] : cases) {
-        writeFile(file, storeLE(good, FileHeader::FIXED_HEADER_SIZE + 1, 1, type));
+        writeFile(file, bcsv_test::withHeaderChecksum(storeLE(good, FileHeader::FIXED_HEADER_SIZE + 1, 1, type)));
         Reader<Layout> reader;
         EXPECT_FALSE(reader.open(file));
         EXPECT_NE(reader.getErrorMsg().find(message), std::string::npos) << reader.getErrorMsg();

@@ -194,7 +194,7 @@ def test_repair_footer_matches_sequential_and_dry_run(batch_file, tmp_path, mode
     path = cut(batch_file, tmp_path / 'cut.bcsv', (index[3][0] + index[4][0]) // 2)
     dry = json.loads(pybcsv.tools.run('bcsvRepair', path, '--dry-run', '--json').stdout)
     out = str(tmp_path / 'repaired.bcsv')
-    args = ['-o', out] if mode == '-o' else ['--in-place']
+    args = ['-o', out] if mode == '-o' else ['--in-place', '--backup']
     pybcsv.tools.run('bcsvRepair', path, *args)
     if mode == '--in-place':
         out = path

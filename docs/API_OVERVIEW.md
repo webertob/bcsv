@@ -97,6 +97,8 @@ if (const auto* unit = reader.headerMetadata().column(1, "unit")) { std::get<std
 - To copy metadata from another file, copy the whole object, or use `selectColumns()` if the
   columns differ. That keeps reserved keys that this version does not know.
 - After `close()` the writer has forgotten the metadata: set it again for the next file.
+- Attributes belong to column numbers. If the layout changes between `setMetadata()` and `open()`, they
+  describe the columns that have these numbers then; `open()` fails if there are none.
 - `writer.setCreationTime(t)` replaces the time in the header, for example with 0 (unknown) for
   files that must be equal byte for byte.
 

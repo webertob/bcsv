@@ -98,7 +98,8 @@ struct SectionHead {                                                     // the 
 };
 void encodeSection(SectionId id, std::span<const std::byte> raw, ByteBuffer& out);                    // appends
 void decodeSection(std::span<const std::byte> section, const SectionHead& head, ByteBuffer& raw);     // checksum, decompress
-ByteBuffer readSection(std::istream&, SectionId expected, uint64_t max_raw_size, uint64_t available, ByteBuffer& section);
+ByteBuffer readSection(std::istream&, SectionId expected, uint64_t max_raw_size, uint64_t available); // as it is stored
+ByteBuffer decodeSection(std::span<const std::byte> section, SectionId id);                           // the payload of that
 ```
 
 - `parse()` makes all checks that need no payload. `readSection()` reads 12 bytes, calls `parse()`, and only
@@ -111,12 +112,12 @@ ByteBuffer readSection(std::istream&, SectionId expected, uint64_t max_raw_size,
 
 ### 3.2 Header reading and writing
 
-A 1.6 file starts with `BCS1` (`BCSV_MAGIC_1_6` = 0x31534342). The header is the 24 fixed bytes, the schema as plain block or as section, and the metadata section if there is one. The column
+A 1.6 file starts with `BCS1` (`BCSV_MAGIC_1_6` = 0x31534342). The header is the 24 fixed bytes, the schema as plain block or as section, the metadata section if there is one, and a checksum of all of it. The column
 count always means the columns. Tested with the magic changed in a real file: the readers of 1.5.0, 1.5.13, 1.5.17, 1.5.25 and 1.5.26 and `bcsvRepair` of 1.5.13, 1.5.25 and 1.5.26 refuse it, and the file stays unchanged.
 
 ```cpp
 class FileHeader {
-    template<LayoutConcept L> void readFromBinary(std::istream&, L& layout);        // gate and flag check included
+    template<LayoutConcept L> void readFromBinary(std::istream&, L& layout, bool ignoreDamage = false);  // gate and flag check included
     template<LayoutConcept L> void writeToBinary(std::ostream&, const L& layout);   // always BCS1 and the version of this library
     size_t          headerSize() const;      // offset of the first packet; valid after read or write
     const Metadata& metadata() const;
@@ -129,6 +130,8 @@ struct IncompatibleVersionError : std::runtime_error { … };
   the text with `Error: ` as today, so the message stays identical.
 - Magic and version must fit together (`BCS1` from minor 6, `BCSV` up to minor 5); anything else is damage. The magic and the version bump therefore land in the same commit, with
   `static_assert(version::MINOR >= 6)` next to the magic. That also stops a merge from the 1.5 line that would reset the version.
+- **Header checksum.** One flipped bit in the type of a column gave wrong values without an error. So the header ends with an xxh32 (found by the review of 2.1). The reader takes all
+  bytes by their sizes, checks it, and only then parses the content. It costs 4 bytes per file, also in stream files. `ignoreDamage` is for `bcsvRepair --ignore-header-checksum`.
 - The schema block is parsed by one function on a memory span that returns types and names. `Layout` then calls `setColumns()`; `LayoutStatic` compares count and types and calls `setColumnNames()`.
 - `writeToBinary()` uses the SCHEMA section only if it is smaller. Gain of F10 on 1226 recording headers: 2.55 MB → 0.88 MB; median file 2740 → 1022 bytes.
 
@@ -186,7 +189,8 @@ copied as a whole, and `selectColumns(sources)` returns a copy in which output c
 - **Footer metadata** is set any time before `close()`. It needs a footer: with stream mode the setter, or `open()` if it was set before, fails.
 - A key may be in one of the two, not in both; the writer refuses a duplicate. If a foreign file has one, the footer wins.
 - `metadata()` returns the user pairs of both (no `bcsv.*`). `headerMetadata()` and `footerMetadata()` return everything.
-- After `close()` the writer forgets both, so a reused writer does not leak metadata into the next file.
+- After `close()` the writer forgets both, so a reused writer does not leak metadata into the next file. A failed `open()` keeps them for the next attempt.
+- `open()` checks both again, because the layout can change after the setter, and it completes the header before it touches the file. Attributes belong to column numbers.
 
 ## 5. Footer
 
@@ -195,9 +199,10 @@ Format: FORMAT.md section 8.
 - `Reader::open()` reads and verifies the whole footer once, before the file codec starts to use the stream. `ReaderDirectAccess` uses that result instead of reading
   it again. Cost, measured on the 1.5.26 code: 1.3 µs for a small file, 3.6 µs with 779 packets; an `open()` takes about 7 µs.
 - **A missing or damaged footer does not stop sequential reading:** `open()` succeeds, `hasFooter()` is false and `footerMetadata()` is empty. `hasFooter()` is true only if
-  the whole footer is valid. `ReaderDirectAccess::open()` still fails without a valid footer, with its text of today, and `bcsvValidate` names the problem.
+  the whole footer is valid. `ReaderDirectAccess::open()` still fails without a valid footer, with its text of today. `bcsvValidate` reports the file as incomplete ("no valid file footer").
+- `Reader` drops the packet index after the check; only `ReaderDirectAccess` keeps it.
 - `FileFooter` keeps the section bytes and writes them unchanged; repair and rewrite carry footer metadata without decoding it.
-- `NO_FILE_INDEX` keeps its 1.5 behaviour. Only the documentation is corrected.
+- `NO_FILE_INDEX` keeps its 1.5 behaviour, and `bcsvRepair` no longer adds an index to such a file.
 - Code that detects the end of the packets compares with `isFooterMagic()`: `file_codec_packet001.h`,
   `file_codec_packet_batch001.h`, `bcsvRepair.cpp`. There is no other place.
 
@@ -475,7 +480,7 @@ pybcsv ever wrote that file, and Python has a JSON parser. Mapping: `key_value_m
 | Tool | Change |
 |---|---|
 | `bcsvHeader` | File version, magic and section sizes with `-v`; `-m` prints metadata and column attributes |
-| `bcsvRepair` | `headerSize()`; copies the header unchanged; keeps footer metadata when the old footer is readable, else warns. Refuses 1.0/1.1 files and points to `bcsvConvert --salvage` |
+| `bcsvRepair` | `headerSize()`; copies the header unchanged; keeps footer metadata if its section is intact, else warns. Refuses in place without `--backup` if rows may be lost, and a header that the footer contradicts. `--ignore-header-checksum` saves the rows behind a damaged header into a new file. Refuses 1.0/1.1 files and points to `bcsvConvert --salvage` |
 | `bcsvValidate`, `bcsvCompare` | Report sections; compare metadata with `--metadata` |
 | `bcsvCast` | Copies all metadata (columns keep their index) |
 | `bcsvSampler` | Copies metadata with `selectColumns()`; drops `nulls_filled` because rows are dropped |
@@ -488,7 +493,7 @@ pybcsv ever wrote that file, and Python has a JSON parser. Mapping: `key_value_m
 
 1. **Gate first.** Nothing after byte 23 is interpreted before the version check. No caller reads a header except through `FileHeader::readFromBinary()`.
 2. **The compatibility contract of 1.1 holds.** Released programs of 1.5 run in CI against 1.6 files and against downgraded files. New reads of old files never change how they are written: no code writes 1.0–1.4 formats.
-3. **No metadata, no cost.** Without metadata and new column types the file is never larger than the 1.5 file, and packets, footer and per-row work are unchanged.
+3. **No metadata, no cost.** Without metadata and new column types the file is at most the 4 bytes of the header checksum larger than the 1.5 file, and packets, footer and per-row work are unchanged.
 4. **Old flags, old codecs.** A flag combination valid in 1.5 means the same codec and bytes in 1.6. Delta002, ZoH001 and Flat001 output stays identical.
 5. **Check before allocating.** Every size from a file is compared with its limit and with the bytes really present before memory is requested. Data that expands while it is decoded (keys, dictionary) is counted, and has a limit too.
 6. **Writer: a row that failed poisons the packet** (fixed in 1.5.27, comes with the merge; keep it). `writeRow()` sets `write_poisoned_` before `serialize()` and clears it after the file codec has taken the row. So every exception in between leaves
@@ -529,7 +534,7 @@ Constraints for the packages in [PLAN.md](PLAN.md):
 - The new magic and the version bump are one commit (3.2). Between them, files would claim to be 1.6 with the magic of 1.5.
 - `tests/compat/` needs programs of 1.5.27 (K1), 1.5.26 (K2, K5), 1.5.25 `bcsvRepair` (K2) and 1.5.0 (K5).
 - `legacy_1x.h` depends only on the header package and touches no other new feature.
-- Without metadata and without new column types, no file is larger than with 1.5.26 as long as the row codec is the same.
+- Without metadata and without new column types, no file is more than 4 bytes larger than with 1.5.26 (the header checksum) as long as the row codec is the same.
 - `Reader::open()` gets about 1–4 µs slower because it now verifies the footer. The open-time gate must allow for that.
 
 Tests beyond the brief and the plan: Delta003 with a flush after every row, backward direct access, a row rejected for its length, a dictionary exactly at both

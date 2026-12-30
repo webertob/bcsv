@@ -117,8 +117,7 @@ public:
             closePacket(os);
         }
         FileFooter footer(packet_index_, totalRows, footerSection);
-        footer.write(os);
-        if (!os.good()) {
+        if (!footer.write(os)) {
             throw std::runtime_error("FileCodecPacket001: footer write failed");
         }
     }

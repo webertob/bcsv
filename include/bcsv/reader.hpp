@@ -11,10 +11,7 @@
 
 /**
  * @file reader.hpp
- * @brief Binary CSV (BCSV) Library - Reader implementations for v1.3.0
- * 
- * This file contains the template implementations for the Reader class.
- * Supports v1.3.0 streaming LZ4 compression with VLE-encoded payloads.
+ * @brief Binary CSV (BCSV) Library - implementations of Reader and ReaderDirectAccess
  */
 
 #include "bcsv/file_footer.h"
@@ -64,10 +61,11 @@ namespace bcsv {
      */
     template<LayoutConcept LayoutType>
     void Reader<LayoutType>::close() {
-        if(!isOpen()) {
-            return;
-        }
+        if (isOpen()) release();
+    }
 
+    template<LayoutConcept LayoutType>
+    void Reader<LayoutType>::release() {
         file_path_.clear();
         // Shut down codecs BEFORE closing the stream.  The batch file codec
         // owns a background thread that may still be reading from stream_;
@@ -76,6 +74,7 @@ namespace bcsv {
         file_codec_.destroy();
         row_codec_.destroy();  // Deletes inner codec; inner codec's destructor releases the structural lock
         stream_.close();
+        file_header_.setMetadata({});
         file_footer_.clear();
         has_footer_ = false;
         row_pos_ = 0;
@@ -89,6 +88,14 @@ namespace bcsv {
      */
     template<LayoutConcept LayoutType>
     bool Reader<LayoutType>::open(const FilePath& filepath) {
+        const bool opened = openFile(filepath);
+        // Checked, and of no more use here: a file with many small packets has a large index.
+        if (opened) file_footer_.setIndex({}, file_footer_.rowCount());
+        return opened;
+    }
+
+    template<LayoutConcept LayoutType>
+    bool Reader<LayoutType>::openFile(const FilePath& filepath) {
         err_msg_.clear();
         if(isOpen()) {
             err_msg_ = "Warning: File is already open: " + file_path_.string();
@@ -157,14 +164,7 @@ namespace bcsv {
 
         } catch (const std::exception& ex) {
             err_msg_ = ex.what();
-            file_codec_.destroy();
-            row_codec_.destroy();
-            if (stream_.is_open()) {
-                stream_.close();
-            }
-            file_footer_.clear();
-            has_footer_ = false;
-            file_path_.clear();
+            release();
             return false;
         }
         return true;
@@ -324,7 +324,7 @@ namespace bcsv {
     template<LayoutConcept LayoutType>
     bool ReaderDirectAccess<LayoutType>::open(const FilePath& filepath, bool rebuildFooter ) {
         // open file as normal
-        if(!Base::open(filepath))
+        if(!Base::openFile(filepath))
             return false;
 
         // Initialize a separate row codec for direct-access deserialization

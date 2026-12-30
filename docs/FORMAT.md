@@ -82,7 +82,7 @@ Without a row-codec bit, rows are FLAT001. Flags alone select the codecs; the ve
 ## 3. Header
 
 ```
-header          := fixed(24) ( schema_block(N) | section(SCHEMA) ) [ section(METADATA) ]
+header          := fixed(24) ( schema_block(N) | section(SCHEMA) ) [ section(METADATA) ] u32 xxh32(all bytes before it)
 schema_block(N) := N × u8 type | N × u16 name_length | names (UTF-8)
 ```
 
@@ -90,8 +90,10 @@ schema_block(N) := N × u8 type | N × u16 name_length | names (UTF-8)
   smaller than the plain block.
 - `HEADER_METADATA` says whether the metadata section is there.
 - An empty name means `Column_<index>`. The names of a file are at most 16 MiB together.
-- The first packet, or the first row of a stream, starts right after the header.
-- `BCSV` files have neither section.
+- **Header checksum.** It protects the flags, the types and the names, without which every value would be wrong. Read the parts by their
+  sizes, then check it, and interpret their content only after that. Reject the file if it does not match.
+- The first packet, or the first row of a stream, starts right after the checksum.
+- `BCSV` files have neither section and no header checksum.
 
 ## 4. Section
 
@@ -252,14 +254,16 @@ entry   := u64 packet_offset | u64 first_row
 trailer := "EIDX" | u32 footer_size | u64 row_count | u64 xxh64(footer without the last 8 bytes)
 ```
 
-The trailer is the last 24 bytes of the file. `footer_size` is the size of the whole footer. P follows from the space left. With `NO_FILE_INDEX`, P = 0. Reject a remainder that is not a multiple of 16, a first
-entry whose row is not 0, rows that decrease or exceed `row_count`, offsets that do not increase or lie outside the packets.
+The trailer is the last 24 bytes of the file. `footer_size` is the size of the whole footer, which is therefore smaller than 4 GiB. P follows from the space left. Reject a remainder that is not a multiple of 16, a first
+entry whose row is not 0 or whose offset is not the end of the header, rows that decrease or exceed `row_count`, offsets that do not increase, and packets that reach into the footer.
+
+A writer writes no entries, P = 0, with `NO_FILE_INDEX`. A reader uses entries in such a file like any others: `bcsvRepair` up to 1.5.27 wrote them.
 
 Packets end where, instead of a packet header, `BIDX`, `BID2` or the end of the file follows.
 
 ## 9. Example
 
-A complete file, 275 bytes: columns `t` INT64, `on` BOOL, `v` DOUBLE, `state` STRING; DELTA003, not compressed, creation time 0; five rows in one packet.
+A complete file, 279 bytes: columns `t` INT64, `on` BOOL, `v` DOUBLE, `state` STRING; DELTA003, not compressed, creation time 0; five rows in one packet.
 
 **Fixed header** (offset 0). Flags 0x0140 = `DELTA_SPARSE`, `HEADER_METADATA`:
 
@@ -286,7 +290,13 @@ A complete file, 275 bytes: columns `t` INT64, `on` BOOL, `v` DOUBLE, `state` ST
 db 50 11 a5 89 a3 a4 e8
 ```
 
-**Packet** (offset 118): header, five rows with their lengths, end marker, checksum:
+**Header checksum** (offset 118):
+
+```
+d6 6c 52 90
+```
+
+**Packet** (offset 122): header, five rows with their lengths, end marker, checksum:
 
 ```
 50 4b 43 54 00 00 00 00 00 00 00 00 a4 28 bf b8
@@ -309,13 +319,13 @@ c3 75 91 5d 2c 49 4b 6d
 
 After the last row all slots are active, so further rows would have no activation bit.
 
-**Footer** (offset 195) with the metadata `rows_ok` = UINT64 5 and one index entry (packet at 118, first row 0):
+**Footer** (offset 199) with the metadata `rows_ok` = UINT64 5 and one index entry (packet at 122, first row 0):
 
 ```
 42 49 44 32
 02 00 00 00 10 00 00 00 10 00 00 00 01 00 00 00 00 1c 72 6f 77 73 5f 6f 6b 03 04 05 fd bf c3 4f 28 93 48 66
-76 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
-45 49 44 58 50 00 00 00 05 00 00 00 00 00 00 00 27 f5 e4 57 f2 39 c1 ee
+7a 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+45 49 44 58 50 00 00 00 05 00 00 00 00 00 00 00 00 d2 24 40 f9 0e d6 1c
 ```
 
 **A SCHEMA section with LZ4**, for decoding only, because the compressed bytes depend on the LZ4 version. Content: 12 DOUBLE columns `sensor_00_x` … `sensor_11_x` (R = 168, 90 bytes in all):
@@ -350,4 +360,4 @@ without git stamp other numbers than tagged ones.
 
 ## Appendix B. What a 1.5-compatible file is
 
-A file that every 1.5.x program can read: magic `BCSV`, version 1.5.0, flags only from the bits 0–4, plain schema block with types up to 11 or VOID, rows FLAT001, ZOH001 or DELTA002, blocks LZ4 or not compressed, footer `BIDX`.
+A file that every 1.5.x program can read: magic `BCSV`, version 1.5.0, flags only from the bits 0–4, plain schema block with types up to 11 or VOID, no header checksum, rows FLAT001, ZOH001 or DELTA002, blocks LZ4 or not compressed, footer `BIDX`.

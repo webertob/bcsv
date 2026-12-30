@@ -410,7 +410,7 @@ packet. What each reader does with such a file:
 | `read_to_arrow`, `read_columns`, `read_dataframe`, `read_polars` | the rows the packets hold — what the sequential `Reader` delivers, so a cut packet raises `RuntimeError` |
 | `iter_arrow_batches` on a `ReaderDirectAccess` opened with `rebuild_footer=True` | the rows of the complete packets |
 
-`bcsvRepair -o repaired.bcsv broken.bcsv` (or `--in-place`) keeps the complete
+`bcsvRepair -o repaired.bcsv broken.bcsv` (or `--in-place --backup`) keeps the complete
 packets and writes a footer; afterwards the footer, the sequential reader and
 `bcsvRepair --dry-run` report the same row count, and every reader works on the
 file. Run it with `pybcsv.tools.run("bcsvRepair", ...)`.

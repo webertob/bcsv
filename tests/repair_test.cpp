@@ -947,7 +947,12 @@ TEST_F(RepairTest, DamageBeforeReadablePackets) {
         auto unknown = runRepair({"-i", path, "--dry-run", "--json", "--deep"});
         EXPECT_TRUE(jsonContains(unknown.stdout_text, "rows_discarded", "null")) << unknown.stdout_text;
         EXPECT_TRUE(jsonContains(unknown.stdout_text, "recovery_pct", "null")) << unknown.stdout_text;
-        EXPECT_EQ(runRepair({"-i", path, "--in-place", "--deep"}).exit_code, 0);
+        const std::string stripped = readBytes(path);
+        auto again = runRepair({"-i", path, "--in-place", "--deep"});
+        EXPECT_EQ(again.exit_code, 1);
+        EXPECT_NE(again.stderr_text.find("an unknown number of rows"), std::string::npos) << again.stderr_text;
+        EXPECT_EQ(readBytes(path), stripped);
+        EXPECT_EQ(runRepair({"-i", path, "--in-place", "--backup", "--deep"}).exit_code, 0);
         verifyRepairedFile(path, kept);
     }
 }

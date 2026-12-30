@@ -54,7 +54,7 @@ if (!reader.open("data.bcsv")) {
     //   (checked first: nothing else of such a file is looked at)
     // - "Error: Incompatible file version: the file was written by bcsv 1.0 or 1.1, ..."
     // - "Column type mismatch at index N..."
-    // - "Invalid SCHEMA section: ..." or "Invalid METADATA section: ..." (damaged column names or metadata)
+    // - "Header checksum failed: ...", "Invalid SCHEMA section: ..." or "Invalid METADATA section: ..." (damaged header)
     // - "Error: Failed to read file header"
     std::cerr << reader.getErrorMsg() << "\n";
 }
@@ -90,7 +90,7 @@ if (!writer.open("output.bcsv", /*overwrite=*/false)) {
     // - "Error: Cannot open file for writing: <path>"
     std::cerr << writer.getErrorMsg() << "\n";
 }
-// Nothing is open now, and metadata that was set for the file is kept: open() can be called again.
+// Nothing is open now. Metadata that was set for the file is kept for the next open(); close() forgets it.
 
 // Double-open prevention
 if (!writer.open("another.bcsv")) {

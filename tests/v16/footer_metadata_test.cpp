@@ -9,6 +9,7 @@
 
 /** @file footer_metadata_test.cpp  Metadata in the footer, the check of the footer in open(), repair (docs/FORMAT.md 8). */
 
+#include "support/header_bytes.hpp"
 #include "support/metadata_helpers.hpp"
 #include "support/run_program.hpp"
 #include "test_temp_utils.h"
@@ -47,7 +48,8 @@ TEST(FooterMetadata, ExampleOfTheFormatDocument) {
         "42435331 0000000000000000 010600 00 1001 0400 00000100"
         "08000a0b 0100 0200 0100 0500 74 6f6e 76 7374617465"
         "02000000 35000000 35000000 04000000 003c 626373762e636f6c2e302e756e6974 05 08 6d73"
-        "2418 322e756e6974 05 0c 6d2f73 0008 6f6b 01 04 01 000c 72756e 02 04 03 db5011a589a3a4e8";
+        "2418 322e756e6974 05 0c 6d2f73 0008 6f6b 01 04 01 000c 72756e 02 04 03 db5011a589a3a4e8"
+        "64f71820";   // xxh32 with the flags of DELTA002
     // docs/FORMAT.md 7.7: head of 10 bits (BOOL, INT64, DOUBLE, STRING), numbers, strings.
     const std::string rows =
         "88 2503 0a 000000000000f83f 0400 69646c65"
@@ -59,9 +61,10 @@ TEST(FooterMetadata, ExampleOfTheFormatDocument) {
     const std::string footer =
         "42494432"
         "02000000 10000000 10000000 01000000 001c 726f77735f6f6b 03 04 05 fdbfc34f28934866"
-        "7600000000000000 0000000000000000"
-        "45494458 50000000 0500000000000000 27f5e457f239c1ee";
-    Bytes expected = storeLE(fileBytes(header + "504b4354 0000000000000000 a428bfb8" + rows), 14, 1, version::PATCH);
+        "7a00000000000000 0000000000000000"
+        "45494458 50000000 0500000000000000 00d22440f90ed61c";
+    Bytes expected = fileBytes(header + "504b4354 0000000000000000 a428bfb8" + rows);
+    if (version::PATCH != 0) expected = withHeaderChecksum(storeLE(expected, 14, 1, version::PATCH));
     const uint64_t checksum = Checksum::compute(hex(rows).data(), hex(rows).size());
     expected.resize(expected.size() + 8);
     expected = storeLE(expected, expected.size() - 8, 8, checksum);
@@ -273,22 +276,21 @@ TEST(FooterDamage, WrongContent) {
         bad[packet].byte_offset = offset;
         withFooter(FileFooter(bad, 2500));
     };
-    withOffset(0, header);
-    ASSERT_TRUE(reader.open(file));
-    EXPECT_TRUE(reader.hasFooter());
-    reader.close();
+    ASSERT_EQ(index[0].byte_offset, header);
     withOffset(2, body.size() - sizeof(PacketHeader));   // no packet is there, but only reading it can show that
     ASSERT_TRUE(reader.open(file));
     EXPECT_TRUE(reader.hasFooter());
     reader.close();
 
-    withOffset(0, header - 1);
-    expectNoFooter(file, 2500);
+    for (const uint64_t first : {header - 1, header + 1}) {   // the first packet starts right behind the header
+        withOffset(0, first);
+        expectNoFooter(file, 2500);
+    }
     withOffset(2, body.size() - sizeof(PacketHeader) + 1);
     expectNoFooter(file, 2500);
     withOffset(2, UINT64_MAX);
     expectNoFooter(file, 2500);
-    withFooter(FileFooter({{index[0].byte_offset, 1}}, 2500));
+    withFooter(FileFooter({{header, 1}}, 2500));
     expectNoFooter(file, 2500);
 
     const auto section = [](SectionId id, std::string_view payload) {
@@ -322,6 +324,55 @@ TEST(FooterDamage, TheSizesInItsSectionAreCheckedFirst) {
             expectNoFooter(file, 3);
         }
     }
+}
+
+// The index has 16 bytes per packet, and a writer that flushes often makes a packet per row.
+TEST(FooterIndex, OnlyDirectAccessKeepsIt) {
+    struct Peek : Reader<Layout> { using Reader<Layout>::file_footer_; };
+    const ScopedTempDir dir("footer_index");
+    const fs::path file = dir.path() / "a.bcsv";
+    ASSERT_NO_FATAL_FAILURE(writeFileWithRows(file, 2500, rowsOk(2500)));
+    Peek reader;
+    ASSERT_TRUE(reader.open(file)) << reader.getErrorMsg();
+    EXPECT_TRUE(reader.hasFooter());
+    EXPECT_EQ(reader.file_footer_.packetIndex().capacity(), 0u);
+    EXPECT_EQ(textOf(reader.footerMetadata()), textOf(rowsOk(2500)));
+    EXPECT_EQ(countRows(reader), 2500);
+    ReaderDirectAccess<Layout> direct;
+    ASSERT_TRUE(direct.open(file)) << direct.getErrorMsg();
+    EXPECT_EQ(direct.fileFooter().packetIndex().size(), 3u);
+}
+
+#ifdef BCSV_ENABLE_STRESS_TESTS   // needs 4 GiB of memory
+TEST(FooterIndex, AFooterAbove4GiBIsAnErrorAndNotCut) {
+    std::ostringstream os(std::ios::binary);
+    FileFooter footer({}, 0, ByteBuffer((uint64_t{1} << 32) - 28));
+    EXPECT_EQ(footer.encodedSize(), uint64_t{1} << 32);
+    EXPECT_FALSE(footer.write(os));
+    EXPECT_EQ(os.str().size(), 0u);
+}
+#endif
+
+// NO_FILE_INDEX: a writer stores no entries, a reader uses those of files that bcsvRepair up to 1.5.27 repaired.
+TEST(FooterIndex, EntriesInAFileWithoutIndexAreUsed) {
+    const ScopedTempDir dir("footer_no_index");
+    const fs::path file = dir.path() / "a.bcsv";
+    ASSERT_NO_FATAL_FAILURE(writeFileWithRows(file, 2500, {}, FileFlags::BATCH_COMPRESS | FileFlags::NO_FILE_INDEX));
+    ReaderDirectAccess<Layout> reader;
+    ASSERT_TRUE(reader.open(file, /*rebuildFooter=*/true)) << reader.getErrorMsg();
+    FileFooter footer(reader.fileFooter().packetIndex(), 2500);
+    ASSERT_EQ(footer.packetIndex().size(), 3u);
+    reader.close();
+    writeFile(file, truncate(readFile(file), fs::file_size(file) - footerOf(file).encodedSize()));
+    {
+        std::ofstream os(file, std::ios::binary | std::ios::app);
+        ASSERT_TRUE(footer.write(os));
+    }
+    ASSERT_TRUE(reader.open(file)) << reader.getErrorMsg();
+    EXPECT_TRUE(reader.hasFooter());
+    EXPECT_EQ(reader.fileFooter().packetIndex().size(), 3u);
+    ASSERT_TRUE(reader.read(2499)) << reader.getErrorMsg();
+    EXPECT_EQ(reader.row().get<int32_t>(0), 2499);
 }
 
 // ── metadata() ──────────────────────────────────────────────────────────────
@@ -375,7 +426,7 @@ TEST(ReaderMetadata, MergesLargeMetadata) {
     }
     header.set("large", std::string(17 << 20, 'h'));
     footer.set("larger", std::string(17 << 20, 'f'));
-    Metadata both = detail::mergeUserPairs(header, footer);
+    Metadata both = Metadata::userPairs(header, footer);
     EXPECT_EQ(both.size(), 200002u);
     EXPECT_EQ(both[1].first, "key1000001");
 
@@ -433,19 +484,21 @@ TEST(WriterFooterMetadata, IsNotCarriedIntoTheNextFile) {
 // ── bcsvRepair, bcsvValidate ────────────────────────────────────────────────
 
 #ifdef BCSV_TOOL_DIR
-class RepairMetadata : public ::testing::Test {
+class Repair : public ::testing::Test {
 protected:
-    /// What bcsvRepair --in-place --json prints.
-    std::string repair() {
+    /// Exit code of bcsvRepair; what it prints with --json is in `report_`.
+    int run(const std::string& arguments) {
         const fs::path text = dir_.path() / "output.txt";
-        EXPECT_EQ(runTool("bcsvRepair", "-i " + quoted(file_) + " --in-place --json", text), 0);
+        const int status = runTool("bcsvRepair", "-i " + quoted(file_) + " --json " + arguments, text);
         const Bytes bytes = readFile(text);
-        return std::string(bytes.begin(), bytes.end());
+        report_.assign(bytes.begin(), bytes.end());
+        return status;
     }
+    bool reports(const std::string& text) const { return report_.find(text) != std::string::npos; }
 
-    void expectReadable(int rows, const Metadata& footerMetadata) {
+    void expectReadable(const fs::path& file, int rows, const Metadata& footerMetadata) {
         ReaderDirectAccess<Layout> reader;
-        ASSERT_TRUE(reader.open(file_)) << reader.getErrorMsg();
+        ASSERT_TRUE(reader.open(file)) << reader.getErrorMsg();
         EXPECT_EQ(reader.rowCount(), static_cast<size_t>(rows));
         EXPECT_EQ(*reader.headerMetadata().find("in"), MetadataValue("header"));
         EXPECT_EQ(textOf(reader.footerMetadata()), textOf(footerMetadata));
@@ -453,54 +506,194 @@ protected:
     }
 
     const ScopedTempDir dir_{"repair_metadata"};
-    const fs::path      file_ = dir_.path() / "a.bcsv";
+    const fs::path      file_ = dir_.path() / "a.bcsv", copy_ = dir_.path() / "copy.bcsv";
+    std::string         report_;
 };
 
-TEST_F(RepairMetadata, AClosedFileStaysAsItIs) {
-    ASSERT_NO_FATAL_FAILURE(writeFileWithRows(file_, 2500, rowsOk(2500)));
-    const Bytes before = readFile(file_);
-    const std::string report = repair();
-    EXPECT_NE(report.find("\"warnings\": []"), std::string::npos) << report;
-    EXPECT_EQ(readFile(file_), before);
-}
-
-TEST_F(RepairMetadata, ADamagedPacketDoesNotCostTheFooterMetadata) {
-    ASSERT_NO_FATAL_FAILURE(writeFileWithRows(file_, 2500, rowsOk(2500)));
-    const uint64_t last = footerOf(file_).packetIndex()[2].byte_offset;
-    writeFile(file_, flipBit(readFile(file_), last + 40, 3));
-    repair();
-    expectReadable(2000, rowsOk(2500));
-}
-
-TEST_F(RepairMetadata, ADamagedFooterIsReported) {
-    for (const Metadata& metadata : {Metadata(), rowsOk(2500)}) {
-        ASSERT_NO_FATAL_FAILURE(writeFileWithRows(file_, 2500, metadata));
-        writeFile(file_, flipBit(readFile(file_), readFile(file_).size() - TRAILER - 1, 0));
-        const fs::path text = dir_.path() / "validate.txt";
-        EXPECT_EQ(runTool("bcsvValidate", quoted(file_) + " --json", text), 1);
-        const Bytes validated = readFile(text);
-        EXPECT_NE(std::string(validated.begin(), validated.end()).find("no valid file footer"), std::string::npos);
-
-        const std::string report = repair();
-        EXPECT_NE(report.find("\"had_footer\": false"), std::string::npos) << report;
-        EXPECT_NE(report.find("\"rows_discarded\": 0"), std::string::npos) << report;
-        EXPECT_EQ(report.find("its metadata is lost") != std::string::npos, !metadata.empty()) << report;
-        expectReadable(2500, {});
+TEST_F(Repair, AClosedFileStaysAsItIs) {
+    for (const FileFlags flags : {FileFlags::BATCH_COMPRESS, FileFlags::BATCH_COMPRESS | FileFlags::NO_FILE_INDEX}) {
+        ASSERT_NO_FATAL_FAILURE(writeFileWithRows(file_, 2500, rowsOk(2500), flags));
+        const Bytes before = readFile(file_);
+        EXPECT_EQ(run("--in-place"), 0);
+        EXPECT_TRUE(reports("\"warnings\": []")) << report_;
+        EXPECT_EQ(readFile(file_), before);
     }
 }
 
-TEST_F(RepairMetadata, ACrashedFileKeepsTheHeaderMetadata) {
+TEST_F(Repair, ANewFooterHasNoIndexIfTheFlagSaysSo) {
+    ASSERT_NO_FATAL_FAILURE(writeFileWithRows(file_, 2500, {}, FileFlags::NO_FILE_INDEX));
+    const Bytes closed = readFile(file_);
+    writeFile(file_, truncate(closed, closed.size() - 5));
+    EXPECT_EQ(run("--in-place"), 0) << report_;
+    EXPECT_TRUE(reports("\"packets_found\": 3")) << report_;
+    EXPECT_EQ(readFile(file_), closed);
+}
+
+TEST_F(Repair, ADamagedPacketDoesNotCostTheFooterMetadata) {
+    ASSERT_NO_FATAL_FAILURE(writeFileWithRows(file_, 2500, rowsOk(2500)));
+    const uint64_t last = footerOf(file_).packetIndex()[2].byte_offset;
+    const Bytes damaged = flipBit(readFile(file_), last + 40, 3);
+    writeFile(file_, damaged);
+    EXPECT_EQ(run("--in-place"), 0) << report_;
+    expectReadable(file_, 2000, rowsOk(2500));
+
+    // The footer is damaged as well: its metadata has its own checksum.
+    writeFile(file_, flipBit(damaged, damaged.size() - 1, 0));
+    EXPECT_EQ(run("-o " + quoted(copy_)), 0) << report_;
+    expectReadable(copy_, 2000, rowsOk(2500));
+
+    // Without its trailer it cannot be found behind the damaged packet.
+    writeFile(file_, flipBit(damaged, damaged.size() - TRAILER, 0));
+    EXPECT_EQ(run("-o " + quoted(copy_)), 0) << report_;
+    EXPECT_TRUE(reports("if the file had metadata there, it is lost")) << report_;
+    expectReadable(copy_, 2000, {});
+}
+
+TEST_F(Repair, ADamagedFooterCostsItsMetadataOnlyIfThatIsDamaged) {
+    for (const Metadata& metadata : {Metadata(), rowsOk(2500)}) {
+        ASSERT_NO_FATAL_FAILURE(writeFileWithRows(file_, 2500, metadata));
+        const Bytes good = readFile(file_);
+        const size_t start = good.size() - footerOf(file_).encodedSize();
+        for (const bool inMetadata : {false, true}) {   // or in the index
+            writeFile(file_, flipBit(good, inMetadata ? start + 20 : good.size() - TRAILER - 1, 0));
+            const fs::path text = dir_.path() / "validate.txt";
+            EXPECT_EQ(runTool("bcsvValidate", quoted(file_) + " --json", text), 1);
+            const Bytes validated = readFile(text);
+            EXPECT_NE(std::string(validated.begin(), validated.end()).find("no valid file footer"), std::string::npos);
+
+            EXPECT_EQ(run("--in-place"), 0) << report_;
+            EXPECT_TRUE(reports("\"had_footer\": false")) << report_;
+            EXPECT_TRUE(reports("\"rows_discarded\": 0")) << report_;
+            const bool lost = inMetadata && !metadata.empty();
+            EXPECT_EQ(reports("its metadata is lost"), lost) << report_;
+            expectReadable(file_, 2500, lost ? Metadata() : metadata);
+        }
+    }
+}
+
+TEST_F(Repair, ACrashedFileKeepsTheHeaderMetadata) {
     ASSERT_NO_FATAL_FAILURE(writeFileWithRows(file_, 2500, rowsOk(2500), FileFlags::NONE));
     // Inside the last packet: some of its rows are recovered.
     writeFile(file_, truncate(readFile(file_), footerOf(file_).packetIndex()[2].byte_offset + 301));
-    const std::string report = repair();
-    EXPECT_EQ(report.find("metadata is lost"), std::string::npos) << report;
+    EXPECT_EQ(run("--in-place"), 0) << report_;
+    EXPECT_FALSE(reports("lost")) << report_;
     ReaderDirectAccess<Layout> reader;
     ASSERT_TRUE(reader.open(file_)) << reader.getErrorMsg();
     const int rows = static_cast<int>(reader.rowCount());
     EXPECT_GT(rows, 2000);
     reader.close();
-    expectReadable(rows, {});
+    expectReadable(file_, rows, {});
+}
+
+// One flipped bit in the header made --in-place cut off all rows, with exit code 0. In files up to
+// 1.5 no checksum finds the bit: either every row stays, or the file is not touched.
+TEST_F(Repair, AFlippedBitInTheHeaderNeverCostsRows) {
+    for (const auto& [flags, level] : {std::pair{FileFlags::BATCH_COMPRESS, 1}, {FileFlags::NONE, 0}, {FileFlags::NONE, 1}}) {
+        Writer<Layout> writer(Layout({{"x", ColumnType::INT32}, {"other", ColumnType::DOUBLE}}));
+        ASSERT_TRUE(writer.open(file_, true, level, 64, flags)) << writer.getErrorMsg();
+        for (int r = 0; r < 2500; ++r) {
+            writer.row().set<int32_t>(0, r);
+            writer.writeRow();
+            if (r % 1000 == 999) writer.flush();
+        }
+        writer.close();
+        const Bytes today = readFile(file_), old = asFileOf1_5(today);
+        writeFile(file_, old);
+        const size_t footer = footerOf(file_).encodedSize();
+        for (const bool crashed : {false, true}) {
+            for (const Bytes& closed : {old, today}) {
+                const Bytes good = crashed ? truncate(closed, closed.size() - footer) : closed;
+                for (size_t at = 15; at < 20; ++at) {   // level, flags, column count
+                    for (unsigned bit = 0; bit < 8; ++bit) {
+                        SCOPED_TRACE("level " + std::to_string(level) + (crashed ? " crashed" : " closed") + " byte " +
+                                     std::to_string(at) + " bit " + std::to_string(bit));
+                        const Bytes bad = flipBit(good, at, bit);
+                        writeFile(file_, bad);
+                        if (run("--in-place") != 0) {
+                            ASSERT_EQ(readFile(file_), bad) << report_;
+                            ASSERT_TRUE(reports("not modified") || reports("Invalid BCSV header")) << report_;
+                            continue;
+                        }
+                        ASSERT_EQ(&closed == &today, false) << "the header checksum was not looked at";
+                        ASSERT_TRUE(reports("\"rows_recovered\": 2500,")) << report_;
+                        const bool noIndex = at == 16 && bit == 1;   // NO_FILE_INDEX: the rows stay, the index goes
+                        ASSERT_EQ(readFile(file_).size(), good.size() + (crashed ? footer : 0) - (noIndex ? 3 * 16 : 0));
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_F(Repair, SaysThatTheHeaderIsDamaged) {
+    ASSERT_NO_FATAL_FAILURE(writeFileWithRows(file_, 2500, {}));
+    const Bytes good = readFile(file_);
+    // HEADER_METADATA: with a right checksum, as if it had none. The packets seem to start earlier.
+    writeFile(file_, withHeaderChecksum(flipBit(good, 17, 0)));
+    EXPECT_EQ(run("-o " + quoted(copy_)), 1);
+    EXPECT_TRUE(reports("The file header is damaged: it ends at offset")) << report_;
+    // STREAM_MODE
+    writeFile(file_, withHeaderChecksum(flipBit(good, 16, 2)));
+    EXPECT_EQ(run("-o " + quoted(copy_)), 1);
+    EXPECT_TRUE(reports("The file header is damaged: it says that this is a stream file")) << report_;
+}
+
+TEST_F(Repair, RowsBehindADamagedHeaderCanBeSaved) {
+    for (const FileFlags flags : {FileFlags::BATCH_COMPRESS, FileFlags::NONE, FileFlags::STREAM_MODE}) {
+        const bool stream = flags == FileFlags::STREAM_MODE;
+        ASSERT_NO_FATAL_FAILURE(writeFileWithRows(file_, 2500, stream ? Metadata() : rowsOk(2500), flags));
+        const Bytes good = readFile(file_);
+        const size_t end = headerChecksumOffset(good);
+        struct Damage { size_t at; bool metadataLost; };
+        for (const Damage damage : {Damage{5, false}, Damage{end - 10, true}, Damage{end + 1, false}}) {   // creation time, metadata, checksum
+            SCOPED_TRACE(std::to_string(static_cast<unsigned>(flags)) + " byte " + std::to_string(damage.at));
+            const Bytes bad = flipBit(good, damage.at, 1);
+            writeFile(file_, bad);
+            Reader<Layout> reader;
+            EXPECT_FALSE(reader.open(file_));
+            EXPECT_NE(reader.getErrorMsg().find("Header checksum failed"), std::string::npos) << reader.getErrorMsg();
+
+            fs::remove(copy_);
+            EXPECT_EQ(run("-o " + quoted(copy_)), 1);
+            EXPECT_TRUE(reports("--ignore-header-checksum")) << report_;
+            EXPECT_FALSE(fs::exists(copy_));
+            EXPECT_EQ(runTool("bcsvRepair", "-i " + quoted(file_) + " --in-place --backup --ignore-header-checksum"), 2);
+
+            EXPECT_EQ(run("--ignore-header-checksum -o " + quoted(copy_)), 0) << report_;
+            EXPECT_TRUE(reports("THE FILE HEADER IS DAMAGED")) << report_;
+            EXPECT_EQ(reports("The metadata in the header is damaged"), damage.metadataLost) << report_;
+            EXPECT_EQ(readFile(file_), bad);
+            ASSERT_TRUE(reader.open(copy_)) << reader.getErrorMsg();
+            EXPECT_EQ(countRows(reader), 2500);
+            EXPECT_EQ(reader.headerMetadata().size(), damage.metadataLost ? 0u : 1u);
+            reader.close();
+            if (stream) continue;
+            ReaderDirectAccess<Layout> direct;
+            ASSERT_TRUE(direct.open(copy_)) << direct.getErrorMsg();
+            EXPECT_EQ(textOf(direct.footerMetadata()), textOf(rowsOk(2500)));
+            ASSERT_TRUE(direct.read(2499)) << direct.getErrorMsg();
+            EXPECT_EQ(direct.row().get<int32_t>(0), 2499);
+        }
+    }
+}
+
+TEST(Validate, CreationTimesOfAnySize) {
+    const ScopedTempDir dir("validate_time");
+    const fs::path file = dir.path() / "a.bcsv", text = dir.path() / "output.txt";
+    const std::pair<uint64_t, std::string> cases[] = {
+        {0, "(not set)"}, {1, "1970-01-01 00:00:01 UTC"}, {9300000000, "2264-09-14 21:20:00 UTC"},
+        {253402300799, "9999-12-31 23:59:59 UTC"}, {253402300800, "253402300800 (out of range)"},
+        {UINT64_MAX, "18446744073709551615 (out of range)"}};
+    for (const auto& [time, expected] : cases) {
+        Writer<Layout> writer(Layout({{"x", ColumnType::INT32}}));
+        writer.setCreationTime(time);
+        ASSERT_TRUE(writer.open(file, true)) << writer.getErrorMsg();
+        writer.close();
+        EXPECT_EQ(runTool("bcsvValidate", quoted(file) + " --json", text), 0);
+        const Bytes bytes = readFile(text);
+        EXPECT_NE(std::string(bytes.begin(), bytes.end()).find("\"creation_time_str\": \"" + expected + "\""), std::string::npos)
+            << expected << ": " << std::string(bytes.begin(), bytes.end());
+    }
 }
 #endif
 

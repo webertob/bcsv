@@ -30,7 +30,6 @@ using namespace bcsv;
 using namespace bcsv_test::corrupt;
 
 constexpr size_t FLAGS_OFFSET         = 16;
-constexpr size_t CREATION_TIME_OFFSET = 4;
 
 struct FileCodecCase { size_t level; FileFlags flags; };
 const FileCodecCase FILE_CODECS[] = {
@@ -93,6 +92,7 @@ bool isRow(const RowT& row, size_t i) {
 template<typename LayoutT>
 void write(const fs::path& path, const FileCodecCase& codec, size_t rows, size_t rowsPerPacket = 0) {
     WriterDeltaSparse<LayoutT> writer(makeLayout<LayoutT>());
+    writer.setCreationTime(0);
     ASSERT_TRUE(writer.open(path, true, codec.level, 64, codec.flags)) << writer.getErrorMsg();
     for (size_t i = 0; i < rows; ++i) {
         writeRow(writer, i);
@@ -130,7 +130,7 @@ TEST_F(DeltaSparseFileTest, FlagsAndRowsWithEveryFileCodec) {
 
         const Bytes bytes = readFile(path_);
         EXPECT_EQ(loadLE(bytes, FLAGS_OFFSET, 2), static_cast<unsigned>(codec.flags) | 0x0040u);
-        EXPECT_EQ(storeLE(bytes, CREATION_TIME_OFFSET, 8, 0), storeLE(readFile(static_path), CREATION_TIME_OFFSET, 8, 0));
+        EXPECT_EQ(bytes, readFile(static_path));
 
         expectRows<Layout>(static_path, ROWS);
         expectRows<StaticLayout>(path_, ROWS);

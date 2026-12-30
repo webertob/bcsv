@@ -40,7 +40,7 @@ namespace bcsv {
         std::string             err_msg_;                // last error message description
 
         FileHeader              file_header_;            // file header for accessing flags and metadata
-        FileFooter              file_footer_;            // empty if there is no valid one
+        FileFooter              file_footer_;            // empty if there is no valid one; the packet index only in ReaderDirectAccess
         bool                    has_footer_ = false;     // a valid footer was found in the file
         FilePath                file_path_;              // points to the input file
         std::ifstream           stream_;                // input file binary stream
@@ -69,11 +69,11 @@ namespace bcsv {
         /// none, which does not stop readNext(). A damaged footer counts as none.
         bool                    hasFooter() const           { return has_footer_; }
         /// The metadata in the header and in the footer, with the reserved keys ("bcsv.") for
-        /// column attributes and provenance. Valid while the file is open.
+        /// column attributes and provenance. Empty when no file is open.
         const Metadata&         headerMetadata() const      { return file_header_.metadata(); }
         const Metadata&         footerMetadata() const      { return file_footer_.metadata(); }
         /// The user's pairs of both, without the reserved keys.
-        Metadata                metadata() const            { return detail::mergeUserPairs(headerMetadata(), footerMetadata()); }
+        Metadata                metadata() const            { return Metadata::userPairs(headerMetadata(), footerMetadata()); }
         const LayoutType&       layout() const              { return row_.layout(); }
         const std::string&      getErrorMsg() const         { return err_msg_; }
         
@@ -88,6 +88,8 @@ namespace bcsv {
         size_t                  rowPos() const              { return row_pos_; } // sequential: rows consumed (1 after first row); direct: 0-based index of last read()
         
     protected:
+        bool                    openFile(const FilePath& filepath);   // open() that keeps the packet index
+        void                    release();                            // back to the state without a file
         bool                    readFileHeader();
         // Out of line: rare, and not in the way of the row-by-row path.
         BCSV_NOINLINE void      setEndMessage();

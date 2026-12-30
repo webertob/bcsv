@@ -1538,7 +1538,8 @@ public class BcsvTests : IDisposable
     public void Writer_FlushWithoutWaitWritesTheSameFile()
     {
         // Flush(wait: false) (1.5.23) closes the same packets as Flush(), so the
-        // files are identical apart from the creation time (header bytes 4..11).
+        // files are identical apart from the creation time (header bytes 4..11) and
+        // the header checksum, the 4 bytes in front of the first packet.
         using var layout = new BcsvLayout();
         layout.AddColumn("i", ColumnType.Int32);
         layout.AddColumn("x", ColumnType.Double);
@@ -1562,8 +1563,11 @@ public class BcsvTests : IDisposable
         WriteFile(TmpFile("nowait.bcsv"), false);
         var a = File.ReadAllBytes(TmpFile("wait.bcsv"));
         var b = File.ReadAllBytes(TmpFile("nowait.bcsv"));
-        Array.Clear(a, 4, 8);
-        Array.Clear(b, 4, 8);
+        foreach (var bytes in new[] { a, b })
+        {
+            Array.Clear(bytes, 4, 8);
+            Array.Clear(bytes, bytes.AsSpan().IndexOf("PKCT"u8) - 4, 4);
+        }
         Assert.Equal(a, b);
 
         using var reader = new BcsvReader();
