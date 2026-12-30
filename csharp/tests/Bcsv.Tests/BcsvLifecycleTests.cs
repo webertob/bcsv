@@ -436,6 +436,21 @@ public class BcsvLifecycleTests : IDisposable
     }
 
     [Fact]
+    public void Sampler_NewSelectionAfterNext_AppliesToTheNextRow()
+    {
+        using var reader = OpenRecording();
+        using var sampler = new BcsvSampler(reader);
+        sampler.SetSelection("X[0][1], X[0][0]");
+        Assert.True(sampler.Next());
+        Assert.Equal(0, sampler.Row.GetInt32(1));
+
+        sampler.SetSelection("X[0][*]");
+        Assert.Equal(0, sampler.SourceRowPos);
+        Assert.True(sampler.Next());
+        Assert.Equal(1, sampler.Row.GetInt32(0));   // the second row of the file
+    }
+
+    [Fact]
     public void ReaderRowAndLayout_AfterDispose_Throw()
     {
         var reader = OpenRecording();

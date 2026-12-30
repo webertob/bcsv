@@ -6,7 +6,7 @@ Tests for the BCSV C++20 library, C API and CLI tools.
 
 - **Framework:** Google Test (GTest) for C++ tests; four standalone C programs for
   the C API; pytest for CLI integration.
-- **What CTest registers:** every GTest case (over 1,050, compiled from **36
+- **What CTest registers:** every GTest case (over 1,050, compiled from **37
   `.cpp` sources**, plus the optional `lz4_stress_test.cpp` behind
   `BCSV_ENABLE_STRESS_TESTS=ON`), 4 C API executables, 1 ELF export-surface
   script test, 11 self-validating examples, and on Linux/macOS 7 Python
@@ -26,7 +26,7 @@ Tests for the BCSV C++20 library, C API and CLI tools.
 
 ## Test Files
 
-### Compiled GTest sources (36)
+### Compiled GTest sources (37)
 
 | Area | Sources |
 |------|---------|
@@ -34,7 +34,7 @@ Tests for the BCSV C++20 library, C API and CLI tools.
 | Integration/format | `bcsv_comprehensive_test.cpp`, `writer_reader_test.cpp`, `csv_reader_writer_test.cpp`, `file_header_byte_buffer_test.cpp`, `file_footer_test.cpp`, `format_hardening_test.cpp`, `version_gate_test.cpp` |
 | Codecs | `row_codec_flat001_test.cpp`, `row_codec_zoh001_test.cpp`, `row_codec_delta002_test.cpp`, `codec_dispatch_test.cpp`, `file_codec_test.cpp`, `lz4_stream_test.cpp`, `batch_codec_recovery_test.cpp`, `vle_template_test.cpp` |
 | Random access/recovery | `direct_access_test.cpp`, `repair_test.cpp`, `unclosed_file_test.cpp`, `flush_async_test.cpp`, `failed_row_test.cpp` |
-| Features/validation | `sampler_test.cpp`, `stream_operator_test.cpp`, `error_handling_test.cpp`, `review_fixes_test.cpp`, `bcsv_coverage_gaps_test.cpp`, `test_cast.cpp`, `bench_dataset_profiles_test.cpp` |
+| Features/validation | `sampler_test.cpp`, `sampler_selection_test.cpp`, `stream_operator_test.cpp`, `error_handling_test.cpp`, `review_fixes_test.cpp`, `bcsv_coverage_gaps_test.cpp`, `test_cast.cpp`, `bench_dataset_profiles_test.cpp` |
 | Optional stress | `lz4_stress_test.cpp` (only with `-DBCSV_ENABLE_STRESS_TESTS=ON`) |
 
 Notable contracts pinned by these files:
