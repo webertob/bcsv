@@ -1667,6 +1667,26 @@ class TestEveryToolReads:
             assert "1.0" in r.stderr and "1.1" in r.stderr, r.stderr
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+class TestFileModes:
+    """Files that are written through a temp file, private up to 1.5.27."""
+
+    def test_new_and_replaced_files(self, tools, tmp_path):
+        csv_path = tmp_path / "m.csv"
+        csv_path.write_text("a\n1\n300\n")
+        plain = tmp_path / "plain"
+        plain.touch()                       # what the umask of this process gives
+        out, cast = tmp_path / "m.bcsv", tmp_path / "cast.bcsv"
+        run_tool(tools["csv2bcsv"], csv_path, out)
+        run_tool(tools["bcsvCast"], out, cast)
+        assert out.stat().st_mode == cast.stat().st_mode == plain.stat().st_mode
+        out.chmod(0o640)
+        run_tool(tools["bcsvCast"], "--in-place", out)
+        assert out.stat().st_mode & 0o777 == 0o640
+        run_tool(tools["csv2bcsv"], "-f", csv_path, out)
+        assert out.stat().st_mode & 0o777 == 0o640
+
+
 READING_TOOLS = ["2csv", "head", "tail", "compare_good_bad", "compare_bad_good", "validate",
                  "validate_compare", "sampler", "cast", "cast_static"]
 

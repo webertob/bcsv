@@ -55,6 +55,7 @@
 
 #ifdef __has_include
 #  if __has_include(<unistd.h>)
+#    include <sys/stat.h>  // stat, fchmod, umask
 #    include <unistd.h>
 #    define BCSV_CLI_HAS_MKSTEMP 1
 #  endif
@@ -767,6 +768,13 @@ inline std::filesystem::path makeTempSibling(const std::filesystem::path& target
     if (fd == -1)
         throw std::runtime_error("Cannot create temp file in " +
                                  (dir.empty() ? std::string(".") : dir.string()));
+    // mkstemp() makes a private file. Give it the mode of the file that it will
+    // replace, else that of any new file.
+    const mode_t mask = ::umask(0);
+    ::umask(mask);
+    struct stat old {};
+    (void)::fchmod(fd, ::stat(target.c_str(), &old) == 0 ? (old.st_mode & 0777) | S_IWUSR
+                                                         : 0666 & ~mask);
     ::close(fd);  // writers overwrite via writer.open(..., true)
 #else
     if (_mktemp_s(tmpl.data(), tmpl.size() + 1) != 0)  // Windows: name only (minor TOCTOU)
