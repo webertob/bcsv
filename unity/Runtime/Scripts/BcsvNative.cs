@@ -57,7 +57,8 @@ namespace BCSV
         SchemaSection  = 1 << 5,
         /// <summary>
         /// Delta row codec in which idle columns cost nothing. <b>Output-only</b>, on the
-        /// same terms as <see cref="ZeroOrderHold"/>. Since 1.6.
+        /// same terms as <see cref="ZeroOrderHold"/> — pass <c>"delta_sparse"</c> to the
+        /// <see cref="BcsvWriter"/> constructor. Since 1.6.
         /// </summary>
         DeltaSparse    = 1 << 6,
         /// <summary>With <see cref="BatchCompress"/>: compress with zstd instead of LZ4. Since 1.6.</summary>
@@ -226,14 +227,9 @@ namespace BCSV
         internal static extern int bcsv_reader_file_flags(nint reader);
 
         // ── Writer ─────────────────────────────────────────────────────
-        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern nint bcsv_writer_create(nint layout);
-
-        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern nint bcsv_writer_create_zoh(nint layout);
-
-        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern nint bcsv_writer_create_delta(nint layout);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+        internal static extern nint bcsv_writer_create_ex(nint layout,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string rowCodec);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         internal static extern void bcsv_writer_destroy(nint writer);

@@ -69,7 +69,7 @@ public class BcsvWriteExample : MonoBehaviour
               .AddColumn("position_y", ColumnType.Float)
               .AddColumn("position_z", ColumnType.Float);
 
-        // Default row codec is "delta" (most compact)
+        // Default row codec is "delta"; "delta_sparse" is for many columns that rarely change
         using var writer = new BcsvWriter(layout);
         string filePath = Application.persistentDataPath + "/gamedata.bcsv";
 

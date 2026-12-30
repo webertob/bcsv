@@ -184,7 +184,7 @@ they handle files larger than memory.
 ```bash
 # Parquet → BCSV
 parquet2bcsv input.parquet -o output.bcsv
-#   --row-codec {delta,zoh,flat}          row codec (default: delta)
+#   --row-codec {delta,delta_sparse,...}   row codec (default: delta)
 #   --file-codec {packet_lz4_batch,...}   file codec (default: packet_lz4_batch; packet_zstd_batch is smaller)
 #   --chunk-size N                        rows per streamed batch (default: 512000)
 #   --null-policy {reject,nan,zero}       Parquet nulls (default: reject)
@@ -341,7 +341,8 @@ with pybcsv.Writer(layout) as w:
     w.write_row([...])
 ```
 
-Row codec options: `"flat"`, `"zoh"` (zero-order hold), `"delta"` (default).
+Row codec options: `"delta"` (default), `"delta_sparse"` (1.6; as delta, but columns that rarely change
+cost nothing), `"zoh"` (zero-order hold), `"flat"`.
 
 ### Reader
 

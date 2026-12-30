@@ -43,7 +43,7 @@ def write_polars(df, filename: str, row_codec: str = "delta",
     Args:
         df: polars.DataFrame to write.
         filename: Output BCSV file path (str or pathlib.Path).
-        row_codec: Row codec ('flat', 'zoh', or 'delta').
+        row_codec: Row codec ('delta', 'delta_sparse', 'zoh', or 'flat').
         compression_level: Compression level (0 = none).
     """
     filename = os.fspath(filename)

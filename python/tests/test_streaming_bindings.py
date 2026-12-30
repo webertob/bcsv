@@ -359,7 +359,7 @@ class TestWriteBatch(unittest.TestCase):
 
     def test_codec_variants(self):
         layout = _all_types_layout()
-        for codec in ("flat", "zoh", "delta"):
+        for codec in ("flat", "zoh", "delta", "delta_sparse"):
             with self.subTest(codec=codec):
                 path = _tmp()
                 try:

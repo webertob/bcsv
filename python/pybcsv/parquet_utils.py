@@ -1564,7 +1564,7 @@ def parquet2bcsv_cli() -> None:
     parser.add_argument(
         "--row-codec",
         default="delta",
-        choices=["delta", "zoh", "flat"],
+        choices=["delta", "delta_sparse", "zoh", "flat"],
         help="Row codec (default: delta)",
     )
     parser.add_argument(

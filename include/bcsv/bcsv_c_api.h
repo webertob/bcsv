@@ -171,7 +171,7 @@ const_bcsv_layout_t bcsv_reader_layout  (const_bcsv_reader_t reader);    // layo
 bool                bcsv_reader_next    (bcsv_reader_t reader);          // read next row sequentially, returns true if row available
                                                                          // false with a bcsv_last_error() text is an error, not the end
 bool                bcsv_reader_read    (bcsv_reader_t reader, size_t index); // random-access read by row index, returns true on success
-const_bcsv_row_t    bcsv_reader_row     (const_bcsv_reader_t reader);    // returns reference to internal row (no copy)
+const_bcsv_row_t    bcsv_reader_row     (const_bcsv_reader_t reader);    // returns reference to internal row (no copy); do not change it: the next row reuses its unchanged cells
 size_t              bcsv_reader_index   (const_bcsv_reader_t reader);    // sequential: rows consumed (1 after first next()); direct read: 0-based index
 size_t              bcsv_reader_count_rows(const_bcsv_reader_t reader);  // total row count: from the footer, or counted for stream-mode files
 
@@ -185,6 +185,9 @@ uint8_t             bcsv_reader_compression_level(const_bcsv_reader_t reader);  
 bcsv_writer_t       bcsv_writer_create      (bcsv_layout_t layout);           // flat (no row codec) writer
 bcsv_writer_t       bcsv_writer_create_zoh  (bcsv_layout_t layout);           // zero-order hold writer
 bcsv_writer_t       bcsv_writer_create_delta(bcsv_layout_t layout);           // delta + VLE writer
+// The row codec by name: "flat", "zoh", "delta" as above, or "delta_sparse" (delta, but
+// columns that rarely change cost nothing). NULL for any other name. Since 1.6.
+bcsv_writer_t       bcsv_writer_create_ex   (bcsv_layout_t layout, const char* row_codec);
 void                bcsv_writer_destroy (bcsv_writer_t writer);
 
 void                bcsv_writer_close   (bcsv_writer_t writer);

@@ -13,9 +13,9 @@
  *        (review 2026-07, Cycle C).
  *
  * Guarantee under test: the BCSV binary format round-trips every IEEE-754
- * bit pattern — including NaN payloads and signed zeros — through all three
- * row codecs (flat001, zoh001, delta002) on both dynamic and static layouts,
- * at codec level and through full file I/O.  The CSV bridge preserves
+ * bit pattern — including NaN payloads and signed zeros — through all
+ * row codecs on both dynamic and static layouts, at codec level and through
+ * full file I/O.  The CSV bridge preserves
  * values (nan/inf/-inf/-0) but not NaN payloads.
  *
  * Regression focus (pre-Cycle-C bugs, static layouts only):
@@ -114,6 +114,7 @@ void runDynamicCodecRoundTrip() {
 TEST(NanInfDynamicCodec, Flat001RoundTripBitExact)  { runDynamicCodecRoundTrip<bcsv::RowCodecFlat001>(); }
 TEST(NanInfDynamicCodec, ZoH001RoundTripBitExact)   { runDynamicCodecRoundTrip<bcsv::RowCodecZoH001>(); }
 TEST(NanInfDynamicCodec, Delta002RoundTripBitExact) { runDynamicCodecRoundTrip<bcsv::RowCodecDelta002>(); }
+TEST(NanInfDynamicCodec, Delta003RoundTripBitExact) { runDynamicCodecRoundTrip<bcsv::RowCodecDelta003>(); }
 
 // ── codec-level round trip, static layout ───────────────────────────────────
 
@@ -147,6 +148,7 @@ void runStaticCodecRoundTrip() {
 TEST(NanInfStaticCodec, Flat001RoundTripBitExact)  { runStaticCodecRoundTrip<bcsv::RowCodecFlat001>(); }
 TEST(NanInfStaticCodec, ZoH001RoundTripBitExact)   { runStaticCodecRoundTrip<bcsv::RowCodecZoH001>(); }
 TEST(NanInfStaticCodec, Delta002RoundTripBitExact) { runStaticCodecRoundTrip<bcsv::RowCodecDelta002>(); }
+TEST(NanInfStaticCodec, Delta003RoundTripBitExact) { runStaticCodecRoundTrip<bcsv::RowCodecDelta003>(); }
 
 // ── static-layout regressions (pre-Cycle-C bugs) ───────────────────────────
 
@@ -321,6 +323,13 @@ TEST_F(NanInfFileTest, DynamicDeltaFile) {
     verifySpecialFile(p);
 }
 
+TEST_F(NanInfFileTest, DynamicDeltaSparseFile) {
+    bcsv::Layout layout({"f", "d"}, {bcsv::ColumnType::FLOAT, bcsv::ColumnType::DOUBLE});
+    auto p = dir_ / "delta_sparse.bcsv";
+    writeSpecialFile<bcsv::WriterDeltaSparse<bcsv::Layout>>(p, layout);
+    verifySpecialFile(p);
+}
+
 template<typename WriterT>
 void writeSpecialFileStatic(const fs::path& path,
                             const bcsv::LayoutStatic<float, double>& layout) {
@@ -371,6 +380,14 @@ TEST_F(NanInfFileTest, StaticDeltaFile) {
     SLayout layout({"f", "d"});
     auto p = dir_ / "sdelta.bcsv";
     writeSpecialFileStatic<bcsv::WriterDelta<SLayout>>(p, layout);
+    verifySpecialFileStatic(p);
+}
+
+TEST_F(NanInfFileTest, StaticDeltaSparseFile) {
+    using SLayout = bcsv::LayoutStatic<float, double>;
+    SLayout layout({"f", "d"});
+    auto p = dir_ / "sdelta_sparse.bcsv";
+    writeSpecialFileStatic<bcsv::WriterDeltaSparse<SLayout>>(p, layout);
     verifySpecialFileStatic(p);
 }
 

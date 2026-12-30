@@ -77,12 +77,13 @@ class TestCsv2Bcsv:
         run_tool(tools["bcsv2csv"], canon_csv["bcsv"], "-o", out)
         assert csv_header_col1(out) == "id"
 
-    @pytest.mark.parametrize("rcodec", ["flat", "zoh", "delta"])
+    @pytest.mark.parametrize("rcodec", ["flat", "zoh", "delta", "delta_sparse"])
     def test_row_codec_roundtrip(self, tools, canon_csv, tmp_path, rcodec):
         bcsv = tmp_path / f"rc_{rcodec}.bcsv"
         out = tmp_path / f"rt_{rcodec}.csv"
         run_tool(tools["csv2bcsv"], "--row-codec", rcodec,
                  "--file-codec", "packet_lz4", "-f", canon_csv["csv"], bcsv)
+        assert f"Row codec: {rcodec}\n" in run_tool(tools["bcsvHeader"], "-v", bcsv).stdout
         run_tool(tools["bcsv2csv"], bcsv, "-o", out)
         assert csv_rows(out) == CANON_ROWS
 
@@ -98,7 +99,7 @@ class TestCsv2Bcsv:
         run_tool(tools["bcsv2csv"], bcsv, "-o", out)
         assert csv_rows(out) == CANON_ROWS
 
-    @pytest.mark.parametrize("rcodec", ["flat", "zoh", "delta"])
+    @pytest.mark.parametrize("rcodec", ["flat", "zoh", "delta", "delta_sparse"])
     @pytest.mark.parametrize("fcodec", [
         "stream", "stream_lz4", "packet", "packet_lz4", "packet_lz4_batch", "packet_zstd_batch",
     ])

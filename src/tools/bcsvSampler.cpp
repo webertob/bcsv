@@ -206,7 +206,7 @@ int main(int argc, char* argv[]) {
 
         // ── Build FileFlags ─────────────────────────────────────────
         auto codec_settings = bcsv_cli::resolveCodecFlags(
-            cfg.file_codec, cfg.row_codec, cfg.compression_level);
+            cfg.file_codec, cfg.compression_level);
 
         // ── Write via lambda (selects Writer variant) ────────────────
         auto start_time = std::chrono::steady_clock::now();

@@ -404,7 +404,8 @@ namespace {
         using FlatWriter    = bcsv::WriterFlat<bcsv::Layout>;
         using ZoHWriter     = bcsv::WriterZoH<bcsv::Layout>;
         using DeltaWriter   = bcsv::WriterDelta<bcsv::Layout>;
-        using WriterVariant = std::variant<FlatWriter, ZoHWriter, DeltaWriter>;
+        using DeltaSparseWriter = bcsv::WriterDeltaSparse<bcsv::Layout>;
+        using WriterVariant = std::variant<FlatWriter, ZoHWriter, DeltaWriter, DeltaSparseWriter>;
 
         std::optional<WriterVariant>      writer_;
         std::optional<OptimizedRowWriter> cached_row_writer;
@@ -418,9 +419,11 @@ namespace {
                 writer_.emplace(std::in_place_type<ZoHWriter>, layout);
             else if (row_codec == "delta")
                 writer_.emplace(std::in_place_type<DeltaWriter>, layout);
+            else if (row_codec == "delta_sparse")
+                writer_.emplace(std::in_place_type<DeltaSparseWriter>, layout);
             else
                 throw std::runtime_error("Unknown row codec: '" + row_codec +
-                                         "'. Use 'flat', 'zoh', or 'delta'.");
+                                         "'. Use 'delta', 'delta_sparse', 'zoh', or 'flat'.");
         }
 
         template<typename F>

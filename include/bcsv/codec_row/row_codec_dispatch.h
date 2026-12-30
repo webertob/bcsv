@@ -24,6 +24,7 @@
 #include "row_codec_flat001.h"
 #include "row_codec_zoh001.h"
 #include "row_codec_delta002.h"
+#include "row_codec_delta003.h"
 #include "../definitions.h"
 
 #include <cassert>
@@ -90,7 +91,7 @@ public:
             case RowCodecId::FLAT001:  return bind<RowCodecFlat001<LayoutType>>(id);
             case RowCodecId::ZOH001:   return bind<RowCodecZoH001<LayoutType>>(id);
             case RowCodecId::DELTA002: return bind<RowCodecDelta002<LayoutType>>(id);
-            case RowCodecId::DELTA003: throw std::logic_error("Row codec DELTA003 (delta_sparse) is not implemented yet");
+            case RowCodecId::DELTA003: return bind<RowCodecDelta003<LayoutType>>(id);
         }
         throw std::logic_error("RowCodecDispatch::setup() failed: unsupported codec id");
     }
@@ -134,7 +135,6 @@ public:
     bool isSetup() const noexcept { return ctx_ != nullptr; }
     bool isZoH() const noexcept { return isSetup() && codec_id_ == RowCodecId::ZOH001; }
     bool isFlat() const noexcept { return isSetup() && codec_id_ == RowCodecId::FLAT001; }
-    bool isDelta() const noexcept { return isSetup() && codec_id_ == RowCodecId::DELTA002; }
     RowCodecId codecId() const noexcept { return codec_id_; }
 
 private:

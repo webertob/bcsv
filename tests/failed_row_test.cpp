@@ -217,6 +217,7 @@ protected:
             run.template operator()<bcsv::WriterFlat<LayoutT>>("flat");
             run.template operator()<bcsv::WriterZoH<LayoutT>>("zoh");
             run.template operator()<bcsv::WriterDelta<LayoutT>>("delta");
+            run.template operator()<bcsv::WriterDeltaSparse<LayoutT>>("delta_sparse");
         }
     }
 
@@ -328,6 +329,8 @@ TEST_F(FailedRowTest, RebuildCountsTheRowsOfAStreamFile) {
         check();
         write<bcsv::WriterDelta<bcsv::Layout>, bcsv::Layout>(path, c);
         check();
+        write<bcsv::WriterDeltaSparse<bcsv::Layout>, bcsv::Layout>(path, c);
+        check();
     }
 }
 
@@ -387,6 +390,9 @@ TEST_F(FailedRowTest, FlatStreamLosesOnlyTheDamagedRow) {
 TEST_F(FailedRowTest, MalformedDeltaRow) {
     checkMalformedRow(writeWithMalformedRow<bcsv::RowCodecDelta002<bcsv::Layout>>(FileFlags::DELTA_ENCODING));
 }
+TEST_F(FailedRowTest, MalformedDeltaSparseRow) {
+    checkMalformedRow(writeWithMalformedRow<bcsv::RowCodecDelta003<bcsv::Layout>>(FileFlags::DELTA_SPARSE));
+}
 TEST_F(FailedRowTest, MalformedZoHRow) {
     checkMalformedRow(writeWithMalformedRow<bcsv::RowCodecZoH001<bcsv::Layout>>(FileFlags::ZERO_ORDER_HOLD));
 }
@@ -397,8 +403,8 @@ TEST_F(FailedRowTest, MalformedZoHRow) {
 
 /// Fails after the row went into the codec's state, as a failed allocation
 /// for a string or for the output buffer does.
-struct FailingDelta : bcsv::RowCodecDelta002<bcsv::Layout> {
-    using Base = bcsv::RowCodecDelta002<bcsv::Layout>;
+template<typename Base>
+struct FailingCodec : Base {
     static inline bool fail = false;
     std::span<std::byte> serialize(const bcsv::Row& row, bcsv::ByteBuffer& buffer) {
         auto wire = Base::serialize(row, buffer);
@@ -406,26 +412,25 @@ struct FailingDelta : bcsv::RowCodecDelta002<bcsv::Layout> {
         return wire;
     }
 };
-template<>
-struct bcsv::RowCodecFileFlags<FailingDelta> {
-    static constexpr FileFlags value = FileFlags::DELTA_ENCODING;
-};
+template<typename Base>
+struct bcsv::RowCodecFileFlags<FailingCodec<Base>> : bcsv::RowCodecFileFlags<Base> {};
 
 namespace {
 
-TEST_F(FailedRowTest, WriterStopsAfterAFailedRow) {
+template<typename RowCodec>
+void writerStopsAfterAFailedRow(const fs::path& path) {
+    using Failing = FailingCodec<RowCodec>;
     for (const auto& c : kFileCodecs) {
         SCOPED_TRACE(c.name);
-        const fs::path path = dir_ / "writer.bcsv";
-        bcsv::Writer<bcsv::Layout, FailingDelta> w(makeLayout<bcsv::Layout>());
+        bcsv::Writer<bcsv::Layout, Failing> w(makeLayout<bcsv::Layout>());
         ASSERT_TRUE(w.open(path, true, c.level, 64, c.flags)) << w.getErrorMsg();
         const auto put = [&](int64_t i) { fillRow(w.row(), i); w.writeRow(); };
         std::vector<int64_t> written;
         for (int64_t i = 0; i < 5; ++i) { put(i); written.push_back(i); }
 
-        FailingDelta::fail = true;
+        Failing::fail = true;
         EXPECT_THROW(put(5), std::bad_alloc);
-        FailingDelta::fail = false;
+        Failing::fail = false;
         EXPECT_TRUE(w.isPoisoned());
         EXPECT_THROW(put(6), std::runtime_error);
         EXPECT_EQ(w.rowCount(), 5u);
@@ -452,6 +457,11 @@ TEST_F(FailedRowTest, WriterStopsAfterAFailedRow) {
         EXPECT_NO_THROW(put(0));
         w.close();
     }
+}
+
+TEST_F(FailedRowTest, WriterStopsAfterAFailedRow) {
+    writerStopsAfterAFailedRow<bcsv::RowCodecDelta002<bcsv::Layout>>(dir_ / "delta.bcsv");
+    writerStopsAfterAFailedRow<bcsv::RowCodecDelta003<bcsv::Layout>>(dir_ / "delta_sparse.bcsv");
 }
 
 }  // namespace

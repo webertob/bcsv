@@ -460,15 +460,15 @@ TEST_F(FormatHardeningTest, FlushDepoisonsAtEmptyPacketBoundary) {
 // silently corrupts the stream (a retry of the same row becomes a 0-byte ZoH
 // repeat).  The writer must refuse further rows until flush() resyncs at a
 // packet boundary.
-TEST_F(FormatHardeningTest, OversizedRowPoisonsStatefulWriter) {
+template<typename WriterT>
+void oversizedRowPoisonsTheWriter(const fs::path& path) {
     constexpr size_t kCols = 300;
     std::vector<std::string> names;
     std::vector<bcsv::ColumnType> types(kCols, bcsv::ColumnType::STRING);
     for (size_t i = 0; i < kCols; ++i) names.push_back("s" + std::to_string(i));
     bcsv::Layout layout(names, types);
 
-    fs::path path = dir_ / "poisoned.bcsv";
-    bcsv::WriterZoH<bcsv::Layout> writer(layout);
+    WriterT writer(layout);
     ASSERT_TRUE(writer.open(path, true)) << writer.getErrorMsg();
 
     for (size_t c = 0; c < kCols; ++c) writer.row().set(c, std::string("A"));
@@ -496,6 +496,12 @@ TEST_F(FormatHardeningTest, OversizedRowPoisonsStatefulWriter) {
     ASSERT_EQ(got.size(), 2u);
     EXPECT_EQ(got[0], "A");
     EXPECT_EQ(got[1], "C");
+}
+
+TEST_F(FormatHardeningTest, OversizedRowPoisonsStatefulWriter) {
+    oversizedRowPoisonsTheWriter<bcsv::WriterZoH<bcsv::Layout>>(dir_ / "zoh.bcsv");
+    oversizedRowPoisonsTheWriter<bcsv::WriterDelta<bcsv::Layout>>(dir_ / "delta.bcsv");
+    oversizedRowPoisonsTheWriter<bcsv::WriterDeltaSparse<bcsv::Layout>>(dir_ / "delta_sparse.bcsv");
 }
 
 // ── H1 + M2 (review): direct access with a corrupt NEIGHBOR packet ─────────

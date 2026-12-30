@@ -14,7 +14,6 @@
 /// codec compiles the loops of types that the layout does not have.
 
 #include <bcsv/bcsv.h>
-#include <bcsv/codec_row/row_codec_delta003.hpp>
 #include <gtest/gtest.h>
 
 #include <cstdint>

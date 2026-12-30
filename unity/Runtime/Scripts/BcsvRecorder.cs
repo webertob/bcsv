@@ -171,7 +171,7 @@ namespace BCSV
                  "when a pacer sits on this GameObject: the pacer opens the file.")]
         public bool recordOnStart = true;
 
-        [Tooltip("Row codec: delta, zoh, or flat. Set HERE and nowhere else — it " +
+        [Tooltip("Row codec: delta, delta_sparse, zoh, or flat. Set HERE and nowhere else — it " +
                  "is fixed when the writer is constructed, and the file header's " +
                  "codec flags are derived from it rather than being separately " +
                  "settable.")]
@@ -569,16 +569,6 @@ namespace BCSV
             {
                 Debug.LogError(name + " (BcsvRecorder): nothing is subscribed, so there is " +
                                "nothing to record. Call Track(...) before recording.", this);
-                return false;
-            }
-
-            // BcsvWriter maps an unrecognised codec name onto "delta" without
-            // complaining, so a typo would record correctly and silently not be
-            // the codec that was asked for. Refuse it here instead.
-            if (rowCodec != "delta" && rowCodec != "zoh" && rowCodec != "flat")
-            {
-                Debug.LogError(name + " (BcsvRecorder): rowCodec '" + rowCodec + "' is not a " +
-                               "codec. Use delta, zoh, or flat. Nothing was recorded.", this);
                 return false;
             }
 
