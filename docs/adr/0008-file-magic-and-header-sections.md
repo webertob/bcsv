@@ -19,6 +19,7 @@ The owner demands that a 1.5 program never reads a 1.6 file and says so clearly,
 2. **Promise:** the creation time and the three version bytes stay at offsets 4 and 12 in every 1.x file. 1.5.27 knows the magic `BCS1` and prints the version it finds there. So does every later version for files that are newer than itself.
 3. Magic and version must fit together. `BCS1` with a minor below 6, or `BCSV` with a minor above 5, is damage.
 4. After the 24 fixed bytes: the schema, as plain block or as section; then the metadata section, if there is metadata. Two flags say which parts are there. One section code, `section.h`, serves schema, header metadata and footer metadata.
+5. The header ends with an xxh32 over all bytes before it. Up to 1.5 nothing protected flags, types and names: a flipped bit in a type gave wrong values without an error.
 
 The exact grammar is in [FORMAT.md](../FORMAT.md), sections 2 to 4.
 
@@ -41,4 +42,5 @@ A wrong text can be repaired by an update, lost rows cannot.
 - **Accepted:** 1.5.26 and older can only say "Invalid magic number", and 1.5.0 to 1.5.13 only that the file cannot be opened. From 1.5.27 on the text names the version, also for `LayoutStatic`.
 - Users who need 1.5 programs can downgrade a file explicitly ([ADR-0015](0015-conversion-and-downgrade.md)).
 - External tools that recognise `.bcsv` files by the magic must learn a second one.
+- A file without metadata and with few columns is 4 bytes larger than with 1.5. A damaged header stops every reader; `bcsvRepair --ignore-header-checksum` copies the rows to a new file.
 - Gain of the compressed schema: 65 % of the header bytes on 1226 real files, about 1.4 KB per file.

@@ -42,7 +42,7 @@ namespace bcsv {
     }
 
     /**
-     * @brief The file header: 24 fixed bytes, the names and types of the columns, the header metadata.
+     * @brief The file header: 24 fixed bytes, the names and types of the columns, the header metadata, a checksum.
      *
      * The format is described in docs/FORMAT.md, sections 2 and 3.
      */
@@ -129,11 +129,13 @@ namespace bcsv {
          * @brief Read the header; the stream is then at the first packet or row
          * @param layout  Layout: gets the columns of the file, or none if reading fails.
          *                LayoutStatic: must have the column types of the file and gets its names.
+         * @param ignoreDamage  Only for bcsvRepair, to save the rows: accept a wrong checksum, after
+         *                which any field can be wrong, and leave out metadata that is damaged.
          * @throws std::runtime_error on error or invalid data; a file of a newer
          *         version is refused before anything behind the fixed header is read
          */
         template<LayoutConcept LayoutType>
-        void readFromBinary(std::istream& stream, LayoutType& layout);
+        void readFromBinary(std::istream& stream, LayoutType& layout, bool ignoreDamage = false);
 
         /**
          * @brief Write the header, always with the magic and version of this library
@@ -148,7 +150,7 @@ namespace bcsv {
         /// Sets magic and version to those of this library.
         void stampVersion();
         /// Reads the whole header, with the checks of docs/FORMAT.md 2.1 before the schema.
-        std::vector<ColumnDefinition> readHeader(std::istream& stream);
+        std::vector<ColumnDefinition> readHeader(std::istream& stream, bool ignoreDamage);
         /// Magic and version gate. Uses only the magic and the version bytes, which newer
         /// versions keep in place; the rest of a newer header may mean anything.
         void requireReadable() const;

@@ -1488,9 +1488,14 @@ class TestWireFormatUnchanged(_TempDirCase):
         parquet_to_bcsv(src, a, force=True, null_policy="reject")
         parquet_to_bcsv(src, b, force=True, null_policy="nan")
 
-        raw_a, raw_b = open(a, "rb").read(), open(b, "rb").read()
-        # Header bytes 4..12 are the creation timestamp and legitimately differ.
-        self.assertEqual(raw_a[:4] + raw_a[12:], raw_b[:4] + raw_b[12:])
+        def without_time(path):
+            # The creation time in bytes 4..12 and the header checksum in front of the first packet differ.
+            with open(path, "rb") as f:
+                raw = f.read()
+            packets = raw.index(b"PKCT")
+            return raw[:4] + raw[12:packets - 4] + raw[packets:]
+
+        self.assertEqual(without_time(a), without_time(b))
 
 
 if __name__ == "__main__":

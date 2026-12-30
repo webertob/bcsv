@@ -22,7 +22,7 @@ documentation or experience.
 |---|---|---|
 | D1 | The new file magic `BCS1` and the version bump are **one commit**, the first of package 1.0. `VERSION.txt` becomes `1.6.0-rc.0`, because the rehearsal tag of D2 must match it; 5.1 sets `1.6.0-rc.1`. The numeric version is 1.6.0 in both. | Lead, architect |
 | D2 | Only `ci.yml` gets the branch trigger `ci/**`. The three packagers get the rc tag pattern and no branch trigger, so the written rule stays. The tag pipeline is rehearsed with `v1.6.0-rc.0`. | Lead |
-| D3 | F10 replaces "do not compress schema names" in the brief. File size rule: without metadata and new column types, and with the same codec, never larger than with 1.5.26. | Owner, lead |
+| D3 | F10 replaces "do not compress schema names" in the brief. File size rule: without metadata and new column types, and with the same codec, never larger than with 1.5.26, except for the 4 bytes of the header checksum. | Owner, lead |
 | D4 | Every shipped artifact contains zstd (vendored, ADR-0013). Only embedded builds switch it off. | Lead |
 | D5 | The format freezes at rc.1. Files of rc builds are declared unsupported. | Lead |
 | D6 | `write_from_arrow(table, filename)`. The old order is recognised by type, still works in 1.6 and raises a `DeprecationWarning`. | Lead |
@@ -91,6 +91,11 @@ Every reader and tool, in every language, returns all complete data and succeeds
 the footer is missing and data may be missing. `convertFile()` and `bcsvRepair` handle such a file without extra options. Errors are for
 damage inside the data and for explicit validation (`bcsvValidate`), which is opt-in. Every package that reads files tests this by
 cutting files at many positions.
+
+### Nothing about the hosts in committed files
+
+The repository is public. No CPU model, host name, address or home path goes into a committed file or commit message; write
+"the development host" or "the ARM64 host".
 
 ### Line budget
 
@@ -506,8 +511,8 @@ B2, B5 and B6 are measured and reported by their packages. The lead bundles gate
 |---|---|---|
 | **B1** Existing modes | 0.4, 1.5.27 merge, 1.0, 1.2, 1.3b, 2.1a, 2.1b, 2.2a, final | Median per mode at most 1% slower than the baseline, read and write, beyond the *control*. A single profile above +5% is measured again with three code alignments; the average counts. |
 | **B2** Delta003 | 2.2b, 2.3, final | **Size** against Delta002: on the recordings and profiles of the table in A§6.2 within 1 percentage point of the prototype; uncompressed no profile larger; with LZ4 HC nowhere more than 0.5% larger. After 2.2b this applies to data without strings, after 2.3 to all. **Speed**, never measured so far: decoding of wide idle data not slower than Delta002. Everything else is reported to the lead, who decides; the codec is not the default. |
-| **B3** File size | 1.0, 2.1a, 2.1b, final | Without metadata and new column types no file of any profile and mode is larger than with 1.5.26. |
-| **B4** Open time | 1.4a, 2.1a, 2.1b, final | `open()` now verifies the whole footer, which costs about 1–4 µs of about 7 µs (A§5). So: at most **4 µs + 1%** slower than the baseline for every column count. On top of that at most 10 µs for 1 KiB of metadata and 25 µs for 16 KiB (limits for Zen 3; record the host). |
+| **B3** File size | 1.0, 2.1a, 2.1b, final | Without metadata and new column types no file of any profile and mode is more than 4 bytes larger than with 1.5.26. The 4 bytes are the header checksum, which finds a damaged column type or flag. |
+| **B4** Open time | 1.4a, 2.1a, 2.1b, final | `open()` now verifies the whole footer, which costs about 1–4 µs of about 7 µs (A§5). So: at most **4 µs + 1%** slower than the baseline for every column count. On top of that at most 10 µs for 1 KiB of metadata and 25 µs for 16 KiB in few pairs (limits for Zen 3; record the host). Many small pairs take about 0.13 µs each: accepted, reported and not judged. |
 | **B5** Conversion | 2.4, 3.6, final | Copying at least 1 GB/s or limited by the disk; memory at most 64 MiB plus the index. |
 | **B6** zstd | 1.3, final | Size and speed for the levels 1, 3, 6 and 9 against LZ4 and Parquet+ZSTD. The documented recommendation is chosen from this table. |
 

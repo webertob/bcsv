@@ -44,6 +44,8 @@ def write(path, wait, codec="delta", level=6):
 def masked(path):
     b = bytearray(open(path, "rb").read())
     b[4:12] = bytes(8)               # creation time
+    packets = b.index(b"PKCT")
+    b[packets - 4:packets] = bytes(4)   # header checksum
     return bytes(b)
 
 

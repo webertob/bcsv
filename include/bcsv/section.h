@@ -14,11 +14,8 @@
  * @brief One framed byte block of the header or footer: id, sizes, optional LZ4, checksum.
  *
  * Format: docs/FORMAT.md section 4. This code knows nothing about the payload, so the
- * caller supplies its size limit. readSection() reads a section from a stream:
- *
- *   1. it reads SectionHead::SIZE bytes and calls SectionHead::parse(), which checks every size
- *   2. only then does it allocate and read head.bodySize() more bytes
- *   3. decodeSection()
+ * caller supplies its size limit. readSection() reads a section from a stream, and
+ * decodeSection() gives its payload.
  *
  * Damage throws std::runtime_error("Invalid SCHEMA section: <reason>"), or METADATA.
  */
@@ -141,12 +138,11 @@ namespace bcsv {
         }
     }
 
-    /// Read a section from a stream and return its payload.
-    /// @param available  number of bytes that really follow in the stream; checked before memory is allocated
-    /// @param section    gets the section as it is stored
-    inline ByteBuffer readSection(std::istream& stream, SectionId id, uint64_t max_raw_size,
-                                  uint64_t available, ByteBuffer& section) {
-        section.clear();
+    /// Read a section from a stream as it is stored. All its sizes are checked before memory is
+    /// allocated for it, its content is not checked.
+    /// @param available  number of bytes that really follow in the stream
+    inline ByteBuffer readSection(std::istream& stream, SectionId id, uint64_t max_raw_size, uint64_t available) {
+        ByteBuffer section;
         const auto append = [&](size_t count) {
             const size_t start = section.size();
             section.resize(start + count);
@@ -159,6 +155,13 @@ namespace bcsv {
         const auto head = SectionHead::parse(std::span<const std::byte, SectionHead::SIZE>(section), id,
                                              max_raw_size, available - SectionHead::SIZE);
         append(head.bodySize());
+        return section;
+    }
+
+    /// The payload of a section that readSection() returned.
+    inline ByteBuffer decodeSection(std::span<const std::byte> section, SectionId id) {
+        const auto head = SectionHead::parse(section.first<SectionHead::SIZE>(), id, UINT64_MAX,
+                                             section.size() - SectionHead::SIZE);
         ByteBuffer raw;
         decodeSection(section, head, raw);
         return raw;

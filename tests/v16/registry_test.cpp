@@ -9,7 +9,7 @@
 
 /** @file registry_test.cpp  Flags, column types and codec ids of 1.6: what is accepted, what is refused, which codec they select. */
 
-#include "support/corruption.hpp"
+#include "support/header_bytes.hpp"
 #include "test_temp_utils.h"
 
 #include <bcsv/bcsv.h>
@@ -164,8 +164,9 @@ TEST(ColumnTypes, FileWithAnUnknownTypeIsRefused) {
         ASSERT_TRUE(writer.open(file, true)) << writer.getErrorMsg();
     }
     const Bytes good = readFile(file);
+    const auto withType = [](const Bytes& bytes, unsigned type) { return storeLE(bytes, FileHeader::FIXED_HEADER_SIZE + 1, 1, type); };
     const auto expectRefused = [&](const Bytes& bytes, unsigned type) {
-        writeFile(file, storeLE(bytes, FileHeader::FIXED_HEADER_SIZE + 1, 1, type));
+        writeFile(file, bytes);
         Reader<Layout> reader;
         EXPECT_FALSE(reader.open(file));
         const std::string message = "Invalid column type (" + std::to_string(type) + ") at column index 1";
@@ -173,9 +174,8 @@ TEST(ColumnTypes, FileWithAnUnknownTypeIsRefused) {
         Reader<LayoutStatic<bool, float16>> fixed;
         EXPECT_FALSE(fixed.open(file));
     };
-    expectRefused(good, 15);
-    const Bytes old = storeLE(storeLE(good, 0, 4, BCSV_MAGIC), 12, 3, 0x0501);   // version 1.5.0
-    for (const unsigned type : {12u, 13u, 14u}) expectRefused(old, type);
+    expectRefused(bcsv_test::withHeaderChecksum(withType(good, 15)), 15);
+    for (const unsigned type : {12u, 13u, 14u}) expectRefused(withType(bcsv_test::asFileOf1_5(good), type), type);
 }
 
 TEST(ColumnTypes, VisitGivesTheCppType) {

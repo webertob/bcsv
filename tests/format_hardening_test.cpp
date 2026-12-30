@@ -1058,4 +1058,47 @@ TEST_F(FormatHardeningTest, ZoHRepeatAsFirstRowOfPacketRejected) {
     reader.close();
 }
 
+// ── Row of length 0 where it cannot repeat a row: direct access rejects it too ──
+
+TEST_F(FormatHardeningTest, DirectAccessRejectsARowOfLengthZeroWithNothingToRepeat) {
+    const bcsv::Layout layout({"v"}, {bcsv::ColumnType::INT32});
+    const auto writeRows = [&](auto rowCodec, bcsv::FileFlags flags, const std::vector<bool>& lengthZero) {
+        const fs::path path = dir_ / "length_zero.bcsv";
+        std::ofstream os(path, std::ios::binary);
+        bcsv::FileHeader header(layout.columnCount(), 0);
+        header.setFlags(flags);
+        header.writeToBinary(os, layout);
+        rowCodec.setup(layout);
+        rowCodec.reset();
+        bcsv::FileCodecPacket001 fileCodec;
+        fileCodec.setupWrite(os, header);
+        fileCodec.beginWrite(os, 0);
+        bcsv::Row row(layout);
+        bcsv::ByteBuffer buf;
+        for (size_t r = 0; r < lengthZero.size(); ++r) {
+            row.set<int32_t>(0, static_cast<int32_t>(r) * 10 + 7);
+            fileCodec.writeRow(os, lengthZero[r] ? std::span<const std::byte>{} : rowCodec.serialize(row, buf));
+        }
+        fileCodec.finalize(os, lengthZero.size());
+        return path;
+    };
+    const auto expectRejected = [](const fs::path& path) {
+        bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+        ASSERT_TRUE(reader.open(path, true)) << reader.getErrorMsg();
+        ASSERT_EQ(reader.rowCount(), 3u);
+        for (size_t r = 0; r < 3; ++r) EXPECT_FALSE(reader.read(r)) << "row " << r;
+        EXPECT_NE(reader.getErrorMsg().find("has length 0"), std::string::npos) << reader.getErrorMsg();
+    };
+    using bcsv::FileFlags;
+    expectRejected(writeRows(bcsv::RowCodecDelta002<bcsv::Layout>(), FileFlags::DELTA_ENCODING, {false, true, false}));
+    expectRejected(writeRows(bcsv::RowCodecFlat001<bcsv::Layout>(), FileFlags::NONE, {false, true, false}));
+    expectRejected(writeRows(bcsv::RowCodecZoH001<bcsv::Layout>(), FileFlags::ZERO_ORDER_HOLD, {true, false, false}));
+
+    // In a ZoH file a later row may repeat the one before it.
+    bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+    ASSERT_TRUE(reader.open(writeRows(bcsv::RowCodecZoH001<bcsv::Layout>(), FileFlags::ZERO_ORDER_HOLD, {false, true, false}), true));
+    ASSERT_TRUE(reader.read(1)) << reader.getErrorMsg();
+    EXPECT_EQ(reader.row().get<int32_t>(0), 7);
+}
+
 }  // namespace

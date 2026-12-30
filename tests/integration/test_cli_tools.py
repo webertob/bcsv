@@ -1334,7 +1334,11 @@ class TestSmallFloats:
         args = (tools["csv2bcsv"], "--types", "h=f16,a=float8_e4m3", source, tmp / "y.bcsv")
         assert run_tool(args[0], "--strict", *args[1:], check=False).returncode != 0
         run_tool(*args)
-        assert self.rows(run_tool(tools["bcsvHead"], tmp / "y.bcsv").stdout) == ["h,a", "0.099975586,nan"]
+        header, row = self.rows(run_tool(tools["bcsvHead"], tmp / "y.bcsv").stdout)
+        h, a = row.split(",")
+        assert (header, a) == ("h,a", "nan")
+        # by value: the digit count of the text differs between standard libraries
+        assert float(h) == pytest.approx(0.0999755859375, rel=1e-7)
 
     def test_cast_compare_and_sample(self, tools, files):
         tmp, _, bcsv = files

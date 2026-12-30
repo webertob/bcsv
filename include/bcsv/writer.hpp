@@ -28,6 +28,7 @@
 #include <ctime>
 #include <exception>
 #include <fstream>
+#include <sstream>
 
 
 namespace bcsv {
@@ -57,6 +58,7 @@ namespace bcsv {
     template<LayoutConcept LayoutType, typename CodecType>
     void Writer<LayoutType, CodecType>::close() {
         if (!stream_.is_open()) {
+            forgetSettings();   // of an open() that failed
             return;
         }
 
@@ -95,9 +97,7 @@ namespace bcsv {
         row_codec_ = CodecType();  // Move-assign default; old codec's destructor releases the structural lock
         file_codec_.destroy();
         file_path_.clear();
-        file_header_.setMetadata({});
-        footer_metadata_ = {};
-        creation_time_.reset();
+        forgetSettings();
         row_cnt_ = 0;
 
         if (finalize_error) {
@@ -106,6 +106,13 @@ namespace bcsv {
         if (flush_error) {
             throw std::runtime_error(err_msg_);
         }
+    }
+
+    template<LayoutConcept LayoutType, typename CodecType>
+    void Writer<LayoutType, CodecType>::forgetSettings() {
+        file_header_.setMetadata({});
+        footer_metadata_ = {};
+        creation_time_.reset();
     }
 
     /// @brief Flush all buffered data to disk in a crash-recoverable state.
@@ -157,7 +164,7 @@ namespace bcsv {
     template<LayoutConcept LayoutType, typename CodecType>
     void Writer<LayoutType, CodecType>::setMetadata(Metadata metadata) {
         if (isOpen()) throw std::logic_error("Writer::setMetadata: the header is already written; call it before open()");
-        detail::requireStorable(metadata, footer_metadata_, layout().columnCount());
+        metadata.requireStorable(footer_metadata_, layout().columnCount());
         file_header_.setMetadata(std::move(metadata));
     }
 
@@ -166,7 +173,7 @@ namespace bcsv {
         if (isOpen() && file_header_.hasFlag(FileFlags::STREAM_MODE) && !metadata.empty()) {
             throw std::logic_error("Writer::setFooterMetadata: a stream-mode file has no footer");
         }
-        detail::requireStorable(metadata, file_header_.metadata(), layout().columnCount());
+        metadata.requireStorable(file_header_.metadata(), layout().columnCount());
         footer_metadata_ = std::move(metadata);
     }
 
@@ -211,6 +218,22 @@ namespace bcsv {
             }
             file_codec_.select(static_cast<uint8_t>(safeCompressionLevel), safeFlags);   // throws if this build lacks it
 
+            // The header is complete before anything is touched, too. The layout can have
+            // changed since the metadata was set.
+            file_header_.metadata().requireStorable(footer_metadata_, layout().columnCount());
+            footer_metadata_.requireStorable(file_header_.metadata(), layout().columnCount());
+            file_header_.setCreationTime(creation_time_.value_or(static_cast<uint64_t>(std::time(nullptr))));
+            file_header_.setCompressionLevel(safeCompressionLevel);
+            file_header_.setFlags(safeFlags);
+            // Compute the packet size without overflowing blockSizeKB * 1024
+            // (std::clamp would otherwise accept the wrapped small value).
+            const size_t packetSize = blockSizeKB > (MAX_PACKET_SIZE / 1024)
+                ? size_t(MAX_PACKET_SIZE)
+                : std::clamp(blockSizeKB * 1024, size_t(MIN_PACKET_SIZE), size_t(MAX_PACKET_SIZE));
+            file_header_.setPacketSize(packetSize);  // limit packet size to 64KB-1GB
+            std::ostringstream header(std::ios::binary);
+            file_header_.writeToBinary(header, layout());
+
             // Convert to absolute path for consistent handling
             FilePath absolutePath = std::filesystem::absolute(filepath);
 
@@ -242,16 +265,6 @@ namespace bcsv {
                 throw std::runtime_error(err_msg_);
             }
 
-            file_header_.setCreationTime(creation_time_.value_or(static_cast<uint64_t>(std::time(nullptr))));
-            file_header_.setCompressionLevel(safeCompressionLevel);
-            file_header_.setFlags(safeFlags);
-            // Compute the packet size without overflowing blockSizeKB * 1024
-            // (std::clamp would otherwise accept the wrapped small value).
-            const size_t packetSize = blockSizeKB > (MAX_PACKET_SIZE / 1024)
-                ? size_t(MAX_PACKET_SIZE)
-                : std::clamp(blockSizeKB * 1024, size_t(MIN_PACKET_SIZE), size_t(MAX_PACKET_SIZE));
-            file_header_.setPacketSize(packetSize);  // limit packet size to 64KB-1GB
-
             // Open the binary file
             stream_.open(absolutePath, std::ios::binary);
             if (!stream_.good()) {
@@ -263,7 +276,10 @@ namespace bcsv {
             // Store file path
             file_path_ = absolutePath;
 
-            file_header_.writeToBinary(stream_, layout());
+            const std::string headerBytes = header.str();
+            if (!stream_.write(headerBytes.data(), static_cast<std::streamsize>(headerBytes.size()))) {
+                throw std::runtime_error("Failed to write BCSV header to " + absolutePath.string());
+            }
             row_cnt_ = 0;
 
             // Initialize file-level codec (framing, compression, checksums)

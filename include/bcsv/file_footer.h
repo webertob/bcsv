@@ -80,15 +80,7 @@ namespace bcsv {
             : packet_index_(std::move(index))
             , const_section_(0, totalRowCount)
             , metadata_section_(std::move(metadataSection))
-        {
-            const_section_.start_offset = static_cast<uint32_t>(encodedSize());
-        }
-        
-        bool hasValidIndex() const
-        {
-            // check if packeIndex size matches totalRowCount
-            return !packet_index_.empty() && const_section_.row_count > 0;
-        }
+        {}
 
         /// A NO_FILE_INDEX file has a checksummed minimal footer with
         /// row_count > 0 and an empty packet index.  Direct access needs a
@@ -196,9 +188,9 @@ namespace bcsv {
                    packet_index_.size() * sizeof(PacketIndexEntry) + sizeof(ConstSection);
         }
 
-        /// @return false if the stream failed
+        /// @return false if the stream failed, or if the footer is larger than its 32-bit size field can say
         bool write(std::ostream& stream) {
-            if (!stream.good()) {
+            if (!stream.good() || encodedSize() > UINT32_MAX) {
                 return false;
             }
             const_section_.start_offset = static_cast<uint32_t>(encodedSize());
@@ -219,8 +211,8 @@ namespace bcsv {
         }
 
         /// Read and verify the whole footer at the end of the stream. Moves the position of the stream.
-        /// @param headerSize  FileHeader::headerSize(): all packets must lie between the header and the footer.
-        ///                    0: the stream is not a whole file, so the packet offsets are not compared with it.
+        /// @param headerSize  FileHeader::headerSize(): the first packet must start there, and all must end
+        ///                    before the footer. 0: the packet offsets are not compared with the file.
         /// @return false if the footer is missing or damaged in any way; it is empty then
         bool read(std::istream& stream, uint64_t headerSize = 0) {
             clear();
@@ -260,8 +252,8 @@ namespace bcsv {
             }
             uint64_t left = size - sizeof(magic) - sizeof(ConstSection);
             if (magic == FOOTER_BID2_MAGIC) {
-                metadata_ = Metadata::decode(
-                    readSection(stream, SectionId::METADATA, MAX_METADATA_BYTES, left, metadata_section_));
+                metadata_section_ = readSection(stream, SectionId::METADATA, MAX_METADATA_BYTES, left);
+                metadata_ = Metadata::decode(decodeSection(metadata_section_, SectionId::METADATA));
                 left -= metadata_section_.size();
             }
             if (left % sizeof(PacketIndexEntry) != 0) {
@@ -282,7 +274,7 @@ namespace bcsv {
             }
             // The offsets increase, so the first and the last one stand for all.
             return headerSize == 0 || packet_index_.empty() ||
-                   (packet_index_.front().byte_offset >= headerSize &&
+                   (packet_index_.front().byte_offset == headerSize &&
                     packet_index_.back().byte_offset <= start - sizeof(PacketHeader));
         }
 

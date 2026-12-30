@@ -381,11 +381,17 @@ TEST_P(UnclosedFileTest, RepairFooterMatchesSequentialAndDryRun) {
 
         const ToolRun dry = runTool(tool, "-i \"" + cut + "\" --dry-run --json");
         const ToolRun cp  = runTool(tool, "-i \"" + cut + "\" -o \"" + repaired + "\" --json");
-        const ToolRun ip  = runTool(tool, "-i \"" + inplace + "\" --in-place --json");
+        ToolRun ip = runTool(tool, "-i \"" + inplace + "\" --in-place --json");
         ASSERT_EQ(dry.exit_code, 0) << dry.out;
         ASSERT_EQ(cp.exit_code, 0) << cp.out;
-        ASSERT_EQ(ip.exit_code, 0) << ip.out;
         const uint64_t dryRows = jsonRowsRecovered(dry.out);
+        if (dryRows == 0 && c.bytes > footer_.packetIndex()[0].byte_offset + sizeof(PacketHeader)) {
+            // No row at all: the header is suspect, so the file is not touched without a backup.
+            ASSERT_EQ(ip.exit_code, 1) << ip.out;
+            ASSERT_EQ(fs::file_size(inplace), c.bytes);
+            ip = runTool(tool, "-i \"" + inplace + "\" --in-place --backup --json");
+        }
+        ASSERT_EQ(ip.exit_code, 0) << ip.out;
         EXPECT_EQ(dryRows, jsonRowsRecovered(cp.out));
         EXPECT_EQ(dryRows, jsonRowsRecovered(ip.out));
 

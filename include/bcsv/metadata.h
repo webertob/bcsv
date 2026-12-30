@@ -45,18 +45,6 @@ namespace bcsv {
     using MetadataValue = std::variant<std::monostate, bool, int64_t, uint64_t, double,
                                        std::string, Json, std::vector<std::byte>>;
 
-    class Metadata;
-
-    namespace detail {
-        /// The user's pairs of header and footer, without the reserved ones. If a key is in both,
-        /// which no Writer allows, the footer wins. The result can exceed MAX_METADATA_BYTES.
-        Metadata mergeUserPairs(const Metadata& header, const Metadata& footer);
-
-        /// Throws std::invalid_argument if a file with `columnCount` columns cannot hold `metadata`
-        /// in its header or footer while the other one of them holds `other`.
-        void requireStorable(const Metadata& metadata, const Metadata& other, size_t columnCount);
-    }
-
     /**
      * @brief Metadata of the header or of the footer, sorted by key.
      *
@@ -96,6 +84,14 @@ namespace bcsv {
 
         static bool          isReserved(std::string_view key) noexcept { return key.starts_with("bcsv."); }
 
+        /// The user's pairs of the header and of the footer, without the reserved ones. If a key is in
+        /// both, which no Writer allows, the footer wins. The result can exceed MAX_METADATA_BYTES.
+        static Metadata      userPairs(const Metadata& header, const Metadata& footer);
+
+        /// Throws std::invalid_argument if a file with `columnCount` columns cannot hold this
+        /// in its header or footer while the other one of them holds `other`.
+        void                 requireStorable(const Metadata& other, size_t columnCount) const;
+
         size_t       size() const noexcept { return entries_.size(); }
         bool         empty() const noexcept { return entries_.empty(); }
         auto         begin() const noexcept { return entries_.begin(); }
@@ -109,9 +105,6 @@ namespace bcsv {
         static Metadata      decode(std::span<const std::byte> payload);
 
     private:
-        friend Metadata detail::mergeUserPairs(const Metadata& header, const Metadata& footer);
-        friend void     detail::requireStorable(const Metadata& metadata, const Metadata& other, size_t columnCount);
-
         size_t lowerBound(std::string_view key) const noexcept;
 
         std::vector<Entry> entries_;

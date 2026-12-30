@@ -113,6 +113,7 @@ include them.) Shared helpers are headers in `v16/support/`:
   `errorOf(call)`, the text of the exception that `call` throws.
 - `corruption.hpp`: reads a file into bytes and flips a bit, truncates, or
   overwrites a little-endian length field with `hostileValues()`.
+- `header_bytes.hpp`: makes the header checksum right again after a test changed the header, and turns a file into one of 1.5.
 - `metadata_helpers.hpp`: metadata as text, to compare it, and the metadata of the example in `docs/FORMAT.md`.
 - `run_program.hpp`: runs a program, with its exit code and output.
 - `old_reader.hpp`: `readWithOldReader("1.5.27", file)` gives what a **released

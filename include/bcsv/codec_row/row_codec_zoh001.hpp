@@ -224,8 +224,8 @@ std::span<std::byte> RowCodecZoH001<LayoutType>::serialize(
         }
 
         buffer.resize(buf_idx);
-        row_header_.writeTo(&buffer[buf_old_size], row_header_.sizeBytes());
-        return {&buffer[buf_old_size], buf_idx - buf_old_size};
+        row_header_.writeTo(buffer.data() + buf_old_size, row_header_.sizeBytes());
+        return {buffer.data() + buf_old_size, buf_idx - buf_old_size};
     }
 
     // ── Subsequent rows: delta encoding ──────────────────────────────────
@@ -272,8 +272,8 @@ std::span<std::byte> RowCodecZoH001<LayoutType>::serialize(
 
     if (any_change) {
         buffer.resize(buf_idx);
-        row_header_.writeTo(&buffer[buf_old_size], row_header_.sizeBytes());
-        return {&buffer[buf_old_size], buf_idx - buf_old_size};
+        row_header_.writeTo(buffer.data() + buf_old_size, row_header_.sizeBytes());
+        return {buffer.data() + buf_old_size, buf_idx - buf_old_size};
     } else {
         buffer.resize(buf_old_size);
         return std::span<std::byte>{};

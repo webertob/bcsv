@@ -91,7 +91,7 @@ manual builds must supply both (see `README.md` § Installation).
 | `csv_cell.h` | `parseCell<T>()`, `CellStatus`: the rules for typed CSV cells (`CsvReader` and `csv2bcsv`) |
 | `csv_reader.h` / `csv_reader.hpp` | `CsvReader` |
 | `csv_writer.h` / `csv_writer.hpp` | `CsvWriter` |
-| `file_header.h` / `file_header.hpp` | `FileHeader` — fixed 24-byte header, schema (plain or compressed), header metadata |
+| `file_header.h` / `file_header.hpp` | `FileHeader` — fixed 24-byte header, schema (plain or compressed), header metadata, checksum |
 | `legacy_1x.h` | Header of files of release 1.2; refuses those of 1.0 and 1.1 (internal) |
 | `file_footer.h` | `FileFooter`, `PacketIndexEntry` — packet index, row count, footer metadata (declarations + inline implementation) |
 | `section.h` | `SectionHead`, `encodeSection()`, `decodeSection()` — framed block with checksum and optional LZ4 (internal) |

@@ -78,6 +78,7 @@ namespace bcsv {
         FileHeader              file_header_;                // Also keeps the metadata set for the next open()
         std::optional<uint64_t> creation_time_;              // Set for the next open()
         Metadata                footer_metadata_;            // Set for the next close()
+        void                    forgetSettings();            // Of the three above
         FilePath                file_path_;                  // Always present
         std::ofstream           stream_;                     // Always binary file stream
 
@@ -130,9 +131,12 @@ namespace bcsv {
         bool                    isPoisoned() const              { return write_poisoned_; }
 
         /// Metadata for the header of the next file, replacing what was set before. It is written by
-        /// open(), so it survives a crash; every file codec has it. close() forgets it.
+        /// open(), so it survives a crash; every file codec has it. A failed open() keeps it for the
+        /// next attempt, close() forgets it, also when no file is open.
         /// Throws std::logic_error if the file is open, std::invalid_argument for an attribute of a
         /// column that the layout does not have, a key that the footer metadata has, or more than 32 MiB.
+        /// Attributes belong to column numbers: if the layout changes before open(), they describe the
+        /// columns that have these numbers then, and open() fails if there are none.
         void                    setMetadata(Metadata metadata);
         /// Metadata for the footer, replacing what was set before: at any time before close(), which
         /// writes it. It is lost if the writer crashes. Stream files have no footer: open() fails
