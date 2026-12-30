@@ -319,7 +319,7 @@ class TestValidateIncomplete:
     the structure check then passed with exit code 0.
     """
 
-    @pytest.mark.parametrize("codec", ["packet", "packet_lz4", "packet_lz4_batch",
+    @pytest.mark.parametrize("codec", ["packet", "packet_lz4", "packet_lz4_batch", "packet_zstd_batch",
                                        "stream", "stream_lz4"])
     def test_every_cut_is_reported(self, tools, tmp_path, codec):
         import json

@@ -129,13 +129,27 @@ class TestFileFlags(unittest.TestCase):
                             pybcsv.ColumnType.FLOAT8_E5M2):
             with self.assertRaisesRegex(RuntimeError, "not implemented"):
                 layout.add_column("x", column_type)
-        layout.add_column("x", pybcsv.ColumnType.INT32)
-        writer = pybcsv.Writer(layout)
-        path = _tmp()
+
+    def test_zstd(self):
         flags = pybcsv.FileFlags.BATCH_COMPRESS | pybcsv.FileFlags.ZSTD_COMPRESS
-        with self.assertRaisesRegex(RuntimeError, "does not implement"):
-            writer.open(path, True, 6, 64, flags)
-        self.assertFalse(os.path.exists(path))
+        path = _tmp()
+        try:
+            writer = pybcsv.Writer(_make_layout())
+            with self.assertRaisesRegex(RuntimeError, "Invalid file flags"):
+                writer.open(path, True, 0, 64, flags)
+            self.assertFalse(os.path.exists(path))
+            rows = _sample_rows(5000)
+            writer.open(path, True, 3, 64, flags)
+            writer.write_rows(rows)
+            writer.close()
+            reader = pybcsv.Reader()
+            reader.open(path)
+            self.assertEqual(reader.file_flags(), flags | pybcsv.FileFlags.DELTA_ENCODING)
+            self.assertEqual([list(row) for row in reader.read_all()], rows)
+            reader.close()
+        finally:
+            if os.path.exists(path):
+                os.unlink(path)
 
     def test_combining_flags_yields_a_FileFlags_not_an_int(self):
         combined = pybcsv.FileFlags.BATCH_COMPRESS | pybcsv.FileFlags.NO_FILE_INDEX

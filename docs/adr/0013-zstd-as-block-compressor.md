@@ -1,6 +1,6 @@
 # ADR-0013: zstd is a run-time choice inside the batch codec, with vendored sources
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-29
 **Features:** F5 (E3)
 

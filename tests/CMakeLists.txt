@@ -144,6 +144,12 @@ if(Python3_FOUND)
         ENVIRONMENT "BCSV_BUILD_DIR=${CMAKE_BINARY_DIR}"
     )
 
+    # Without zstd the tools cannot write the files of the zstd cases.
+    if(NOT BCSV_ENABLE_ZSTD)
+        set_property(TEST pytest_cli_tools pytest_validate APPEND PROPERTY
+            ENVIRONMENT "PYTEST_ADDOPTS=-k 'not zstd'")
+    endif()
+
     add_test(NAME pytest_cast
         COMMAND ${Python3_EXECUTABLE} -m pytest -x
             "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_cast.py" -v

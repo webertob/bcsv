@@ -5,7 +5,7 @@ import enum
 from typing import overload
 
 DEFAULT_COMPRESSION_LEVEL: int
-"""Default LZ4 compression level used by every writer entry point."""
+"""Default compression level used by every writer entry point."""
 
 DEFAULT_PACKET_SIZE_KB: int
 """Default packet/block size in KiB."""

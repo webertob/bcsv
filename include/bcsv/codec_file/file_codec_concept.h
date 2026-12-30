@@ -27,12 +27,12 @@
  *   Writer hot-path cost is dominated by I/O + compression; a single indirect
  *   call (~2ns) is negligible.
  *
- * Five file codecs:
+ * File codecs:
  *   FileCodecStream001        — no packets, no compression, per-row XXH32 checksums (embedded hard-RT)
  *   FileCodecStreamLZ4001     — no packets, streaming LZ4, per-row XXH32 checksums
  *   FileCodecPacket001        — packet framing + checksums, no compression
  *   FileCodecPacketLZ4001     — packet framing + streaming LZ4
- *   FileCodecPacketLZ4Batch001— packet framing + batch LZ4 + async double-buffered I/O
+ *   FileCodecPacketBatch001   — one LZ4 or zstd block per packet, async double-buffered I/O
  *                              (default for Writer::open, flags=BATCH_COMPRESS|DELTA_ENCODING)
  */
 

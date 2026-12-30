@@ -376,7 +376,7 @@ except RuntimeError as e:
 
 ## Compression Compatibility
 
-All APIs support **identical LZ4 compression levels** (0-9):
+All APIs support the **same compression levels** (0-9) and, since 1.6, zstd instead of LZ4:
 
 ```cpp
 // C++: Write with compression level 6
@@ -395,7 +395,7 @@ reader.Open("data.bcsv");  // Decompression automatic
 
 **Compression levels** (default: **6**):
 
-`level` is not a smooth dial — it selects between two LZ4 compressors, and which
+With LZ4, `level` is not a smooth dial — it selects between two compressors, and which
 one depends on the file codec:
 
 | level | `packet_lz4_batch` (default codec) | `packet_lz4`, `stream_lz4` |
@@ -411,8 +411,22 @@ levels 7-9 add well under 1% for substantially more CPU again.
 
 The level is written into the file header but a reader only tests `level > 0` to
 decide whether the payload is compressed. LZ4HC emits ordinary LZ4 blocks, so
-**files written at any level are readable by every 1.5.x reader** — the level is a
+**every reader that knows the file's version reads every level** — the level is a
 writer-side choice with no wire-format consequence.
+
+**zstd** (since 1.6): with the flags `BATCH_COMPRESS | ZSTD_COMPRESS`, or `packet_zstd_batch`
+in the tools, each packet is one zstd block and `level` (1-9) is the zstd level. Compared with the
+default (LZ4, level 6), median over the 15 synthetic benchmark profiles, 50,000 rows each, Delta rows:
+
+| zstd level | file size | write speed | read speed |
+|---|---:|---:|---:|
+| 1 | +1% | 3.4 × | 0.75 × |
+| 3 | −5% | 2.5 × | 0.75 × |
+| 6 (default level) | −17% | 1.4 × | 0.76 × |
+| 9 | −19% | 1.1 × | 0.76 × |
+
+Use level 3 where writing speed counts and level 6 where file size counts. LZ4 stays the default,
+because it reads faster and embedded builds can leave zstd out (`BCSV_ENABLE_ZSTD=OFF`).
 
 ---
 

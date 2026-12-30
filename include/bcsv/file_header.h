@@ -66,7 +66,7 @@ namespace bcsv {
             uint8_t  version_major;     ///< Major version number (0-255)
             uint8_t  version_minor;     ///< Minor version number (0-255)
             uint8_t  version_patch;     ///< Patch version number (0-255)
-            uint8_t  compression_level; ///< Compression level (0=none, 1-9=LZ4 levels)
+            uint8_t  compression_level; ///< Compression level (0=none, 1-9; meaning depends on the file codec)
             uint16_t flags;             ///< Feature flags bitfield
             uint16_t column_count;      ///< Number of columns in the file
             uint32_t packet_size;       ///< Packet size in bytes used for compression

@@ -13,7 +13,7 @@
  *
  * Tests cover:
  * - Round-trip write/read for all 5 implemented file codecs
- *     (Stream001, StreamLZ4001, Packet001, PacketLZ4001, PacketLZ4Batch001)
+ *     (Stream001, StreamLZ4001, Packet001, PacketLZ4001, PacketBatch001)
  * - Both Flat and ZoH row codecs with each file codec
  * - Multi-packet round-trip (packet codecs with small block size)
  * - Empty file round-trip
@@ -449,7 +449,7 @@ TEST_F(FileCodecTest, RoundTrip_PacketLZ4_Delta_MultiPacket) {
 }
 
 // ============================================================================
-// PacketLZ4Batch001 (async double-buffered batch LZ4)
+// PacketBatch001 with LZ4 (async double-buffered); with zstd: v16/zstd_packets_test.cpp
 // ============================================================================
 
 TEST_F(FileCodecTest, ResolveFileCodecId_BatchCompress) {
@@ -692,15 +692,21 @@ TEST_F(FileCodecTest, StreamLZ4_ChecksumCorruption_Throws) {
 // Build capability query + optional-codec scan error
 // ============================================================================
 
-TEST_F(FileCodecTest, FileCodecSupportedInBuildQuery) {
-    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::STREAM_001));
-    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::STREAM_LZ4_001));
-    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::PACKET_001));
-    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::PACKET_LZ4_001));
+TEST_F(FileCodecTest, MissingFileCodecQuery) {
+    const auto supported = [](FileCodecId id) { return detail::missingFileCodec(id) == nullptr; };
+    EXPECT_TRUE(supported(FileCodecId::STREAM_001));
+    EXPECT_TRUE(supported(FileCodecId::STREAM_LZ4_001));
+    EXPECT_TRUE(supported(FileCodecId::PACKET_001));
+    EXPECT_TRUE(supported(FileCodecId::PACKET_LZ4_001));
 #ifdef BCSV_HAS_BATCH_CODEC
-    EXPECT_TRUE(fileCodecSupportedInBuild(FileCodecId::PACKET_LZ4_BATCH_001));
+    EXPECT_TRUE(supported(FileCodecId::PACKET_LZ4_BATCH_001));
 #else
-    EXPECT_FALSE(fileCodecSupportedInBuild(FileCodecId::PACKET_LZ4_BATCH_001));
+    EXPECT_FALSE(supported(FileCodecId::PACKET_LZ4_BATCH_001));
+#endif
+#ifdef BCSV_HAS_ZSTD
+    EXPECT_TRUE(supported(FileCodecId::PACKET_ZSTD_BATCH_001));
+#else
+    EXPECT_FALSE(supported(FileCodecId::PACKET_ZSTD_BATCH_001));
 #endif
 }
 

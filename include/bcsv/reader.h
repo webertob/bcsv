@@ -86,7 +86,7 @@ namespace bcsv {
      * @brief Class for direct access reading of BCSV binary files
      *
      * Provides O(log P) random access to any row by index (P = number of packets).
-     * Both compressed (LZ4) and uncompressed codecs cache the entire target
+     * Both compressed and uncompressed codecs cache the entire target
      * packet in memory.  Subsequent reads within the same packet are O(1)
      * vector-index lookups.  Cross-packet seeks load only the target packet.
      *

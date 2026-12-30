@@ -29,16 +29,13 @@
  * Complete means every byte of the packet is present and its framing is
  * intact. The last complete packet is always verified (checksum, row count
  * from the payload), because its row count can come from nowhere else. A
- * batch-LZ4 packet followed by another packet is hopped over by its declared
+ * batch packet followed by another packet is hopped over by its declared
  * sizes and its row count taken from the next header, unless `verifyAll` is
  * set; row-framed packets (packet, packet_lz4) are always checksummed, since
  * walking them reads every byte anyway.
  */
 
-#include "file_codec_packet001.h"
-#ifdef BCSV_HAS_BATCH_CODEC
-#include "file_codec_packet_lz4_batch001.h"
-#endif
+#include "file_codec_dispatch.h"
 #include "../definitions.h"
 #include "../file_footer.h"
 #include "../file_header.h"
@@ -61,18 +58,6 @@ struct PacketScanReport {
     std::string error;            ///< non-empty when the file codec cannot be scanned by this build/input
 };
 
-/// True if this build can decode/walk @p id at all.  The batch-LZ4 codec is
-/// optional (BCSV_ENABLE_BATCH_CODEC=OFF); callers such as bcsvRepair must
-/// refuse such files explicitly instead of treating them as empty.
-inline constexpr bool fileCodecSupportedInBuild(FileCodecId id) noexcept {
-#ifdef BCSV_HAS_BATCH_CODEC
-    (void)id;
-    return true;
-#else
-    return id != FileCodecId::PACKET_LZ4_BATCH_001;
-#endif
-}
-
 namespace detail {
     inline bool readPacketHeaderAt(std::istream& is, uint64_t offset, uint64_t fileSize,
                                    PacketHeader& header) {
@@ -87,7 +72,7 @@ namespace detail {
  * @brief Walk the packets of a packet-mode file (see the file comment).
  * @param is                 the file, opened in binary mode; position and state are not restored
  * @param header             its file header
- * @param firstPacketOffset  FileHeader::getBinarySize(layout): where the first packet starts
+ * @param firstPacketOffset  where the first packet starts, right after the header
  * @param verifyAll          also decompress and checksum batch packets that have a successor
  * @return the complete packets; empty for stream-mode files, which have no packets
  */
@@ -100,14 +85,12 @@ inline PacketScanReport scanPackets(std::istream& is, const FileHeader& header,
     if (codec == FileCodecId::STREAM_001 || codec == FileCodecId::STREAM_LZ4_001) {
         return report;
     }
-    [[maybe_unused]] const bool batch = codec == FileCodecId::PACKET_LZ4_BATCH_001;
-    if (!fileCodecSupportedInBuild(codec)) {
+    if (const char* reason = detail::missingFileCodec(codec)) {
         // Distinguish "cannot inspect this codec in this build" from a healthy
         // file with zero packets (and from stream-mode files, which legitimately
         // have no packets).  bcsvRepair refuses the file instead of writing an
         // empty footer over an intact batch file.
-        report.error = "batch-LZ4 file codec is not available in this build "
-                       "(BCSV_ENABLE_BATCH_CODEC=OFF)";
+        report.error = reason;
         return report;
     }
 
@@ -120,9 +103,8 @@ inline PacketScanReport scanPackets(std::istream& is, const FileHeader& header,
         is.clear();
         is.seekg(static_cast<std::streamoff>(payload));
 #ifdef BCSV_HAS_BATCH_CODEC
-        if (batch) {
-            return FileCodecPacketLZ4Batch001::scanPacket(is, payload, fileSize,
-                                                          header.getPacketSize(), verify);
+        if (codec == FileCodecId::PACKET_LZ4_BATCH_001 || codec == FileCodecId::PACKET_ZSTD_BATCH_001) {
+            return FileCodecPacketBatch001::scanPacket(is, payload, fileSize, header, verify);
         }
 #endif
         const size_t maxRowLength = (codec == FileCodecId::PACKET_LZ4_001)

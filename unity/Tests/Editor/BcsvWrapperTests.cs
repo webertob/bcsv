@@ -189,16 +189,31 @@ namespace BCSV.Tests
         [Test]
         public void WhatIsNotImplementedYetIsRefused()
         {
-            string path = TmpFile("zstd.bcsv");
             using (var layout = TwoColumns())
-            using (var writer = new BcsvWriter(layout))
             {
                 Assert.Throws<BcsvException>(() => layout.AddColumn("half", ColumnType.Float16));
                 Assert.Throws<BcsvException>(() => layout.SetColumnType(0, ColumnType.Float8E4M3));
                 Assert.AreEqual(2, layout.ColumnCount);
-                Assert.Throws<BcsvException>(
-                    () => writer.Open(path, flags: FileFlags.BatchCompress | FileFlags.ZstdCompress));
-                Assert.IsFalse(File.Exists(path));
+            }
+        }
+
+        [Test]
+        public void ZstdRoundTrip()
+        {
+            string path = TmpFile("zstd.bcsv");
+            const FileFlags zstd = FileFlags.BatchCompress | FileFlags.ZstdCompress;
+            using (var layout = TwoColumns())
+            using (var writer = new BcsvWriter(layout))
+            {
+                writer.Open(path, compression: 3, flags: zstd);
+                WriteRows(writer, 50);
+            }
+            using (var reader = new BcsvReader())
+            {
+                reader.Open(path);
+                Assert.AreEqual(zstd | FileFlags.DeltaEncoding, reader.FileFlags);
+                Assert.IsTrue(reader.Read(41));
+                Assert.AreEqual(41, reader.Row.GetInt32(0));
             }
         }
 

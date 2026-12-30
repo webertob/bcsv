@@ -67,7 +67,7 @@ Changed files:
 | `writer.h/.hpp` | Metadata and creation-time setters; passes the footer section to `finalize()`; `visitWriter(layout, rowCodec, fn)`, moved from `withWriter()` in `cli_common.h` |
 | `codec_file/file_codec_*.h`, `file_codec_dispatch.h` | `finalize(os, rows, footerSection = {})`; `isFooterMagic()` |
 | `codec_file/file_codec_packet_lz4_batch001.h` → `file_codec_packet_batch001.h` | Uses `BlockCodec`, also in the static `scanPacket()`; the old class name stays as an alias |
-| `codec_file/packet_scan.h` | Passes the block algorithm to `scanPacket()`; `fileCodecSupportedInBuild()` covers zstd |
+| `codec_file/packet_scan.h` | Passes the block algorithm to `scanPacket()`; `detail::missingFileCodec()` covers zstd |
 | `codec_row/row_codec_dispatch.h` | One `bind<Codec>()` replaces the hand-written functions per codec |
 | `csv_reader.hpp`, `csv_writer.hpp` | Use `csv_cell.h`; format small floats |
 | C API, `bindings.cpp`, C#, Unity; tools | Sections 7 and 8 |
@@ -278,8 +278,8 @@ public:
 - `compression_level` 1–9 is the zstd level.
 
 **Build.** CMake option `BCSV_ENABLE_ZSTD`, default ON like `BCSV_ENABLE_BATCH_CODEC`, which it needs. All shipped artifacts use ON.
-Embedded builds switch it OFF; such a build refuses a zstd file with
-`file uses zstd packets, but this build has no zstd support (BCSV_ENABLE_ZSTD)`.
+Embedded builds switch it OFF; such a build refuses to read or write a zstd file with
+`zstd packets are not supported by this build (BCSV_ENABLE_ZSTD=OFF)`.
 
 **Sources** are vendored like LZ4 and xxHash: `include/zstd-1.6.0/` holds `zstd.c` (one generated file, without dictionary
 builder and threads), `zstd.h`, `zstd_errors.h` and `LICENSE`. `sync_headers.py` copies them, so the sdist builds offline.
@@ -289,7 +289,8 @@ the zstd inside PyArrow. There is no search for a system zstd. Cost, measured: 1
 compile time, 0.74 MB per native library.
 
 On one recorded 8 MiB packet: level 1 ratio 2.01 at 434 MB/s, level 3 ratio 2.19 at 189 MB/s, level 6 ratio 2.35 at
-68 MB/s; decompression 0.6–1.0 GB/s. So the general default 6 is slow for zstd; gate B6 of the plan chooses the recommended level.
+68 MB/s; decompression 0.6–1.0 GB/s. Gate B6 of the plan compared the levels with LZ4: level 3 is recommended for speed, 6 for size
+([INTEROPERABILITY.md](../../INTEROPERABILITY.md), "Compression levels").
 
 ### 6.4 Small float types (F7)
 
