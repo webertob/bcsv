@@ -46,7 +46,6 @@ namespace bcsv {
 
     struct ConvertReport {
         uint64_t                 rows = 0;
-        bool                     rows_known = true;       ///< false for a stream file that was copied: nothing states its rows
         bool                     packets_copied = false;  ///< the packets, or rows of a stream file, are the bytes of the input
         std::vector<std::string> changes;                 ///< what differs from the input, for example "row codec: delta_sparse -> delta"
     };
@@ -61,11 +60,10 @@ namespace bcsv {
      *
      * The creation time stays. Without options a file of this version gives identical bytes.
      *
-     * An interrupted recording, whose file has no footer and may end in the middle of a packet or row or with
-     * zero bytes, is converted without an error: all complete rows, and `changes` has the information.
-     * Damage inside the data is an error without `salvage`. It is noticed if the input has no valid
-     * footer, or if rows are written again. A copy does not look into the packets of a file with a
-     * footer, or into a stream file: what is damaged stays damaged, and readers report it.
+     * An interrupted recording simply ends: it has no footer, may end in the middle of a packet or row, and
+     * zero bytes may follow. It is converted without an error: all complete rows, and `changes` has the
+     * information. Damage is an error without `salvage`: every packet and row of the input is compared
+     * with its checksum first, also if it is only copied.
      *
      * @param in   stays unchanged
      * @param out  another path, in an existing directory

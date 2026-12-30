@@ -12,6 +12,7 @@
 /** @file file_convert.hpp  Implementation of convertFile(). The only code that writes a header of 1.5. */
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <fstream>
 #include <random>
@@ -93,66 +94,143 @@ namespace bcsv {
             }
         }
 
+        inline ByteBuffer bytesAt(StoredFile& file, uint64_t offset, uint64_t count) {
+            ByteBuffer bytes(static_cast<size_t>(std::min(count, file.size - std::min(offset, file.size))));
+            file.stream.clear();
+            file.stream.seekg(static_cast<std::streamoff>(offset));
+            file.stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+            return bytes;
+        }
+
+        inline uint32_t numberAt(StoredFile& file, uint64_t offset) {
+            const ByteBuffer bytes = bytesAt(file, offset, sizeof(uint32_t));
+            return bytes.size() == sizeof(uint32_t) ? unalignedRead<uint32_t>(bytes.data()) : 0;
+        }
+
+        /// Whether a whole row of a stream, or packet, fills [offset, end); `offset` is behind the packet header.
+        inline bool isWhole(StoredFile& file, uint64_t offset, uint64_t end) {
+            const FileCodecId codec = file.fileCodec();
+            if (codec == FileCodecId::PACKET_001 || codec == FileCodecId::PACKET_LZ4_001) {
+                std::array<std::byte, sizeof(uint64_t)> marker{};
+                const size_t size = vleEncode<uint64_t, true>(PCKT_TERMINATOR, marker.data(), marker.size());
+                if (end < offset + size + sizeof(uint64_t)) return false;
+                const uint64_t markerAt = end - sizeof(uint64_t) - size;
+                if (std::ranges::equal(bytesAt(file, markerAt, size), std::span(marker).first(size))) return true;
+                Checksum::Streaming hash;   // right if only the marker is damaged
+                forEachPiece(file.stream, offset, markerAt - offset, [&](const char* data, size_t count) { hash.update(data, count); });
+                hash.update(marker.data(), size);
+                return hash.finalize() == unalignedRead<uint64_t>(bytesAt(file, end - sizeof(uint64_t), sizeof(uint64_t)).data());
+            }
+            if (end - offset > uint64_t{MAX_PACKET_SIZE} + 2 * MAX_ROW_LENGTH) return false;
+            const ByteBuffer bytes = bytesAt(file, offset, end - offset);
+            const std::span<const std::byte> data(bytes);
+            if (isStream(codec)) {
+                for (size_t start = 0; start <= sizeof(uint64_t) && start + sizeof(uint32_t) < data.size(); ++start) {   // behind the length, or at 0 if that was taken for a repeat
+                    const auto row = data.subspan(start, data.size() - sizeof(uint32_t) - start);
+                    if (Checksum::compute32(row.data(), row.size()) == unalignedRead<uint32_t>(row.data() + row.size())) return true;
+                }
+                return false;
+            }
+            constexpr size_t SIZES = 2 * sizeof(uint32_t);
+            if (data.size() <= SIZES + sizeof(uint64_t)) return false;
+            const uint32_t rawSize = unalignedRead<uint32_t>(data.data());
+            const auto block = data.subspan(SIZES, data.size() - SIZES - sizeof(uint64_t));
+            if (rawSize > (uint64_t{block.size()} / 4 + 1) * 128 * 1024) return false;   // no block expands to more
+            try {
+                ByteBuffer rows(rawSize);
+                BlockCodec::decompress(codec == FileCodecId::PACKET_ZSTD_BATCH_001 ? BlockAlgorithm::ZSTD : BlockAlgorithm::LZ4, block, rows);
+                return Checksum::compute(rows.data(), rows.size()) == unalignedRead<uint64_t>(block.data() + block.size());
+            } catch (const std::runtime_error&) {
+                return false;
+            }
+        }
+
+        /// Whether the last row of a stream, or packet, is all there although its size says that it does not fit
+        /// into the file: the size is damaged. Zero bytes may follow, and its last bytes may be zero.
+        inline bool isWholeAtTheEnd(StoredFile& file, uint64_t offset) {
+            for (uint64_t end = file.zeros; end <= std::min(file.size, file.zeros + sizeof(uint64_t)); ++end) {
+                if (end > offset && isWhole(file, offset, end)) return true;
+            }
+            return false;
+        }
+
+        /// Whether the footer at `offset` is cut by the end of the file, or valid with zero bytes behind it.
+        inline bool isCutFooter(StoredFile& file, uint64_t offset, size_t packets) {
+            uint64_t size = sizeof(uint32_t) + packets * sizeof(PacketIndexEntry) + sizeof(FileFooter::ConstSection);
+            if (numberAt(file, offset) == FOOTER_BID2_MAGIC) {
+                size += SectionHead::SIZE + uint64_t{numberAt(file, offset + sizeof(uint32_t) + 8)} + sizeof(uint64_t);
+            }
+            if (file.size - offset < size) return true;
+            const ByteBuffer bytes = bytesAt(file, offset, size);
+            std::istringstream text(std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+            return FileFooter().read(text);
+        }
+
         /**
-         * Finds the complete data without the help of the footer, and sets footer and end to it.
+         * Checks all packets or rows with their checksums, and sets footer and end to the complete data.
          *
-         * The end of an interrupted recording is not damage: nothing valid follows it, and what is
-         * incomplete there needs more bytes than the file has, or the file ends with zero bytes, which
-         * a file system leaves where it had not written the data yet.
+         * An interrupted recording simply ends: behind its last complete packet or row there is nothing,
+         * zero bytes, or a packet, row or footer that does not fit into the file. Everything else is
+         * damage: a wrong checksum, a complete footer that is not valid, or more data behind the spot.
          *
          * @return false if the data is damaged; the rows before the damage are found then
          */
         inline bool findData(StoredFile& file) {
             const uint64_t start = file.header.headerSize(), dataEnd = file.end;
-            const uint64_t zeros = file.zeros = endOfContent(file.path.string(), start);
+            const std::string path = file.path.string();
+            const uint64_t zeros = file.zeros = endOfContent(path, start);
             if (isStream(file.fileCodec())) {
-                const StreamScan scan = scanStreamRows(file.stream, file.header, start, file.layout.columnCount());
+                StreamScan scan = scanStreamRows(file.stream, file.header, start, file.layout.columnCount());
+                bool interrupted = scan.end >= zeros;
+                if (!interrupted && !rowFollows(path, scan.end, file.size, std::max<uint64_t>(scan.largest_record, 4096)) &&
+                    !isWholeAtTheEnd(file, scan.end)) {
+                    uint64_t length = 0;
+                    file.stream.clear();
+                    file.stream.seekg(static_cast<std::streamoff>(scan.end));
+                    try {
+                        const uint64_t row = scan.end + vleDecode<uint64_t, true>(file.stream, length);
+                        interrupted = length > 0 && row + length + sizeof(uint32_t) > file.size;
+                    } catch (const std::runtime_error&) {
+                        interrupted = true;   // the length does not fit
+                    }
+                }
+                if (!interrupted && scan.last_record == 1) {   // this repeat can be a row whose length is damaged
+                    --scan.rows;
+                    --scan.end;
+                }
                 file.footer.setIndex({}, scan.rows);
                 file.end = scan.end;
-                if (scan.end >= zeros) return true;
-                // A damaged length can make any row look cut, but then others follow.
-                if (rowFollows(file.path.string(), scan.end, zeros, std::max<uint64_t>(scan.largest_record, 4096))) return false;
-                uint64_t length = 0;
-                file.stream.clear();
-                file.stream.seekg(static_cast<std::streamoff>(scan.end));
-                try {
-                    const uint64_t rowStart = scan.end + vleDecode<uint64_t, true>(file.stream, length);
-                    return length > 0 && rowStart + length + sizeof(uint32_t) > zeros;
-                } catch (const std::runtime_error&) {
-                    return true;   // the length is cut
-                }
+                return interrupted;
             }
 
             PacketScanReport scan = scanPackets(file.stream, file.header, start, /*verifyAll=*/true);
             if (!scan.error.empty()) throw std::runtime_error(scan.error);
             file.end = scan.end;
-            bool cut = false;
+            const uint64_t rowsInFooter = file.footer.rowCount();
+            const bool noIndex = file.header.hasFlag(FileFlags::NO_FILE_INDEX);
+            const uint64_t payload = scan.tail_offset + sizeof(PacketHeader);
             PacketHeader next;
-            std::streampos behind = static_cast<std::streamoff>(scan.end + (scan.has_tail ? sizeof(PacketHeader) : 0));
-            if (!file.has_footer && !next.readNext(file.stream, behind, 0)) {
-                const auto magicAt = [&](uint64_t offset) {
-                    uint32_t magic = 0;
-                    file.stream.clear();
-                    file.stream.seekg(static_cast<std::streamoff>(offset));
-                    file.stream.read(reinterpret_cast<char*>(&magic), sizeof(magic));
-                    return magic;
-                };
-                const bool closed = file.size >= start + sizeof(FileFooter::ConstSection) &&
-                                    magicAt(file.size - sizeof(FileFooter::ConstSection)) == FOOTER_EIDX_MAGIC;
-                cut = isFooterMagic(magicAt(scan.end)) || zeros <= scan.end + sizeof(PacketHeader) ||
-                      (!closed && (zeros < file.size || (scan.has_tail && scan.tail.truncated)));
-            }
-            if (cut && scan.has_tail && scan.tail.rows > 0) {   // never of a batch packet
-                const RowWalk walk = walkCutPacket(file.path.string(), file.header, file.layout, scan.tail_offset, zeros);
-                if (walk.rows > 0) {
-                    scan.index.emplace_back(scan.tail_offset, scan.rows);
-                    scan.rows += walk.rows;
-                    file.end = walk.end;
-                    file.open_packet = scan.tail_offset + sizeof(PacketHeader);
+            std::streampos behind = static_cast<std::streamoff>(scan.has_tail ? payload : scan.end);
+            bool interrupted = !file.has_footer && !next.readNext(file.stream, behind, 0) &&
+                               numberAt(file, file.size - sizeof(FileFooter::ConstSection)) != FOOTER_EIDX_MAGIC;
+            if (interrupted && scan.has_tail) {
+                interrupted = scan.tail.truncated && !isWholeAtTheEnd(file, payload);
+                if (interrupted && scan.tail.rows > 0) {   // never of a batch packet
+                    const RowWalk walk = walkCutPacket(path, file.header, file.layout, scan.tail_offset, zeros);
+                    interrupted = walk.stop == RowWalk::Stop::CUT || walk.end >= zeros;
+                    if (interrupted && walk.rows > 0) {
+                        scan.index.emplace_back(scan.tail_offset, scan.rows);
+                        scan.rows += walk.rows;
+                        file.end = walk.end;
+                        file.open_packet = payload;
+                    }
                 }
+            } else if (interrupted) {
+                interrupted = isFooterMagic(numberAt(file, scan.end)) ? isCutFooter(file, scan.end, noIndex ? 0 : scan.index.size())
+                                                                      : zeros <= scan.end || file.size - scan.end < sizeof(PacketHeader);
             }
-            file.footer.setIndex(file.header.hasFlag(FileFlags::NO_FILE_INDEX) ? PacketIndex() : std::move(scan.index), scan.rows);
-            return cut || file.end == dataEnd;
+            file.footer.setIndex(noIndex ? PacketIndex() : std::move(scan.index), scan.rows);
+            return file.has_footer ? file.end == dataEnd && scan.rows == rowsInFooter : interrupted;
         }
 
         inline void writeHeader1_5(std::ostream& os, const FileHeader& header, const Layout& layout) {
@@ -212,7 +290,7 @@ namespace bcsv {
             forEachPiece(copy.stream, 0, copy.size, [&](const char* data, size_t count) { stored.update(data, count); });
             if (copy.size != size || stored.finalize() != written.finalize() || !(copy.layout == source.layout) ||
                 copy.rowCodec() != source.rowCodec() || copy.fileCodec() != source.fileCodec() ||
-                copy.has_footer == isStream(source.fileCodec()) || copy.footer.rowCount() != source.footer.rowCount()) {
+                (!isStream(source.fileCodec()) && (!copy.has_footer || copy.footer.rowCount() != source.footer.rowCount()))) {
                 throw std::runtime_error("The copy differs from what was written: " + file.string());
             }
         }
@@ -234,10 +312,10 @@ namespace bcsv {
             Checksum::Streaming     hash_;
         };
 
-        /// Calls use(row) for the next `rows` rows. Throws if there are fewer, or more if `all`.
+        /// Calls use(row) for the first `rows` rows.
         template<typename Use>
-        void forEachRow(const std::filesystem::path& file, uint64_t rows, bool all, Use&& use) {
-            if (rows == 0 && !all) return;
+        void forEachRow(const std::filesystem::path& file, uint64_t rows, Use&& use) {
+            if (rows == 0) return;
             Reader<Layout> reader;
             if (!reader.open(file)) throw std::runtime_error(reader.getErrorMsg());
             for (uint64_t i = 0; i < rows; ++i) {
@@ -246,10 +324,6 @@ namespace bcsv {
                                              std::to_string(rows) + " rows. " + reader.getErrorMsg());
                 }
                 use(reader.row());
-            }
-            if (all && reader.readNext()) {
-                throw std::runtime_error(file.string() + " has more than the " + std::to_string(rows) +
-                                         " rows that its footer states; repair it with bcsvRepair");
             }
         }
 
@@ -372,29 +446,24 @@ namespace bcsv {
         const bool recode = rowCodec != oldRowCodec || fileCodec != oldFileCodec || level != oldLevel ||
                             packetSize != oldPacketSize || widen;
         report.packets_copied = !recode;
-        const bool stream = isStream(oldFileCodec);
-        bool damaged = false;
-        if (stream ? recode : !source.has_footer || options.salvage) {
-            const uint64_t dataEnd = source.end;
-            damaged = !findData(source);
-            const std::string rows = std::to_string(source.footer.rowCount());
-            if (damaged && !options.salvage) {
-                throw std::runtime_error(in.string() + " is damaged after row " + rows + "; use salvage (--salvage) to convert the rows before");
-            }
-            if (!stream && !source.has_footer) {
-                report.changes.push_back("the input has no valid footer: it was not closed, or it is damaged; data at the end and footer metadata may be missing");
-            }
-            if (oldRowCodec == RowCodecId::ZOH001 && source.end >= source.zeros + ZERO_TAIL_WARNING_ROWS) {
-                report.changes.push_back("check: the last " + std::to_string(source.end - source.zeros) +
-                                         " rows only repeat the row before; they are zero bytes, which a crash can leave too");
-            }
-            if (source.end != dataEnd) {
-                report.changes.push_back("left out: the last " + std::to_string(dataEnd - source.end) + " bytes, after row " + rows +
-                                         (damaged ? ", from the first damage on" : ", which are incomplete"));
-            }
-        }
+        const uint64_t dataEnd = source.end;
+        const bool damaged = !findData(source);
         report.rows = source.footer.rowCount();
-        report.rows_known = !stream || recode;
+        const std::string rows = std::to_string(report.rows);
+        if (damaged && !options.salvage) {
+            throw std::runtime_error(in.string() + " is damaged after row " + rows + "; use salvage (--salvage) to convert the rows before");
+        }
+        if (!isStream(oldFileCodec) && !source.has_footer) {
+            report.changes.push_back("the input has no valid footer: data at its end and footer metadata may be missing");
+        }
+        if (oldRowCodec == RowCodecId::ZOH001 && source.end >= source.zeros + ZERO_TAIL_WARNING_ROWS) {
+            report.changes.push_back("check: the last " + std::to_string(source.end - source.zeros) +
+                                     " rows only repeat the row before; they are zero bytes, which a crash can leave too");
+        }
+        if (damaged || source.end != dataEnd) {
+            report.changes.push_back("left out: the last " + std::to_string(dataEnd - source.end) + " bytes, after row " + rows +
+                                     (damaged ? ", from the first damage on" : ", which are incomplete"));
+        }
 
         // ── Write ──
         const TemporaryFile result(out);
@@ -410,7 +479,7 @@ namespace bcsv {
                 writer.setFooterMetadata(footerMetadata);
                 const size_t kb = packetSize == 0 ? DEFAULT_PACKET_SIZE_KB : (size_t{packetSize} + 1023) / 1024;
                 if (!writer.open(target, true, static_cast<size_t>(level), kb, flags)) throw std::runtime_error(writer.getErrorMsg());
-                forEachRow(in, report.rows, source.has_footer && !damaged, [&](const Row& row) {
+                forEachRow(in, report.rows, [&](const Row& row) {
                     if (widen) widenRow(row, writer.row());
                     else       writer.row() = row;
                     writer.writeRow();
@@ -422,7 +491,7 @@ namespace bcsv {
                 StoredFile file(target);
                 copyPackets(file, file.header, {}, options.target, result.path);
             }
-            forEachRow(result.path, report.rows, true, [&](const Row& row) { stored.add(row); });
+            forEachRow(result.path, report.rows, [&](const Row& row) { stored.add(row); });
             if (stored.value() != written.value()) throw std::runtime_error("The values read back differ from those of " + in.string());
         } else {
             FileHeader header = source.header;

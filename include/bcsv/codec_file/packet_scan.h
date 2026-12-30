@@ -182,6 +182,7 @@ struct StreamScan {
     uint64_t rows = 0;   ///< rows the sequential reader delivers before the end or the first damage
     uint64_t end  = 0;   ///< offset just past the last of them; the file size if the file is complete
     uint64_t largest_record = 0;   ///< bytes of the largest of them
+    uint64_t last_record = 0;      ///< bytes of the last of them
 };
 
 /**
@@ -225,6 +226,7 @@ inline StreamScan scanStreamRows(std::istream& is, const FileHeader& header,
         ++scan.rows;
         scan.end += size;
         scan.largest_record = std::max(scan.largest_record, size);
+        scan.last_record = size;
     }
 }
 
@@ -338,7 +340,9 @@ inline RowWalk walkCutPacket(const std::string& path, const FileHeader& header, 
             walk.add(end - walk.end, repeat);
         }
     } catch (const std::runtime_error&) {
-        return walk;   // the row that was cut
+        // The row does not fit into the file, or zero bytes have replaced its end; else it is damaged.
+        if (is.good() && static_cast<uint64_t>(is.tellg()) <= content_end) walk.stop = RowWalk::Stop::DAMAGED;
+        return walk;
     }
 }
 

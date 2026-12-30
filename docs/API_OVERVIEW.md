@@ -124,10 +124,10 @@ for (const std::string& change : report.changes) std::puts(change.c_str());   //
   `drop_metadata` and `widen_small_floats`.
 - The output is read back and compared before it gets its name. An error is an exception; it leaves no output and no temporary file, and an existing
   output, which needs `overwrite`, unchanged.
-- An interrupted recording, without a footer and perhaps cut anywhere, is converted without any option: all complete rows. `changes` says that the
+- An interrupted recording, which has no footer and simply ends, is converted without any option: all complete rows. `changes` says that the
   footer is missing and how many bytes at the end were incomplete.
-- Damage inside the data is an error, unless `salvage` is set, which converts the rows before it. It is found when rows are written again, and
-  when a file without a footer is copied. Copying a file with a footer, or a stream file, does not look into the data: what is damaged stays damaged, and readers report it.
+- Damage is an error. All checksums are compared before anything is written, also if the packets are only copied. With `salvage` the rows before the
+  first damage are converted.
 
 ### When to Use
 
