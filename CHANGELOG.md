@@ -10,6 +10,61 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.5.28] - unreleased
+
+Fixes for defects found while 1.6.0 was developed. No change of the file format;
+the API stays compatible.
+
+### Fixed
+
+- **`bcsvRepair --in-place`** without `--backup` refuses a repair that drops rows,
+  or that cannot tell whether it does: exit code 1, the file is not touched. With
+  one damaged bit in the file header it replaced an intact file by an empty one
+  and reported success. A crashed file is repaired in place as before,
+  also if its last batch packet is cut. Only if no row is left, or if
+  a compressed flat file ends with zero bytes right behind a row, does it now need
+  `--backup` or `-o`.
+- **`bcsvRepair`:** `rows_discarded` is no longer 0 for a stream file in which a
+  damaged row length hides complete rows, and no longer unknown for a file
+  that ends with zero bytes.
+- **Sampler (C++, C, Python, C#, Unity):** setting an expression on a `Sampler`
+  that has delivered rows discards the current row. It could go on returning the
+  row, or the columns, of the previous selection. `sourceRowPos()` is 0 and
+  Python's `row()` raises until the next row is read; an expression that does not
+  compile is removed.
+- **C#/Unity Sampler:** when `Next()` returns false because of an error, the
+  `ErrorMessage` of the sampler's `Reader` says why; it is empty at the end of the
+  data. A `BcsvRow` that is kept while an expression is set throws
+  `ObjectDisposedException` (it could read freed memory).
+- **Writer:** an `open()` that is refused (column names too long, a codec this
+  build lacks) leaves an existing file as it is, creates neither file nor
+  directory, and can be repeated.
+- **`ReaderDirectAccess::read()`** refuses a row of length 0 in a file that is not
+  zero-order-hold, as `readNext()` does (it returned the row before).
+- **`Row::get(index, value)`** into an integer returns false for a floating-point
+  cell that is NaN, infinite or out of range (undefined behaviour before).
+- **Rows without data:** files whose columns are all VOID can be read, and
+  `ReaderDirectAccess::read()` works on files without columns. No undefined
+  behaviour for layouts without columns.
+- **`bcsvRepair`** writes no packet index into a file with `NO_FILE_INDEX`.
+- **`bcsvCompare`** opens stream-mode files.
+- **`bcsvValidate --compare`, `bcsvCompare`:** NaN equals NaN, and an infinity
+  equals itself also with `--tolerance`.
+- **`bcsvValidate`** prints creation times after 2262 correctly.
+- **`bcsvGenerator`, `bcsvSampler`** fail when the output cannot be opened, also if
+  there is no row to write.
+- **`csv2bcsv`, `bcsvCast`:** values just above the 64-bit range that are stored as
+  the maximum are counted as clamped, so `--strict` stops at them.
+- **`CsvReader`:** an integer just below the INT64 range is a parse error (it was
+  stored as the minimum).
+- **Builds with `BCSV_ENABLE_BATCH_CODEC=OFF`:** `Writer::open()` without flags and
+  the tools without `--file-codec` failed; they now write `packet_lz4`.
+- **C API, C#, Unity:** a column type or sampler mode out of range is refused
+  (column type 256 became BOOL). In C# and Unity, `AddColumn()` and
+  `SetColumnType()` throw `BcsvException` when the library refuses the column.
+
+---
+
 ## [1.5.27] - 2026-12-30
 
 Fixes for silent data corruption and silent data loss. No change of the file

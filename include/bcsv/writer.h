@@ -145,7 +145,7 @@ namespace bcsv {
         /// Creation time for the header of the next file in seconds since 1970, 0 = unknown. Without
         /// it open() takes the current time. close() forgets it. Throws std::logic_error if the file is open.
         void                    setCreationTime(uint64_t epochSeconds);
-        bool                    open(const FilePath& filepath, bool overwrite = false, size_t compressionLevel = DEFAULT_COMPRESSION_LEVEL, size_t blockSizeKB = DEFAULT_PACKET_SIZE_KB, FileFlags flags = FileFlags::BATCH_COMPRESS | FileFlags::DELTA_ENCODING);
+        bool                    open(const FilePath& filepath, bool overwrite = false, size_t compressionLevel = DEFAULT_COMPRESSION_LEVEL, size_t blockSizeKB = DEFAULT_PACKET_SIZE_KB, FileFlags flags = detail::DEFAULT_WRITE_FLAGS);
         RowType&                row()                           { return row_; }
         const RowType&          row() const                     { return row_; }
         size_t                  rowCount() const                { return row_cnt_; }

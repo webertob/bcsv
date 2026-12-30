@@ -85,7 +85,7 @@ static std::string formatTimestamp(uint64_t epoch) {
     const std::chrono::sys_seconds tp{std::chrono::seconds{epoch}};
     auto dp = std::chrono::floor<std::chrono::days>(tp);
     std::chrono::year_month_day ymd{dp};
-    std::chrono::hh_mm_ss hms{std::chrono::floor<std::chrono::seconds>(tp - dp)};
+    std::chrono::hh_mm_ss hms{tp - dp};
     std::ostringstream ss;
     ss << std::setfill('0')
        << static_cast<int>(ymd.year()) << '-'
@@ -108,7 +108,8 @@ static std::string whyIncomplete(const std::string& path, const bcsv::FileHeader
     }
     // Stream files never have a footer: they are complete if they end with a row.
     std::ifstream is(path, std::ios::binary);
-    const auto scan = bcsv::scanStreamRows(is, header, header.headerSize(), layout.columnCount());
+    const auto scan = bcsv::scanStreamRows(is, header, header.headerSize(),
+                                           bcsv::detail::dataColumnCount(layout));
     return scan.end == file_size ? "" : "the file ends inside a row: it was cut off";
 }
 

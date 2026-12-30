@@ -141,7 +141,7 @@ struct RowWalk {
 /// bytes read as zeros.
 struct ZeroRecords {
     bool zoh;          // header has ZERO_ORDER_HOLD
-    bool no_columns;   // every row is empty
+    bool no_columns;   // none with data: every row is empty
 
     bool allowed(uint64_t rows_before) const {
         return no_columns || (zoh && rows_before > 0);
@@ -349,6 +349,33 @@ static uint64_t endOfContent(const std::string& path, uint64_t from) {
         end -= size;
     }
     return from;
+}
+
+/// Whether the first row of an uncompressed file proves that it holds flat rows: they have a bit for
+/// every BOOL column, zero-order-hold rows one for every column. Compressed rows are not looked into.
+static bool firstRowIsFlat(const std::string& path, const bcsv::FileHeader& header, const bcsv::Layout& layout) {
+    const auto& types = layout.columnTypes();
+    const auto bools = static_cast<size_t>(std::count(types.begin(), types.end(), bcsv::ColumnType::BOOL));
+    if (header.getCompressionLevel() > 0 || (bools + 7) / 8 == (types.size() + 7) / 8) return false;
+    try {
+        std::ifstream is(path, std::ios::binary);
+        is.seekg(static_cast<std::streamoff>(header.headerSize()
+            + (header.hasFlag(bcsv::FileFlags::STREAM_MODE) ? 0 : sizeof(bcsv::PacketHeader))));
+        uint64_t length = 0;
+        bcsv::vleDecode<uint64_t, true>(is, length);
+        if (length == 0 || length > bcsv::MAX_ROW_LENGTH) return false;
+        std::vector<std::byte> stored(static_cast<size_t>(length));
+        if (!is.read(reinterpret_cast<char*>(stored.data()), static_cast<std::streamsize>(length))) return false;
+        bcsv::Row row(layout);
+        bcsv::RowCodecFlat001<bcsv::Layout> flat;
+        flat.setup(row.layout());
+        flat.deserialize(stored, row);
+        bcsv::ByteBuffer buffer;
+        const auto again = flat.serialize(row, buffer);
+        return std::equal(again.begin(), again.end(), stored.begin(), stored.end());
+    } catch (const std::exception&) {
+        return false;
+    }
 }
 
 /// Walk the complete rows scanPackets() found in a cut row-framed packet, in
@@ -725,10 +752,11 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
     bool ends_early = false;
 
     // Zero bytes at the end are no data, unless they are repeats of a zero-order-hold file whose header
-    // has lost the flag: a header checksum or another row codec rules that out.
+    // has lost the flag: a header checksum, another row codec or the first row rules that out.
     const bool header_has_checksum = file_header.getMagic() == bcsv::BCSV_MAGIC_1_6;
     auto contentEnd = [&](uint64_t from) {
         return header_has_checksum || file_header.hasFlag(bcsv::FileFlags::DELTA_ENCODING)
+                || firstRowIsFlat(cfg.input_file, file_header, layout)
             ? endOfContent(cfg.input_file, from) : result.file_size_original;
     };
     // So many zero bytes at the end were not written by a writer: the last bytes of a file are a checksum.
@@ -737,7 +765,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
     };
 
     const ZeroRecords zero{file_header.hasFlag(bcsv::FileFlags::ZERO_ORDER_HOLD),
-                           layout.columnCount() == 0};
+                           bcsv::detail::dataColumnCount(layout) == 0};
 
     if (isStreamMode) {
         // Stream files: walk row-by-row using per-row XXH32 checksums
@@ -898,6 +926,10 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
                     "(ReaderDirectAccess) from the original file, but not from the repaired one. "
                     "Keep the original");
             }
+        } else if (scan.has_tail) {
+            // A closed file has no cut packet: what the walk took for rows is not
+            // what the footer counts.
+            result.rows_discarded.reset();
         }
     } else {
         result.had_damage = true;

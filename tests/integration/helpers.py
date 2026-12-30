@@ -5,14 +5,21 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
+import pytest
+
 
 def run_tool(tool_path: Path, *args: str, check: bool = True,
              timeout: float = 30) -> subprocess.CompletedProcess:
     """Run a BCSV CLI tool and return the completed process."""
-    return subprocess.run(
+    result = subprocess.run(
         [str(tool_path), *(str(a) for a in args)],
-        capture_output=True, text=True, check=check, timeout=timeout,
+        capture_output=True, text=True, timeout=timeout,
     )
+    if "BCSV_ENABLE_BATCH_CODEC=OFF" in result.stderr:
+        pytest.skip("this build has no batch codec")
+    if check:
+        result.check_returncode()
+    return result
 
 
 def csv_rows(path: Path) -> int:

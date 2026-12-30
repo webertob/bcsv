@@ -126,6 +126,17 @@ static void emitResult(const bcsv_compare::FileComparisonResult& result, bool ve
 // Comparison
 // ================================================================
 
+/// Open for reading from the first row, with a row count. A stream-mode file has
+/// no footer, so its rows are counted.
+static bool openFile(bcsv::ReaderDirectAccess<bcsv::Layout>& reader, const std::string& path) {
+    if (reader.open(path)) return true;
+    bcsv::Reader<bcsv::Layout> header;
+    if (header.open(path) && (header.fileFlags() & bcsv::FileFlags::STREAM_MODE) != bcsv::FileFlags::NONE) {
+        return reader.open(path, true);
+    }
+    return false;
+}
+
 static int compareFiles(const Config& cfg) {
     const auto& f      = cfg.flags;
     bool        coerce = f.getCoerce();
@@ -140,12 +151,12 @@ static int compareFiles(const Config& cfg) {
     }
 
     bcsv::ReaderDirectAccess<bcsv::Layout> readerA, readerB;
-    if (!readerA.open(cfg.file_a)) {
+    if (!openFile(readerA, cfg.file_a)) {
         std::cerr << "Error: Cannot open: " << cfg.file_a
                   << "\n  " << readerA.getErrorMsg() << "\n";
         return 2;
     }
-    if (!readerB.open(cfg.file_b)) {
+    if (!openFile(readerB, cfg.file_b)) {
         std::cerr << "Error: Cannot open: " << cfg.file_b
                   << "\n  " << readerB.getErrorMsg() << "\n";
         readerA.close();

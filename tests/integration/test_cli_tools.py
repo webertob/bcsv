@@ -357,7 +357,11 @@ class TestBcsvHeader:
         r = run_tool(tools["bcsvHeader"], "-v", canon_csv["bcsv"], check=False)
         combined = r.stdout + r.stderr
         assert "Row codec: delta" in combined
-        assert "File codec: packet_lz4_batch" in combined
+        # A build without the batch codec has packet_lz4 as its default.
+        help_text = run_tool(tools["csv2bcsv"], "--help").stdout
+        default = re.search(r"--file-codec.*?\[(\w+)\]", help_text, re.S).group(1)
+        assert default in ("packet_lz4_batch", "packet_lz4")
+        assert f"File codec: {default}\n" in combined
 
     def test_verbose_flat_stream(self, tools, canon_csv, tmp_path):
         bcsv = tmp_path / "flat_stream.bcsv"
@@ -710,6 +714,17 @@ class TestCsv2BcsvForcedTypes:
         out_csv = tmp_dir / "cl_out.csv"
         run_tool(tools["bcsv2csv"], bcsv_path, out_csv)
         assert csv_cell(out_csv, 1, 1) == "255"  # saturated, bcsvCast --static semantics
+
+    @pytest.mark.parametrize("ctype, cell", [
+        ("uint64", "18446744073709551616"), ("uint64", "99999999999999999999999"), ("uint64", "1e400"),
+        ("int64", "9223372036854775808.0"), ("uint64", "18446744073709551616.0")])
+    def test_strict_aborts_above_the_64_bit_range(self, tools, tmp_dir, ctype, cell):
+        """The first value above the range was stored as the maximum without a count."""
+        csv = tmp_dir / "above.csv"
+        csv.write_text(f"x\n{cell}\n")
+        args = ("-f", "--types", ctype, csv, tmp_dir / "above.bcsv")
+        assert "1 value(s) clamped" in run_tool(tools["csv2bcsv"], *args).stderr
+        assert run_tool(tools["csv2bcsv"], "--strict", *args, check=False).returncode != 0
 
     def test_strict_aborts_on_forced_misfit(self, tools, tmp_dir):
         csv_path = tmp_dir / "st.csv"

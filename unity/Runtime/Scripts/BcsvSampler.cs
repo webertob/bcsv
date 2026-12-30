@@ -33,8 +33,18 @@ namespace BCSV
 
         ~BcsvSampler() => Dispose(false);
 
-        private NativeLease _lease;   // taken on the first loan of a row or layout
+        private NativeLease _lease;      // taken on the first loan of a layout
+        private NativeLease _rowLease;   // of a row: a new expression ends it
         internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open() : _lease;
+        private NativeLease RowLease => _rowLease.IsNone ? _rowLease = NativeLease.Open() : _rowLease;
+
+        // A new expression can free the native row, also one that does not compile.
+        private void EndRow()
+        {
+            _rowLease.Close();
+            _rowLease = default;
+            _row = default;
+        }
 
         public void Dispose()
         {
@@ -47,6 +57,7 @@ namespace BCSV
             // One-shot claim; see BcsvWriter.Dispose() for why.
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             _lease.Close();   // before the memory it vouches for is gone
+            _rowLease.Close();
             var handle = _handle;
             _handle = 0;
             _outputLayout = null;    // borrowed from the handle that dies here
@@ -67,6 +78,7 @@ namespace BCSV
         public void SetConditional(string expr)
         {
             ThrowIfReaderDisposed();
+            EndRow();
             if (!NativeMethods.bcsv_sampler_set_conditional(_handle, expr))
                 NativeMethods.ThrowLastError("Conditional compile failed");
         }
@@ -74,6 +86,7 @@ namespace BCSV
         public void SetSelection(string expr)
         {
             ThrowIfReaderDisposed();
+            EndRow();
             if (!NativeMethods.bcsv_sampler_set_selection(_handle, expr))
                 NativeMethods.ThrowLastError("Selection compile failed");
         }
@@ -99,7 +112,7 @@ namespace BCSV
                 // Without a selection the native row is the reader's own, and lives as
                 // long as the reader does; otherwise it is the sampler's.
                 nint row = NativeMethods.bcsv_sampler_row(_handle);
-                _row = row == _reader.Row.RawHandle ? _reader.Row : new BcsvRow(row, Lease);
+                _row = row == _reader.Row.RawHandle ? _reader.Row : new BcsvRow(row, RowLease);
                 return true;
             }
             var error = NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_last_error());
@@ -109,7 +122,7 @@ namespace BCSV
             throw _reader.ReadFailed(error);
         }
 
-        /// <summary>Current output row (valid after Next() returns true).</summary>
+        /// <summary>Current output row (valid after Next() returns true, until an expression is set).</summary>
         public BcsvRow Row => _row;
 
         /// <summary>The columns <see cref="Row"/> has. Empty once disposed.</summary>

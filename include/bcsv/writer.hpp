@@ -201,7 +201,22 @@ namespace bcsv {
             return false;
         }
 
+        bool created = false;
+        // A failed open leaves the writer closed and no new file behind.
+        auto abandon = [&]() noexcept {
+            file_codec_.destroy();
+            row_codec_ = CodecType();
+            if (stream_.is_open()) stream_.close();
+            stream_.clear();
+            std::error_code ec;
+            if (created) std::filesystem::remove(file_path_, ec);
+            file_path_.clear();
+        };
+
         try {
+            // Whatever can be refused is refused before anything on the disk is
+            // created or overwritten.
+            //
             // Clamp the compression level once and use the same value for both
             // the header and file-codec selection.  A raw uint8_t cast turned
             // e.g. 256 into 0 (raw codec) while the header clamped it to 9
@@ -209,8 +224,7 @@ namespace bcsv {
             const size_t safeCompressionLevel = std::min<size_t>(compressionLevel, 9);
 
             // The row-codec flags come from the compile-time codec, not from the
-            // caller.  Any other invalid flag is an error, found before anything
-            // on the disk is created or overwritten.
+            // caller.  Any other invalid flag is an error.
             const FileFlags safeFlags = (flags & ~detail::WRITER_OWNED_FLAGS) | RowCodecFileFlags<CodecType>::value;
             detail::validateFlags(static_cast<uint8_t>(safeCompressionLevel), safeFlags);
             if (detail::hasFlag(safeFlags, FileFlags::STREAM_MODE) && !footer_metadata_.empty()) {
@@ -233,6 +247,8 @@ namespace bcsv {
             file_header_.setPacketSize(packetSize);  // limit packet size to 64KB-1GB
             std::ostringstream header(std::ios::binary);
             file_header_.writeToBinary(header, layout());
+            row_codec_.setup(layout());
+            row_codec_.reset();
 
             // Convert to absolute path for consistent handling
             FilePath absolutePath = std::filesystem::absolute(filepath);
@@ -249,7 +265,8 @@ namespace bcsv {
             }
 
             // Check if file already exists
-            if (std::filesystem::exists(absolutePath)) {
+            const bool existed = std::filesystem::exists(absolutePath);
+            if (existed) {
                 if (!overwrite) {
                     err_msg_ = "Warning: File already exists: " + absolutePath.string() +
                               ". Use overwrite=true to replace it.";
@@ -273,7 +290,7 @@ namespace bcsv {
                 throw std::runtime_error(err_msg_);
             }
 
-            // Store file path
+            created = !existed;
             file_path_ = absolutePath;
 
             const std::string headerBytes = header.str();
@@ -287,21 +304,13 @@ namespace bcsv {
 
             row_.clear();
             write_poisoned_ = false;
-
-            // Initialize row codec (Item 11)
-            row_codec_.setup(layout());
-            row_codec_.reset();
-
             return true;
 
         } catch (const std::exception& ex) {
             if (err_msg_.empty()) {
                 err_msg_ = std::string("Error opening file: ") + ex.what();
             }
-            // A failed open leaves nothing open; what was set for the file stays for the next attempt.
-            file_codec_.destroy();
-            stream_.close();
-            file_path_.clear();
+            abandon();   // what was set for the file stays for the next attempt
             if constexpr (DEBUG_OUTPUTS) {
                 std::cerr << err_msg_ << std::endl;
             }

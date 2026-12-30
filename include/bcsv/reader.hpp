@@ -252,16 +252,16 @@ namespace bcsv {
 
         // Check for ZoH repeat sentinel — reuse previous row
         if (rowRawData.data() == ZOH_REPEAT_SENTINEL.data()) {
-            if (!file_header_.hasFlag(FileFlags::ZERO_ORDER_HOLD) && row_.layout().columnCount() > 0) {
+            if (!file_header_.hasFlag(FileFlags::ZERO_ORDER_HOLD) && detail::dataColumnCount(row_.layout()) > 0) {
                 throw std::runtime_error("Error: ZERO_ORDER_HOLD flag not set, but repeat row encountered");
             }
-            if (row_pos_ == 0 && row_.layout().columnCount() > 0) {
+            if (row_pos_ == 0 && detail::dataColumnCount(row_.layout()) > 0) {
                 throw std::runtime_error("Error: Cannot repeat previous row, no previous row data available");
             }
             // Packets are independent: the first row of one cannot repeat a row
             // of the packet before it.
             if (file_codec_.packetBoundaryCrossed()) {
-                if (row_.layout().columnCount() > 0) {
+                if (detail::dataColumnCount(row_.layout()) > 0) {
                     throw std::runtime_error("Error: Cannot repeat previous row on the first row of a packet");
                 }
                 row_codec_.reset();
@@ -515,14 +515,7 @@ namespace bcsv {
             }
 
             if (rowRawData.data() == ZOH_REPEAT_SENTINEL.data()) {
-                const bool canRepeat = i > 0 && Base::file_header_.hasFlag(FileFlags::ZERO_ORDER_HOLD);
-                if (!canRepeat && Base::layout().columnCount() > 0) {
-                    cached_rows_.clear();
-                    Base::err_msg_ = "Error: row " + std::to_string(i) + " of packet " + std::to_string(packetIdx) +
-                                     " has length 0, but there is no row it may repeat";
-                    return false;
-                }
-                cached_rows_.emplace_back();  // Empty = ZoH sentinel
+                cached_rows_.emplace_back();  // Empty = ZoH sentinel; if there is nothing to repeat, reading this row fails
             } else {
                 cached_rows_.emplace_back(rowRawData.begin(), rowRawData.end());
             }
@@ -582,6 +575,14 @@ namespace bcsv {
         // ── Stateless codec fast path (Flat001) ─────────────────────────
         if (da_row_codec_.isFlat()) {
             const auto& rawRow = cached_rows_[rowInPacket];
+            if (rawRow.empty() && detail::dataColumnCount(Base::layout()) > 0) {
+                // Flat codec never produces ZoH sentinels — this indicates a
+                // corrupt/mismatched file.  Return error rather than silently
+                // returning stale row_ data.
+                Base::err_msg_ = "Error: Unexpected empty row in flat-codec packet at position " +
+                                 std::to_string(rowInPacket);
+                return false;
+            }
             auto rowSpan = std::span<const std::byte>(rawRow.data(), rawRow.size());
             da_row_codec_.deserialize(rowSpan, Base::row_);
             Base::row_pos_ = index;
@@ -620,7 +621,16 @@ namespace bcsv {
         // sequential Reader::readNext() path which also skips the codec.
         for (size_t r = decodeFrom; r <= rowInPacket; ++r) {
             const auto& rawRow = cached_rows_[r];
-            if (!rawRow.empty()) {
+            if (rawRow.empty()) {
+                const bool zoh = Base::file_header_.hasFlag(FileFlags::ZERO_ORDER_HOLD);
+                if ((r == 0 || !zoh) && detail::dataColumnCount(Base::layout()) > 0) {
+                    Base::err_msg_ = zoh
+                        ? "Error: ZoH repeat on first row of packet"
+                        : "Error: ZERO_ORDER_HOLD flag not set, but repeat row encountered";
+                    return false;
+                }
+                // row_ retains previous values (ZoH hold)
+            } else {
                 auto rowSpan = std::span<const std::byte>(rawRow.data(), rawRow.size());
                 da_row_codec_.deserialize(rowSpan, Base::row_);
             }
@@ -650,7 +660,7 @@ namespace bcsv {
             // No packets, so no index: rowCount() and readNext() work, read(index) cannot.
             const StreamScan scan = scanStreamRows(Base::stream_, Base::file_header_,
                                                    Base::file_header_.headerSize(),
-                                                   Base::layout().columnCount());
+                                                   detail::dataColumnCount(Base::layout()));
             file_footer_.setIndex({}, scan.rows);
             return;
         }
