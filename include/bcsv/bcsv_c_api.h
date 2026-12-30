@@ -87,7 +87,8 @@ typedef enum {
 // Called once per column during bcsv_row_visit_const.
 // col_index: column index (0-based)
 // col_type:  bcsv_type_t of this column
-// value:     pointer to the column value (bool*, uint8_t*, ..., const char* for STRING)
+// value:     pointer to the column value (bool*, uint8_t*, ..., const char* for STRING;
+//            FLOAT16 and FLOAT8 as raw bits: uint16_t*, uint8_t*)
 // user_data: opaque pointer passed through from bcsv_row_visit_const
 typedef void (*bcsv_visit_callback_t)(size_t col_index, bcsv_type_t col_type,
                                        const void* value, void* user_data);
@@ -297,8 +298,10 @@ int16_t             bcsv_row_get_int16  (const_bcsv_row_t row, int col);
 int32_t             bcsv_row_get_int32  (const_bcsv_row_t row, int col);
 int64_t             bcsv_row_get_int64  (const_bcsv_row_t row, int col);
 float               bcsv_row_get_float  (const_bcsv_row_t row, int col);         // strict: DOUBLE columns are an error, not narrowed
-double              bcsv_row_get_double (const_bcsv_row_t row, int col);         // widens losslessly: bool/int8..int32/uint8..uint32/float/double; int64/uint64/string = error
+double              bcsv_row_get_double (const_bcsv_row_t row, int col);         // widens losslessly: bool/int8..int32/uint8..uint32/float16/float8/float/double; int64/uint64/string = error
 const char*         bcsv_row_get_string (const_bcsv_row_t row, int col);         // valid until the cell changes
+float               bcsv_row_get_float16(const_bcsv_row_t row, int col);         // exact
+float               bcsv_row_get_float8 (const_bcsv_row_t row, int col);         // exact; for FLOAT8_E4M3 and FLOAT8_E5M2 columns
 
 // Checked twins of the getters above: true + *out on success; false +
 // bcsv_last_error() on bad index or type mismatch (*out untouched). Each twin
@@ -315,6 +318,8 @@ bool                bcsv_row_try_get_int64  (const_bcsv_row_t row, int col, int6
 bool                bcsv_row_try_get_float  (const_bcsv_row_t row, int col, float*       out);
 bool                bcsv_row_try_get_double (const_bcsv_row_t row, int col, double*      out);
 bool                bcsv_row_try_get_string (const_bcsv_row_t row, int col, const char** out);  // *out valid until the cell changes
+bool                bcsv_row_try_get_float16(const_bcsv_row_t row, int col, float*       out);
+bool                bcsv_row_try_get_float8 (const_bcsv_row_t row, int col, float*       out);
 void                bcsv_row_set_bool   (bcsv_row_t row, int col, bool        value);
 void                bcsv_row_set_uint8  (bcsv_row_t row, int col, uint8_t     value);
 void                bcsv_row_set_uint16 (bcsv_row_t row, int col, uint16_t    value);
@@ -327,6 +332,11 @@ void                bcsv_row_set_int64  (bcsv_row_t row, int col, int64_t     va
 void                bcsv_row_set_float  (bcsv_row_t row, int col, float       value);
 void                bcsv_row_set_double (bcsv_row_t row, int col, double      value);
 void                bcsv_row_set_string (bcsv_row_t row, int col, const char* value);
+// Stores the nearest value, ties to even. A value that is too large becomes infinity, or NaN
+// in a FLOAT8_E4M3 column, which has no infinity. set_float8 takes both FLOAT8 types.
+// Both take float, so a double argument is rounded twice: to float, then to the column type.
+void                bcsv_row_set_float16(bcsv_row_t row, int col, float       value);
+void                bcsv_row_set_float8 (bcsv_row_t row, int col, float       value);
 
 // Vectorized access - bulk get/set multiple consecutive columns of the same type
 // dst/src: pointer to array buffer (may be NULL only when count == 0)
@@ -417,7 +427,8 @@ const char*         bcsv_sampler_error_msg      (const_bcsv_sampler_t sampler);
 // ============================================================================
 // Read up to max_rows rows from an opened reader into column-oriented buffers.
 // bufs is an array of num_cols pointers. For numeric columns, each pointer must
-// point to a pre-allocated buffer of element type matching the column type.
+// point to a pre-allocated buffer of element type matching the column type;
+// FLOAT16 and FLOAT8 are raw bits (uint16_t, uint8_t), here and when writing.
 // For string columns, the pointer is ignored (strings are stored internally
 // and retrieved via bcsv_reader_column_string).
 // Returns the number of rows actually read (may be less than max_rows at EOF).

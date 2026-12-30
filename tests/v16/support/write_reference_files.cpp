@@ -30,12 +30,12 @@ namespace {
 
 using namespace bcsv;
 
-constexpr int ROWS = 2000, COLUMNS_PER_TYPE = 4;
+constexpr int ROWS = 2000, COLUMNS_PER_TYPE = 4, TYPES = static_cast<int>(ColumnType::FLOAT8_E5M2) + 1;
 
 Layout layoutWithAllTypes() {
     Layout layout;
     for (int i = 0; i < COLUMNS_PER_TYPE; ++i) {
-        for (int type = 0; type <= static_cast<int>(ColumnType::STRING); ++type) {
+        for (int type = 0; type < TYPES; ++type) {
             const auto t = static_cast<ColumnType>(type);
             layout.addColumn({std::string(toString(t)) + "_signal_" + std::to_string(i), t});
         }
@@ -52,13 +52,13 @@ std::string textFor(int kind, int value) {
 /// Columns that are constant, count, change now and then, or change in every row; no functions of libm.
 void fillRow(Row& row, int r) {
     for (size_t c = 0; c < row.layout().columnCount(); ++c) {
-        const int kind = static_cast<int>(c) / (static_cast<int>(ColumnType::STRING) + 1);
+        const int kind = static_cast<int>(c) / TYPES;
         const int value = kind == 0 ? 7 : kind == 1 ? r : kind == 2 ? r / 100 : (r * 7919 + static_cast<int>(c)) % 1000 - 500;
         visitColumnType(row.layout().columnType(c), [&]<typename T>() {
             if constexpr (std::is_same_v<T, std::string>) row.set(c, textFor(kind, value));
             else if constexpr (std::is_same_v<T, bool>)   row.set(c, value % 2 != 0);
             else if constexpr (std::is_integral_v<T>)     row.set(c, static_cast<T>(value));
-            else                                          row.set(c, static_cast<T>(value) * static_cast<T>(0.125));
+            else                                          row.set(c, static_cast<T>(value * 0.125));
         });
     }
 }

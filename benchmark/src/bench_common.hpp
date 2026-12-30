@@ -373,6 +373,8 @@ public:
                 appendToChars(static_cast<unsigned>(value));
             } else if constexpr (std::is_same_v<T, std::string>) {
                 appendString(value);
+            } else if constexpr (!std::is_arithmetic_v<T>) {
+                appendToChars(static_cast<float>(value));   // small floats (since 1.6)
             } else {
                 // All other numeric types (int16..uint64, float, double)
                 appendToChars(value);

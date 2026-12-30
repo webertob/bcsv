@@ -81,7 +81,7 @@ void RowCodecDelta002<LayoutType>::setup(const LayoutType& layout) {
     for (auto type : TYPE_ORDER) {
         const size_t hbits = delta_detail::codeBits(sizeOf(type));
         for (size_t i = 0; i < colCount; ++i) {
-            if (types[i] != type) continue;
+            if (detail::storageType(types[i]) != type) continue;
 
             ColMeta cm;
             cm.dataOffset = offsets[i];
@@ -442,16 +442,16 @@ RowCodecDelta002<LayoutStatic<ColumnTypes...>>::serialize(
         [&]<size_t... S>(std::index_sequence<S...>) {
             ([&] {
                 constexpr size_t ColIdx = Indices[S];
-                const T& curr = std::get<ColIdx>(row.data_);
-                const T& prev = std::get<ColIdx>(prev_data_);
-                T& grad = std::get<ColIdx>(grad_data_);
+                const auto& curr = std::get<ColIdx>(row.data_);
+                const auto& prev = std::get<ColIdx>(prev_data_);
+                auto& grad = std::get<ColIdx>(grad_data_);
 
                 // ── ZoH check ────────────────────────────────────────────
                 // bitEqual: NaN holds (same bits) and -0.0 vs +0.0 counts
                 // as a change (matches the dynamic layout's memcmp check).
                 if (bitEqual(curr, prev)) {
                     row_header_.encode(ROW_HEADER_BIT_INDEX[ColIdx], HB, 0);
-                    grad = T{};
+                    grad = {};
                     return;
                 }
 
@@ -553,14 +553,14 @@ void RowCodecDelta002<LayoutStatic<ColumnTypes...>>::deserialize(
         [&]<size_t... S>(std::index_sequence<S...>) {
             ([&] {
                 constexpr size_t ColIdx = Indices[S];
-                T& prev = std::get<ColIdx>(prev_data_);
-                T& grad = std::get<ColIdx>(grad_data_);
+                auto& prev = std::get<ColIdx>(prev_data_);
+                auto& grad = std::get<ColIdx>(grad_data_);
 
                 const uint8_t code = row_header_.decode(ROW_HEADER_BIT_INDEX[ColIdx], HB);
 
                 // ── code 0: ZoH ──────────────────────────────────────────
                 if (code == 0) {
-                    grad = T{};
+                    grad = {};
                     return;
                 }
 
@@ -578,7 +578,7 @@ void RowCodecDelta002<LayoutStatic<ColumnTypes...>>::deserialize(
                     throw std::runtime_error(
                         "RowCodecDelta002::deserialize() failed! Buffer too small for delta.");
 
-                const T next = applyDelta(prev, readDeltaBytes(&buffer[dataOff], deltaBytes));
+                const auto next = applyDelta(prev, readDeltaBytes(&buffer[dataOff], deltaBytes));
                 grad = computeGradient(next, prev);
                 prev = next;
                 dataOff += deltaBytes;

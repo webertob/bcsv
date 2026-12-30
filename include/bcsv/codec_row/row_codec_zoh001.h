@@ -233,7 +233,7 @@ public:
         for (uint8_t ct = static_cast<uint8_t>(ColumnType::UINT8);
              ct <= static_cast<uint8_t>(ColumnType::STRING); ++ct) {
             for (size_t i = 0; i < COLUMN_COUNT; ++i) {
-                if (static_cast<uint8_t>(types[i]) == ct) r[i] = nonBoolIdx++;
+                if (detail::storageType(types[i]) == ColumnType{ct}) r[i] = nonBoolIdx++;
             }
         }
         return r;
@@ -248,7 +248,7 @@ public:
         for (uint8_t ct = static_cast<uint8_t>(ColumnType::UINT8);
              ct <= static_cast<uint8_t>(ColumnType::STRING); ++ct) {
             for (size_t i = 0; i < COLUMN_COUNT; ++i) {
-                if (static_cast<uint8_t>(types[i]) == ct) r[idx++] = i;
+                if (detail::storageType(types[i]) == ColumnType{ct}) r[idx++] = i;
             }
         }
         return r;

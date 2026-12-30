@@ -388,15 +388,11 @@ class TestFlatSchemaToBcsvLayout(unittest.TestCase):
         """Every Arrow type that the flatten step can produce must map to BCSV.
 
         Iterates _FLAT_ARROW_TYPES (the accepted input set) rather than
-        _ARROW_TO_BCSV.keys() to catch missing entries.  fp16/bfloat16 are
-        widened to float32 by the flatten step, so they are not in the flat
-        schema; those are excluded here.
+        _ARROW_TO_BCSV.keys() to catch missing entries.
         """
-        from pybcsv.parquet_utils import _FLAT_ARROW_TYPES, _FP16_TYPES
+        from pybcsv.parquet_utils import _FLAT_ARROW_TYPES
 
         for arrow_type in _FLAT_ARROW_TYPES:
-            if arrow_type in _FP16_TYPES:
-                continue  # widened to float32 before reaching this function
             flat = [("x", arrow_type)]
             layout = _flat_schema_to_bcsv_layout(flat)
             self.assertEqual(
@@ -512,7 +508,6 @@ class TestNullPolicy(unittest.TestCase):
         self.assertEqual(_is_nan(out.column(0)), [True, False])
 
     def test_nan_fills_float16(self):
-        # float16 is widened to BCSV FLOAT downstream; the fill happens first.
         batch = self._batch([None, 2.0], pa.float16())
         out, filled = _apply_null_policy(batch, 0, "nan")
         self.assertEqual(filled, 1)
@@ -707,15 +702,15 @@ class TestUnderscoreNameRejection(unittest.TestCase):
 
 
 class TestFP16FixedSizeList(unittest.TestCase):
-    """Regression: FixedSizeList<halffloat, N> must widen to float32, not crash."""
+    """Regression: FixedSizeList<halffloat, N> must not crash."""
 
     def test_flatten_fp16_fixed_list(self):
         schema = pa.schema([pa.field("vals", pa.list_(pa.float16(), 3))])
         flat = flatten_parquet_schema(schema)
         expected = [
-            ("vals[0]", pa.float32()),
-            ("vals[1]", pa.float32()),
-            ("vals[2]", pa.float32()),
+            ("vals[0]", pa.float16()),
+            ("vals[1]", pa.float16()),
+            ("vals[2]", pa.float16()),
         ]
         self.assertEqual(flat, expected)
 

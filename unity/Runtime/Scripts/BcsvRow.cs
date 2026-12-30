@@ -119,7 +119,7 @@ namespace BCSV
         // Strict type checks at native speed (ADR-0006): a wrong-type column
         // throws BcsvException instead of silently returning 0/false/null as
         // versions up to 1.5.19 did. GetDouble additionally widens every type
-        // that converts losslessly (bool, all int/uint up to 32 bit, float);
+        // that converts losslessly (bool, all int/uint up to 32 bit, all smaller floats);
         // int64/uint64/string columns stay an error. Success path is one
         // P/Invoke call — the error channel is consulted only when the native
         // layer rejects the request.
@@ -178,6 +178,18 @@ namespace BCSV
             if (!NativeMethods.bcsv_row_try_get_double(Handle, col, out var v)) ThrowGetError(col);
             return v;
         }
+        /// <summary>A Float16 cell; the conversion is exact.</summary>
+        public float GetFloat16(int col)
+        {
+            if (!NativeMethods.bcsv_row_try_get_float16(Handle, col, out var v)) ThrowGetError(col);
+            return v;
+        }
+        /// <summary>A Float8E4M3 or Float8E5M2 cell; the conversion is exact.</summary>
+        public float GetFloat8(int col)
+        {
+            if (!NativeMethods.bcsv_row_try_get_float8(Handle, col, out var v)) ThrowGetError(col);
+            return v;
+        }
         public string GetString(int col)
         {
             if (!NativeMethods.bcsv_row_try_get_string(Handle, col, out var p)) ThrowGetError(col);
@@ -203,6 +215,13 @@ namespace BCSV
         public void SetInt64(int col, long value)    => NativeMethods.bcsv_row_set_int64(Handle, col, value);
         public void SetFloat(int col, float value)   => NativeMethods.bcsv_row_set_float(Handle, col, value);
         public void SetDouble(int col, double value) => NativeMethods.bcsv_row_set_double(Handle, col, value);
+        /// <summary>Stores the nearest Float16, ties to even; a value that is too large becomes infinity.</summary>
+        public void SetFloat16(int col, float value) => NativeMethods.bcsv_row_set_float16(Handle, col, value);
+        /// <summary>
+        /// Stores the nearest value of a Float8E4M3 or Float8E5M2 column, ties to even. A value that is
+        /// too large becomes infinity, or NaN in Float8E4M3, which has no infinity.
+        /// </summary>
+        public void SetFloat8(int col, float value)  => NativeMethods.bcsv_row_set_float8(Handle, col, value);
         public void SetString(int col, string value) => NativeMethods.bcsv_row_set_string(Handle, col, value);
 
         // ── Generic get/set ────────────────────────────────────────────

@@ -77,7 +77,8 @@ manual builds must supply both (see `README.md` § Installation).
 |------|---------|
 | `bcsv.h` | Main umbrella include — aggregates headers and implementations |
 | `bcsv.hpp` | Stream type traits (`is_fstream`, `has_open_method`, …) |
-| `definitions.h` | `ColumnType`, `FileFlags`, `ValueType`, magic bytes, limits, codec registry + `resolve*CodecId()`, `version` / `getVersion()` accessors |
+| `definitions.h` | `ColumnType`, `visitColumnType()`, `FileFlags`, `ValueType`, magic bytes, limits, codec registry + `resolve*CodecId()`, `version` / `getVersion()` accessors |
+| `small_float.h` | `SmallFloat`: `float16`, `float8_e4m3`, `float8_e5m2` — storage and explicit conversion |
 | `layout.h` / `layout.hpp` | `Layout`, `LayoutStatic<>`, `ColumnDefinition`, observer pattern |
 | `layout_guard.h` | `LayoutGuard` — RAII structural lock |
 | `row.h` / `row.hpp` | `Row` / `RowStatic` — in-memory storage, binary format docs |

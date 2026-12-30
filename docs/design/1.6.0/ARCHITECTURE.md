@@ -49,7 +49,7 @@ New files:
 | `include/bcsv/codec_row/row_codec_delta003.h` / `.hpp` | Delta003 for `Layout` and `LayoutStatic` in **one** implementation | `delta_primitives.h`, `vle.hpp` |
 | `include/bcsv/block_codec.hpp` | `BlockCodec`: compress, decompress and size limits of one block, LZ4 or zstd, chosen at run time | `lz4_block.hpp`, `include/zstd-1.6.0/` |
 | `include/zstd-1.6.0/`, `scripts/vendor_zstd.sh` | zstd as one generated source file, and the script that generates it (6.3) | – |
-| `include/bcsv/small_float.h` | `SmallFloat<Storage, ExpBits, ManBits, HasInf>` and its three aliases | – |
+| `include/bcsv/small_float.h` | `SmallFloat<Storage, MANTISSA_BITS, HAS_INFINITY>` and its three aliases | – |
 | `include/bcsv/csv_cell.h` | `parseCell<T>()`: the only text-to-value conversion for CSV | `std_charconv_compat.h` |
 | `include/bcsv/file_convert.h` | `convertFile()`: upgrade, downgrade, codec change, metadata change. The only code that can write a 1.5 header | `FileHeader`, `FileFooter`, `scanPackets()`, `Reader`, `Writer` |
 | `include/bcsv/legacy_1x.h` | Parse the short header of release 1.2 and recognise files of 1.0/1.1 to refuse them. Read-only; nothing else knows these layouts | – |
@@ -394,7 +394,7 @@ bool             bcsv_metadata_select_columns(bcsv_metadata_t, const size_t* sou
 
 Small floats: `float bcsv_row_get_float16(row, col)`, `void bcsv_row_set_float16(row, col, float)`, and the same pair
 `…_float8`, where the type of the column decides between E4M3 and E5M2 (say so in the header); each has its `try_get` twin. They convert natively, so no binding needs a half type.
-`bcsv_row_get_double` widens them too. Columnar buffers and array calls hold the raw 16- or 8-bit patterns.
+`bcsv_row_get_double` widens them too. Columnar buffers and the visitor hold the raw 16- or 8-bit patterns.
 
 ### 7.4 pybcsv
 

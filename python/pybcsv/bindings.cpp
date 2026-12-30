@@ -64,8 +64,8 @@ struct ArrowArray {
 } // extern "C"
 
 // ── Type dispatch macro ────────────────────────────────────────────────
-// Expands a per-type ACTION(CppType, EnumValue) for all 11 numeric/bool types.
-// STRING is intentionally excluded — it needs special handling at each call site.
+// Expands a per-type ACTION(CppType, EnumValue) for all types but STRING.
+// STRING needs special handling at each call site.
 #define BCSV_FOR_EACH_NUMERIC_TYPE(ACTION)     \
     ACTION(bool, bcsv::ColumnType::BOOL)       \
     ACTION(int8_t, bcsv::ColumnType::INT8)     \
@@ -77,9 +77,26 @@ struct ArrowArray {
     ACTION(uint32_t, bcsv::ColumnType::UINT32) \
     ACTION(uint64_t, bcsv::ColumnType::UINT64) \
     ACTION(float, bcsv::ColumnType::FLOAT)     \
-    ACTION(double, bcsv::ColumnType::DOUBLE)
+    ACTION(double, bcsv::ColumnType::DOUBLE)   \
+    ACTION(bcsv::float16, bcsv::ColumnType::FLOAT16)         \
+    ACTION(bcsv::float8_e4m3, bcsv::ColumnType::FLOAT8_E4M3) \
+    ACTION(bcsv::float8_e5m2, bcsv::ColumnType::FLOAT8_E5M2)
 
 namespace {
+
+    constexpr size_t COLUMN_TYPES = std::variant_size_v<bcsv::ValueType>;
+
+    /// What numpy and Arrow buffers hold for a column of type T. They have no 8-bit float;
+    /// float holds one exactly.
+    template<typename T>
+    using BufferItem = std::conditional_t<bcsv::detail::is_small_float_v<T> && sizeof(T) == 1, float, T>;
+
+    /// True if `stored`, made from the number d, is infinity or NaN because d was too large.
+    template<typename T>
+    bool is_too_large(double d, T stored) noexcept {
+        const double s = static_cast<double>(stored);
+        return !std::isfinite(s) && s != d && !std::isnan(d);
+    }
 
     // ── Row → Python helpers ───────────────────────────────────────────
 
@@ -88,7 +105,11 @@ namespace {
         const RowType& row, size_t col, bcsv::ColumnType ct) {
         switch (ct) {
 #define X(T, E) \
-    case E: return nb::cast(row.template get<T>(col));
+    case E:                                                                      \
+        if constexpr (bcsv::detail::is_small_float_v<T>)                         \
+            return nb::cast(static_cast<float>(row.template get<T>(col)));       \
+        else                                                                     \
+            return nb::cast(row.template get<T>(col));
             BCSV_FOR_EACH_NUMERIC_TYPE(X)
 #undef X
             case bcsv::ColumnType::STRING:
@@ -116,10 +137,8 @@ namespace {
         return "Column '" + name + "' (" + type + ")";
     }
 
-    // FLOAT and DOUBLE columns; integer and BOOL columns go through
-    // exact_scalar(). target_type is a string literal (the C++ type name, for
-    // error messages).
-    double convert_float(const nb::object& value, const char* target_type) {
+    // Floating-point columns; integer and BOOL columns go through exact_scalar().
+    double convert_float(const nb::object& value, bcsv::ColumnType ct) {
         try {
             return nb::cast<double>(value);
         } catch (const nb::cast_error&) {
@@ -134,12 +153,12 @@ namespace {
                         throw std::invalid_argument(s);      // "2.5abc", "1,5"
                     return d;
                 } catch (const std::out_of_range&) {
-                    throw std::runtime_error(std::string("Value out of range for ") + target_type + ": " + s);
+                    throw std::runtime_error("Value out of range for " + std::string(bcsv::toString(ct)) + ": " + s);
                 } catch (const std::invalid_argument&) {
-                    throw std::runtime_error(std::string("Invalid numeric string for ") + target_type + ": " + s);
+                    throw std::runtime_error("Invalid numeric string for " + std::string(bcsv::toString(ct)) + ": " + s);
                 }
             }
-            throw std::runtime_error(std::string("Cannot convert to ") + target_type);
+            throw std::runtime_error("Cannot convert to " + std::string(bcsv::toString(ct)));
         }
     }
 
@@ -167,7 +186,7 @@ namespace {
             if (o == Py_True)  { out = true;  return true; }
             if (o == Py_False) { out = false; return true; }
             return false;
-        } else if constexpr (std::is_floating_point_v<T>) {
+        } else if constexpr (bcsv::detail::is_float_v<T>) {
             // load_f64/load_f32 under convert: PyFloat_AsDouble, then (T).
             // For an exact int that is int.__float__ == PyLong_AsDouble.
             double d;
@@ -184,7 +203,7 @@ namespace {
                 return false;
             }
             out = static_cast<T>(d);
-            return std::is_same_v<T, double> || !std::isinf(out) || std::isinf(d);   // else: too large
+            return !is_too_large(d, out);
         } else {
             // nanobind's load_int_exact: accept iff the value fits T.
             // Values outside long long (incl. uint64 >= 2**63) fall back.
@@ -208,8 +227,7 @@ namespace {
     // ── Values a column cannot hold: an error, never another value ─────
 
     constexpr bool is_exact_type(bcsv::ColumnType ct) noexcept {
-        return ct != bcsv::ColumnType::FLOAT && ct != bcsv::ColumnType::DOUBLE &&
-               ct != bcsv::ColumnType::STRING;
+        return ct <= bcsv::ColumnType::INT64;   // BOOL and the integers
     }
 
     [[noreturn]] void raise_not_storable(const std::string& name, bcsv::ColumnType ct,
@@ -322,9 +340,9 @@ namespace {
             if (!v) raise_not_storable(row.layout().columnName(col), ct, value); \
             row.set(col, *v);                                                    \
         } else {                                                                 \
-            const double d = convert_float(value, #T);                           \
+            const double d = convert_float(value, ct);                           \
             const T      v = static_cast<T>(d);                                  \
-            if (std::isinf(v) && !std::isinf(d))                                 \
+            if (is_too_large(d, v))                                              \
                 raise_not_storable(row.layout().columnName(col), ct, value);     \
             row.set(col, v);                                                     \
         }                                                                        \
@@ -460,6 +478,9 @@ namespace {
             case bcsv::ColumnType::UINT64: return np.attr("dtype")("uint64");
             case bcsv::ColumnType::FLOAT: return np.attr("dtype")("float32");
             case bcsv::ColumnType::DOUBLE: return np.attr("dtype")("float64");
+            case bcsv::ColumnType::FLOAT16: return np.attr("dtype")("float16");
+            case bcsv::ColumnType::FLOAT8_E4M3:
+            case bcsv::ColumnType::FLOAT8_E5M2: return np.attr("dtype")("float32");
             default: return np.attr("dtype")("object");
         }
     }
@@ -586,7 +607,7 @@ namespace {
         return arr;
     }
 
-    /// FLOAT and DOUBLE: as numpy converts, but a finite value must stay finite.
+    /// FLOAT, DOUBLE and FLOAT16: as numpy converts, but a finite value must stay finite.
     template<typename T>
     nb::object to_float_array(const nb::object& np, const nb::object& data, const nb::object& dtype,
                               bcsv::ColumnType ct, const std::string& name) {
@@ -594,7 +615,7 @@ namespace {
         if (nb::hasattr(data, "dtype") && data.attr("dtype").is(dtype)) return arr;
         const T*     p = reinterpret_cast<const T*>(nb::cast<intptr_t>(arr.attr("ctypes").attr("data")));
         const size_t n = nb::cast<size_t>(arr.attr("size"));
-        const auto is_inf = [](T v) { return std::isinf(v); };
+        const auto is_inf = [](T v) { return std::isinf(static_cast<double>(v)); };
         size_t i = static_cast<size_t>(std::find_if(p, p + n, is_inf) - p);
         if (i == n) return arr;
 
@@ -610,19 +631,35 @@ namespace {
             raise_not_storable(name, ct, src[nb::int_(i)].attr("item")(), i);
         }
         for (; i < n; ++i) {
-            if (!std::isinf(p[i])) continue;
+            if (!is_inf(p[i])) continue;
             const nb::object v = src[nb::int_(i)];
             bool was_inf;
             if (nb::isinstance<nb::str>(v) || nb::isinstance<nb::bytes>(v)) {
                 // "inf", "-Infinity"; not "1e999"
                 was_inf = nb::cast<bool>(nb::str(v).attr("lower")().attr("__contains__")("inf"));
             } else {
-                was_inf = PyObject_RichCompareBool(v.ptr(), nb::float_(p[i]).ptr(), Py_EQ) == 1;
+                was_inf = PyObject_RichCompareBool(v.ptr(), nb::float_(static_cast<double>(p[i])).ptr(), Py_EQ) == 1;
                 PyErr_Clear();
             }
             if (!was_inf) raise_not_storable(name, ct, v, i);
         }
         return arr;
+    }
+
+    /// FLOAT8 columns, which numpy cannot hold: an array of the raw bits, one byte per value.
+    template<typename T>
+    nb::object to_float8_array(const nb::object& np, const nb::object& data,
+                               bcsv::ColumnType ct, const std::string& name) {
+        const nb::object wide = to_float_array<double>(np, data, np.attr("dtype")("float64"), ct, name);
+        const size_t     n    = nb::cast<size_t>(wide.attr("size"));
+        nb::object       bits = np.attr("empty")(n, "dtype"_a = "uint8");
+        const double* src = reinterpret_cast<const double*>(nb::cast<intptr_t>(wide.attr("ctypes").attr("data")));
+        T*            dst = reinterpret_cast<T*>(nb::cast<intptr_t>(bits.attr("ctypes").attr("data")));
+        for (size_t i = 0; i < n; ++i) {
+            dst[i] = static_cast<T>(src[i]);
+            if (is_too_large(src[i], dst[i])) raise_not_storable(name, ct, nb::float_(src[i]), i);
+        }
+        return bits;
     }
 
     /// Column data as a contiguous numpy array of the column's type. numpy
@@ -636,6 +673,8 @@ namespace {
             case E:                                                     \
                 if constexpr (std::is_integral_v<T>)                    \
                     return to_exact_array<T>(np, data, dtype, ct, name);\
+                else if constexpr (!std::is_same_v<BufferItem<T>, T>)   \
+                    return to_float8_array<T>(np, data, ct, name);      \
                 else                                                    \
                     return to_float_array<T>(np, data, dtype, ct, name);
             BCSV_FOR_EACH_NUMERIC_TYPE(X)
@@ -664,7 +703,7 @@ namespace {
     /// from the buffer protocol. The arrays are the same np.empty() arrays.
     class NumpyColumnAllocator {
         nb::object                  empty_;
-        std::array<nb::object, 12>  dtypes_{};
+        std::array<nb::object, COLUMN_TYPES> dtypes_{};
 
     public:
         NumpyColumnAllocator() : empty_(nb::module_::import_("numpy").attr("empty")) {}
@@ -703,7 +742,7 @@ namespace {
         };
         /// Indexed by static_cast<size_t>(ColumnType); STRING is left empty and
         /// handled by the caller, which owns the string storage.
-        std::array<std::vector<Entry>, 12> by_type{};
+        std::array<std::vector<Entry>, COLUMN_TYPES> by_type{};
 
         void add(bcsv::ColumnType ct, size_t src, void* dst) {
             by_type[static_cast<size_t>(ct)].push_back(Entry{src, dst});
@@ -715,7 +754,7 @@ namespace {
                                              const RowType& row, size_t row_idx) {
 #define X(T, E)                                                              \
         for (const auto& e : plan.by_type[static_cast<size_t>(E)])           \
-            static_cast<T*>(e.dst)[row_idx] = row.template get<T>(e.src);
+            static_cast<BufferItem<T>*>(e.dst)[row_idx] = static_cast<BufferItem<T>>(row.template get<T>(e.src));
         BCSV_FOR_EACH_NUMERIC_TYPE(X)
 #undef X
     }
@@ -726,7 +765,7 @@ namespace {
             size_t      dst;   ///< column index in the destination row
             const void* src;   ///< base of that column's input buffer
         };
-        std::array<std::vector<Entry>, 12> by_type{};
+        std::array<std::vector<Entry>, COLUMN_TYPES> by_type{};
 
         void add(bcsv::ColumnType ct, size_t dst, const void* src) {
             by_type[static_cast<size_t>(ct)].push_back(Entry{dst, src});
@@ -915,25 +954,16 @@ namespace {
             case bcsv::ColumnType::FLOAT: return "f";
             case bcsv::ColumnType::DOUBLE: return "g";
             case bcsv::ColumnType::STRING: return "u"; // utf-8
+            case bcsv::ColumnType::FLOAT16: return "e";
+            case bcsv::ColumnType::FLOAT8_E4M3:
+            case bcsv::ColumnType::FLOAT8_E5M2: return "f";
             default: throw std::runtime_error("Unsupported column type for Arrow");
         }
     }
 
-    size_t bcsv_type_byte_width(bcsv::ColumnType ct) {
-        switch (ct) {
-            case bcsv::ColumnType::BOOL: return 1; // stored as bytes before bit-packing
-            case bcsv::ColumnType::INT8: return 1;
-            case bcsv::ColumnType::INT16: return 2;
-            case bcsv::ColumnType::INT32: return 4;
-            case bcsv::ColumnType::INT64: return 8;
-            case bcsv::ColumnType::UINT8: return 1;
-            case bcsv::ColumnType::UINT16: return 2;
-            case bcsv::ColumnType::UINT32: return 4;
-            case bcsv::ColumnType::UINT64: return 8;
-            case bcsv::ColumnType::FLOAT: return 4;
-            case bcsv::ColumnType::DOUBLE: return 8;
-            default: return 0;
-        }
+    /// Bytes per value in numpy and Arrow buffers; a bool is one byte before it is packed.
+    size_t buffer_item_size(bcsv::ColumnType ct) {
+        return bcsv::visitColumnType(ct, []<typename T>() { return sizeof(BufferItem<T>); });
     }
 
     // Private data for release callbacks — owns allocated memory
@@ -1698,7 +1728,7 @@ NB_MODULE(_bcsv, m) {
                     if (col_types[c] == bcsv::ColumnType::STRING)
                         string_bufs[c].reserve(batch_size);
                     else
-                        numeric_bufs[c].resize(batch_size * bcsv_type_byte_width(col_types[c]));
+                        numeric_bufs[c].resize(batch_size * buffer_item_size(col_types[c]));
                 }
 
                 // Bucket the numeric columns by type once, so the row loop below
@@ -1733,7 +1763,7 @@ NB_MODULE(_bcsv, m) {
                 if (actual < batch_size) {
                     for (size_t c = 0; c < out_cols; ++c)
                         if (col_types[c] != bcsv::ColumnType::STRING)
-                            numeric_bufs[c].resize(actual * bcsv_type_byte_width(col_types[c]));
+                            numeric_bufs[c].resize(actual * buffer_item_size(col_types[c]));
                 }
 
                 nb::object pa = nb::module_::import_("pyarrow");
@@ -1886,7 +1916,7 @@ NB_MODULE(_bcsv, m) {
                 if (is_string[c]) continue;
                 void* buf = nullptr;
                 nb::object arr = alloc.alloc(col_types[c], capacity, buf);
-                std::memcpy(buf, bufs[c], rows_held * bcsv_type_byte_width(col_types[c]));
+                std::memcpy(buf, bufs[c], rows_held * buffer_item_size(col_types[c]));
                 arrays[c] = std::move(arr);
                 bufs[c]   = buf;
                 plan.add(col_types[c], c, buf);
@@ -2065,7 +2095,7 @@ NB_MODULE(_bcsv, m) {
                     if (col_types[c] == bcsv::ColumnType::STRING)
                         string_bufs[c].reserve(batch_rows);
                     else
-                        numeric_bufs[c].resize(batch_rows * bcsv_type_byte_width(col_types[c]));
+                        numeric_bufs[c].resize(batch_rows * buffer_item_size(col_types[c]));
                 }
 
                 // Bucket the numeric columns by type once (see ColumnFillPlan).
@@ -2096,7 +2126,7 @@ NB_MODULE(_bcsv, m) {
                 if (actual_rows < batch_rows) {
                     for (size_t c = 0; c < out_cols; ++c) {
                         if (col_types[c] != bcsv::ColumnType::STRING)
-                            numeric_bufs[c].resize(actual_rows * bcsv_type_byte_width(col_types[c]));
+                            numeric_bufs[c].resize(actual_rows * buffer_item_size(col_types[c]));
                     }
                 }
 
@@ -2116,7 +2146,7 @@ NB_MODULE(_bcsv, m) {
                 if (col_types[c] == bcsv::ColumnType::STRING)
                     string_bufs[c].reserve(capacity);
                 else
-                    numeric_bufs[c].resize(capacity * bcsv_type_byte_width(col_types[c]));
+                    numeric_bufs[c].resize(capacity * buffer_item_size(col_types[c]));
             }
 
             // Bucket the numeric columns by type once (see ColumnFillPlan).
@@ -2141,7 +2171,7 @@ NB_MODULE(_bcsv, m) {
                 capacity = std::max<size_t>(2 * capacity, 1024);
                 for (size_t c = 0; c < out_cols; ++c) {
                     if (col_types[c] != bcsv::ColumnType::STRING)
-                        numeric_bufs[c].resize(capacity * bcsv_type_byte_width(col_types[c]));
+                        numeric_bufs[c].resize(capacity * buffer_item_size(col_types[c]));
                 }
                 build_plan();
             };
@@ -2164,7 +2194,7 @@ NB_MODULE(_bcsv, m) {
             if (row_idx < capacity) {
                 for (size_t c = 0; c < out_cols; ++c) {
                     if (col_types[c] != bcsv::ColumnType::STRING)
-                        numeric_bufs[c].resize(row_idx * bcsv_type_byte_width(col_types[c]));
+                        numeric_bufs[c].resize(row_idx * buffer_item_size(col_types[c]));
                 }
             }
 
@@ -2227,6 +2257,7 @@ NB_MODULE(_bcsv, m) {
             else if (type_str == "uint64") col_types[i] = bcsv::ColumnType::UINT64;
             else if (type_str == "float") col_types[i] = bcsv::ColumnType::FLOAT;
             else if (type_str == "double") col_types[i] = bcsv::ColumnType::DOUBLE;
+            else if (type_str == "halffloat") col_types[i] = bcsv::ColumnType::FLOAT16;
             else if (type_str == "string" || type_str == "utf8" ||
                      type_str == "large_string" || type_str == "large_utf8")
                 col_types[i] = bcsv::ColumnType::STRING;
