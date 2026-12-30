@@ -38,12 +38,16 @@ namespace BCSV
                         $"Unknown row codec: '{rowCodec}'. Use \"delta\", \"zoh\", or \"flat\".",
                         nameof(rowCodec)),
             };
+            GC.KeepAlive(layout);   // a finalizer would destroy it under the call
             if (_handle == 0)
                 throw new BcsvException("Failed to create writer");
-            _row = new BcsvRow(NativeMethods.bcsv_writer_row(_handle));
+            _row = new BcsvRow(NativeMethods.bcsv_writer_row(_handle), Lease);
         }
 
         ~BcsvWriter() => Dispose(false);
+
+        private NativeLease _lease;   // taken on the first loan of a row or layout
+        internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open() : _lease;
 
         public void Dispose()
         {
@@ -59,6 +63,7 @@ namespace BCSV
             // refuses a second destroy, but the managed side must not attempt it.
             // (int overload: available on every runtime, unlike nint.)
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            _lease.Close();   // before the memory it vouches for is gone
             var handle = _handle;
             _handle = 0;
             _layout = null;          // borrowed from the handle that dies here
@@ -173,11 +178,11 @@ namespace BCSV
         public bool IsOpen => NativeMethods.bcsv_writer_is_open(_handle);
 
         /// <summary>
-        /// True after <see cref="WriteRow"/> or <see cref="Write"/> rejected a row
-        /// for exceeding the maximum row size. While poisoned, every write is
-        /// refused (reported, not ignored); <see cref="Flush"/> resynchronises at
-        /// the next packet boundary and clears the poison. Pre-1.5.20, a poisoned
-        /// batch-compressed writer stayed write-refused forever.
+        /// True after <see cref="WriteRow"/> or <see cref="Write"/> failed on a row
+        /// (for example one over the maximum row size). While poisoned, every write is
+        /// refused (reported, not ignored). With a packet file codec (the default)
+        /// <see cref="Flush"/> starts a new packet and clears the poison; stream files
+        /// stay poisoned until closed.
         /// </summary>
         public bool IsPoisoned => NativeMethods.bcsv_writer_is_poisoned(_handle);
 
@@ -209,7 +214,7 @@ namespace BCSV
             {
                 // A disposed writer has no layout to borrow; never keep that answer.
                 if (_layout == null && _handle != 0)
-                    _layout = new BcsvLayout(NativeMethods.bcsv_writer_layout(_handle), ownsHandle: false);
+                    _layout = new BcsvLayout(NativeMethods.bcsv_writer_layout(_handle), ownsHandle: false, this, Lease);
                 return _layout ?? new BcsvLayout(0, ownsHandle: false);
             }
         }

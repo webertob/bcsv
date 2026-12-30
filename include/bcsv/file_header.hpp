@@ -46,6 +46,44 @@ namespace bcsv {
         }
     }
 
+    /// Releases 1.0 to 1.2 had no creation time: the version bytes were at offset 4
+    /// and the column count at offset 10. Today those bytes belong to the creation
+    /// time in seconds, whose top two bytes (offset 10 and 11) are always 0. The
+    /// version itself is not reliable: builds without git stamped 0.0.0 or 1.0.3.
+    inline void FileHeader::refuseShortHeader() const {
+        const uint64_t time = const_section_.creation_time;
+        if (const_section_.magic == BCSV_MAGIC && (time & 0xFF) <= 1 && (time >> 48) != 0) {
+            throw detail::IncompatibleVersionError(
+                "Incompatible file version: the file was written by a bcsv release from 1.0 to 1.2. "
+                "Their file format is not supported; read the file with the release that wrote it.");
+        }
+    }
+
+    inline void FileHeader::requireReadable() const {
+        refuseShortHeader();
+        const bool newerFormat = const_section_.magic == detail::BCSV_MAGIC_1_6;
+        if (!newerFormat && !isValidMagic()) {
+            throw std::runtime_error("Invalid magic number in BCSV header. Expected: 0x" + 
+                                     std::to_string(BCSV_MAGIC) + ", Got: 0x" + std::to_string(const_section_.magic));
+        }
+        if (!newerFormat && isVersionCompatible()) {
+            return;
+        }
+        const std::string fileVersion = std::to_string(versionMajor()) + "." + std::to_string(versionMinor());
+        std::string msg = "Incompatible file version: " + fileVersion +
+                          " (Expected: " + std::to_string(version::MAJOR) + "." +
+                          std::to_string(version::MINOR) + " or earlier). ";
+        if (isVersionCompatible()) {   // new magic, but damaged version bytes
+            msg += "The file has the format of bcsv 1.6 or later; upgrade bcsv to read it.";
+        } else {
+            msg += "The file was written by bcsv " + versionString() + ", this is bcsv " + getVersion();
+            msg += versionMajor() < version::MAJOR
+                ? "; use bcsv " + std::to_string(versionMajor()) + ".x to read it."
+                : "; upgrade bcsv to " + fileVersion + " or later to read it.";
+        }
+        throw detail::IncompatibleVersionError(msg);
+    }
+
     namespace detail {
         inline void validateHeaderPacketSize(uint32_t packetSize) {
             // 0 is allowed for stream-mode files.
@@ -152,13 +190,11 @@ namespace bcsv {
             // Read fixed header
             stream.read(reinterpret_cast<char*>(&const_section_), sizeof(const_section_));
             if (!stream.good()) {
+                if (stream.gcount() >= static_cast<std::streamsize>(SHORT_HEADER_SIZE)) refuseShortHeader();
                 throw std::runtime_error("Failed to read BCSV header from stream");
             }
             
-            if (!isValidMagic()) {
-                throw std::runtime_error("Invalid magic number in BCSV header. Expected: 0x" + 
-                                       std::to_string(BCSV_MAGIC) + ", Got: 0x" + std::to_string(const_section_.magic));
-            }
+            requireReadable();
             
             // Validate packet size (0 is allowed for stream-mode files)
             detail::validateHeaderPacketSize(const_section_.packet_size);
@@ -229,13 +265,11 @@ namespace bcsv {
         // Read fixed header
         stream.read(reinterpret_cast<char*>(&const_section_), sizeof(const_section_));
         if (!stream.good()) {
+            if (stream.gcount() >= static_cast<std::streamsize>(SHORT_HEADER_SIZE)) refuseShortHeader();
             throw std::runtime_error("Failed to read BCSV header from stream");
         }
         
-        if (!isValidMagic()) {
-            throw std::runtime_error("Invalid magic number in BCSV header. Expected: 0x" + 
-                                   std::to_string(BCSV_MAGIC) + ", Got: 0x" + std::to_string(const_section_.magic));
-        }
+        requireReadable();
 
         // Validate packet size (0 is allowed for stream-mode files)
         detail::validateHeaderPacketSize(const_section_.packet_size);

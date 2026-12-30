@@ -25,6 +25,9 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
 
     ~BcsvReader() => Dispose(false);
 
+    private NativeLease _lease;   // taken on the first loan of a row or layout
+    internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open() : _lease;
+
     public void Dispose()
     {
         Dispose(true);
@@ -35,6 +38,7 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
     {
         // One-shot claim; see BcsvWriter.Dispose() for why.
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _lease.Close();   // before the memory it vouches for is gone
         var handle = _handle;
         _handle = 0;
         _layout = null;          // borrowed from the handle that dies here
@@ -42,7 +46,10 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
             NativeMethods.bcsv_reader_destroy(handle);
     }
 
-    /// <summary>Opens a file. Throws BcsvException on failure.</summary>
+    /// <summary>
+    /// Opens a file. Throws BcsvException on failure.
+    /// A stream-mode file is read once to count its rows.
+    /// </summary>
     public void Open(string filename)
     {
         if (!TryOpen(filename))
@@ -79,10 +86,10 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
             return false;
         }
         _error = null;
-        _row = new BcsvRow(NativeMethods.bcsv_reader_row(_handle));
+        _row = new BcsvRow(NativeMethods.bcsv_reader_row(_handle), Lease);
         // Now, not on first use: the native library hands the layout out only
         // while the file is open, and Layout stays readable after Close().
-        _layout = new BcsvLayout(NativeMethods.bcsv_reader_layout(_handle), ownsHandle: false);
+        _layout = new BcsvLayout(NativeMethods.bcsv_reader_layout(_handle), ownsHandle: false, this, Lease);
         return true;
     }
 

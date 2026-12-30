@@ -33,6 +33,9 @@ namespace BCSV
 
         ~BcsvSampler() => Dispose(false);
 
+        private NativeLease _lease;   // taken on the first loan of a row or layout
+        internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open() : _lease;
+
         public void Dispose()
         {
             Dispose(true);
@@ -43,6 +46,7 @@ namespace BCSV
         {
             // One-shot claim; see BcsvWriter.Dispose() for why.
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            _lease.Close();   // before the memory it vouches for is gone
             var handle = _handle;
             _handle = 0;
             _outputLayout = null;    // borrowed from the handle that dies here
@@ -53,14 +57,23 @@ namespace BCSV
         /// <summary>The reader this sampler was created over.</summary>
         public BcsvReader Reader => _reader;
 
+        // The native sampler reads through a reference to the native reader, which
+        // Dispose() of the reader destroys.
+        private void ThrowIfReaderDisposed()
+        {
+            if (_reader.Handle == 0) throw new ObjectDisposedException(nameof(BcsvReader));
+        }
+
         public void SetConditional(string expr)
         {
+            ThrowIfReaderDisposed();
             if (!NativeMethods.bcsv_sampler_set_conditional(_handle, expr))
                 NativeMethods.ThrowLastError("Conditional compile failed");
         }
 
         public void SetSelection(string expr)
         {
+            ThrowIfReaderDisposed();
             if (!NativeMethods.bcsv_sampler_set_selection(_handle, expr))
                 NativeMethods.ThrowLastError("Selection compile failed");
         }
@@ -71,12 +84,22 @@ namespace BCSV
             set => NativeMethods.bcsv_sampler_set_mode(_handle, value);
         }
 
-        /// <summary>Advance to next matching row. Returns false when done.</summary>
+        /// <summary>
+        /// Advance to next matching row. Returns false when done, and also on a read
+        /// error (a damaged file). This wrapper has no accessor for the message, so
+        /// <c>foreach</c> over a damaged file ends early without an exception.
+        /// </summary>
         public bool Next()
         {
+            ThrowIfReaderDisposed();
             bool ok = NativeMethods.bcsv_sampler_next(_handle);
             if (ok)
-                _row = new BcsvRow(NativeMethods.bcsv_sampler_row(_handle));
+            {
+                // Without a selection the native row is the reader's own, and lives as
+                // long as the reader does; otherwise it is the sampler's.
+                nint row = NativeMethods.bcsv_sampler_row(_handle);
+                _row = row == _reader.Row.RawHandle ? _reader.Row : new BcsvRow(row, Lease);
+            }
             return ok;
         }
 
@@ -91,7 +114,7 @@ namespace BCSV
                 // A disposed sampler has no layout to borrow; never keep that answer.
                 if (_outputLayout == null && _handle != 0)
                     _outputLayout = new BcsvLayout(
-                        NativeMethods.bcsv_sampler_output_layout(_handle), ownsHandle: false);
+                        NativeMethods.bcsv_sampler_output_layout(_handle), ownsHandle: false, this, Lease);
                 return _outputLayout ?? new BcsvLayout(0, ownsHandle: false);
             }
         }

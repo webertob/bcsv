@@ -12,6 +12,7 @@
 #include <string>
 #include <istream>
 #include <ostream>
+#include <stdexcept>
 #include <cstdint>
 
 #include "definitions.h"
@@ -22,6 +23,13 @@ namespace bcsv {
     class Layout;
     template<typename... ColumnTypes>
     class LayoutStatic;
+
+    namespace detail {
+        /// FileHeader::readFromBinary() on a file of a version this library must not read.
+        struct IncompatibleVersionError : std::runtime_error {
+            using std::runtime_error::runtime_error;
+        };
+    }
 
     /**
      * @brief Represents the file header with controlled memory layout for direct I/O
@@ -226,7 +234,8 @@ namespace bcsv {
          * @brief Read complete header from binary stream
          * @param stream Input stream to read from
          * @param columnLayout Column layout to populate from stream
-         * @throws std::runtime_error on error or invalid data
+         * @throws std::runtime_error on error or invalid data; a file of an incompatible
+         *         version is refused before anything behind the fixed header is read
          */
         void readFromBinary(std::istream& stream, Layout& columnLayout);
 
@@ -256,6 +265,13 @@ namespace bcsv {
         void printBinaryLayout(const LayoutType& columnLayout) const;
 
     private:
+        static constexpr size_t SHORT_HEADER_SIZE = 12;   ///< Fixed header of releases 1.0-1.2, no longer read
+
+        /// Magic and version gate of readFromBinary(). Uses only the magic and the version bytes,
+        /// which newer versions keep in place; the rest of a newer header may mean anything.
+        void requireReadable() const;
+        void refuseShortHeader() const;
+
         ConstSection const_section_;
     };
 

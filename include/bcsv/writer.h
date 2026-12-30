@@ -75,7 +75,7 @@ namespace bcsv {
         RowCodec                row_codec_;                  // Compile-time selected row codec
         uint64_t                row_cnt_ = 0;                // Total rows written across all packets
         RowType                 row_;
-        bool                    write_poisoned_ = false;     // Set when a rejected oversized row desynced the row codec's reference state; cleared by flush() (packet boundary) or open()
+        bool                    write_poisoned_ = false;     // Set while a row is being written, and left set if that failed: the row codec's reference state is unknown; cleared by flush() (packet boundary) or open()
         
 
     public:
@@ -109,13 +109,12 @@ namespace bcsv {
         const FilePath&         filePath() const                { return file_path_; }
         const LayoutType&       layout() const                  { return row_.layout(); }
         bool                    isOpen() const                  { return stream_.is_open(); }
-        /// True after a row was rejected for exceeding MAX_ROW_LENGTH: the row
-        /// codec's reference state no longer matches what a reader will
-        /// reconstruct, so further writes throw until the file is closed — or,
-        /// with packet-based file codecs, flush() crosses an empty packet
-        /// boundary and resynchronises there. Current status: only the
-        /// batch-LZ4 packet codec (the default) resynchronises; the plain
-        /// packet codecs flush but leave the poison set. See writeRow().
+        /// True after writeRow() failed on a row (longer than MAX_ROW_LENGTH, or an
+        /// exception while it was serialized or passed on): the row codec's
+        /// reference state may no longer match what a reader will reconstruct,
+        /// so further writes throw until the file is closed — or, with
+        /// packet-based file codecs, flush() starts a new packet, where both
+        /// sides start anew. Stream files have no packets. See writeRow().
         bool                    isPoisoned() const              { return write_poisoned_; }
         bool                    open(const FilePath& filepath, bool overwrite = false, size_t compressionLevel = DEFAULT_COMPRESSION_LEVEL, size_t blockSizeKB = DEFAULT_PACKET_SIZE_KB, FileFlags flags = FileFlags::BATCH_COMPRESS | FileFlags::DELTA_ENCODING);
         RowType&                row()                           { return row_; }

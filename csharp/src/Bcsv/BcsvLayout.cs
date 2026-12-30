@@ -11,7 +11,16 @@ namespace Bcsv;
 public sealed class BcsvLayout : IDisposable, IReadOnlyList<ColumnDefinition>
 {
     private nint _handle;
-    internal nint Handle => _handle;
+    private readonly object? _lender;   // of a borrowed handle; held so it is not finalized first
+    private readonly NativeLease _lease;
+    internal nint Handle
+    {
+        get
+        {
+            if (!_lease.IsCurrent) NativeLease.ThrowEnded();
+            return _handle;
+        }
+    }
     private readonly bool _ownsHandle;
     private int _disposed;   // Interlocked claim flag: 0 = live
 
@@ -23,10 +32,12 @@ public sealed class BcsvLayout : IDisposable, IReadOnlyList<ColumnDefinition>
             throw new BcsvException("Failed to create layout");
     }
 
-    internal BcsvLayout(nint handle, bool ownsHandle)
+    internal BcsvLayout(nint handle, bool ownsHandle, object? lender = null, NativeLease lease = default)
     {
         _handle = handle;
         _ownsHandle = ownsHandle;
+        _lender = lender;
+        _lease = lease;
     }
 
     ~BcsvLayout() => Dispose(false);
@@ -50,7 +61,16 @@ public sealed class BcsvLayout : IDisposable, IReadOnlyList<ColumnDefinition>
             NativeMethods.bcsv_layout_destroy(handle);
     }
 
-    public int ColumnCount => (int)NativeMethods.bcsv_layout_column_count(Handle);
+    // The finalizer destroys an owned layout, and that of the owner the memory of a
+    // borrowed one. Nothing else holds "this" while a native call uses Handle, so
+    // every such call is followed by GC.KeepAlive(this), here for its result.
+    private T Keep<T>(T result)
+    {
+        GC.KeepAlive(this);
+        return result;
+    }
+
+    public int ColumnCount => Keep((int)NativeMethods.bcsv_layout_column_count(Handle));
     int IReadOnlyCollection<ColumnDefinition>.Count => ColumnCount;
 
     public ColumnDefinition this[int index]
@@ -60,6 +80,7 @@ public sealed class BcsvLayout : IDisposable, IReadOnlyList<ColumnDefinition>
             var name = NativeMethods.PtrToStringUtf8(
                 NativeMethods.bcsv_layout_column_name(Handle, (nuint)index));
             var type = NativeMethods.bcsv_layout_column_type(Handle, (nuint)index);
+            GC.KeepAlive(this);
             return new ColumnDefinition(name, type, index);
         }
     }
@@ -67,51 +88,69 @@ public sealed class BcsvLayout : IDisposable, IReadOnlyList<ColumnDefinition>
     public BcsvLayout AddColumn(string name, ColumnType type)
     {
         NativeMethods.bcsv_layout_add_column(Handle, (nuint)ColumnCount, name, type);
+        GC.KeepAlive(this);
         return this;
     }
 
     public BcsvLayout AddColumn(int index, string name, ColumnType type)
     {
         NativeMethods.bcsv_layout_add_column(Handle, (nuint)index, name, type);
+        GC.KeepAlive(this);
         return this;
     }
 
     public void RemoveColumn(int index)
-        => NativeMethods.bcsv_layout_remove_column(Handle, (nuint)index);
+    {
+        NativeMethods.bcsv_layout_remove_column(Handle, (nuint)index);
+        GC.KeepAlive(this);
+    }
 
     public void Clear()
-        => NativeMethods.bcsv_layout_clear(Handle);
+    {
+        NativeMethods.bcsv_layout_clear(Handle);
+        GC.KeepAlive(this);
+    }
 
     public bool HasColumn(string name)
-        => NativeMethods.bcsv_layout_has_column(Handle, name);
+        => Keep(NativeMethods.bcsv_layout_has_column(Handle, name));
 
     public int ColumnIndex(string name)
-        => (int)NativeMethods.bcsv_layout_column_index(Handle, name);
+        => Keep((int)NativeMethods.bcsv_layout_column_index(Handle, name));
 
     public string ColumnName(int index)
-        => NativeMethods.PtrToStringUtf8(
-            NativeMethods.bcsv_layout_column_name(Handle, (nuint)index));
+        => Keep(NativeMethods.PtrToStringUtf8(
+            NativeMethods.bcsv_layout_column_name(Handle, (nuint)index)));
 
     public ColumnType ColumnType(int index)
-        => NativeMethods.bcsv_layout_column_type(Handle, (nuint)index);
+        => Keep(NativeMethods.bcsv_layout_column_type(Handle, (nuint)index));
 
     public void SetColumnName(int index, string name)
-        => NativeMethods.bcsv_layout_set_column_name(Handle, (nuint)index, name);
+    {
+        NativeMethods.bcsv_layout_set_column_name(Handle, (nuint)index, name);
+        GC.KeepAlive(this);
+    }
 
     public void SetColumnType(int index, ColumnType type)
-        => NativeMethods.bcsv_layout_set_column_type(Handle, (nuint)index, type);
+    {
+        NativeMethods.bcsv_layout_set_column_type(Handle, (nuint)index, type);
+        GC.KeepAlive(this);
+    }
 
     public bool IsCompatible(BcsvLayout other)
-        => NativeMethods.bcsv_layout_is_compatible(Handle, other.Handle);
+    {
+        bool compatible = NativeMethods.bcsv_layout_is_compatible(Handle, other.Handle);
+        GC.KeepAlive(other);
+        return Keep(compatible);
+    }
 
     public BcsvLayout Clone()
     {
-        var h = NativeMethods.bcsv_layout_clone(Handle);
+        var h = Keep(NativeMethods.bcsv_layout_clone(Handle));
         return new BcsvLayout(h, ownsHandle: true);
     }
 
     public override string ToString()
-        => NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_layout_to_string(Handle));
+        => Keep(NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_layout_to_string(Handle)));
 
     public IEnumerator<ColumnDefinition> GetEnumerator()
     {

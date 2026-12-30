@@ -240,6 +240,8 @@ int main(int argc, char* argv[]) {
                                end_time - start_time).count();
         if (duration_ms == 0) duration_ms = 1;
 
+        // The sampler has consumed the reader, which counts the rows it has read.
+        const size_t total_source_rows = reader.rowPos();
         reader.close();
 
         // ── Summary ─────────────────────────────────────────────────
@@ -247,12 +249,6 @@ int main(int argc, char* argv[]) {
         auto output_size = std::filesystem::file_size(cfg.output_file);
         double duration_s = duration_ms / 1000.0;
         double rows_per_s = static_cast<double>(rows_out) / duration_s;
-
-        // Count source rows: rows_in only counts rows passing the
-        // sampler.  We need the reader's total.  Since the sampler
-        // consumed the reader fully, sourceRowPos() is the 1-based
-        // count of the last row read.
-        size_t total_source_rows = sampler.sourceRowPos();
 
         std::cerr << "\n=== bcsvSampler Summary ===\n";
 

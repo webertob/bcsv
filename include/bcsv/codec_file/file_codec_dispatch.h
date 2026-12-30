@@ -61,6 +61,7 @@ public:
     using ReadRowFn              = std::span<const std::byte> (*)(void* ctx, std::istream& is);
     using ReadGoodFn             = bool (*)(const void* ctx, std::istream& is);
     using FinishPacketReadFn     = void (*)(void* ctx, std::istream& is);
+    using WaitForStreamFn        = void (*)(void* ctx);
     using PacketBoundaryCrossedFn = bool (*)(const void* ctx);
     using ResetFn                = void (*)(void* ctx);
     using SeekToPacketFn         = bool (*)(void* ctx, std::istream& is, std::streamoff offset);
@@ -195,6 +196,14 @@ public:
         }
     }
 
+    /// Before the main thread uses the stream itself in the middle of reading:
+    /// wait for a codec that reads ahead on it (batch). No-op for the others.
+    void waitForStream() {
+        if (ctx_ && wait_for_stream_fn_) {
+            wait_for_stream_fn_(ctx_);
+        }
+    }
+
     bool packetBoundaryCrossed() const {
         assert(ctx_ && packet_boundary_crossed_fn_);
         return packet_boundary_crossed_fn_(ctx_);
@@ -250,6 +259,7 @@ private:
     ReadRowFn               read_row_fn_{nullptr};
     ReadGoodFn              read_good_fn_{nullptr};
     FinishPacketReadFn      finish_packet_read_fn_{nullptr};
+    WaitForStreamFn         wait_for_stream_fn_{nullptr};
     PacketBoundaryCrossedFn packet_boundary_crossed_fn_{nullptr};
     ResetFn                 reset_fn_{nullptr};
     SeekToPacketFn          seek_to_packet_fn_{nullptr};
@@ -267,6 +277,7 @@ private:
         read_row_fn_ = nullptr;
         read_good_fn_ = nullptr;
         finish_packet_read_fn_ = nullptr;
+        wait_for_stream_fn_ = nullptr;
         packet_boundary_crossed_fn_ = nullptr;
         reset_fn_ = nullptr;
         seek_to_packet_fn_ = nullptr;
@@ -287,6 +298,7 @@ private:
         read_row_fn_ = other.read_row_fn_;
         read_good_fn_ = other.read_good_fn_;
         finish_packet_read_fn_ = other.finish_packet_read_fn_;
+        wait_for_stream_fn_ = other.wait_for_stream_fn_;
         packet_boundary_crossed_fn_ = other.packet_boundary_crossed_fn_;
         reset_fn_ = other.reset_fn_;
         seek_to_packet_fn_ = other.seek_to_packet_fn_;
@@ -353,6 +365,13 @@ private:
             };
         } else {
             finish_packet_read_fn_ = nullptr;
+        }
+        if constexpr (requires(ConcreteCodec& c) { c.waitForStream(); }) {
+            wait_for_stream_fn_ = [](void* ctx) {
+                static_cast<ConcreteCodec*>(ctx)->waitForStream();
+            };
+        } else {
+            wait_for_stream_fn_ = nullptr;
         }
         reset_fn_ = [](void* ctx) {
             static_cast<ConcreteCodec*>(ctx)->reset();

@@ -148,8 +148,8 @@ bcsv_layout_destroy(layout);
 - **Non-blocking flush** (1.5.23): `bcsv_writer_flush_async(writer)` — see
   [Flushing without waiting](#flushing-without-waiting-1523).
 - **Poison check**: `bcsv_writer_is_poisoned(writer)` after a failed write —
-  with the batch-LZ4 file codec a flush at a clean packet boundary clears the
-  poison and writing continues.
+  with a packet file codec (the default) a flush starts a new packet, clears the
+  poison and writing continues. Stream files stay poisoned until closed.
 
 ### Row Visitor API
 
@@ -292,7 +292,7 @@ print(df.head())
 - **Full BCSV feature set**: Sequential and random-access I/O, Sampler, CSV interop
 - **Columnar bulk I/O**: Read/write entire columns at once with pinned arrays
 - **Typed accessors**: `GetInt32()`, `GetDouble()`, `GetString()`, etc.
-- **Cross-platform**: Windows x64, Linux x64/ARM64, macOS x64/ARM64
+- **Cross-platform**: Windows x64/ARM64, Linux x64/ARM64, macOS x64/ARM64
 - **Minimal GC pressure**: Efficient P/Invoke with unmanaged memory
 
 ### Installation

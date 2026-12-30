@@ -2,7 +2,7 @@
 
 Fast, compact time-series storage with streaming row-by-row I/O, columnar bulk access, Sampler filtering, and CSV interop.
 
-**Bcsv** provides C# bindings for the [BCSV](https://github.com/webertob/bcsv) library via P/Invoke to the native `bcsv_c_api` shared library. The NuGet package includes pre-built native binaries for Windows x64, Linux x64/ARM64, and macOS x64/ARM64.
+**Bcsv** provides C# bindings for the [BCSV](https://github.com/webertob/bcsv) library via P/Invoke to the native `bcsv_c_api` shared library. The NuGet package includes pre-built native binaries for Windows x64/ARM64, Linux x64/ARM64, and macOS x64/ARM64.
 
 ## Features
 
@@ -15,7 +15,7 @@ Fast, compact time-series storage with streaming row-by-row I/O, columnar bulk a
 - **Row codecs** — Delta002 default, plus flat and Zero-Order Hold (`"flat"`, `"zoh"`, `"delta"`)
 - **xxHash64 Checksums** — data integrity verification
 - **Crash Recovery** — recoverable streaming format with per-packet checksums
-- **Cross-platform** — Windows x64, Linux x64/ARM64, macOS x64/ARM64
+- **Cross-platform** — Windows x64/ARM64, Linux x64/ARM64, macOS x64/ARM64
 
 ## Installation
 
@@ -200,6 +200,7 @@ csvWriter.WriteRow();
 | Runtime ID  | OS             | Architecture |
 |-------------|----------------|--------------|
 | win-x64     | Windows 10+    | x86-64       |
+| win-arm64   | Windows 11     | ARM64        |
 | linux-x64   | Linux (glibc)  | x86-64       |
 | linux-arm64 | Linux (glibc)  | ARM64        |
 | osx-x64     | macOS 13.3+    | x86-64       |

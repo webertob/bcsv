@@ -148,6 +148,7 @@ bcsv_reader_t       bcsv_reader_create  (void);
 void                bcsv_reader_destroy (bcsv_reader_t reader);
 
 void                bcsv_reader_close   (bcsv_reader_t reader);
+// A stream-mode file has no footer: it is read once at open to count its rows.
 bool                bcsv_reader_open    (bcsv_reader_t reader, const char* filename);
 bool                bcsv_reader_open_ex (bcsv_reader_t reader, const char* filename, bool rebuild_footer);  // open with optional footer rebuild
 bool                bcsv_reader_is_open (const_bcsv_reader_t reader);
@@ -159,10 +160,11 @@ const char*         bcsv_reader_filename(const_bcsv_reader_t reader);
 const_bcsv_layout_t bcsv_reader_layout  (const_bcsv_reader_t reader);    // layout of the open file; NULL if not open (incl. after close)
 
 bool                bcsv_reader_next    (bcsv_reader_t reader);          // read next row sequentially, returns true if row available
+                                                                         // false with a bcsv_last_error() text is an error, not the end
 bool                bcsv_reader_read    (bcsv_reader_t reader, size_t index); // random-access read by row index, returns true on success
 const_bcsv_row_t    bcsv_reader_row     (const_bcsv_reader_t reader);    // returns reference to internal row (no copy)
 size_t              bcsv_reader_index   (const_bcsv_reader_t reader);    // sequential: rows consumed (1 after first next()); direct read: 0-based index
-size_t              bcsv_reader_count_rows(const_bcsv_reader_t reader);  // total row count from file footer
+size_t              bcsv_reader_count_rows(const_bcsv_reader_t reader);  // total row count: from the footer, or counted for stream-mode files
 
 const char*         bcsv_reader_error_msg       (const_bcsv_reader_t reader);    // per-handle error message
 uint8_t             bcsv_reader_compression_level(const_bcsv_reader_t reader);   // compression level of opened file
@@ -190,11 +192,11 @@ void                bcsv_writer_flush_async(bcsv_writer_t writer);
 // (so 0 or a negative value gives the smallest packets, 64 KB).
 bool                bcsv_writer_open    (bcsv_writer_t writer, const char* filename, bool overwrite, int compress, int block_size_kb, bcsv_file_flags_t flags);
 bool                bcsv_writer_is_open (const_bcsv_writer_t writer);
-// True after bcsv_writer_next/bcsv_writer_write rejected a row for exceeding
-// MAX_ROW_LENGTH: the row codec's state is desynced and further writes throw
+// True after bcsv_writer_next/bcsv_writer_write failed on a row, e.g. because it
+// exceeds MAX_ROW_LENGTH: the row codec's state is desynced and further writes throw
 // (reported as errors) until the file is closed. For packet-based file codecs
-// (the batch-LZ4 default) bcsv_writer_flush() resynchronises at an empty
-// packet boundary and clears it; stream codecs stay poisoned until close.
+// (the batch-LZ4 default) bcsv_writer_flush() resynchronises at a packet
+// boundary and clears it; stream codecs stay poisoned until close.
 bool                bcsv_writer_is_poisoned(const_bcsv_writer_t writer);
 #ifdef _WIN32
 const wchar_t*      bcsv_writer_filename(const_bcsv_writer_t writer);
@@ -382,7 +384,8 @@ const char*         bcsv_sampler_get_selection  (const_bcsv_sampler_t sampler);
 void                bcsv_sampler_set_mode       (bcsv_sampler_t sampler, bcsv_sampler_mode_t mode);
 bcsv_sampler_mode_t bcsv_sampler_get_mode       (const_bcsv_sampler_t sampler);
 
-// Advance to next matching row. Returns true if a row is available.
+// Advance to next matching row. Returns true if a row is available;
+// false with a bcsv_last_error() text is an error, not the end.
 bool                bcsv_sampler_next           (bcsv_sampler_t sampler);
 
 // Current output row (valid after a successful bcsv_sampler_next)
@@ -406,6 +409,8 @@ const char*         bcsv_sampler_error_msg      (const_bcsv_sampler_t sampler);
 // For string columns, the pointer is ignored (strings are stored internally
 // and retrieved via bcsv_reader_column_string).
 // Returns the number of rows actually read (may be less than max_rows at EOF).
+// If it stopped before max_rows for another reason than the end of the data,
+// bcsv_last_error() says why.
 size_t              bcsv_reader_read_columns    (bcsv_reader_t reader, void** bufs,
                                                  size_t num_cols, size_t max_rows);
 

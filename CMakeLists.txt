@@ -50,6 +50,8 @@ endif()
 
 # Set optimization flags
 if(MSVC)
+    # The larger tools exceed the COFF section limit on ARM64 (error C1128).
+    add_compile_options(/bigobj)
     set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /O2 /Ob2 /DNDEBUG")
     set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} /O2 /Ob2 /DNDEBUG")
 else()

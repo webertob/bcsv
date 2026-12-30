@@ -163,6 +163,7 @@ if(MSVC)
     target_compile_options(_bcsv PRIVATE
         /O2
         /std:c++20
+        /bigobj
     )
 elseif(APPLE)
     # Apple Clang ships LLVM 18-era libc++ where jthread/stop_token are
@@ -240,7 +241,8 @@ if(PYBCSV_BUILD_TOOLS AND BCSV_TOOLS_DIR AND EXISTS "${CLI11_INCLUDE_DIR}/CLI11.
             CXX_STANDARD_REQUIRED ON
         )
         if(MSVC)
-            target_compile_options(${tool} PRIVATE /O2 /std:c++20)
+            # /bigobj: bcsvCast exceeds the COFF section limit on ARM64 (C1128)
+            target_compile_options(${tool} PRIVATE /O2 /std:c++20 /bigobj)
         elseif(APPLE)
             target_compile_options(${tool} PRIVATE
                 -O3 -fexperimental-library -mmacosx-version-min=13.3)

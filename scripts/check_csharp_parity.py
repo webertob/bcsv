@@ -132,8 +132,8 @@ KNOWN_DIVERGENCE = {
         # OPEN — see ToDo.md. NativeMethods.cs already declares both entry
         # points, so the NuGet wrapper is a half-finished port, not a
         # deliberate omission.
-        "public int RowDataSize => (int)NativeMethods.bcsv_layout_row_data_size(Handle);",
-        "public int ColumnCountByType(ColumnType type) => (int)NativeMethods.bcsv_layout_column_count_by_type(Handle, type);",
+        "public int RowDataSize => Keep((int)NativeMethods.bcsv_layout_row_data_size(Handle));",
+        "public int ColumnCountByType(ColumnType type) => Keep((int)NativeMethods.bcsv_layout_column_count_by_type(Handle, type));",
         # Unity-only convenience aliases; the NuGet names are the canonical ones.
         "public ColumnType GetColumnType(int index) => ColumnType(index);",
         "public int GetColumnIndex(string name) => ColumnIndex(name);",

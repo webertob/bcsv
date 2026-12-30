@@ -1115,6 +1115,50 @@ class TestExitCodes:
 
 
 # ═══════════════════════════════════════════════════════════════════════
+# Files of a newer bcsv version
+# ═══════════════════════════════════════════════════════════════════════
+
+class TestNewerFile:
+    """Every tool that reads BCSV names the version and leaves the file alone."""
+
+    @pytest.fixture(params=["BCSV", "BCS1"])   # BCS1: the magic of bcsv 1.6 and later
+    def newer(self, tools, tmp_path, request):
+        path = tmp_path / "newer.bcsv"
+        run_tool(tools["bcsvGenerator"], "-p", "mixed_generic", "-n", "200", "-o", path, "-f")
+        data = bytearray(path.read_bytes())
+        data[0:4] = request.param.encode()
+        data[13] += 1
+        data[18:24] = b"\xff" * 6      # column count and packet size: no 1.5 meaning
+        path.write_bytes(data[:-10])    # and what looks like a damaged end
+        return path
+
+    @pytest.mark.parametrize("tool, args", [
+        ("bcsv2csv", ["IN", "OUT"]), ("bcsvHead", ["IN"]), ("bcsvTail", ["IN"]),
+        ("bcsvHeader", ["IN"]), ("bcsvSampler", ["-s", "X[0][0]", "IN", "OUT"]),
+        ("bcsvValidate", ["-i", "IN"]), ("bcsvValidate", ["-i", "IN", "-p", "mixed_generic"]),
+        ("bcsvValidate", ["-i", "IN", "--compare", "GOOD"]),
+        ("bcsvValidate", ["-i", "GOOD", "--compare", "IN"]),
+        ("bcsvCompare", ["IN", "GOOD"]), ("bcsvCompare", ["GOOD", "IN"]),
+        ("bcsvCast", ["--scan", "IN"]), ("bcsvCast", ["--optimize", "IN", "OUT"]),
+        ("bcsvRepair", ["-i", "IN", "--dry-run"]), ("bcsvRepair", ["-i", "IN", "--dry-run", "--json"]),
+        ("bcsvRepair", ["-i", "IN", "-o", "OUT"]), ("bcsvRepair", ["-i", "IN", "--in-place"]),
+        ("bcsvRepair", ["-i", "IN", "--in-place", "--backup", "--deep"]),
+    ])
+    def test_refused(self, tools, newer, tmp_path, tool, args):
+        good = tmp_path / "good.bcsv"
+        out = tmp_path / "out"
+        run_tool(tools["bcsvGenerator"], "-p", "mixed_generic", "-n", "20", "-o", good, "-f")
+        before = newer.read_bytes()
+        names = {"IN": newer, "OUT": out, "GOOD": good}
+        r = run_tool(tools[tool], *[names.get(a, a) for a in args], check=False)
+        assert r.returncode in (1, 2), r.stdout + r.stderr
+        assert "Incompatible file version: 1.6 (Expected: 1.5 or earlier)" in r.stdout + r.stderr
+        assert "upgrade bcsv to 1.6 or later" in r.stdout + r.stderr
+        assert newer.read_bytes() == before
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["good.bcsv", "newer.bcsv"]
+
+
+# ═══════════════════════════════════════════════════════════════════════
 # bcsvRepair when the disk is full
 # ═══════════════════════════════════════════════════════════════════════
 
