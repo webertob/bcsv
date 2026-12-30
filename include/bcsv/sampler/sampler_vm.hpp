@@ -42,6 +42,38 @@ namespace bcsv {
         return dispatch<EvalMode::SELECTION>(bc, rows, dummy, &output_row);
     }
 
+    // ── Cells ───────────────────────────────────────────────────────
+
+    template<typename T, typename Accessor>
+    const uint8_t* SamplerVM::load(const uint8_t* ip, const Accessor& rows, const SamplerBytecode& bc) {
+        const int16_t  row_offset = readI16(ip);
+        const uint16_t col        = readU16(ip + 2);
+        const Row&     row        = rows(row_offset);
+        if constexpr (std::is_same_v<T, bool>) {
+            push(SamplerValue::makeBool(row.get<bool>(col)));
+        } else if constexpr (std::is_same_v<T, std::string>) {
+            const std::string& s = row.get<std::string>(col);
+            push(SamplerValue::makeString(static_cast<uint16_t>(bc.string_pool.size() + internString(s))));
+        } else if constexpr (std::is_floating_point_v<T>) {
+            push(SamplerValue::makeFloat(static_cast<double>(row.get<T>(col))));
+        } else if constexpr (std::is_signed_v<T>) {
+            push(SamplerValue::makeInt(row.get<T>(col)));
+        } else {
+            push(SamplerValue::makeUint(row.get<T>(col)));
+        }
+        return ip + 4;
+    }
+
+    inline void SamplerVM::emit(Row& row, uint16_t col, const SamplerValue& value, const SamplerBytecode& bc) {
+        visitColumnType(row.layout().columnType(col), [&]<typename T>() {
+            if constexpr (std::is_same_v<T, bool>)                row.set(col, value.b);
+            else if constexpr (std::is_same_v<T, std::string>)    row.set(col, getString(value.string_idx, bc));
+            else if constexpr (std::is_floating_point_v<T>)       row.set(col, static_cast<T>(value.f));
+            else if constexpr (std::is_signed_v<T>)               row.set(col, static_cast<T>(value.i));
+            else                                                  row.set(col, static_cast<T>(value.u));
+        });
+    }
+
     // ── Unified dispatch loop ───────────────────────────────────────
     //
     // Uses computed goto (GCC/Clang) for ~20% faster opcode dispatch
@@ -71,10 +103,11 @@ namespace bcsv {
 
         // Dispatch table — one label per opcode, order matches SamplerOpcode enum
         static const void* const dispatch_table[] = {
-            &&L_LOAD_BOOL,      &&L_LOAD_INT8,      &&L_LOAD_INT16,
-            &&L_LOAD_INT32,     &&L_LOAD_INT64,
+            &&L_LOAD_BOOL,
             &&L_LOAD_UINT8,     &&L_LOAD_UINT16,    &&L_LOAD_UINT32,
             &&L_LOAD_UINT64,
+            &&L_LOAD_INT8,      &&L_LOAD_INT16,     &&L_LOAD_INT32,
+            &&L_LOAD_INT64,
             &&L_LOAD_FLOAT,     &&L_LOAD_DOUBLE,    &&L_LOAD_STRING,
             &&L_CONST_BOOL,     &&L_CONST_INT,      &&L_CONST_UINT,
             &&L_CONST_FLOAT,    &&L_CONST_STRING,
@@ -105,92 +138,18 @@ namespace bcsv {
         VM_DISPATCH();  // initial dispatch
 
         // ── Load instructions ───────────────────────────────────────
-        L_LOAD_BOOL: {
-            int16_t ro = readI16(ip); ip += 2;
-            uint16_t col = readU16(ip); ip += 2;
-            const Row& r = rows(ro);
-            push(SamplerValue::makeBool(r.get<bool>(col)));
-            VM_DISPATCH();
-        }
-        L_LOAD_INT8: {
-            int16_t ro = readI16(ip); ip += 2;
-            uint16_t col = readU16(ip); ip += 2;
-            const Row& r = rows(ro);
-            push(SamplerValue::makeInt(static_cast<int64_t>(r.get<int8_t>(col))));
-            VM_DISPATCH();
-        }
-        L_LOAD_INT16: {
-            int16_t ro = readI16(ip); ip += 2;
-            uint16_t col = readU16(ip); ip += 2;
-            const Row& r = rows(ro);
-            push(SamplerValue::makeInt(static_cast<int64_t>(r.get<int16_t>(col))));
-            VM_DISPATCH();
-        }
-        L_LOAD_INT32: {
-            int16_t ro = readI16(ip); ip += 2;
-            uint16_t col = readU16(ip); ip += 2;
-            const Row& r = rows(ro);
-            push(SamplerValue::makeInt(static_cast<int64_t>(r.get<int32_t>(col))));
-            VM_DISPATCH();
-        }
-        L_LOAD_INT64: {
-            int16_t ro = readI16(ip); ip += 2;
-            uint16_t col = readU16(ip); ip += 2;
-            const Row& r = rows(ro);
-            push(SamplerValue::makeInt(r.get<int64_t>(col)));
-            VM_DISPATCH();
-        }
-        L_LOAD_UINT8: {
-            int16_t ro = readI16(ip); ip += 2;
-            uint16_t col = readU16(ip); ip += 2;
-            const Row& r = rows(ro);
-            push(SamplerValue::makeUint(static_cast<uint64_t>(r.get<uint8_t>(col))));
-            VM_DISPATCH();
-        }
-        L_LOAD_UINT16: {
-            int16_t ro = readI16(ip); ip += 2;
-            uint16_t col = readU16(ip); ip += 2;
-            const Row& r = rows(ro);
-            push(SamplerValue::makeUint(static_cast<uint64_t>(r.get<uint16_t>(col))));
-            VM_DISPATCH();
-        }
-        L_LOAD_UINT32: {
-            int16_t ro = readI16(ip); ip += 2;
-            uint16_t col = readU16(ip); ip += 2;
-            const Row& r = rows(ro);
-            push(SamplerValue::makeUint(static_cast<uint64_t>(r.get<uint32_t>(col))));
-            VM_DISPATCH();
-        }
-        L_LOAD_UINT64: {
-            int16_t ro = readI16(ip); ip += 2;
-            uint16_t col = readU16(ip); ip += 2;
-            const Row& r = rows(ro);
-            push(SamplerValue::makeUint(r.get<uint64_t>(col)));
-            VM_DISPATCH();
-        }
-        L_LOAD_FLOAT: {
-            int16_t ro = readI16(ip); ip += 2;
-            uint16_t col = readU16(ip); ip += 2;
-            const Row& r = rows(ro);
-            push(SamplerValue::makeFloat(static_cast<double>(r.get<float>(col))));
-            VM_DISPATCH();
-        }
-        L_LOAD_DOUBLE: {
-            int16_t ro = readI16(ip); ip += 2;
-            uint16_t col = readU16(ip); ip += 2;
-            const Row& r = rows(ro);
-            push(SamplerValue::makeFloat(r.get<double>(col)));
-            VM_DISPATCH();
-        }
-        L_LOAD_STRING: {
-            int16_t ro = readI16(ip); ip += 2;
-            uint16_t col = readU16(ip); ip += 2;
-            const Row& r = rows(ro);
-            const std::string& s = r.get<std::string>(col);
-            uint16_t idx = static_cast<uint16_t>(bc.string_pool.size()) + internString(s);
-            push(SamplerValue::makeString(idx));
-            VM_DISPATCH();
-        }
+        L_LOAD_BOOL:   ip = load<bool>(ip, rows, bc);        VM_DISPATCH();
+        L_LOAD_INT8:   ip = load<int8_t>(ip, rows, bc);      VM_DISPATCH();
+        L_LOAD_INT16:  ip = load<int16_t>(ip, rows, bc);     VM_DISPATCH();
+        L_LOAD_INT32:  ip = load<int32_t>(ip, rows, bc);     VM_DISPATCH();
+        L_LOAD_INT64:  ip = load<int64_t>(ip, rows, bc);     VM_DISPATCH();
+        L_LOAD_UINT8:  ip = load<uint8_t>(ip, rows, bc);     VM_DISPATCH();
+        L_LOAD_UINT16: ip = load<uint16_t>(ip, rows, bc);    VM_DISPATCH();
+        L_LOAD_UINT32: ip = load<uint32_t>(ip, rows, bc);    VM_DISPATCH();
+        L_LOAD_UINT64: ip = load<uint64_t>(ip, rows, bc);    VM_DISPATCH();
+        L_LOAD_FLOAT:  ip = load<float>(ip, rows, bc);       VM_DISPATCH();
+        L_LOAD_DOUBLE: ip = load<double>(ip, rows, bc);      VM_DISPATCH();
+        L_LOAD_STRING: ip = load<std::string>(ip, rows, bc); VM_DISPATCH();
 
         // ── Constants ───────────────────────────────────────────────
         L_CONST_BOOL:
@@ -390,24 +349,8 @@ namespace bcsv {
         }
         L_EMIT: {
             if constexpr (Mode == EvalMode::SELECTION) {
-                uint16_t out_col = readU16(ip); ip += 2;
-                auto val = pop();
-                ColumnType ct = output_row->layout().columnType(out_col);
-                switch (ct) {
-                    case ColumnType::BOOL:   output_row->set<bool>(out_col, val.b); break;
-                    case ColumnType::INT8:   output_row->set<int8_t>(out_col, static_cast<int8_t>(val.i)); break;
-                    case ColumnType::INT16:  output_row->set<int16_t>(out_col, static_cast<int16_t>(val.i)); break;
-                    case ColumnType::INT32:  output_row->set<int32_t>(out_col, static_cast<int32_t>(val.i)); break;
-                    case ColumnType::INT64:  output_row->set<int64_t>(out_col, val.i); break;
-                    case ColumnType::UINT8:  output_row->set<uint8_t>(out_col, static_cast<uint8_t>(val.u)); break;
-                    case ColumnType::UINT16: output_row->set<uint16_t>(out_col, static_cast<uint16_t>(val.u)); break;
-                    case ColumnType::UINT32: output_row->set<uint32_t>(out_col, static_cast<uint32_t>(val.u)); break;
-                    case ColumnType::UINT64: output_row->set<uint64_t>(out_col, val.u); break;
-                    case ColumnType::FLOAT:  output_row->set<float>(out_col, static_cast<float>(val.f)); break;
-                    case ColumnType::DOUBLE: output_row->set<double>(out_col, val.f); break;
-                    case ColumnType::STRING: output_row->set<std::string>(out_col, getString(val.string_idx, bc)); break;
-                    default: break;
-                }
+                const uint16_t out_col = readU16(ip); ip += 2;
+                emit(*output_row, out_col, pop(), bc);
                 VM_DISPATCH();
             } else {
                 return makeError("Sampler: EMIT/HALT_SEL in conditional bytecode");
@@ -434,92 +377,18 @@ namespace bcsv {
             switch (op) {
 
             // ── Load instructions ───────────────────────────────────
-            case SamplerOpcode::LOAD_BOOL: {
-                int16_t ro = readI16(ip); ip += 2;
-                uint16_t col = readU16(ip); ip += 2;
-                const Row& r = rows(ro);
-                push(SamplerValue::makeBool(r.get<bool>(col)));
-                break;
-            }
-            case SamplerOpcode::LOAD_INT8: {
-                int16_t ro = readI16(ip); ip += 2;
-                uint16_t col = readU16(ip); ip += 2;
-                const Row& r = rows(ro);
-                push(SamplerValue::makeInt(static_cast<int64_t>(r.get<int8_t>(col))));
-                break;
-            }
-            case SamplerOpcode::LOAD_INT16: {
-                int16_t ro = readI16(ip); ip += 2;
-                uint16_t col = readU16(ip); ip += 2;
-                const Row& r = rows(ro);
-                push(SamplerValue::makeInt(static_cast<int64_t>(r.get<int16_t>(col))));
-                break;
-            }
-            case SamplerOpcode::LOAD_INT32: {
-                int16_t ro = readI16(ip); ip += 2;
-                uint16_t col = readU16(ip); ip += 2;
-                const Row& r = rows(ro);
-                push(SamplerValue::makeInt(static_cast<int64_t>(r.get<int32_t>(col))));
-                break;
-            }
-            case SamplerOpcode::LOAD_INT64: {
-                int16_t ro = readI16(ip); ip += 2;
-                uint16_t col = readU16(ip); ip += 2;
-                const Row& r = rows(ro);
-                push(SamplerValue::makeInt(r.get<int64_t>(col)));
-                break;
-            }
-            case SamplerOpcode::LOAD_UINT8: {
-                int16_t ro = readI16(ip); ip += 2;
-                uint16_t col = readU16(ip); ip += 2;
-                const Row& r = rows(ro);
-                push(SamplerValue::makeUint(static_cast<uint64_t>(r.get<uint8_t>(col))));
-                break;
-            }
-            case SamplerOpcode::LOAD_UINT16: {
-                int16_t ro = readI16(ip); ip += 2;
-                uint16_t col = readU16(ip); ip += 2;
-                const Row& r = rows(ro);
-                push(SamplerValue::makeUint(static_cast<uint64_t>(r.get<uint16_t>(col))));
-                break;
-            }
-            case SamplerOpcode::LOAD_UINT32: {
-                int16_t ro = readI16(ip); ip += 2;
-                uint16_t col = readU16(ip); ip += 2;
-                const Row& r = rows(ro);
-                push(SamplerValue::makeUint(static_cast<uint64_t>(r.get<uint32_t>(col))));
-                break;
-            }
-            case SamplerOpcode::LOAD_UINT64: {
-                int16_t ro = readI16(ip); ip += 2;
-                uint16_t col = readU16(ip); ip += 2;
-                const Row& r = rows(ro);
-                push(SamplerValue::makeUint(r.get<uint64_t>(col)));
-                break;
-            }
-            case SamplerOpcode::LOAD_FLOAT: {
-                int16_t ro = readI16(ip); ip += 2;
-                uint16_t col = readU16(ip); ip += 2;
-                const Row& r = rows(ro);
-                push(SamplerValue::makeFloat(static_cast<double>(r.get<float>(col))));
-                break;
-            }
-            case SamplerOpcode::LOAD_DOUBLE: {
-                int16_t ro = readI16(ip); ip += 2;
-                uint16_t col = readU16(ip); ip += 2;
-                const Row& r = rows(ro);
-                push(SamplerValue::makeFloat(r.get<double>(col)));
-                break;
-            }
-            case SamplerOpcode::LOAD_STRING: {
-                int16_t ro = readI16(ip); ip += 2;
-                uint16_t col = readU16(ip); ip += 2;
-                const Row& r = rows(ro);
-                const std::string& s = r.get<std::string>(col);
-                uint16_t idx = static_cast<uint16_t>(bc.string_pool.size()) + internString(s);
-                push(SamplerValue::makeString(idx));
-                break;
-            }
+            case SamplerOpcode::LOAD_BOOL:   ip = load<bool>(ip, rows, bc);        break;
+            case SamplerOpcode::LOAD_INT8:   ip = load<int8_t>(ip, rows, bc);      break;
+            case SamplerOpcode::LOAD_INT16:  ip = load<int16_t>(ip, rows, bc);     break;
+            case SamplerOpcode::LOAD_INT32:  ip = load<int32_t>(ip, rows, bc);     break;
+            case SamplerOpcode::LOAD_INT64:  ip = load<int64_t>(ip, rows, bc);     break;
+            case SamplerOpcode::LOAD_UINT8:  ip = load<uint8_t>(ip, rows, bc);     break;
+            case SamplerOpcode::LOAD_UINT16: ip = load<uint16_t>(ip, rows, bc);    break;
+            case SamplerOpcode::LOAD_UINT32: ip = load<uint32_t>(ip, rows, bc);    break;
+            case SamplerOpcode::LOAD_UINT64: ip = load<uint64_t>(ip, rows, bc);    break;
+            case SamplerOpcode::LOAD_FLOAT:  ip = load<float>(ip, rows, bc);       break;
+            case SamplerOpcode::LOAD_DOUBLE: ip = load<double>(ip, rows, bc);      break;
+            case SamplerOpcode::LOAD_STRING: ip = load<std::string>(ip, rows, bc); break;
 
             // ── Constants ───────────────────────────────────────────
             case SamplerOpcode::CONST_BOOL:
@@ -799,24 +668,8 @@ namespace bcsv {
 
             case SamplerOpcode::EMIT: {
                 if constexpr (Mode == EvalMode::SELECTION) {
-                    uint16_t out_col = readU16(ip); ip += 2;
-                    auto val = pop();
-                    ColumnType ct = output_row->layout().columnType(out_col);
-                    switch (ct) {
-                        case ColumnType::BOOL:   output_row->set<bool>(out_col, val.b); break;
-                        case ColumnType::INT8:   output_row->set<int8_t>(out_col, static_cast<int8_t>(val.i)); break;
-                        case ColumnType::INT16:  output_row->set<int16_t>(out_col, static_cast<int16_t>(val.i)); break;
-                        case ColumnType::INT32:  output_row->set<int32_t>(out_col, static_cast<int32_t>(val.i)); break;
-                        case ColumnType::INT64:  output_row->set<int64_t>(out_col, val.i); break;
-                        case ColumnType::UINT8:  output_row->set<uint8_t>(out_col, static_cast<uint8_t>(val.u)); break;
-                        case ColumnType::UINT16: output_row->set<uint16_t>(out_col, static_cast<uint16_t>(val.u)); break;
-                        case ColumnType::UINT32: output_row->set<uint32_t>(out_col, static_cast<uint32_t>(val.u)); break;
-                        case ColumnType::UINT64: output_row->set<uint64_t>(out_col, val.u); break;
-                        case ColumnType::FLOAT:  output_row->set<float>(out_col, static_cast<float>(val.f)); break;
-                        case ColumnType::DOUBLE: output_row->set<double>(out_col, val.f); break;
-                        case ColumnType::STRING: output_row->set<std::string>(out_col, getString(val.string_idx, bc)); break;
-                        default: break;
-                    }
+                    const uint16_t out_col = readU16(ip); ip += 2;
+                    emit(*output_row, out_col, pop(), bc);
                 } else {
                     return makeError("Sampler: EMIT/HALT_SEL in conditional bytecode");
                 }

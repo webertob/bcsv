@@ -21,6 +21,8 @@
  *   src/tools/bcsvValidate.cpp   — comparison mode (future migration)
  */
 
+#include "validation.h"
+
 #include <bcsv/bcsv.h>
 
 #include <cassert>
@@ -75,43 +77,7 @@ namespace bcsv_compare {
 
     // ── helpers ─────────────────────────────────────────────────────
 
-    /// Stringify a single cell (mirrors validation.h for consistency).
-    inline std::string stringifyCell(const bcsv::Row& row, size_t col) {
-        std::string result;
-        row.visitConst(col, [&](size_t, const auto& v) {
-            std::ostringstream ss;
-            using VT = std::decay_t<decltype(v)>;
-            if constexpr (std::is_same_v<VT, int8_t> || std::is_same_v<VT, uint8_t>)
-                ss << static_cast<int>(v);
-            else if constexpr (std::is_same_v<VT, bool>)
-                ss << (v ? "true" : "false");
-            else
-                ss << v;
-            result = ss.str();
-        });
-        return result;
-    }
-
-    /// Convert a numeric or bool cell value to double.
-    inline std::optional<double> cellToDouble(const bcsv::Row& row, size_t col,
-                                              const bcsv::Layout& layout) {
-        bcsv::ColumnType ct = layout.columnType(col);
-        switch (ct) {
-            case bcsv::ColumnType::BOOL:
-                return static_cast<double>(row.get<bool>(col) ? 1.0 : 0.0);
-            case bcsv::ColumnType::INT8: return static_cast<double>(row.get<int8_t>(col));
-            case bcsv::ColumnType::INT16: return static_cast<double>(row.get<int16_t>(col));
-            case bcsv::ColumnType::INT32: return static_cast<double>(row.get<int32_t>(col));
-            case bcsv::ColumnType::INT64: return static_cast<double>(row.get<int64_t>(col));
-            case bcsv::ColumnType::UINT8: return static_cast<double>(row.get<uint8_t>(col));
-            case bcsv::ColumnType::UINT16: return static_cast<double>(row.get<uint16_t>(col));
-            case bcsv::ColumnType::UINT32: return static_cast<double>(row.get<uint32_t>(col));
-            case bcsv::ColumnType::UINT64: return static_cast<double>(row.get<uint64_t>(col));
-            case bcsv::ColumnType::FLOAT: return static_cast<double>(row.get<float>(col));
-            case bcsv::ColumnType::DOUBLE: return row.get<double>(col);
-            default: return std::nullopt;
-        }
-    }
+    using bcsv_validation::stringifyCell;
 
     // ── type predicates ─────────────────────────────────────────────
 
@@ -130,12 +96,6 @@ namespace bcsv_compare {
 
     inline bool isFloat(bcsv::ColumnType t) noexcept {
         return t == bcsv::ColumnType::FLOAT || t == bcsv::ColumnType::DOUBLE;
-    }
-
-    inline bool isSmallInt(bcsv::ColumnType t) noexcept {
-        return t == bcsv::ColumnType::BOOL || t == bcsv::ColumnType::INT8 ||
-               t == bcsv::ColumnType::UINT8 || t == bcsv::ColumnType::INT16 ||
-               t == bcsv::ColumnType::UINT16;
     }
 
     // ── integer extraction helper ───────────────────────────────────
@@ -167,7 +127,6 @@ namespace bcsv_compare {
     enum class CompareTarget {
         SAME,
         INT_EQUAL,
-        PROMOTE_FLOAT,
         PROMOTE_DOUBLE,
         STR_VS_NUM,
         MISMATCH
@@ -182,19 +141,8 @@ namespace bcsv_compare {
         if (isInteger(a) && isInteger(b))
             return CompareTarget::INT_EQUAL;
 
-        if (isFloat(a) && isFloat(b))
+        if ((isInteger(a) || isFloat(a)) && (isInteger(b) || isFloat(b)))
             return CompareTarget::PROMOTE_DOUBLE;
-
-        if (isInteger(a) && isFloat(b)) {
-            if (isSmallInt(a) && b == bcsv::ColumnType::FLOAT)
-                return CompareTarget::PROMOTE_FLOAT;
-            return CompareTarget::PROMOTE_DOUBLE;
-        }
-        if (isFloat(a) && isInteger(b)) {
-            if (isSmallInt(b) && a == bcsv::ColumnType::FLOAT)
-                return CompareTarget::PROMOTE_FLOAT;
-            return CompareTarget::PROMOTE_DOUBLE;
-        }
 
         if (a == bcsv::ColumnType::STRING && b == bcsv::ColumnType::STRING)
             return CompareTarget::SAME;
@@ -213,70 +161,22 @@ namespace bcsv_compare {
     ///     a mismatch.  This is intentional — comparing an integer to NaN
     ///     cannot yield "equal" in any useful sense.
 
-    /// Strict: ColumnType overload for same-type fast path.
+    /// Same type: exact, or within the tolerance.
     inline bool compareCellStrict(const bcsv::Row& rowA, const bcsv::Row& rowB,
                                   size_t col, bcsv::ColumnType ct, double tolerance) {
-        switch (ct) {
-            case bcsv::ColumnType::BOOL: return rowA.get<bool>(col) == rowB.get<bool>(col);
-            case bcsv::ColumnType::INT8: return rowA.get<int8_t>(col) == rowB.get<int8_t>(col);
-            case bcsv::ColumnType::INT16: return rowA.get<int16_t>(col) == rowB.get<int16_t>(col);
-            case bcsv::ColumnType::INT32: return rowA.get<int32_t>(col) == rowB.get<int32_t>(col);
-            case bcsv::ColumnType::INT64: return rowA.get<int64_t>(col) == rowB.get<int64_t>(col);
-            case bcsv::ColumnType::UINT8: return rowA.get<uint8_t>(col) == rowB.get<uint8_t>(col);
-            case bcsv::ColumnType::UINT16: return rowA.get<uint16_t>(col) == rowB.get<uint16_t>(col);
-            case bcsv::ColumnType::UINT32: return rowA.get<uint32_t>(col) == rowB.get<uint32_t>(col);
-            case bcsv::ColumnType::UINT64: return rowA.get<uint64_t>(col) == rowB.get<uint64_t>(col);
-            case bcsv::ColumnType::FLOAT: {
-                float fa = rowA.get<float>(col), fb = rowB.get<float>(col);
-                if (std::isnan(fa))
-                    return std::isnan(fb);
+        if (ct == bcsv::ColumnType::VOID)
+            return true;
+        return bcsv::visitColumnType(ct, [&]<typename T>() {
+            const auto& a = rowA.get<T>(col);
+            const auto& b = rowB.get<T>(col);
+            if constexpr (std::is_floating_point_v<T>) {
+                if (std::isnan(a))
+                    return std::isnan(b);
                 if (tolerance > 0.0)
-                    return std::fabs(static_cast<double>(fa) - static_cast<double>(fb)) <= tolerance;
-                return fa == fb;
+                    return std::fabs(static_cast<double>(a) - static_cast<double>(b)) <= tolerance;
             }
-            case bcsv::ColumnType::DOUBLE: {
-                double da = rowA.get<double>(col), db = rowB.get<double>(col);
-                if (std::isnan(da))
-                    return std::isnan(db);
-                if (tolerance > 0.0)
-                    return std::fabs(da - db) <= tolerance;
-                return da == db;
-            }
-            case bcsv::ColumnType::STRING:
-                return rowA.get<std::string>(col) == rowB.get<std::string>(col);
-            default: return true;
-        }
-    }
-
-    /// Strict: same layout, exact match (+ tolerance); delegates to ColumnType overload.
-    inline bool compareCellStrict(const bcsv::Row& rowA, const bcsv::Row& rowB,
-                                  size_t col, const bcsv::Layout& layoutA,
-                                  double tolerance) {
-        return compareCellStrict(rowA, rowB, col, layoutA.columnType(col), tolerance);
-    }
-
-    /// Value mode: cross-type coercion to double; string-only when both strings.
-    /// Retained for backward compatibility (bcsvValidate may use it).
-    inline bool compareCellValue(const bcsv::Row& rowA, const bcsv::Row& rowB,
-                                 size_t colA, size_t colB,
-                                 const bcsv::Layout& layoutA, const bcsv::Layout& layoutB,
-                                 double tolerance) {
-        bool a_is_str = layoutA.columnType(colA) == bcsv::ColumnType::STRING;
-        bool b_is_str = layoutB.columnType(colB) == bcsv::ColumnType::STRING;
-
-        if (a_is_str && b_is_str)
-            return rowA.get<std::string>(colA) == rowB.get<std::string>(colB);
-        if (a_is_str || b_is_str)
-            return false;
-
-        auto da = cellToDouble(rowA, colA, layoutA);
-        auto db = cellToDouble(rowB, colB, layoutB);
-        if (!da.has_value() || !db.has_value())
-            return false;
-
-        if (tolerance > 0.0)
-            return std::fabs(da.value() - db.value()) <= tolerance;
-        return da.value() == db.value();
+            return a == b;
+        });
     }
 
     // ── cross-type comparison functions ─────────────────────────────
@@ -318,8 +218,8 @@ namespace bcsv_compare {
 
     /// Int vs float/double with precision guard.
     inline bool cmpIntVsFloat(const bcsv::Row& rowInt, size_t colInt, bcsv::ColumnType intType,
-                              const bcsv::Row& rowFlt, size_t colFlt, bcsv::ColumnType fltType,
-                              double tolerance, bool allowImprecise, bool inFloatSpace) {
+                              const bcsv::Row& rowFlt, size_t colFlt,
+                              double tolerance, bool allowImprecise) {
         int64_t  sVal = 0;
         uint64_t uVal = 0;
         extractIntVal(rowInt, colInt, intType, sVal, uVal);
@@ -334,56 +234,22 @@ namespace bcsv_compare {
                 return false;
         }
 
-        if (inFloatSpace) {
-            float fInt = isSignedInt(intType)
-                             ? static_cast<float>(sVal)
-                             : static_cast<float>(uVal);
-            float fFlt = 0;
-            (void)rowFlt.get(colFlt, fFlt);
-            if (std::isnan(fFlt))
-                return false;
-            return tolerance > 0.0
-                       ? std::fabs(static_cast<double>(fInt) - static_cast<double>(fFlt)) <= tolerance
-                       : fInt == fFlt;
-        } else {
-            double dInt = isSignedInt(intType)
-                              ? static_cast<double>(sVal)
-                              : static_cast<double>(uVal);
-            double dFlt = 0;
-            if (fltType == bcsv::ColumnType::FLOAT) {
-                float f = 0;
-                (void)rowFlt.get(colFlt, f);
-                dFlt = static_cast<double>(f);
-            } else {
-                (void)rowFlt.get(colFlt, dFlt);
-            }
-            if (std::isnan(dFlt))
-                return false;
-            return tolerance > 0.0
-                       ? std::fabs(dInt - dFlt) <= tolerance
-                       : dInt == dFlt;
-        }
+        const double dInt = isSignedInt(intType) ? static_cast<double>(sVal) : static_cast<double>(uVal);
+        double       dFlt = 0;
+        (void)rowFlt.get(colFlt, dFlt);
+        if (std::isnan(dFlt))
+            return false;
+        return tolerance > 0.0
+                   ? std::fabs(dInt - dFlt) <= tolerance
+                   : dInt == dFlt;
     }
 
-    /// FLOAT vs DOUBLE — widen to double.
-    inline bool cmpFloatVsDouble(const bcsv::Row& rowA, size_t colA, bcsv::ColumnType ta,
-                                 const bcsv::Row& rowB, size_t colB, bcsv::ColumnType tb,
-                                 double tolerance) {
+    /// Two floating-point types — widen to double.
+    inline bool cmpFloats(const bcsv::Row& rowA, size_t colA,
+                          const bcsv::Row& rowB, size_t colB, double tolerance) {
         double da = 0, db = 0;
-        if (ta == bcsv::ColumnType::FLOAT) {
-            float f = 0;
-            (void)rowA.get(colA, f);
-            da = static_cast<double>(f);
-        } else {
-            (void)rowA.get(colA, da);
-        }
-        if (tb == bcsv::ColumnType::FLOAT) {
-            float f = 0;
-            (void)rowB.get(colB, f);
-            db = static_cast<double>(f);
-        } else {
-            (void)rowB.get(colB, db);
-        }
+        (void)rowA.get(colA, da);
+        (void)rowB.get(colB, db);
         if (std::isnan(da))
             return std::isnan(db);
         return tolerance > 0.0
@@ -455,10 +321,6 @@ namespace bcsv_compare {
             uint64_t u = 0;
             extractIntVal(numRow, numCol, numType, s, u);
             numVal = isSignedInt(numType) ? static_cast<double>(s) : static_cast<double>(u);
-        } else if (numType == bcsv::ColumnType::FLOAT) {
-            float f = 0;
-            (void)numRow.get(numCol, f);
-            numVal = static_cast<double>(f);
         } else {
             (void)numRow.get(numCol, numVal);
         }
@@ -483,23 +345,11 @@ namespace bcsv_compare {
                 return cmpEqualInteger(rowA, colA, ta, rowB, colB, tb);
 
             case CompareTarget::PROMOTE_DOUBLE:
-                if (isFloat(ta) && isFloat(tb)) {
-                    return cmpFloatVsDouble(rowA, colA, ta, rowB, colB, tb, tolerance);
-                }
                 if (isInteger(ta))
-                    return cmpIntVsFloat(rowA, colA, ta, rowB, colB, tb,
-                                         tolerance, allowImprecise, false);
-                else
-                    return cmpIntVsFloat(rowB, colB, tb, rowA, colA, ta,
-                                         tolerance, allowImprecise, false);
-
-            case CompareTarget::PROMOTE_FLOAT:
-                if (isInteger(ta))
-                    return cmpIntVsFloat(rowA, colA, ta, rowB, colB, tb,
-                                         tolerance, allowImprecise, true);
-                else
-                    return cmpIntVsFloat(rowB, colB, tb, rowA, colA, ta,
-                                         tolerance, allowImprecise, true);
+                    return cmpIntVsFloat(rowA, colA, ta, rowB, colB, tolerance, allowImprecise);
+                if (isInteger(tb))
+                    return cmpIntVsFloat(rowB, colB, tb, rowA, colA, tolerance, allowImprecise);
+                return cmpFloats(rowA, colA, rowB, colB, tolerance);
 
             case CompareTarget::STR_VS_NUM:
                 if (!stringToValue)

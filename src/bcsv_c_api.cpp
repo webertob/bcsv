@@ -354,17 +354,12 @@ inline const char* row_cell_string(const bcsv::Row* r, int col, const char* fn) 
  * predicts.
  */
 BCSV_NOINLINE double row_cell_widen(const bcsv::Row* r, size_t idx, const char* fn) {
-    switch (r->layout().columnType(idx)) {
-        case bcsv::ColumnType::BOOL:   return r->get<bool>(idx) ? 1.0 : 0.0;
-        case bcsv::ColumnType::INT8:   return static_cast<double>(r->get<int8_t>(idx));
-        case bcsv::ColumnType::INT16:  return static_cast<double>(r->get<int16_t>(idx));
-        case bcsv::ColumnType::INT32:  return static_cast<double>(r->get<int32_t>(idx));
-        case bcsv::ColumnType::UINT8:  return static_cast<double>(r->get<uint8_t>(idx));
-        case bcsv::ColumnType::UINT16: return static_cast<double>(r->get<uint16_t>(idx));
-        case bcsv::ColumnType::UINT32: return static_cast<double>(r->get<uint32_t>(idx));
-        case bcsv::ColumnType::FLOAT:  return static_cast<double>(r->get<float>(idx));
-        default: [[unlikely]] row_type_error(fn, r, idx, "double (lossless-widened set: bool/int8..int32/uint8..uint32/float)");
-    }
+    return bcsv::visitColumnType(r->layout().columnType(idx), [&]<typename T>() -> double {
+        if constexpr (std::is_same_v<T, std::string> || std::is_same_v<T, int64_t> || std::is_same_v<T, uint64_t>)
+            row_type_error(fn, r, idx, "double (lossless-widened set: bool/int8..int32/uint8..uint32/float)");
+        else
+            return static_cast<double>(r->get<T>(idx));
+    });
 }
 
 BCSV_ALWAYS_INLINE double row_cell_to_double(
@@ -1759,33 +1754,9 @@ void bcsv_row_visit_const(const_bcsv_row_t row, size_t start_col, size_t count,
         }
         r->visitConst(start_col, [&](size_t col, auto&& val) {
             using T = std::decay_t<decltype(val)>;
-            if constexpr (std::is_same_v<T, bool>) {
-                bool v = val;
-                cb(col, BCSV_TYPE_BOOL, &v, user_data);
-            } else if constexpr (std::is_same_v<T, uint8_t>) {
-                cb(col, BCSV_TYPE_UINT8, &val, user_data);
-            } else if constexpr (std::is_same_v<T, uint16_t>) {
-                cb(col, BCSV_TYPE_UINT16, &val, user_data);
-            } else if constexpr (std::is_same_v<T, uint32_t>) {
-                cb(col, BCSV_TYPE_UINT32, &val, user_data);
-            } else if constexpr (std::is_same_v<T, uint64_t>) {
-                cb(col, BCSV_TYPE_UINT64, &val, user_data);
-            } else if constexpr (std::is_same_v<T, int8_t>) {
-                cb(col, BCSV_TYPE_INT8, &val, user_data);
-            } else if constexpr (std::is_same_v<T, int16_t>) {
-                cb(col, BCSV_TYPE_INT16, &val, user_data);
-            } else if constexpr (std::is_same_v<T, int32_t>) {
-                cb(col, BCSV_TYPE_INT32, &val, user_data);
-            } else if constexpr (std::is_same_v<T, int64_t>) {
-                cb(col, BCSV_TYPE_INT64, &val, user_data);
-            } else if constexpr (std::is_same_v<T, float>) {
-                cb(col, BCSV_TYPE_FLOAT, &val, user_data);
-            } else if constexpr (std::is_same_v<T, double>) {
-                cb(col, BCSV_TYPE_DOUBLE, &val, user_data);
-            } else if constexpr (std::is_same_v<T, std::string>) {
-                const char* cstr = val.c_str();
-                cb(col, BCSV_TYPE_STRING, cstr, user_data);
-            }
+            const auto type = static_cast<bcsv_type_t>(bcsv::toColumnType<T>());
+            if constexpr (std::is_same_v<T, std::string>) cb(col, type, val.c_str(), user_data);
+            else                                          cb(col, type, &val, user_data);
         }, count);
     } catch (const std::exception& ex) {
         set_last_error("bcsv_row_visit_const", ex);
@@ -1957,39 +1928,21 @@ namespace {
 // Helper: fill one cell from row into a column-oriented typed buffer at offset row_idx.
 inline void fill_column_cell(const bcsv::Row& row, size_t col,
                              bcsv::ColumnType type, void* buf, size_t row_idx) {
-    switch (type) {
-    case bcsv::ColumnType::BOOL:   static_cast<bool*>(buf)[row_idx]     = row.get<bool>(col);     break;
-    case bcsv::ColumnType::UINT8:  static_cast<uint8_t*>(buf)[row_idx]  = row.get<uint8_t>(col);  break;
-    case bcsv::ColumnType::UINT16: static_cast<uint16_t*>(buf)[row_idx] = row.get<uint16_t>(col); break;
-    case bcsv::ColumnType::UINT32: static_cast<uint32_t*>(buf)[row_idx] = row.get<uint32_t>(col); break;
-    case bcsv::ColumnType::UINT64: static_cast<uint64_t*>(buf)[row_idx] = row.get<uint64_t>(col); break;
-    case bcsv::ColumnType::INT8:   static_cast<int8_t*>(buf)[row_idx]   = row.get<int8_t>(col);   break;
-    case bcsv::ColumnType::INT16:  static_cast<int16_t*>(buf)[row_idx]  = row.get<int16_t>(col);  break;
-    case bcsv::ColumnType::INT32:  static_cast<int32_t*>(buf)[row_idx]  = row.get<int32_t>(col);  break;
-    case bcsv::ColumnType::INT64:  static_cast<int64_t*>(buf)[row_idx]  = row.get<int64_t>(col);  break;
-    case bcsv::ColumnType::FLOAT:  static_cast<float*>(buf)[row_idx]    = row.get<float>(col);    break;
-    case bcsv::ColumnType::DOUBLE: static_cast<double*>(buf)[row_idx]   = row.get<double>(col);   break;
-    default: break; // STRING handled separately
-    }
+    if (type == bcsv::ColumnType::VOID) return;
+    bcsv::visitColumnType(type, [&]<typename T>() {
+        if constexpr (!std::is_same_v<T, std::string>)   // handled separately
+            static_cast<T*>(buf)[row_idx] = row.get<T>(col);
+    });
 }
 
 // Helper: fill one cell from column-oriented typed buffer at row_idx into a row.
 inline void fill_row_cell(bcsv::Row& row, size_t col,
                           bcsv::ColumnType type, const void* buf, size_t row_idx) {
-    switch (type) {
-    case bcsv::ColumnType::BOOL:   row.set(col, static_cast<const bool*>(buf)[row_idx]);     break;
-    case bcsv::ColumnType::UINT8:  row.set(col, static_cast<const uint8_t*>(buf)[row_idx]);  break;
-    case bcsv::ColumnType::UINT16: row.set(col, static_cast<const uint16_t*>(buf)[row_idx]); break;
-    case bcsv::ColumnType::UINT32: row.set(col, static_cast<const uint32_t*>(buf)[row_idx]); break;
-    case bcsv::ColumnType::UINT64: row.set(col, static_cast<const uint64_t*>(buf)[row_idx]); break;
-    case bcsv::ColumnType::INT8:   row.set(col, static_cast<const int8_t*>(buf)[row_idx]);   break;
-    case bcsv::ColumnType::INT16:  row.set(col, static_cast<const int16_t*>(buf)[row_idx]);  break;
-    case bcsv::ColumnType::INT32:  row.set(col, static_cast<const int32_t*>(buf)[row_idx]);  break;
-    case bcsv::ColumnType::INT64:  row.set(col, static_cast<const int64_t*>(buf)[row_idx]);  break;
-    case bcsv::ColumnType::FLOAT:  row.set(col, static_cast<const float*>(buf)[row_idx]);    break;
-    case bcsv::ColumnType::DOUBLE: row.set(col, static_cast<const double*>(buf)[row_idx]);   break;
-    default: break; // STRING handled separately
-    }
+    if (type == bcsv::ColumnType::VOID) return;
+    bcsv::visitColumnType(type, [&]<typename T>() {
+        if constexpr (!std::is_same_v<T, std::string>)   // handled separately
+            row.set(col, static_cast<const T*>(buf)[row_idx]);
+    });
 }
 
 } // namespace

@@ -15,6 +15,9 @@
  *
  * Provides cell-by-cell row comparison with optional float tolerance,
  * mismatch tracking, and human-readable / JSON reporting.
+ *
+ * benchmark/compare_versions.py compiles this file with the headers of older releases too,
+ * so it may only use what they have.
  */
 
 #include <bcsv/bcsv.h>
@@ -36,6 +39,18 @@ struct ValidationMismatch {
     std::string type;
 };
 
+/// The text of a cell in reports.
+inline std::string stringifyCell(const bcsv::Row& row, size_t col) {
+    std::ostringstream ss;
+    row.visitConst(col, [&](size_t, const auto& v) {
+        using T = std::decay_t<decltype(v)>;
+        if constexpr (std::is_same_v<T, int8_t> || std::is_same_v<T, uint8_t>) ss << static_cast<int>(v);
+        else if constexpr (std::is_same_v<T, bool>)                            ss << (v ? "true" : "false");
+        else                                                                   ss << v;
+    });
+    return ss.str();
+}
+
 /**
  * @brief Validates that two rows match cell-by-cell with optional float tolerance.
  *
@@ -54,39 +69,18 @@ public:
                      const bcsv::Layout& layout)
     {
         bool match = false;
-        bcsv::ColumnType ct = layout.columnType(colIdx);
-
-        switch (ct) {
-            case bcsv::ColumnType::BOOL:   match = (expected.get<bool>(colIdx)     == actual.get<bool>(colIdx));     break;
-            case bcsv::ColumnType::INT8:   match = (expected.get<int8_t>(colIdx)   == actual.get<int8_t>(colIdx));   break;
-            case bcsv::ColumnType::INT16:  match = (expected.get<int16_t>(colIdx)  == actual.get<int16_t>(colIdx));  break;
-            case bcsv::ColumnType::INT32:  match = (expected.get<int32_t>(colIdx)  == actual.get<int32_t>(colIdx));  break;
-            case bcsv::ColumnType::INT64:  match = (expected.get<int64_t>(colIdx)  == actual.get<int64_t>(colIdx));  break;
-            case bcsv::ColumnType::UINT8:  match = (expected.get<uint8_t>(colIdx)  == actual.get<uint8_t>(colIdx));  break;
-            case bcsv::ColumnType::UINT16: match = (expected.get<uint16_t>(colIdx) == actual.get<uint16_t>(colIdx)); break;
-            case bcsv::ColumnType::UINT32: match = (expected.get<uint32_t>(colIdx) == actual.get<uint32_t>(colIdx)); break;
-            case bcsv::ColumnType::UINT64: match = (expected.get<uint64_t>(colIdx) == actual.get<uint64_t>(colIdx)); break;
-            case bcsv::ColumnType::FLOAT:
+        expected.visitConst(colIdx, [&](size_t, const auto& e) {
+            using T = std::decay_t<decltype(e)>;
+            const auto& a = actual.get<T>(colIdx);
+            match = e == a;
+            if constexpr (!std::is_integral_v<T> && !std::is_same_v<T, std::string>) {
                 if (float_tol_ > 0.0)
-                    match = std::fabs(static_cast<double>(expected.get<float>(colIdx)) -
-                                     static_cast<double>(actual.get<float>(colIdx))) <= float_tol_;
-                else
-                    match = (expected.get<float>(colIdx) == actual.get<float>(colIdx));
-                break;
-            case bcsv::ColumnType::DOUBLE:
-                if (float_tol_ > 0.0)
-                    match = std::fabs(expected.get<double>(colIdx) - actual.get<double>(colIdx)) <= float_tol_;
-                else
-                    match = (expected.get<double>(colIdx) == actual.get<double>(colIdx));
-                break;
-            case bcsv::ColumnType::STRING:
-                match = (expected.get<std::string>(colIdx) == actual.get<std::string>(colIdx));
-                break;
-            default: break;
-        }
+                    match = std::fabs(static_cast<double>(e) - static_cast<double>(a)) <= float_tol_;
+            }
+        });
 
         if (!match && mismatches_.size() < max_errors_) {
-            recordMismatch(rowIdx, colIdx, ct, expected, actual);
+            recordMismatch(rowIdx, colIdx, layout.columnType(colIdx), expected, actual);
         }
         return match;
     }
@@ -153,23 +147,8 @@ private:
         m.col  = colIdx;
         m.type = bcsv::toString(ct);
 
-        auto stringify = [](const bcsv::Row& row, size_t col) -> std::string {
-            std::string result;
-            row.visitConst(col, [&](size_t, const auto& v) {
-                std::ostringstream ss;
-                using VT = std::decay_t<decltype(v)>;
-                if constexpr (std::is_same_v<VT, int8_t> || std::is_same_v<VT, uint8_t>)
-                    ss << static_cast<int>(v);
-                else if constexpr (std::is_same_v<VT, bool>)
-                    ss << (v ? "true" : "false");
-                else
-                    ss << v;
-                result = ss.str();
-            });
-            return result;
-        };
-        m.expected = stringify(expected, colIdx);
-        m.actual   = stringify(actual, colIdx);
+        m.expected = stringifyCell(expected, colIdx);
+        m.actual   = stringifyCell(actual, colIdx);
         mismatches_.push_back(std::move(m));
     }
 

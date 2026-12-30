@@ -122,6 +122,13 @@ namespace bcsv {
             bool& cond_result,
             Row* output_row);
 
+        /// Runs LOAD_xxx for a column of type T with the operands at `ip`. Returns their end.
+        template<typename T, typename Accessor>
+        BCSV_ALWAYS_INLINE const uint8_t* load(const uint8_t* ip, const Accessor& rows, const SamplerBytecode& bc);
+
+        /// Runs EMIT: stores `value` in a cell of the output row.
+        void emit(Row& row, uint16_t col, const SamplerValue& value, const SamplerBytecode& bc);
+
         // ── Stack operations ────────────────────────────────────────
 
         // No checks here: dispatch() only runs verified programs, and

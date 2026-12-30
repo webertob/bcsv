@@ -502,51 +502,17 @@ namespace bcsv {
         const uint32_t*   offsets = layout_.columnOffsets().data();
 
         for (size_t i = startIndex; i < endIndex; ++i) {
-            const ColumnType type = types[i];
             const uint32_t offset = offsets[i];
-            
-            switch(type) {
-                case ColumnType::BOOL: {
+            visitColumnType(types[i], [&]<typename T>() BCSV_INLINE_LAMBDA {
+                if constexpr (std::is_same_v<T, bool>) {
                     bool val = bits_[offset];
                     visitor(i, val);
-                    break;
-                }
-                case ColumnType::INT8:
-                    visitor(i, *reinterpret_cast<const int8_t*>(&data_[offset]));
-                    break;
-                case ColumnType::INT16:
-                    visitor(i, *reinterpret_cast<const int16_t*>(&data_[offset]));
-                    break;
-                case ColumnType::INT32:
-                    visitor(i, *reinterpret_cast<const int32_t*>(&data_[offset]));
-                    break;
-                case ColumnType::INT64:
-                    visitor(i, *reinterpret_cast<const int64_t*>(&data_[offset]));
-                    break;
-                case ColumnType::UINT8:
-                    visitor(i, *reinterpret_cast<const uint8_t*>(&data_[offset]));
-                    break;
-                case ColumnType::UINT16:
-                    visitor(i, *reinterpret_cast<const uint16_t*>(&data_[offset]));
-                    break;
-                case ColumnType::UINT32:
-                    visitor(i, *reinterpret_cast<const uint32_t*>(&data_[offset]));
-                    break;
-                case ColumnType::UINT64:
-                    visitor(i, *reinterpret_cast<const uint64_t*>(&data_[offset]));
-                    break;
-                case ColumnType::FLOAT:
-                    visitor(i, *reinterpret_cast<const float*>(&data_[offset]));
-                    break;
-                case ColumnType::DOUBLE:
-                    visitor(i, *reinterpret_cast<const double*>(&data_[offset]));
-                    break;
-                case ColumnType::STRING:
+                } else if constexpr (std::is_same_v<T, std::string>) {
                     visitor(i, strg_[offset]);
-                    break;
-                default: [[unlikely]]
-                    throw std::runtime_error("Row::visit() unsupported column type");
-            }
+                } else {
+                    visitor(i, *reinterpret_cast<const T*>(&data_[offset]));
+                }
+            });
         }
     }
 
@@ -578,57 +544,20 @@ namespace bcsv {
         const uint32_t*   offsets = layout_.columnOffsets().data();
 
         for (size_t i = startIndex; i < endIndex; ++i) {
-            const ColumnType type = types[i];
             const uint32_t offset = offsets[i];
-
-            if (type == ColumnType::BOOL) {
-                bool val = bits_[offset];
-                visitor(i, val);
-                bits_[offset] = val;  // Write back
-            } else if (type == ColumnType::STRING) {
-                std::string& str = strg_[offset];
-                visitor(i, str);
-                detail::enforceStringLimit(str);
-            } else {
-                auto dispatch = [&](auto& value) {
-                    visitor(i, value);
-                };
-
-                switch(type) {
-                    case ColumnType::INT8:
-                        dispatch(*reinterpret_cast<int8_t*>(&data_[offset]));
-                        break;
-                    case ColumnType::INT16:
-                        dispatch(*reinterpret_cast<int16_t*>(&data_[offset]));
-                        break;
-                    case ColumnType::INT32:
-                        dispatch(*reinterpret_cast<int32_t*>(&data_[offset]));
-                        break;
-                    case ColumnType::INT64:
-                        dispatch(*reinterpret_cast<int64_t*>(&data_[offset]));
-                        break;
-                    case ColumnType::UINT8:
-                        dispatch(*reinterpret_cast<uint8_t*>(&data_[offset]));
-                        break;
-                    case ColumnType::UINT16:
-                        dispatch(*reinterpret_cast<uint16_t*>(&data_[offset]));
-                        break;
-                    case ColumnType::UINT32:
-                        dispatch(*reinterpret_cast<uint32_t*>(&data_[offset]));
-                        break;
-                    case ColumnType::UINT64:
-                        dispatch(*reinterpret_cast<uint64_t*>(&data_[offset]));
-                        break;
-                    case ColumnType::FLOAT:
-                        dispatch(*reinterpret_cast<float*>(&data_[offset]));
-                        break;
-                    case ColumnType::DOUBLE:
-                        dispatch(*reinterpret_cast<double*>(&data_[offset]));
-                        break;
-                    default: [[unlikely]]
-                        throw std::runtime_error("Row::visit() unsupported column type");
+            visitColumnType(types[i], [&]<typename T>() BCSV_INLINE_LAMBDA {
+                if constexpr (std::is_same_v<T, bool>) {
+                    bool val = bits_[offset];
+                    visitor(i, val);
+                    bits_[offset] = val;  // Write back
+                } else if constexpr (std::is_same_v<T, std::string>) {
+                    std::string& str = strg_[offset];
+                    visitor(i, str);
+                    detail::enforceStringLimit(str);
+                } else {
+                    visitor(i, *reinterpret_cast<T*>(&data_[offset]));
                 }
-            }
+            });
         }
     }
 

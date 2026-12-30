@@ -28,6 +28,19 @@
 
 namespace bcsv {
 
+namespace detail {
+    /// memcpy() of a cell. With a size that is no constant, GCC calls the library for each cell.
+    BCSV_ALWAYS_INLINE void copyCell(std::byte* dst, const std::byte* src, size_t size) {
+        switch (size) {
+            case 1:  std::memcpy(dst, src, 1); break;
+            case 2:  std::memcpy(dst, src, 2); break;
+            case 4:  std::memcpy(dst, src, 4); break;
+            case 8:  std::memcpy(dst, src, 8); break;
+            default: break;   // VOID
+        }
+    }
+}
+
 // ════════════════════════════════════════════════════════════════════════════
 // Primary template: RowCodecFlat001<Layout> — dynamic layout
 // ════════════════════════════════════════════════════════════════════════════
@@ -115,7 +128,7 @@ inline std::span<std::byte> RowCodecFlat001<LayoutType>::serialize(
             }
         } else {
             const size_t len = sizeOf(type);
-            std::memcpy(&buffer[wire_off], &row.data_[off], len);
+            detail::copyCell(&buffer[wire_off], &row.data_[off], len);
             wire_off += len;
         }
     }
@@ -177,7 +190,7 @@ inline void RowCodecFlat001<LayoutType>::deserialize(
             }
         } else {
             const size_t len = sizeOf(type);
-            std::memcpy(&row.data_[off], &buffer[wire_off], len);
+            detail::copyCell(&row.data_[off], &buffer[wire_off], len);
             wire_off += len;
         }
     }

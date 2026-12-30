@@ -41,6 +41,14 @@
     #define BCSV_ALWAYS_INLINE inline
 #endif
 
+// The same for a lambda, between its parameters and its body. GCC makes real calls of the
+// lambdas passed to visitColumnType(), and reading CSV files took 5 % longer (measured, GCC 15).
+#if defined(__GNUC__) || defined(__clang__)
+    #define BCSV_INLINE_LAMBDA __attribute__((always_inline))
+#else
+    #define BCSV_INLINE_LAMBDA
+#endif
+
 // Cold-path counterpiece: keeps an outlined helper OUT of the caller's inline
 // budget (see e.g. row_cell_widen in the C API). Same rationale as
 // BCSV_ALWAYS_INLINE — the portable spelling compiles on MSVC, GCC and Clang.
@@ -361,54 +369,9 @@ namespace bcsv {
         else static_assert(ALWAYS_FALSE<T>, "Unsupported type");
     };
 
-    // Base template
-    template<ColumnType Type>
-    struct GetTypeT {
-        using type = void; // Invalid by default
-    };
-
-    // Specializations
-    template<> struct GetTypeT< ColumnType::BOOL   > { using type = bool;     };
-    template<> struct GetTypeT< ColumnType::UINT8  > { using type = uint8_t;  };
-    template<> struct GetTypeT< ColumnType::UINT16 > { using type = uint16_t; };
-    template<> struct GetTypeT< ColumnType::UINT32 > { using type = uint32_t; };
-    template<> struct GetTypeT< ColumnType::UINT64 > { using type = uint64_t; };
-    template<> struct GetTypeT< ColumnType::INT8   > { using type = int8_t;   };
-    template<> struct GetTypeT< ColumnType::INT16  > { using type = int16_t;  };
-    template<> struct GetTypeT< ColumnType::INT32  > { using type = int32_t;  };
-    template<> struct GetTypeT< ColumnType::INT64  > { using type = int64_t;  };
-    template<> struct GetTypeT< ColumnType::FLOAT  > { using type = float;    };
-    template<> struct GetTypeT< ColumnType::DOUBLE > { using type = double;   };
-    template<> struct GetTypeT< ColumnType::STRING > { using type = std::string; };
-
-    inline constexpr ColumnType toColumnType(const ValueType& value) {
-        return std::visit([](auto&& arg) -> ColumnType {
-            using T = std::decay_t<decltype(arg)>;
-            return toColumnType<T>();
-        }, value);
-    }
-
-    // Helper functions for type conversion
-    inline constexpr ColumnType toColumnType(const std::string& typeString) {
-        if (typeString == "bool")   return ColumnType::BOOL;
-        if (typeString == "uint8")  return ColumnType::UINT8;
-        if (typeString == "uint16") return ColumnType::UINT16;
-        if (typeString == "uint32") return ColumnType::UINT32;
-        if (typeString == "uint64") return ColumnType::UINT64;
-        if (typeString == "int8")   return ColumnType::INT8;
-        if (typeString == "int16")  return ColumnType::INT16;
-        if (typeString == "int32")  return ColumnType::INT32;
-        if (typeString == "int64")  return ColumnType::INT64;
-        if (typeString == "float")  return ColumnType::FLOAT;
-        if (typeString == "double") return ColumnType::DOUBLE;
-        if (typeString == "string") return ColumnType::STRING;
-        if (typeString == "void" || typeString.empty())  return ColumnType::VOID;
-        throw std::invalid_argument("Unknown type: " + typeString);  // Fail loud
-    }
-
     /// Calls fn.template operator()<T>() with the C++ type of a column. Throws for VOID and unknown types.
     template<typename Fn>
-    constexpr decltype(auto) visitColumnType(ColumnType type, Fn&& fn) {
+    BCSV_ALWAYS_INLINE constexpr decltype(auto) visitColumnType(ColumnType type, Fn&& fn) {
         switch (type) {
             case ColumnType::BOOL:   return fn.template operator()<bool>();
             case ColumnType::UINT8:  return fn.template operator()<uint8_t>();
@@ -426,39 +389,22 @@ namespace bcsv {
         }
     }
 
+    /// 1 for VOID.
     inline constexpr size_t alignOf(ColumnType type) {
-        switch (type) {
-            case ColumnType::BOOL:   return alignof(bool);
-            case ColumnType::UINT8:  return alignof(uint8_t);
-            case ColumnType::UINT16: return alignof(uint16_t);
-            case ColumnType::UINT32: return alignof(uint32_t);
-            case ColumnType::UINT64: return alignof(uint64_t);
-            case ColumnType::INT8:   return alignof(int8_t);
-            case ColumnType::INT16:  return alignof(int16_t);
-            case ColumnType::INT32:  return alignof(int32_t);
-            case ColumnType::INT64:  return alignof(int64_t);
-            case ColumnType::FLOAT:  return alignof(float);
-            case ColumnType::DOUBLE: return alignof(double);
-            case ColumnType::STRING: return alignof(std::string);
-            default: return 1; // Default to 1 for unknown types
-        }
+        if (type == ColumnType::VOID) return 1;
+        return visitColumnType(type, []<typename T>() { return alignof(T); });
     }
 
+    /// 0 for VOID. A switch over constants, because Flat001 asks for the size of every cell.
     inline constexpr size_t sizeOf(ColumnType type) {
         switch (type) {
-            case ColumnType::BOOL:   return sizeof(bool);
-            case ColumnType::UINT8:  return sizeof(uint8_t);
-            case ColumnType::UINT16: return sizeof(uint16_t);
-            case ColumnType::UINT32: return sizeof(uint32_t);
-            case ColumnType::UINT64: return sizeof(uint64_t);
-            case ColumnType::INT8:   return sizeof(int8_t);
-            case ColumnType::INT16:  return sizeof(int16_t);
-            case ColumnType::INT32:  return sizeof(int32_t);
-            case ColumnType::INT64:  return sizeof(int64_t);
-            case ColumnType::FLOAT:  return sizeof(float);
-            case ColumnType::DOUBLE: return sizeof(double);
+            case ColumnType::BOOL:
+            case ColumnType::UINT8:  case ColumnType::INT8: return 1;
+            case ColumnType::UINT16: case ColumnType::INT16: return 2;
+            case ColumnType::UINT32: case ColumnType::INT32: case ColumnType::FLOAT:  return 4;
+            case ColumnType::UINT64: case ColumnType::INT64: case ColumnType::DOUBLE: return 8;
             case ColumnType::STRING: return sizeof(std::string);
-            default: return 0; // Default to 0 for unknown types
+            default:                 return 0;
         }
     }
 
@@ -526,13 +472,6 @@ namespace bcsv {
     }
 
     namespace detail {
-        // Validation helper: allows templates to check if type is std::variant
-        template<typename T> struct is_variant : std::false_type {};
-        template<typename... Args> struct is_variant<std::variant<Args...>> : std::true_type {};
-
-        template<typename T>
-        inline constexpr bool is_variant_v = is_variant<T>::value;
-
         // Validation helper: Checks if T is an alternative in std::variant<Types...>
         template <typename T, typename Variant> struct is_in_variant;
 
@@ -542,24 +481,9 @@ namespace bcsv {
         template <typename T, typename Variant>
         constexpr bool is_in_variant_v = is_in_variant<T, Variant>::value;
 
-        // Helper to check if a type is supported by BCSV (primitive types only, no string)
+        /// A column type other than string.
         template<typename T>
-        struct is_primitive : std::false_type {};
-
-        template<> struct is_primitive<bool>     : std::true_type {};
-        template<> struct is_primitive<int8_t>   : std::true_type {};
-        template<> struct is_primitive<int16_t>  : std::true_type {};
-        template<> struct is_primitive<int32_t>  : std::true_type {};
-        template<> struct is_primitive<int64_t>  : std::true_type {};
-        template<> struct is_primitive<uint8_t>  : std::true_type {};
-        template<> struct is_primitive<uint16_t> : std::true_type {};
-        template<> struct is_primitive<uint32_t> : std::true_type {};
-        template<> struct is_primitive<uint64_t> : std::true_type {};
-        template<> struct is_primitive<float>    : std::true_type {};
-        template<> struct is_primitive<double>   : std::true_type {};
-
-        template<typename T>
-        inline constexpr bool is_primitive_v = is_primitive<T>::value;
+        inline constexpr bool is_primitive_v = is_in_variant_v<T, ValueType> && !std::is_same_v<T, std::string>;
 
         // Helper to check if a type is a string-like type
         template<typename T>

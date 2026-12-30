@@ -148,21 +148,7 @@ inline void printVersion(const std::string& tool, std::ostream& os = std::cout) 
 
 /// Convert ColumnType to human-readable string.
 inline std::string columnTypeStr(bcsv::ColumnType type) {
-    switch (type) {
-        case bcsv::ColumnType::BOOL:   return "bool";
-        case bcsv::ColumnType::INT8:   return "int8";
-        case bcsv::ColumnType::UINT8:  return "uint8";
-        case bcsv::ColumnType::INT16:  return "int16";
-        case bcsv::ColumnType::UINT16: return "uint16";
-        case bcsv::ColumnType::INT32:  return "int32";
-        case bcsv::ColumnType::UINT32: return "uint32";
-        case bcsv::ColumnType::INT64:  return "int64";
-        case bcsv::ColumnType::UINT64: return "uint64";
-        case bcsv::ColumnType::FLOAT:  return "float";
-        case bcsv::ColumnType::DOUBLE: return "double";
-        case bcsv::ColumnType::STRING: return "string";
-        default:                       return "unknown";
-    }
+    return type == bcsv::ColumnType::VOID ? "unknown" : std::string(bcsv::toString(type));
 }
 
 // ── formatBytes ────────────────────────────────────────────────────
@@ -540,51 +526,6 @@ inline std::string jsonStr(const std::string& s) {
     }
     out += '"';
     return out;
-}
-
-// ── Column type classification ────────────────────────────────────
-
-/// True for BOOL and every fixed-width integer type.
-inline bool isIntegerType(bcsv::ColumnType t) noexcept {
-    switch (t) {
-        case bcsv::ColumnType::BOOL:
-        case bcsv::ColumnType::INT8:   case bcsv::ColumnType::INT16:
-        case bcsv::ColumnType::INT32:  case bcsv::ColumnType::INT64:
-        case bcsv::ColumnType::UINT8:  case bcsv::ColumnType::UINT16:
-        case bcsv::ColumnType::UINT32: case bcsv::ColumnType::UINT64:
-            return true;
-        default:
-            return false;
-    }
-}
-
-inline bool isSignedIntType(bcsv::ColumnType t) noexcept {
-    switch (t) {
-        case bcsv::ColumnType::INT8:  case bcsv::ColumnType::INT16:
-        case bcsv::ColumnType::INT32: case bcsv::ColumnType::INT64:
-            return true;
-        default:
-            return false;
-    }
-}
-
-inline bool isUnsignedIntType(bcsv::ColumnType t) noexcept {
-    switch (t) {
-        case bcsv::ColumnType::UINT8:  case bcsv::ColumnType::UINT16:
-        case bcsv::ColumnType::UINT32: case bcsv::ColumnType::UINT64:
-            return true;
-        default:
-            return false;
-    }
-}
-
-inline bool isFloatType(bcsv::ColumnType t) noexcept {
-    return t == bcsv::ColumnType::FLOAT || t == bcsv::ColumnType::DOUBLE;
-}
-
-/// Every type except VOID is a legal cast source/target.
-inline bool isCastableType(bcsv::ColumnType t) noexcept {
-    return t != bcsv::ColumnType::VOID;
 }
 
 // ── Type-name parsing (canonical names + aliases) ─────────────────
