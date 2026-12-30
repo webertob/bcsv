@@ -167,6 +167,18 @@ namespace bcsv {
         }
 
         try {
+            // Clamp the compression level once and use the same value for both
+            // the header and file-codec selection.  A raw uint8_t cast turned
+            // e.g. 256 into 0 (raw codec) while the header clamped it to 9
+            // (LZ4 codec), producing a file the reader could not read back.
+            const size_t safeCompressionLevel = std::min<size_t>(compressionLevel, 9);
+
+            // The row-codec flags come from the compile-time codec, not from the
+            // caller.  Any other invalid flag is an error, found before anything
+            // on the disk is created or overwritten.
+            const FileFlags safeFlags = (flags & ~detail::WRITER_OWNED_FLAGS) | RowCodecFileFlags<CodecType>::value;
+            detail::validateFlags(static_cast<uint8_t>(safeCompressionLevel), safeFlags);
+
             // Convert to absolute path for consistent handling
             FilePath absolutePath = std::filesystem::absolute(filepath);
 
@@ -198,18 +210,7 @@ namespace bcsv {
                 throw std::runtime_error(err_msg_);
             }
 
-            // Clamp the compression level once and use the same value for both
-            // the header and file-codec selection.  A raw uint8_t cast turned
-            // e.g. 256 into 0 (raw codec) while the header clamped it to 9
-            // (LZ4 codec), producing a file the reader could not read back.
-            const size_t safeCompressionLevel = std::min<size_t>(compressionLevel, 9);
             file_header_ = FileHeader(layout().columnCount(), safeCompressionLevel);
-
-            // The row-codec flags come from the compile-time codec, not from the
-            // caller.  Any other invalid flag is an error, found before an
-            // existing file is overwritten.
-            const FileFlags safeFlags = (flags & ~detail::WRITER_OWNED_FLAGS) | RowCodecFileFlags<CodecType>::value;
-            detail::validateFlags(static_cast<uint8_t>(safeCompressionLevel), safeFlags);
             file_header_.setFlags(safeFlags);
             // Compute the packet size without overflowing blockSizeKB * 1024
             // (std::clamp would otherwise accept the wrapped small value).

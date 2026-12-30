@@ -6,8 +6,8 @@ Tests for the BCSV C++20 library, C API and CLI tools.
 
 - **Framework:** Google Test (GTest) for C++ tests; four standalone C programs for
   the C API; pytest for CLI integration.
-- **What CTest registers:** every GTest case (over 1,050, compiled from **36
-  `.cpp` sources**, plus the optional `lz4_stress_test.cpp` behind
+- **What CTest registers:** every GTest case (over 1,050, compiled from **38
+  `.cpp` sources** and those in `v16/`, plus the optional `lz4_stress_test.cpp` behind
   `BCSV_ENABLE_STRESS_TESTS=ON`), 4 C API executables, 1 ELF export-surface
   script test, 11 self-validating examples, and on Linux/macOS 7 Python
   integration entries (6 on Windows). `ctest -N` prints the exact list. See
@@ -20,7 +20,7 @@ Tests for the BCSV C++20 library, C API and CLI tools.
 > **Orphan note:** `tests/vle_test.cpp` exists in the source tree but is **not
 > listed in `tests/CMakeLists.txt`** and is not compiled or run. VLE coverage
 > lives in `vle_template_test.cpp` and the codec/row tests. Treat `vle_test.cpp`
-> as orphaned; do not count it among the 36 compiled sources.
+> as orphaned; do not count it among the 38 compiled sources.
 
 ---
 

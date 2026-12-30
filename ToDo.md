@@ -133,16 +133,14 @@ planning brief for 1.6.0; the items below track the corresponding open work
       P/Invoke surface and the managed wrappers in CI, so this one is on CI, not only on
       the release checklist.
       **Prerequisites inside the library, from auditing the header-parse path 2026-08-25:**
-      * `Reader::readFileHeader()` gates the version (VERSIONING.md Rule B), which is what makes
-        a new header section safe for existing readers — a 1.5.x reader refuses a 1.6.0 file
-        outright rather than reading packets from an offset the new section moved. Now covered by
+      * `FileHeader::readFromBinary()` gates the version (VERSIONING.md Rule B) and refuses flags
+        it does not know, for every reader and tool, which is what makes a new header section
+        safe for existing readers — a 1.5.x reader refuses a 1.6.0 file outright rather than
+        reading packets from an offset the new section moved. Now covered by
         `tests/version_gate_test.cpp`; keep it passing.
-      * `FileHeader::readFromBinary` does **not** validate `FileFlags`, so the new metadata bit is
-        not itself a gate. The `version::MINOR` bump is the gate; the bit only says what is there.
-      * `src/tools/bcsvRepair.cpp` calls `readFromBinary` directly, outside that gate, and locates
-        the first packet with `FileHeader::getBinarySize(layout)` — a layout-only computation that
-        a metadata section invalidates. Both must be updated with the section, or repair will
-        misparse exactly the files this item creates.
+      * `src/tools/bcsvRepair.cpp` locates the first packet with `FileHeader::getBinarySize(layout)`
+        — a layout-only computation that a metadata section invalidates. It must be updated with
+        the section, or repair will misparse exactly the files this item creates.
 - [ ] E13: **Record source nullability, do not restore it** (raised 2026-08-24 by T13, decided
       2026-08-25) — `parquet_to_bcsv(null_policy="nan")` fills Parquet nulls with NaN, and the
       obvious symmetry for `bcsv_to_parquet` — turn every float NaN back into a null — is wrong:

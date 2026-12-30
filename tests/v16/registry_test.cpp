@@ -86,6 +86,7 @@ TEST(FileFlagRules, FlagsSelectTheCodecs) {
 TEST(FileFlagRules, UnimplementedCodecsAreRefused) {
     const Layout layout({{"x", ColumnType::INT32}});
     RowCodecDispatch<Layout> rowCodec;
+    rowCodec.setup(RowCodecId::FLAT001, layout);   // a codec bound before does not stay with the new layout
     EXPECT_NE(errorOf([&] { rowCodec.setup(RowCodecId::DELTA003, layout); }).find("delta_sparse"), std::string::npos);
     EXPECT_FALSE(rowCodec.isSetup());
     FileCodecDispatch fileCodec;
@@ -130,6 +131,15 @@ TEST(WriterFlags, EachBitIsStoredReplacedOrRefused) {
     check.operator()<WriterDelta<Layout>>(0x0010);
 }
 
+TEST(WriterFlags, ARefusedOpenCreatesNoDirectory) {
+    const bcsv_test::ScopedTempDir dir("writer_no_dir");
+    const fs::path parent = dir.path() / "new" / "deep";
+    Writer<Layout> writer(Layout({{"x", ColumnType::INT32}}));
+    EXPECT_FALSE(writer.open(parent / "a.bcsv", true, 1, 64, FileFlags::BATCH_COMPRESS | static_cast<FileFlags>(0x8000)));
+    EXPECT_FALSE(fs::exists(dir.path() / "new"));
+    EXPECT_TRUE(writer.open(parent / "a.bcsv", true)) << writer.getErrorMsg();
+}
+
 // ── Column types ────────────────────────────────────────────────────────────
 
 TEST(ColumnTypes, SmallFloatsAreNamedAndRefused) {
@@ -138,9 +148,9 @@ TEST(ColumnTypes, SmallFloatsAreNamedAndRefused) {
                                                         {ColumnType::FLOAT8_E5M2, "float8_e5m2"}};
     for (const auto& [type, name] : types) {
         EXPECT_EQ(toString(type), name);
-        EXPECT_NE(errorOf([&, t = type] { detail::requireKnownType(t); }).find(name + " is not implemented"), std::string::npos);
+        EXPECT_EQ(errorOf([&, t = type] { detail::requireKnownType(t, 7); }).find("Column type " + name + " at column index 7 is not implemented"), 0u);
         // A file of 1.5 cannot have them at all.
-        EXPECT_NE(errorOf([&, t = type] { detail::requireKnownType(t, BCSV_MAGIC); }).find("Invalid column type"), std::string::npos);
+        EXPECT_NE(errorOf([&, t = type] { detail::requireKnownType(t, 0, BCSV_MAGIC); }).find("Invalid column type"), std::string::npos);
     }
     static_assert(detail::storageType(ColumnType::FLOAT16) == ColumnType::UINT16);
     static_assert(detail::storageType(ColumnType::FLOAT8_E4M3) == ColumnType::UINT8);
@@ -165,18 +175,19 @@ TEST(ColumnTypes, FileWithATypeWithoutImplementationIsRefused) {
     const bcsv_test::ScopedTempDir dir("column_types");
     const fs::path file = dir.path() / "type.bcsv";
     {
-        Writer<Layout> writer(Layout({{"x", ColumnType::UINT16}}));
+        Writer<Layout> writer(Layout({{"a", ColumnType::BOOL}, {"x", ColumnType::UINT16}}));
         ASSERT_TRUE(writer.open(file, true)) << writer.getErrorMsg();
     }
     const Bytes good = readFile(file);
     const std::pair<uint64_t, std::string> cases[] = {
-        {12, "float16 is not implemented"}, {14, "float8_e5m2 is not implemented"}, {15, "Invalid column type (15)"}};
+        {12, "float16 at column index 1 is not implemented"}, {14, "float8_e5m2 at column index 1 is not implemented"},
+        {15, "Invalid column type (15) at column index 1"}};
     for (const auto& [type, message] : cases) {
-        writeFile(file, storeLE(good, FileHeader::FIXED_HEADER_SIZE, 1, type));
+        writeFile(file, storeLE(good, FileHeader::FIXED_HEADER_SIZE + 1, 1, type));
         Reader<Layout> reader;
         EXPECT_FALSE(reader.open(file));
         EXPECT_NE(reader.getErrorMsg().find(message), std::string::npos) << reader.getErrorMsg();
-        Reader<LayoutStatic<uint16_t>> fixed;
+        Reader<LayoutStatic<bool, uint16_t>> fixed;
         EXPECT_FALSE(fixed.open(file));
     }
 }

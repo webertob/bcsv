@@ -210,13 +210,13 @@ namespace bcsv {
 
     inline void Layout::Data::addColumn(ColumnDefinition column, size_t position) {
         throwIfLocked("addColumn");
-        detail::requireKnownType(column.type);
         if (column_types_.size() >= MAX_COLUMN_COUNT) [[unlikely]] {
             throw std::runtime_error("Cannot exceed maximum column count");
         }
 
         // if position is past the end or at the end of the current layout we simply append to the end.
         position = std::min(position, column_types_.size());
+        detail::requireKnownType(column.type, position);
 
         // Build change notification (post-insert semantics: index is where column will be)
         std::vector<Change> changes = {{static_cast<uint16_t>(position), ColumnType::VOID, column.type}};
@@ -365,7 +365,7 @@ namespace bcsv {
     inline void Layout::Data::setColumnType(size_t index, ColumnType type) {
         throwIfLocked("setColumnType");
         checkRange(index);
-        detail::requireKnownType(type);
+        detail::requireKnownType(type, index);
         ColumnType oldType = column_types_[index];
         if (oldType == type) {
             return;  // No change
@@ -390,8 +390,8 @@ namespace bcsv {
                 std::to_string(columns.size()) + ") exceeds MAX_COLUMN_COUNT (" +
                 std::to_string(MAX_COLUMN_COUNT) + ")");
         }
-        for (const ColumnDefinition& column : columns) {
-            detail::requireKnownType(column.type);
+        for (size_t i = 0; i < columns.size(); ++i) {
+            detail::requireKnownType(columns[i].type, i);
         }
         // Build full replacement change list (compare old vs new at each index)
         const size_t oldSize = column_types_.size();

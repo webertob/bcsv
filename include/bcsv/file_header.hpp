@@ -218,8 +218,8 @@ namespace bcsv {
                 throw std::runtime_error("Failed to read column data types");
             }
 
-            for (const ColumnType type : columnTypes) {
-                detail::requireKnownType(type, const_section_.magic);
+            for (size_t i = 0; i < columnTypes.size(); ++i) {
+                detail::requireKnownType(columnTypes[i], i, const_section_.magic);
             }
 
             // Read column name lengths

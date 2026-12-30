@@ -85,6 +85,7 @@ public:
             throw std::logic_error("RowCodecDispatch::setup() failed: layout is not set");
         }
 
+        destroy();
         switch (id) {
             case RowCodecId::FLAT001:  return bind<RowCodecFlat001<LayoutType>>(id);
             case RowCodecId::ZOH001:   return bind<RowCodecZoH001<LayoutType>>(id);
@@ -150,7 +151,6 @@ private:
     void bind(RowCodecId id) {
         auto codec = std::make_unique<Codec>();
         codec->setup(*layout_);
-        destroy();
         ctx_ = codec.release();
         codec_id_ = id;
         serialize_fn_   = [](void* c, RowType& row, ByteBuffer& buffer) { return static_cast<Codec*>(c)->serialize(row, buffer); };

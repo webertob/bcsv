@@ -397,17 +397,17 @@ resolveFileCodecId(compressionLevel, flags)  →  FileCodecId
 
 | Row codec flag | Codec | Since |
 |---|---|---|
-| none | `FLAT001` | 1.5 |
-| `ZERO_ORDER_HOLD` | `ZOH001` | 1.5 |
-| `DELTA_ENCODING` | `DELTA002` | 1.5 |
+| none | `FLAT001` | 1.5 or earlier |
+| `ZERO_ORDER_HOLD` | `ZOH001` | 1.5 or earlier |
+| `DELTA_ENCODING` | `DELTA002` | 1.5 or earlier |
 | `DELTA_SPARSE` | `DELTA003` | 1.6 |
 
 | File codec: flags and level | Codec | Since |
 |---|---|---|
-| `STREAM_MODE`, level 0 / above 0 | `STREAM_001` / `STREAM_LZ4_001` | 1.5 |
-| level 0 | `PACKET_001` | 1.5 |
-| level above 0 | `PACKET_LZ4_001` | 1.5 |
-| `BATCH_COMPRESS`, level above 0 | `PACKET_LZ4_BATCH_001` | 1.5 |
+| `STREAM_MODE`, level 0 / above 0 | `STREAM_001` / `STREAM_LZ4_001` | 1.5 or earlier |
+| level 0 | `PACKET_001` | 1.5 or earlier |
+| level above 0 | `PACKET_LZ4_001` | 1.5 or earlier |
+| `BATCH_COMPRESS`, level above 0 | `PACKET_LZ4_BATCH_001` | 1.5 or earlier |
 | `BATCH_COMPRESS` and `ZSTD_COMPRESS`, level above 0 | `PACKET_ZSTD_BATCH_001` | 1.6 |
 
 `NO_FILE_INDEX` does not select a codec: packet codecs still write the minimal 28-byte

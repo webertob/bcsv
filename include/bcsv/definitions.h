@@ -492,12 +492,14 @@ namespace bcsv {
             }
         }
 
-        /// Throws std::runtime_error unless a column can have this type, in a layout or in a file with this magic.
-        inline void requireKnownType(ColumnType type, uint32_t magic = BCSV_MAGIC_1_6) {
+        /// Throws std::runtime_error unless the column can have this type, in a layout or in a file with this magic.
+        inline void requireKnownType(ColumnType type, size_t column, uint32_t magic = BCSV_MAGIC_1_6) {
             if (type <= ColumnType::STRING || type == ColumnType::VOID) return;
             if (type <= ColumnType::FLOAT8_E5M2 && magic == BCSV_MAGIC_1_6)
-                throw std::runtime_error("Column type " + std::string(toString(type)) + " is not implemented yet in this version of bcsv");
-            throw std::runtime_error("Invalid column type (" + std::to_string(static_cast<unsigned>(type)) + ")");
+                throw std::runtime_error("Column type " + std::string(toString(type)) + " at column index " + std::to_string(column) +
+                                         " is not implemented yet in this version of bcsv");
+            throw std::runtime_error("Invalid column type (" + std::to_string(static_cast<unsigned>(type)) +
+                                     ") at column index " + std::to_string(column));
         }
     }
 

@@ -502,6 +502,45 @@ static void test_poison_api(void) {
     bcsv_layout_destroy(layout);
 }
 
+/* ── Enum arguments wider than the C++ enum (1.6): cut to 8 or 16 bits before ─ */
+
+static void test_enum_arguments_are_not_cut(void) {
+    TEST_START("Enum arguments out of range are refused");
+    bcsv_layout_t layout = bcsv_layout_create();
+    const int types[] = {256, 267, -1, 15, 256 + 255};   /* 256 was BOOL, 267 STRING */
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+        TEST_ASSERT(!bcsv_layout_add_column(layout, 0, "x", (bcsv_type_t)types[i]), "column refused");
+        TEST_ASSERT(strstr(bcsv_last_error(), "Invalid column type") != NULL, "message names the type");
+    }
+    TEST_ASSERT(bcsv_layout_column_count(layout) == 0, "layout still empty");
+    TEST_ASSERT(bcsv_layout_add_column(layout, 0, "a", BCSV_TYPE_BOOL), "valid type accepted");
+    bcsv_layout_set_column_type(layout, 0, (bcsv_type_t)267);
+    TEST_ASSERT(strstr(bcsv_last_error(), "Invalid column type (267)") != NULL, "set_column_type refused");
+    TEST_ASSERT(bcsv_layout_column_type(layout, 0) == BCSV_TYPE_BOOL, "type unchanged");
+    TEST_ASSERT(bcsv_layout_column_count_by_type(layout, (bcsv_type_t)256) == 0, "256 is not counted as BOOL");
+
+    bcsv_writer_t w = bcsv_writer_create(layout);
+    remove(tmpname("wideflag"));
+    TEST_ASSERT(!bcsv_writer_open(w, tmpname("wideflag"), true, 1, 64, (bcsv_file_flags_t)0x10008), "flags refused");
+    TEST_ASSERT(strstr(bcsv_last_error(), "Invalid file flags") != NULL, "message names the flags");
+    TEST_ASSERT(!bcsv_writer_is_open(w), "writer stays closed");
+    FILE* f = fopen(tmpname("wideflag"), "rb");
+    TEST_ASSERT(f == NULL, "no file created");
+    if (f) fclose(f);
+    bcsv_writer_destroy(w);
+
+    bcsv_reader_t rd = bcsv_reader_create();
+    bcsv_sampler_t sampler = bcsv_sampler_create(rd);
+    bcsv_sampler_set_mode(sampler, BCSV_SAMPLER_EXPAND);
+    bcsv_sampler_set_mode(sampler, (bcsv_sampler_mode_t)256);
+    TEST_ASSERT(strstr(bcsv_last_error(), "Invalid sampler mode") != NULL, "sampler mode refused");
+    TEST_ASSERT(bcsv_sampler_get_mode(sampler) == BCSV_SAMPLER_EXPAND, "mode unchanged");
+    bcsv_sampler_destroy(sampler);
+    bcsv_reader_destroy(rd);
+    bcsv_layout_destroy(layout);
+    bcsv_clear_last_error();
+}
+
 /* ── Files of a newer version (1.5.27): the bindings show this message ────── */
 
 static void test_newer_file_refused(void) {
@@ -806,6 +845,7 @@ int main(int argc, char** argv) {
     test_idempotent_destroy();
     test_shutdown_bulk();
     test_poison_api();
+    test_enum_arguments_are_not_cut();
     test_newer_file_refused();
     test_next_after_damaged_row();
 #ifndef _WIN32
