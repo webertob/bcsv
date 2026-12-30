@@ -134,14 +134,16 @@ constexpr OpenCase OPEN_CASES[] = {
 template<typename WriterT>
 void setMetadata([[maybe_unused]] WriterT& writer, [[maybe_unused]] const OpenCase& oc) {
 #if __has_include(<bcsv/metadata.h>)
-    bcsv::Metadata metadata;
-    for (size_t i = 0; i < oc.pairs; ++i) {
-        std::string value;
-        for (size_t k = 0; value.size() < oc.value_size; ++k) value += bench::datagen::genUuid(i, k);
-        value.resize(oc.value_size);
-        metadata.set(columnName("parameters", i), std::move(value));
+    if constexpr (requires { writer.setMetadata(bcsv::Metadata()); }) {
+        bcsv::Metadata metadata;
+        for (size_t i = 0; i < oc.pairs; ++i) {
+            std::string value;
+            for (size_t k = 0; value.size() < oc.value_size; ++k) value += bench::datagen::genUuid(i, k);
+            value.resize(oc.value_size);
+            metadata.set(columnName("parameters", i), std::move(value));
+        }
+        writer.setMetadata(std::move(metadata));
     }
-    writer.setMetadata(std::move(metadata));
 #endif
 }
 
