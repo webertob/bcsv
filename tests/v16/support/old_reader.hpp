@@ -11,22 +11,23 @@
 
 /**
  * @file old_reader.hpp
- * @brief What a released reader (1.5.26 or 1.5.27) says about a file.
+ * @brief What a released reader (1.5.0, 1.5.26 or 1.5.27) says about a file, and what
+ *        a released bcsvRepair (1.5.25 or 1.5.27) does to it.
  *
  *     SKIP_WITHOUT_OLD_READER();
  *     const auto old = bcsv_test::readWithOldReader("1.5.26", file);
  *     EXPECT_EQ(old.open_message, "Error: Incompatible file version: 1.6 (Expected: 1.5 or earlier)");
  *
- * The reader runs in its own process (tests/compat/), so it cannot clash with
- * the current headers and a crash in it fails the test instead of the run.
+ * They run in their own process (tests/compat/), so they cannot clash with
+ * the current headers and a crash in one fails the test instead of the run.
  */
 
+#include "run_program.hpp"
 #include "test_temp_utils.h"
 
 #include <gtest/gtest.h>
 
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -51,31 +52,37 @@ struct OldReading {
     std::string read_message;          ///< why reading stopped, if not at the end
     bool        direct_opened = false; ///< ReaderDirectAccess<Layout>::open()
     std::string direct_message;        ///< why it did not open
+    std::string static_message;        ///< why Reader<LayoutStatic<int64_t>> did not open
+    std::string values;                ///< rowText() (compat/row_text.hpp) of each row readNext() delivered
 };
 
 inline bool hasOldReader() {
-#ifdef BCSV_OLD_READER_PREFIX
+#ifdef BCSV_OLD_PROGRAM_PREFIX
     return true;
 #else
     return false;
 #endif
 }
 
-/// @p version is one of those in tests/compat/CMakeLists.txt. Throws if the old
-/// readers are not built (see SKIP_WITHOUT_OLD_READER) or the reader did not finish.
-inline OldReading readWithOldReader([[maybe_unused]] const std::string& version,
-                                    const std::filesystem::path& file) {
-#ifndef BCSV_OLD_READER_PREFIX
-    throw std::logic_error("old reader not built, cannot read " + file.string());
+/// Exit code of a program of tests/compat/. Throws if they are not built (see SKIP_WITHOUT_OLD_READER).
+inline int runOldProgram([[maybe_unused]] const std::string& name, [[maybe_unused]] const std::string& args) {
+#ifndef BCSV_OLD_PROGRAM_PREFIX
+    throw std::logic_error("old programs not built");
 #else
+    return runProgram(BCSV_OLD_PROGRAM_PREFIX + name + BCSV_OLD_PROGRAM_SUFFIX, args);
+#endif
+}
+
+/// Exit code of the released bcsvRepair, which repairs `file` in place.
+inline int repairWithOldTool(const std::string& version, const std::filesystem::path& file) {
+    return runOldProgram("repair_" + version, "-i " + quoted(file) + " --in-place");
+}
+
+/// @p version is one of those in tests/compat/CMakeLists.txt. Throws if the reader did not finish.
+inline OldReading readWithOldReader(const std::string& version, const std::filesystem::path& file) {
     const ScopedTempDir dir("old_reader");
     const std::filesystem::path result = dir.path() / "result";
-    std::string cmd = "\"" BCSV_OLD_READER_PREFIX + version + BCSV_OLD_READER_SUFFIX "\" \"" + file.string() + "\" \"" +
-                      result.string() + "\"";
-#ifdef _WIN32
-    cmd = "\"" + cmd + "\"";   // cmd.exe strips one pair of quotes
-#endif
-    const int status = std::system(cmd.c_str());
+    const int status = runOldProgram("reader_" + version, quoted(file) + " " + quoted(result));
     if (status != 0) {
         throw std::runtime_error("old reader failed with status " + std::to_string(status) +
                                  " on " + file.string());
@@ -96,8 +103,9 @@ inline OldReading readWithOldReader([[maybe_unused]] const std::string& version,
     r.read_message = field();
     r.direct_opened = field() == "1";
     r.direct_message = field();
+    r.static_message = field();
+    r.values = field();
     return r;
-#endif
 }
 
 }  // namespace bcsv_test

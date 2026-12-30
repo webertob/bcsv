@@ -1,13 +1,15 @@
-# Builds old_reader.cpp against the sources of released tags, taken with
-# `git archive`, so that tests can ask the released readers what they say about a
-# file. Where a tag is not there (shallow CI checkout, source archive) nothing
+# Builds old_reader.cpp and the released bcsvRepair against the sources of released
+# tags, taken with `git archive`, so that tests can ask them about a file. Where a tag is not there (shallow CI checkout, source archive) nothing
 # is built and the tests that need them report themselves as skipped. The Linux
 # jobs of ci.yml set BCSV_REQUIRE_OLD_READER, so there nothing can be skipped.
 
 option(BCSV_REQUIRE_OLD_READER "Fail the configuration if the released readers cannot be built" OFF)
 
-# 1.5.26: the last release that does not know the magic BCS1. 1.5.27: names the version.
-set(_versions 1.5.26 1.5.27)
+# Up to 1.5.26 they do not know the magic BCS1; 1.5.27 names the version.
+set(_reader_versions 1.5.0 1.5.26 1.5.27)
+set(_repair_versions 1.5.25 1.5.27)
+set(_versions ${_reader_versions} ${_repair_versions})
+list(REMOVE_DUPLICATES _versions)
 
 if(CMAKE_CROSSCOMPILING)
     message(STATUS "Old readers: not built when cross compiling")
@@ -35,24 +37,24 @@ endforeach()
 
 find_package(Threads REQUIRED)
 
-# Defines bcsv_old_reader_<version>.
-function(add_old_reader version)
+# Defines bcsv_old_<name>_<version> from `source`, relative to here or to the released sources.
+function(add_old_program name version source)
     set(tag v${version})
-    set(target bcsv_old_reader_${version})
+    set(target bcsv_old_${name}_${version})
     set(src ${CMAKE_CURRENT_BINARY_DIR}/${tag})
-    if(NOT EXISTS ${src}/extracted)
+    if(NOT EXISTS ${src}/extracted_with_tools)
         file(REMOVE_RECURSE ${src})
         file(MAKE_DIRECTORY ${src})
         execute_process(
             COMMAND ${GIT_EXECUTABLE} -C ${PROJECT_SOURCE_DIR} archive --format=tar
-                    -o ${src}/source.tar ${tag} include cmake/version.h.in
+                    -o ${src}/source.tar ${tag} include cmake/version.h.in src/tools
             RESULT_VARIABLE result)
         if(NOT result EQUAL 0)
             message(FATAL_ERROR "Old reader ${tag}: git archive failed")
         endif()
         file(ARCHIVE_EXTRACT INPUT ${src}/source.tar DESTINATION ${src})
         file(REMOVE ${src}/source.tar)
-        file(TOUCH ${src}/extracted)
+        file(TOUCH ${src}/extracted_with_tools)
     endif()
 
     string(REPLACE "." ";" parts ${version})
@@ -64,13 +66,14 @@ function(add_old_reader version)
 
     # Does not link the bcsv target: only the released headers may be visible.
     add_executable(${target}
-        old_reader.cpp
+        ${source}
         ${src}/include/lz4-1.10.0/lz4.c
         ${src}/include/lz4-1.10.0/lz4hc.c)
     target_include_directories(${target} PRIVATE
         ${src}/include
         ${src}/include/lz4-1.10.0
-        ${src}/include/xxHash-0.8.3)
+        ${src}/include/xxHash-0.8.3
+        ${src}/include/CLI11-2.6.2)
     target_compile_definitions(${target} PRIVATE BCSV_HAS_BATCH_CODEC=1 XXH_INLINE_ALL)
     target_compile_features(${target} PRIVATE cxx_std_20)
     target_link_libraries(${target} PRIVATE Threads::Threads)
@@ -87,11 +90,14 @@ function(add_old_reader version)
     add_dependencies(bcsv_gtest ${target})
 endfunction()
 
-foreach(_version IN LISTS _versions)
-    add_old_reader(${_version})
+foreach(_version IN LISTS _reader_versions)
+    add_old_program(reader ${_version} old_reader.cpp)
+endforeach()
+foreach(_version IN LISTS _repair_versions)
+    add_old_program(repair ${_version} ${CMAKE_CURRENT_BINARY_DIR}/v${_version}/src/tools/bcsvRepair.cpp)
 endforeach()
 
-# The path of a reader is PREFIX + version + SUFFIX (v16/support/old_reader.hpp).
+# The path of a program is PREFIX + name_version + SUFFIX (v16/support/old_reader.hpp).
 target_compile_definitions(bcsv_gtest PRIVATE
-    BCSV_OLD_READER_PREFIX="$<TARGET_FILE_DIR:bcsv_old_reader_1.5.26>/bcsv_old_reader_"
-    BCSV_OLD_READER_SUFFIX="${CMAKE_EXECUTABLE_SUFFIX}")
+    BCSV_OLD_PROGRAM_PREFIX="$<TARGET_FILE_DIR:bcsv_old_reader_1.5.26>/bcsv_old_"
+    BCSV_OLD_PROGRAM_SUFFIX="${CMAKE_EXECUTABLE_SUFFIX}")

@@ -585,15 +585,10 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
         return result;
     }
 
-    if (!file_header.isValidMagic()) {
-        result.error = "Not a BCSV file (bad magic number).";
-        return result;
-    }
-
     // Detect codec type from header flags
     const bool isStreamMode = file_header.hasFlag(bcsv::FileFlags::STREAM_MODE);
     const bool isCompressed = file_header.getCompressionLevel() > 0;
-    const size_t header_size = bcsv::FileHeader::getBinarySize(layout);
+    const size_t header_size = file_header.headerSize();
 
     result.is_stream_mode = isStreamMode;
 

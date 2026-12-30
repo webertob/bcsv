@@ -106,7 +106,7 @@ static std::string whyIncomplete(const std::string& path, const bcsv::FileHeader
     }
     // Stream files never have a footer: they are complete if they end with a row.
     std::ifstream is(path, std::ios::binary);
-    const auto scan = bcsv::scanStreamRows(is, header, bcsv::FileHeader::getBinarySize(layout), layout.columnCount());
+    const auto scan = bcsv::scanStreamRows(is, header, header.headerSize(), layout.columnCount());
     return scan.end == file_size ? "" : "the file ends inside a row: it was cut off";
 }
 

@@ -379,10 +379,8 @@ A new header section or feature bit may move the packet stream precisely because
 every older reader refuses the file outright rather than parsing the prefix it
 recognises and then reading packets from the wrong offset.
 
-One function must be kept in sync with any header change:
-`FileHeader::getBinarySize(layout)` is a layout-only first-packet offset used by
-`bcsvRepair` and `ReaderDirectAccess::buildFileFooter()` (`packet_scan`). Update
-it with any new header section or header-size API.
+The packets start at `FileHeader::headerSize()`, which counts what was really read or
+written. Nothing may compute that offset from the layout.
 
 ## Codec Registry
 

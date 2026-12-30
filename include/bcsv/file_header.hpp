@@ -12,16 +12,12 @@
 /**
  * @file file_header.hpp
  * @brief Binary CSV (BCSV) Library - FileHeader implementations
- * 
- * This file contains the basic implementations for the FileHeader class.
- * Methods requiring full ColumnLayout definition are in bcsv.hpp.
  */
 
-#include <algorithm>
+#include <cstring>
 #include <ctime>
-#include <iostream>
-#include <vector>
-#include "bcsv/definitions.h"
+#include <type_traits>
+#include <utility>
 #include "file_header.h"
 
 namespace bcsv {
@@ -67,7 +63,6 @@ namespace bcsv {
         if (!isValidMagic()) {
             throw std::runtime_error("Invalid magic number in BCSV header: this is not a BCSV file");
         }
-        refuseShortHeader();
         const bool magic_1_6   = const_section_.magic == BCSV_MAGIC_1_6;
         const bool version_1_6 = versionMajor() > 1 || (versionMajor() == 1 && versionMinor() >= 6);
         if (versionMajor() == 0 || version_1_6 != magic_1_6) {
@@ -94,30 +89,111 @@ namespace bcsv {
             }
         }
 
-        inline void validateHeaderNameLengths(const std::vector<uint16_t>& nameLengths) {
-            size_t totalNameBytes = 0;
-            for (size_t i = 0; i < nameLengths.size(); ++i) {
-                // On the wire a name length is uint16_t, so its individual
-                // format maximum is MAX_STRING_LENGTH (== UINT16_MAX).  Keep
-                // the explicit check for clarity/future width changes.
-                if (nameLengths[i] > MAX_STRING_LENGTH) [[unlikely]] {
-                    throw std::runtime_error("Column name length (" + std::to_string(nameLengths[i]) +
-                                           ") exceeds maximum (" + std::to_string(MAX_STRING_LENGTH) +
-                                           ") at index " + std::to_string(i));
-                }
-                totalNameBytes += nameLengths[i];
-                if (totalNameBytes > MAX_HEADER_NAME_BYTES) [[unlikely]] {
-                    throw std::runtime_error("Cumulative column-name size (" + std::to_string(totalNameBytes) +
-                                           ") exceeds maximum (" + std::to_string(MAX_HEADER_NAME_BYTES) + ")");
-                }
+        inline void requireNameBytes(size_t nameBytes) {
+            if (nameBytes > MAX_HEADER_NAME_BYTES) {
+                throw std::runtime_error("Cumulative column-name size (" + std::to_string(nameBytes) +
+                                         ") exceeds maximum (" + std::to_string(MAX_HEADER_NAME_BYTES) + ")");
             }
+        }
+
+        /// Where the names start in a schema block; before them are the types and the name lengths.
+        constexpr size_t schemaNamesOffset(size_t columnCount) {
+            return columnCount * (sizeof(ColumnType) + sizeof(uint16_t));
+        }
+
+        inline uint16_t schemaNameLength(std::span<const std::byte> block, size_t columnCount, size_t column) {
+            uint16_t length;
+            std::memcpy(&length, &block[columnCount + column * sizeof(length)], sizeof(length));
+            return length;
+        }
+
+        inline size_t schemaNameBytes(std::span<const std::byte> block, size_t columnCount) {
+            size_t total = 0;
+            for (size_t i = 0; i < columnCount; ++i) total += schemaNameLength(block, columnCount, i);
+            requireNameBytes(total);
+            return total;
+        }
+
+        /// Whether the stream holds `count` more bytes. Those in its buffer cost no seek.
+        inline bool hasBytes(std::istream& stream, size_t count) {
+            if (std::cmp_less_equal(count, stream.rdbuf()->in_avail())) return true;
+            const auto position = stream.tellg();
+            stream.seekg(0, std::ios::end);
+            const auto end = stream.tellg();
+            stream.seekg(position);
+            return stream.good() && std::cmp_less_equal(count, end - position);
+        }
+
+        inline ByteBuffer readSchemaBlock(std::istream& stream, size_t columnCount) {
+            const auto read = [&](std::byte* to, size_t count) {
+                stream.read(reinterpret_cast<char*>(to), static_cast<std::streamsize>(count));
+                return std::cmp_equal(stream.gcount(), count);
+            };
+            const size_t namesAt = schemaNamesOffset(columnCount);
+            ByteBuffer block(namesAt);
+            if (!read(block.data(), namesAt)) {
+                throw std::runtime_error("Failed to read column types and name lengths: the file ends inside its header");
+            }
+            const size_t nameBytes = schemaNameBytes(block, columnCount);
+            if (hasBytes(stream, nameBytes)) {
+                block.resize(namesAt + nameBytes);
+                if (read(block.data() + namesAt, nameBytes)) return block;
+            }
+            throw std::runtime_error("Failed to read column names: the file ends inside its header");
+        }
+
+        inline Schema parseSchemaBlock(std::span<const std::byte> block, size_t columnCount, uint32_t magic) {
+            const size_t namesAt = schemaNamesOffset(columnCount);
+            if (block.size() < namesAt || block.size() - namesAt != schemaNameBytes(block, columnCount)) {
+                throw std::runtime_error("Invalid schema: its size does not fit the column count and the name lengths");
+            }
+            Schema schema{std::vector<ColumnType>(columnCount), std::vector<std::string>(columnCount)};
+            const char* name = reinterpret_cast<const char*>(block.data()) + namesAt;
+            for (size_t i = 0; i < columnCount; ++i) {
+                schema.types[i] = static_cast<ColumnType>(block[i]);
+                requireKnownType(schema.types[i], i, magic);
+                const uint16_t length = schemaNameLength(block, columnCount, i);
+                schema.names[i] = length > 0 ? std::string(name, length) : "Column_" + std::to_string(i);
+                name += length;
+            }
+            return schema;
+        }
+
+        /// The schema block of `layout`. Throws rather than build one that parseSchemaBlock() refuses.
+        template<LayoutConcept LayoutType>
+        ByteBuffer encodeSchemaBlock(const LayoutType& layout) {
+            const size_t columnCount = layout.columnCount();
+            const size_t namesAt = schemaNamesOffset(columnCount);
+            size_t nameBytes = 0;
+            for (size_t i = 0; i < columnCount; ++i) {
+                const size_t length = layout.columnName(i).length();
+                if (length > MAX_STRING_LENGTH) {
+                    throw std::runtime_error("Column name length (" + std::to_string(length) +
+                                             ") exceeds maximum (" + std::to_string(MAX_STRING_LENGTH) +
+                                             ") at index " + std::to_string(i));
+                }
+                nameBytes += length;
+            }
+            requireNameBytes(nameBytes);
+
+            ByteBuffer block(namesAt + nameBytes);
+            std::byte* name = block.data() + namesAt;
+            for (size_t i = 0; i < columnCount; ++i) {
+                block[i] = static_cast<std::byte>(layout.columnType(i));
+                const std::string& text = layout.columnName(i);
+                const uint16_t length = static_cast<uint16_t>(text.length());
+                std::memcpy(&block[columnCount + i * sizeof(length)], &length, sizeof(length));
+                std::memcpy(name, text.data(), length);
+                name += length;
+            }
+            return block;
         }
     } // namespace detail
 
-    inline void FileHeader::readFixedHeader(std::istream& stream) {
+    inline detail::Schema FileHeader::readHeader(std::istream& stream) {
         stream.read(reinterpret_cast<char*>(&const_section_), sizeof(const_section_));
+        if (stream.gcount() >= static_cast<std::streamsize>(SHORT_HEADER_SIZE)) refuseShortHeader();
         if (!stream.good()) {
-            if (stream.gcount() >= static_cast<std::streamsize>(SHORT_HEADER_SIZE)) refuseShortHeader();
             throw std::runtime_error("Failed to read BCSV header from stream");
         }
         requireReadable();
@@ -127,217 +203,48 @@ namespace bcsv {
             setFlags(getFlags() & detail::FILE_FLAGS_1_5);
         }
         detail::validateHeaderPacketSize(const_section_.packet_size);
+
+        const ByteBuffer block = detail::readSchemaBlock(stream, const_section_.column_count);
+        header_size_ = sizeof(const_section_) + block.size();
+        return detail::parseSchemaBlock(block, const_section_.column_count, const_section_.magic);
     }
 
-    // FileHeader method implementations that require ColumnLayout definition
     template<LayoutConcept LayoutType>
-    inline size_t FileHeader::getBinarySize(const LayoutType& layout) {
-        size_t size = sizeof(ConstSection);                    // Fixed header
-        size += layout.columnCount() * sizeof(ColumnType);      // Column data types
-        size += layout.columnCount() * sizeof(uint16_t);        // Column name lengths
-        for (size_t i = 0; i < layout.columnCount(); ++i) {     // Column names
-            size += layout.columnName(i).length();
+    void FileHeader::readFromBinary(std::istream& stream, LayoutType& layout) {
+        if constexpr (std::is_same_v<LayoutType, Layout>) {
+            layout.clear();
+            const detail::Schema schema = readHeader(stream);
+            layout.setColumns(schema.names, schema.types);
+        } else {
+            const detail::Schema schema = readHeader(stream);
+            if (schema.types.size() != layout.columnCount()) {
+                throw std::runtime_error("Column count mismatch. Static layout expects " +
+                                         std::to_string(layout.columnCount()) + " columns, but binary has " +
+                                         std::to_string(schema.types.size()) + " columns");
+            }
+            for (size_t i = 0; i < schema.types.size(); ++i) {
+                if (schema.types[i] != layout.columnType(i)) {
+                    throw std::runtime_error("Column type mismatch at index " + std::to_string(i) +
+                                             ". Static layout expects " + std::string(toString(layout.columnType(i))) +
+                                             ", but binary has " + std::string(toString(schema.types[i])));
+                }
+            }
+            layout.setColumnNames(schema.names);
         }
-        return size;
     }
 
     template<LayoutConcept LayoutType>
-    inline void FileHeader::writeToBinary(std::ostream& stream, const LayoutType& layout) {
+    void FileHeader::writeToBinary(std::ostream& stream, const LayoutType& layout) {
         detail::validateFlags(getCompressionLevel(), getFlags());
+        const ByteBuffer block = detail::encodeSchemaBlock(layout);
         stampVersion();
         const_section_.column_count = static_cast<uint16_t>(layout.columnCount());
+        header_size_ = sizeof(const_section_) + block.size();
 
-        // Write fixed header
         stream.write(reinterpret_cast<const char*>(&const_section_), sizeof(const_section_));
+        stream.write(reinterpret_cast<const char*>(block.data()), static_cast<std::streamsize>(block.size()));
         if (!stream.good()) {
             throw std::runtime_error("Failed to write BCSV header to stream");
-        }
-        
-        // Write column data types
-        const auto& columnTypes = layout.columnTypes();
-        stream.write(reinterpret_cast<const char*>(columnTypes.data()), columnTypes.size() * sizeof(ColumnType));
-        if (!stream.good()) {
-            throw std::runtime_error("Failed to write column data types to stream");
-        }
-        
-        // Write column name lengths.  Validate the raw name lengths before
-        // casting to uint16_t, then enforce the same cumulative cap the
-        // reader applies (MAX_HEADER_NAME_BYTES) — the writer must never
-        // produce a header its own reader rejects (or one whose lengths are
-        // truncated and disagree with the bytes written below).
-        std::vector<uint16_t> strLength(layout.columnCount());
-        size_t totalNameBytes = 0;
-        for (size_t i = 0; i < layout.columnCount(); ++i) {
-            const size_t nameLen = layout.columnName(i).length();
-            if (nameLen > MAX_STRING_LENGTH || nameLen > std::numeric_limits<uint16_t>::max()) [[unlikely]] {
-                throw std::runtime_error("Column name length (" + std::to_string(nameLen) +
-                                       ") exceeds maximum (" + std::to_string(MAX_STRING_LENGTH) +
-                                       ") at index " + std::to_string(i));
-            }
-            if (nameLen > MAX_HEADER_NAME_BYTES ||
-                totalNameBytes > MAX_HEADER_NAME_BYTES - nameLen) [[unlikely]] {
-                throw std::runtime_error("Cumulative column-name size exceeds maximum (" +
-                                       std::to_string(MAX_HEADER_NAME_BYTES) + ")");
-            }
-            totalNameBytes += nameLen;
-            strLength[i] = static_cast<uint16_t>(nameLen);
-        }
-        stream.write(reinterpret_cast<const char*>(strLength.data()), strLength.size() * sizeof(uint16_t));
-        if (!stream.good()) {
-            throw std::runtime_error("Failed to write column name lengths to stream");
-        }
-
-        // Write column names (without null terminator)
-        for (size_t i = 0; i < layout.columnCount(); ++i) {
-            const std::string& name = layout.columnName(i);
-            stream.write(name.c_str(), name.length());
-            if (!stream.good()) {
-                throw std::runtime_error("Failed to write column name at index " + std::to_string(i));
-            }
-        }
-    }
-
-    // Specialized version for Layout - modifies the layout to match binary data
-    inline void FileHeader::readFromBinary(std::istream& stream, Layout& columnLayout) {
-        try {
-            // Clear the layout first to ensure clean state on failure
-            columnLayout.clear();
-            
-            readFixedHeader(stream);
-
-            // Validate column count
-            if (const_section_.column_count > MAX_COLUMN_COUNT) {
-                throw std::runtime_error("Column count (" + std::to_string(const_section_.column_count) + 
-                                       ") exceeds maximum limit (" + std::to_string(MAX_COLUMN_COUNT) + ")");
-            }
-
-            // Read column data types
-            std::vector<ColumnType> columnTypes(const_section_.column_count);
-            stream.read(reinterpret_cast<char*>(columnTypes.data()), const_section_.column_count * sizeof(ColumnType));
-            if (stream.gcount() != static_cast<std::streamsize>(const_section_.column_count * sizeof(ColumnType))) {
-                throw std::runtime_error("Failed to read column data types");
-            }
-
-            for (size_t i = 0; i < columnTypes.size(); ++i) {
-                detail::requireKnownType(columnTypes[i], i, const_section_.magic);
-            }
-
-            // Read column name lengths
-            std::vector<uint16_t> nameLengths(const_section_.column_count);
-            stream.read(reinterpret_cast<char*>(nameLengths.data()), const_section_.column_count * sizeof(uint16_t));
-            if (stream.gcount() != static_cast<std::streamsize>(const_section_.column_count * sizeof(uint16_t))) {
-                throw std::runtime_error("Failed to read column name lengths");
-            }
-            
-            // Validate name lengths — individually and cumulatively.  The
-            // cumulative cap rejects hostile headers early instead of
-            // grinding through up to ~4 GiB of column-name reads.
-            detail::validateHeaderNameLengths(nameLengths);
-
-            // Read column names
-            std::vector<std::string> columnNames(const_section_.column_count);
-            for (uint16_t i = 0; i < const_section_.column_count; ++i) {
-                auto &name = columnNames[i];
-                if (nameLengths[i] > 0) [[likely]] {
-                    name.resize(nameLengths[i]);
-                    stream.read(name.data(), nameLengths[i]);
-                    if (stream.gcount() != static_cast<std::streamsize>(nameLengths[i])) {
-                        throw std::runtime_error("Failed to read column name at index " + std::to_string(i));
-                    }
-                } else {
-                    name = "Column_" + std::to_string(i);
-                }
-            }
-
-            // Populate the layout with the deserialized data
-            columnLayout.setColumns(columnNames, columnTypes);
-            
-        } catch (const std::exception&) {
-            // Ensure layout is cleared on any failure
-            columnLayout.clear();
-            throw; // Re-throw the exception
-        }
-    }
-
-    // Specialized version for LayoutStatic - validates that binary matches static definition
-    template<typename... ColumnTypes>
-    void FileHeader::readFromBinary(std::istream& stream, LayoutStatic<ColumnTypes...>& layout) {
-        readFixedHeader(stream);
-
-        // Validate column count matches static definition (this also covers MAX_COLUMN_COUNT)
-        if (const_section_.column_count != layout.columnCount()) {
-            throw std::runtime_error("Column count mismatch. Static layout expects " + 
-                                   std::to_string(layout.columnCount()) + " columns, but binary has " + 
-                                   std::to_string(const_section_.column_count) + " columns");
-        }
-
-        // Read column data types and validate against static definition
-        std::vector<ColumnType> columnTypes(layout.columnCount());
-        stream.read(reinterpret_cast<char*>(columnTypes.data()), layout.columnCount() * sizeof(ColumnType));
-        if (stream.gcount() != static_cast<std::streamsize>(layout.columnCount() * sizeof(ColumnType))) {
-            throw std::runtime_error("Failed to read column data types");
-        }
-        for (size_t i = 0; i < layout.columnCount(); ++i) {
-            if (columnTypes[i] != layout.columnType(i)) [[unlikely]] {
-                throw std::runtime_error("Column type mismatch at index " + std::to_string(i) + 
-                                       ". Static layout expects " + std::string(toString(layout.columnType(i))) + 
-                                       ", but binary has " + std::string(toString(columnTypes[i])));
-            }
-        }
-
-        // Read column name lengths (we must read them to advance the stream)
-        std::vector<uint16_t> nameLengths(layout.columnCount());
-        stream.read(reinterpret_cast<char*>(nameLengths.data()), layout.columnCount() * sizeof(uint16_t));
-        if (stream.gcount() != static_cast<std::streamsize>(layout.columnCount() * sizeof(uint16_t))) {
-            throw std::runtime_error("Failed to read column name lengths");
-        }
-
-        // Validate name lengths — individually and cumulatively — exactly as
-        // the dynamic-layout path does, rejecting hostile headers before any
-        // column-name read/allocation.
-        detail::validateHeaderNameLengths(nameLengths);
-
-        // Read column names
-        std::vector<std::string> columnNames(layout.columnCount());
-        for (size_t i = 0; i < layout.columnCount(); ++i) {
-            auto &name = columnNames[i];
-            if (nameLengths[i] > 0) [[likely]] {
-                name.resize(nameLengths[i]);
-                stream.read(name.data(), nameLengths[i]);
-                if (stream.gcount() != static_cast<std::streamsize>(nameLengths[i])) {
-                    throw std::runtime_error("Failed to read column name at index " + std::to_string(i));
-                }
-            } else {
-                columnNames[i] = "Column_" + std::to_string(i);
-            }
-        }
-        layout.setColumnNames(columnNames);
-    }
-
-    template<LayoutConcept LayoutType>
-    inline void FileHeader::printBinaryLayout(const LayoutType& layout) const {
-        std::cout << "FileHeader Binary Layout (" << getBinarySize(layout) << " bytes):\n";
-        std::cout << "  Magic:       0x" << std::hex << const_section_.magic << std::dec << " (" << sizeof(const_section_.magic) << " bytes)\n";
-        std::cout << "  Created:     " << const_section_.creation_time << " (8 bytes)\n";
-        std::cout << "  Version:     " << static_cast<int>(const_section_.version_major) << "." 
-                  << static_cast<int>(const_section_.version_minor) << "." 
-                  << static_cast<int>(const_section_.version_patch) << " (3 bytes)\n";
-        std::cout << "  Compression: " << static_cast<int>(const_section_.compression_level) << " (1 byte)\n";
-        std::cout << "  Flags:       0x" << std::hex << const_section_.flags << std::dec << " (2 bytes)\n";
-        std::cout << "  Columns:     " << static_cast<uint16_t>(layout.columnCount()) << " (2 bytes)\n";
-        std::cout << "  Column Data Types: " << layout.columnCount() * sizeof(ColumnType) << " bytes\n";
-        for (size_t i = 0; i < layout.columnCount(); ++i) {
-            std::cout << "    [" << i << "]: " << static_cast<int>(layout.columnType(i)) << "\n";
-        }
-        std::cout << "  Column Name Lengths: " << layout.columnCount() * sizeof(uint16_t) << " bytes\n";
-        size_t totalNameBytes = 0;
-        for (size_t i = 0; i < layout.columnCount(); ++i) {
-            std::cout << "    [" << i << "]: " << layout.columnName(i).length() << " bytes\n";
-            totalNameBytes += layout.columnName(i).length();
-        }
-        std::cout << "  Column Names: " << totalNameBytes << " bytes\n";
-        for (size_t i = 0; i < layout.columnCount(); ++i) {
-            std::cout << "    [" << i << "]: \"" << layout.columnName(i) << "\"\n";
         }
     }
 

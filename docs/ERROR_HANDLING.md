@@ -247,8 +247,7 @@ constexpr bool DEBUG_OUTPUTS = false;  // Disable stderr, zero overhead
 
 **Implementation details:**
 - Uses `if constexpr (DEBUG_OUTPUTS)` for compile-time branching
-- All diagnostic output in reader.hpp, writer.hpp, file_header.hpp wrapped
-- User-facing functions (like `printBinaryLayout()`) intentionally unwrapped
+- All diagnostic output in reader.hpp and writer.hpp wrapped
 - Complete code elimination when false (verified with compiler output)
 
 ### Key Source Files

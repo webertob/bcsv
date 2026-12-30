@@ -502,10 +502,10 @@ TEST_F(RepairTest, Packet_Flat_CorruptMiddlePacket) {
     stripFooter(path);
 
     // Find the 2nd packet header by walking: header → packet 0 → packet 1 → packet 2
-    Layout layout = makeLayout();
-    size_t hdr_size = FileHeader::getBinarySize(layout);
+    Layout layout;
     std::ifstream is(path, std::ios::binary);
-    is.seekg(static_cast<std::streamoff>(hdr_size));
+    FileHeader header;
+    header.readFromBinary(is, layout);
 
     // Skip packets 0 and 1 to find offset of packet 2
     uint64_t pkt2_offset = 0;
@@ -528,7 +528,7 @@ TEST_F(RepairTest, Packet_Flat_CorruptMiddlePacket) {
     }
     pkt2_offset = static_cast<uint64_t>(is.tellg());
     is.close();
-    ASSERT_GT(pkt2_offset, hdr_size);
+    ASSERT_GT(pkt2_offset, header.headerSize());
 
     // Corrupt the magic bytes of packet 2 header
     corruptByte(path, pkt2_offset);
@@ -640,7 +640,7 @@ TEST_F(RepairTest, HeaderOnlyTruncated) {
         std::ifstream is(path, std::ios::binary);
         fh.readFromBinary(is, layout);
     }
-    truncateFile(path, FileHeader::getBinarySize(layout));
+    truncateFile(path, fh.headerSize());
     auto out = dryRunJson(path);
     EXPECT_EQ(out.exit_code, 0);
     EXPECT_TRUE(jsonContains(out.stdout_text, "rows_recovered", "0"));

@@ -21,7 +21,7 @@
  * byte for byte.
  */
 
-#include <bcsv/bcsv.h>
+#include "row_text.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -39,13 +39,17 @@ int main(int argc, char** argv) {
     std::string open_message;
     uint64_t rows = 0;
     std::string read_message;
+    std::string values;
     try {
         bcsv::Reader<bcsv::Layout> reader;
         opened = reader.open(argv[1]);
         if (!opened) {
             open_message = reader.getErrorMsg();
         } else {
-            while (reader.readNext()) ++rows;
+            while (reader.readNext()) {
+                ++rows;
+                values += bcsv_test::rowText(reader.row());
+            }
             read_message = reader.getErrorMsg();
         }
     } catch (const std::exception& ex) {
@@ -62,8 +66,14 @@ int main(int argc, char** argv) {
         direct_message = ex.what();
     }
 
+    std::string static_message;
+    {
+        bcsv::Reader<bcsv::LayoutStatic<int64_t>> reader;
+        if (!reader.open(argv[1])) static_message = reader.getErrorMsg();
+    }
+
     std::ofstream out(argv[2], std::ios::binary);
     out << opened << '\0' << open_message << '\0' << rows << '\0' << read_message << '\0'
-        << direct_opened << '\0' << direct_message << '\0';
+        << direct_opened << '\0' << direct_message << '\0' << static_message << '\0' << values << '\0';
     return out.flush() ? 0 : 2;
 }
