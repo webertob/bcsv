@@ -108,10 +108,14 @@ namespace BCSV
         public bool ReadNext()
         {
             if (NativeMethods.bcsv_reader_next(_handle)) return true;
-            // Not from the handle: it does not know about a row that could not be decoded.
-            _error = NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_last_error());
+            TakeReadError();
             return false;
         }
+
+        /// <summary>Why the native call just made found no next row; empty at the end.</summary>
+        // Not from the handle: it does not know about a row that could not be decoded.
+        internal void TakeReadError() =>
+            _error = NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_last_error());
 
         /// <summary>
         /// Random access: read row at given index. Returns false if that fails;

@@ -12,6 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Native library: setting an expression on a sampler that has delivered rows no
   longer returns the row, or the columns, of the previous selection.
+- `BcsvSampler.Next()`: when it returns false because of an error, `ErrorMessage` of
+  its `Reader` says why. A row that is kept while an expression is set throws
+  `ObjectDisposedException` (it could read freed memory).
+- `BcsvLayout.AddColumn()` and `SetColumnType()` throw `BcsvException` when the
+  library refuses the column; they ignored it.
+- `BcsvPlayer` no longer blames a setter for a row that could not be read.
+- Native library: a refused `BcsvWriter.Open()` leaves an existing file as it is.
 
 ## [1.5.27] - 2026-12-30
 

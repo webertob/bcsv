@@ -437,7 +437,7 @@ namespace BCSV
 
             if (failed > 0)
                 Debug.LogError(name + " (BcsvPlayer): presented " + presented + " rows from " +
-                               path + " and dropped " + failed + " because a setter threw.", this);
+                               path + " and dropped " + failed + " (see the errors above).", this);
             else
                 Debug.Log(name + " (BcsvPlayer): presented " + presented + " rows from " + path,
                           this);
