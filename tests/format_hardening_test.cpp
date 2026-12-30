@@ -1059,6 +1059,7 @@ TEST_F(FormatHardeningTest, ZoHRepeatAsFirstRowOfPacketRejected) {
 }
 
 // ── Row of length 0 where it cannot repeat a row: direct access rejects it too ──
+// The rows before it stay readable; so do flat rows behind it, which stand alone.
 
 TEST_F(FormatHardeningTest, DirectAccessRejectsARowOfLengthZeroWithNothingToRepeat) {
     const bcsv::Layout layout({"v"}, {bcsv::ColumnType::INT32});
@@ -1082,17 +1083,20 @@ TEST_F(FormatHardeningTest, DirectAccessRejectsARowOfLengthZeroWithNothingToRepe
         fileCodec.finalize(os, lengthZero.size());
         return path;
     };
-    const auto expectRejected = [](const fs::path& path) {
+    const auto expectReadable = [](const fs::path& path, const std::vector<bool>& readable) {
         bcsv::ReaderDirectAccess<bcsv::Layout> reader;
         ASSERT_TRUE(reader.open(path, true)) << reader.getErrorMsg();
         ASSERT_EQ(reader.rowCount(), 3u);
-        for (size_t r = 0; r < 3; ++r) EXPECT_FALSE(reader.read(r)) << "row " << r;
-        EXPECT_NE(reader.getErrorMsg().find("has length 0"), std::string::npos) << reader.getErrorMsg();
+        for (size_t r = 0; r < 3; ++r) {
+            ASSERT_EQ(reader.read(r), readable[r]) << "row " << r << ": " << reader.getErrorMsg();
+            if (readable[r]) EXPECT_EQ(reader.row().get<int32_t>(0), static_cast<int32_t>(r) * 10 + 7);
+            else             EXPECT_FALSE(reader.getErrorMsg().empty());
+        }
     };
     using bcsv::FileFlags;
-    expectRejected(writeRows(bcsv::RowCodecDelta002<bcsv::Layout>(), FileFlags::DELTA_ENCODING, {false, true, false}));
-    expectRejected(writeRows(bcsv::RowCodecFlat001<bcsv::Layout>(), FileFlags::NONE, {false, true, false}));
-    expectRejected(writeRows(bcsv::RowCodecZoH001<bcsv::Layout>(), FileFlags::ZERO_ORDER_HOLD, {true, false, false}));
+    expectReadable(writeRows(bcsv::RowCodecDelta002<bcsv::Layout>(), FileFlags::DELTA_ENCODING, {false, true, false}), {true, false, false});
+    expectReadable(writeRows(bcsv::RowCodecFlat001<bcsv::Layout>(), FileFlags::NONE, {false, true, false}), {true, false, true});
+    expectReadable(writeRows(bcsv::RowCodecZoH001<bcsv::Layout>(), FileFlags::ZERO_ORDER_HOLD, {true, false, false}), {false, false, false});
 
     // In a ZoH file a later row may repeat the one before it.
     bcsv::ReaderDirectAccess<bcsv::Layout> reader;

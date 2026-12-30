@@ -214,14 +214,24 @@ int main(int argc, char* argv[]) {
             throw std::runtime_error("Input file does not exist: " + config.input_file);
         }
 
+        // Opening the output would truncate the file that is being read.
+        if (std::error_code ec;
+            std::filesystem::equivalent(config.input_file, config.output_file, ec)) {
+            throw std::runtime_error("Output file is the input file: " + config.output_file);
+        }
+
         auto input_file_size = std::filesystem::file_size(config.input_file);
         auto bench_start = std::chrono::steady_clock::now();
 
-        // Open BCSV file — try ReaderDirectAccess first (supports rowCount),
-        // fall back to plain Reader for stream-mode files without a footer.
+        // Open BCSV file — ReaderDirectAccess if there is a footer (supports rowCount),
+        // else a plain Reader, so that the file is not walked twice.
         bcsv::ReaderDirectAccess<bcsv::Layout> da_reader;
         bcsv::Reader<bcsv::Layout> seq_reader;
-        bool has_direct_access = da_reader.open(config.input_file);
+        if (!seq_reader.open(config.input_file)) {
+            throw std::runtime_error("Cannot open BCSV file: " + config.input_file +
+                                     " (" + seq_reader.getErrorMsg() + ")");
+        }
+        const bool has_direct_access = seq_reader.hasFooter() && da_reader.open(config.input_file);
 
         // Obtain a reference to the reader we'll actually use for sequential I/O.
         // Both Reader and ReaderDirectAccess expose readNext() / row() / layout().
@@ -229,16 +239,14 @@ int main(int argc, char* argv[]) {
                             ? static_cast<bcsv::Reader<bcsv::Layout>&>(da_reader)
                             : seq_reader;
 
-        if (!has_direct_access) {
-            if (!seq_reader.open(config.input_file)) {
-                throw std::runtime_error("Cannot open BCSV file: " + config.input_file +
-                                         " (" + seq_reader.getErrorMsg() + ")");
-            }
-            if (config.verbose) {
-                std::cerr << "Using sequential reader (stream-mode file)" << std::endl;
-            }
+        if (has_direct_access) {
+            seq_reader.close();
+        } else if (config.verbose) {
+            std::cerr << "Using sequential reader (no file footer)" << std::endl;
         }
         
+        bcsv_cli::noteIfInterrupted(config.input_file, reader);
+
         const auto& layout = reader.layout();
 
         if (config.verbose) {
@@ -506,8 +514,8 @@ int main(int argc, char* argv[]) {
             if (config.json_output) {
                 // JSON blob — always to stderr to avoid corrupting CSV on stdout
                 std::cerr << "{\"tool\":\"bcsv2csv\""
-                          << ",\"input_file\":\"" << config.input_file << "\""
-                          << ",\"output_file\":\"" << config.output_file << "\""
+                          << ",\"input_file\":" << bcsv_cli::jsonStr(config.input_file)
+                          << ",\"output_file\":" << bcsv_cli::jsonStr(config.output_file)
                           << ",\"rows\":" << output_rows_written
                           << ",\"columns\":" << csv_layout.columnCount()
                           << ",\"input_bytes\":" << input_file_size

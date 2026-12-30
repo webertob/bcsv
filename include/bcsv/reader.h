@@ -65,8 +65,8 @@ namespace bcsv {
         FileFlags               fileFlags() const               { return file_header_.getFlags(); }
         const FileHeader&       fileHeader() const              { return file_header_; }
         const FilePath&         filePath() const            { return file_path_; }
-        /// Whether the file ends with a valid footer. Files whose writer crashed and stream files have
-        /// none, which does not stop readNext(). A damaged footer counts as none.
+        /// Whether the file ends with a valid footer. Interrupted files (the writer never reached close())
+        /// and stream files have none, and are read like any other: rows can be missing at their end. A damaged footer counts as none.
         bool                    hasFooter() const           { return has_footer_; }
         /// The metadata in the header and in the footer, with the reserved keys ("bcsv.") for
         /// column attributes and provenance. Empty when no file is open.
@@ -78,11 +78,15 @@ namespace bcsv {
         const std::string&      getErrorMsg() const         { return err_msg_; }
         
         bool                    isOpen() const              { return stream_.is_open(); }
+        /// An interrupted file (no footer, and the last packet or row may be cut) opens and is
+        /// read like any other. hasFooter() tells the difference.
         bool                    open(const FilePath& filepath);
-        /// False at the end of the file (no error message); false with an error
+        /// False at the end of the file (no error message), also if the file is
+        /// interrupted: behind its last complete row. False with an error
         /// message right after a failed row, or after ReaderDirectAccess::read();
         /// false when not open. Throws on damaged data, and then for every row
-        /// until the next packet starts.
+        /// until the next packet starts. A packet, row or footer that is all there
+        /// but wrong is damage; a file that simply ends, or ends in zero bytes, is not.
         bool                    readNext();
         const RowType&          row() const                 { return row_; }
         size_t                  rowPos() const              { return row_pos_; } // sequential: rows consumed (1 after first row); direct: 0-based index of last read()
@@ -94,6 +98,7 @@ namespace bcsv {
         // Out of line: rare, and not in the way of the row-by-row path.
         BCSV_NOINLINE void      setEndMessage();
         BCSV_NOINLINE void      resumeAfterFailedRow();
+        BCSV_NOINLINE bool      endsInZeros();
     };
 
     /**
@@ -127,6 +132,10 @@ namespace bcsv {
         size_t                          cached_row_count_{0};          ///< Number of rows in the cached packet
         std::vector<std::vector<std::byte>> cached_rows_;              ///< Raw row data per row
 
+        // Packet at the end of an interrupted file, of which only the first rows
+        // are complete: it has no checksum (SIZE_MAX = none)
+        size_t                          cut_packet_idx_{SIZE_MAX};
+
         // Row codec for direct-access deserialization (separate from sequential)
         RowCodeDisptch                  da_row_codec_;
 
@@ -143,6 +152,10 @@ namespace bcsv {
 
     public:
         void    close();
+        /// Without a footer the file is interrupted (or stream mode, which has
+        /// none): its rows are counted and indexed by walking the file once.
+        /// Fails if the footer or the data is damaged; rebuildFooter = true then
+        /// opens the file with the rows before the damage.
         bool    open(const FilePath& filepath, bool rebuildFooter = false);
         bool    read(size_t index);
         size_t  rowCount()const             { return file_footer_.rowCount(); }
@@ -150,6 +163,7 @@ namespace bcsv {
 
     protected:
         void    buildFileFooter();
+        bool    indexInterruptedFile();
         bool    buildMissingIndex();
         bool    loadPacket(size_t packetIdx);
         bool    deserializeCachedRow(size_t rowInPacket, size_t index);

@@ -420,6 +420,8 @@ include/bcsv/           C++20 headers (generated version_generated.h lives in bu
   reader_concept.h, writer_concept.h  Reader/Writer concepts
   writer.h / writer.hpp  Writer (default Delta002) and the aliases WriterFlat, WriterZoH, WriterDelta, WriterDeltaSparse
   reader.h / reader.hpp  Reader, ReaderDirectAccess
+  codec_names.h          Names of the row and file codecs
+  file_convert.h / .hpp  convertFile: other codecs or metadata, downgrade to 1.5
   section.h              Framed byte block with checksum and optional LZ4 (schema, metadata)
   metadata.h / .hpp      Metadata: typed key/value pairs, column attributes
   csv_cell.h             parseCell: typed CSV cells

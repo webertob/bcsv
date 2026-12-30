@@ -67,6 +67,15 @@ while (reader.readNext()) {
 // otherwise rows are missing
 ```
 
+**Interrupted files are not an error.** If the writer never reached `close()`, the file
+has no footer and may end inside a packet or row. It opens like any other file, and
+`readNext()` returns false behind the last complete row, with an empty `getErrorMsg()`;
+`ReaderDirectAccess` counts and indexes the same rows with one walk through the file.
+Zero bytes behind the last complete packet or row, as a power loss can leave them, are
+such an end too. *Damage* is an error: a packet, row or footer that is all there but does
+not match its checksum or is malformed, and an incomplete one with valid data behind it.
+Whether a file is complete is a separate question: `bcsvValidate` answers it.
+
 `readNext()` throws on damaged data. Rows are coded against the rows before them, so
 a program that goes on after the exception gets an exception for every further row
 until the next packet starts, never a wrong value; if the data ends first, `readNext()`

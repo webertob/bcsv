@@ -468,7 +468,8 @@ namespace bcsv {
         if (columnCount() != other.columnCount()) {
             return false;
         }
-        return std::memcmp(column_types_.data(), other.column_types_.data(), columnCount() * sizeof(ColumnType)) == 0;
+        return columnCount() == 0   // memcmp takes no null pointer
+            || std::memcmp(column_types_.data(), other.column_types_.data(), columnCount() * sizeof(ColumnType)) == 0;
     }
     
 
@@ -549,7 +550,7 @@ namespace bcsv {
             if(columnTypes().size() != other.columnTypes().size()) {
                 return false;
             } 
-            return memcmp(columnTypes().data(), other.columnTypes().data(), columnTypes().size() * sizeof(ColumnType)) == 0;   
+            return std::equal(columnTypes().begin(), columnTypes().end(), other.columnTypes().begin());
         } else {
             return false;
         }
@@ -721,7 +722,7 @@ namespace bcsv {
         } else {
             // Types differ: use memcmp for fast comparison
             const auto& other_types = other.columnTypes();
-            return std::memcmp(COLUMN_TYPES.data(), other_types.data(), N * sizeof(ColumnType)) == 0;
+            return N == 0 || std::memcmp(COLUMN_TYPES.data(), other_types.data(), N * sizeof(ColumnType)) == 0;
         }
     }
 

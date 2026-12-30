@@ -1453,7 +1453,7 @@ def bcsv_to_parquet(
         )
 
     with pybcsv.ReaderDirectAccess() as reader:
-        reader.open(input_path, rebuild_footer=True)
+        reader.open(input_path)
         gen = pybcsv.iter_arrow_batches(
             reader,
             columns=col_names,

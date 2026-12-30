@@ -77,9 +77,9 @@ public:
         expected.visitConst(colIdx, [&](size_t, const auto& e) {
             using T = std::decay_t<decltype(e)>;
             const auto& a = actual.get<T>(colIdx);
-            match = e == a;
+            match = e == a || (e != e && a != a);   // NaN equals NaN
             if constexpr (!std::is_integral_v<T> && !std::is_same_v<T, std::string>) {
-                if (float_tol_ > 0.0)
+                if (!match && float_tol_ > 0.0)
                     match = equalWithin(static_cast<double>(e), static_cast<double>(a), float_tol_);
             }
         });
@@ -145,6 +145,12 @@ private:
     double float_tol_;
     std::vector<ValidationMismatch> mismatches_;
 
+    /// NaN equals NaN, and an infinity itself also with a tolerance.
+    bool sameNumber(double a, double b) const {
+        return a == b || (std::isnan(a) && std::isnan(b))
+            || (float_tol_ > 0.0 && std::fabs(a - b) <= float_tol_);
+    }
+
     void recordMismatch(size_t rowIdx, size_t colIdx, bcsv::ColumnType ct,
                         const bcsv::Row& expected, const bcsv::Row& actual) {
         ValidationMismatch m;
@@ -167,7 +173,15 @@ private:
                 case '\n': out += "\\n";  break;
                 case '\r': out += "\\r";  break;
                 case '\t': out += "\\t";  break;
-                default:   out += c;      break;
+                default:
+                    if (static_cast<unsigned char>(c) < 0x20) {   // not allowed as it is
+                        out += "\\u00";
+                        out += "01"[c >> 4];
+                        out += "0123456789abcdef"[c & 15];
+                    } else {
+                        out += c;
+                    }
+                    break;
             }
         }
         return out;

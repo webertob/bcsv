@@ -102,6 +102,33 @@ if (const auto* unit = reader.headerMetadata().column(1, "unit")) { std::get<std
 - `writer.setCreationTime(t)` replaces the time in the header, for example with 0 (unknown) for
   files that must be equal byte for byte.
 
+### Converting files (1.6)
+
+`convertFile()` writes a file of any readable version again: in the format of 1.6, with other codecs or metadata, or as a
+file that every program of bcsv 1.5 can read.
+
+```cpp
+bcsv::convertFile("old.bcsv", "new.bcsv");                               // any version to 1.6
+
+bcsv::ConvertOptions options;
+options.target = bcsv::FormatTarget::V1_5;
+options.drop_metadata = true;                                            // else refused if there is any
+const bcsv::ConvertReport report = bcsv::convertFile("new.bcsv", "for_1_5.bcsv", options);
+for (const std::string& change : report.changes) std::puts(change.c_str());   // "row codec: delta_sparse -> delta"
+```
+
+- Packets are copied as they are if the codecs, the level, the packet size and the column types stay the same; otherwise all
+  rows are written again. The values never change.
+- For 1.5, `delta_sparse` becomes `delta` and `packet_zstd_batch` becomes `packet_lz4_batch` with level 6, unless `row_codec` and
+  `file_codec` name others. Metadata and the columns FLOAT16 and FLOAT8 are refused, before anything is written, without
+  `drop_metadata` and `widen_small_floats`.
+- The output is read back and compared before it gets its name. An error is an exception; it leaves no output and no temporary file, and an existing
+  output, which needs `overwrite`, unchanged.
+- An interrupted recording, which has no footer and simply ends, is converted without any option: all complete rows. `changes` says that the
+  footer is missing and how many bytes at the end were incomplete.
+- Damage is an error. All checksums are compared before anything is written, also if the packets are only copied. With `salvage` the rows before the
+  first damage are converted.
+
 ### When to Use
 
 - ✅ High-performance applications (millions of rows/sec)
@@ -168,9 +195,9 @@ bcsv_layout_destroy(layout);
 - **Version API**: `bcsv_version()` returns the library version string (unified with file format version since v1.5.0).
 - **Writer settings**: `bcsv_writer_open()` clamps out-of-range values instead of rejecting them: `compress` to 0–9 (negative: 9), `block_size_kb` to 64–1048576.
 - **Writer codecs**: `bcsv_writer_create(layout)` (flat), `bcsv_writer_create_zoh(layout)` (zero-order hold), `bcsv_writer_create_delta(layout)` (delta + VLE encoding). Since 1.6 `bcsv_writer_create_ex(layout, name)` takes the codec by name: `"flat"`, `"zoh"`, `"delta"` or `"delta_sparse"`.
-- **Extended reader**: `bcsv_reader_open_ex(reader, filename, rebuild_footer)` opens with optional footer rebuild (indexes the complete packets of a file whose writer never reached close(); see `src/tools/CLI_TOOLS.md` § bcsvRepair); `bcsv_reader_read(reader, index)` provides random-access by row index. A `NO_FILE_INDEX` file needs no rebuild to open: the first `bcsv_reader_read()` builds the index from the packets, and fails with `Cannot build the packet index: ...` if they disagree with the footer's row count.
+- **Extended reader**: `bcsv_reader_open_ex(reader, filename, rebuild_footer)` with `true` also opens a file with a damaged footer or packet, with the packets before the damage (a file whose writer never reached close() needs no rebuild); `bcsv_reader_read(reader, index)` provides random-access by row index. A `NO_FILE_INDEX` file needs no rebuild to open: the first `bcsv_reader_read()` builds the index from the packets, and fails with `Cannot build the packet index: ...` if they disagree with the footer's row count.
 - **Row position semantics**: `bcsv_reader_index()` returns the core `rowPos()`. It starts at 0; after each successful sequential `bcsv_reader_next()` it is **1-based** (the count of rows consumed, so the current row is `bcsv_reader_index() - 1`), while after random-access `bcsv_reader_read(reader, index)` it is the **0-based** `index` passed to `read()`. `bcsv_sampler_source_row_pos()` follows the sequential convention (1-based after a matching row). Python `Reader.row_pos()` follows the same sequential convention (0 before reading, 1-based count of rows consumed after `read_next()`).
-- **Handle ownership**: layout handles passed to writer/CSV-writer creation are borrowed, as is a reader passed to the sampler; keep the owner alive until the borrower is destroyed. `bcsv_writer_row()` / `bcsv_reader_row()` return borrowed handles that must not be destroyed. `bcsv_shutdown()` closes/destroys all live handles in kind order at exit (ADR-0006).
+- **Handle ownership**: layout handles passed to writer/CSV-writer creation are borrowed, as is a reader passed to the sampler; keep the owner alive until the borrower is destroyed. `bcsv_writer_row()` / `bcsv_reader_row()` return borrowed handles that must not be destroyed. Do not set values on a reader's row (C API with a cast, C# and Unity `reader.Row`): in zero-order-hold and delta files a value set there can show up in later rows. Clone the row first. `bcsv_shutdown()` closes/destroys all live handles in kind order at exit (ADR-0006).
 - **CSV reader/writer**: `bcsv_csv_reader_create(layout, delimiter, decimal_sep)` and `bcsv_csv_writer_create(layout, delimiter, decimal_sep)` for reading and writing plain CSV files through the same row API.
 - **File flags**: `bcsv_file_flags_t` enum supports `BCSV_FLAG_NONE`, `BCSV_FLAG_ZOH`, `BCSV_FLAG_NO_FILE_INDEX`, `BCSV_FLAG_STREAM_MODE`, `BCSV_FLAG_BATCH_COMPRESS`, `BCSV_FLAG_DELTA_ENCODING` and, since 1.6, `BCSV_FLAG_SCHEMA_SECTION`, `BCSV_FLAG_DELTA_SPARSE`, `BCSV_FLAG_ZSTD_COMPRESS`, `BCSV_FLAG_HEADER_METADATA`.
 - **Error API**: `bcsv_last_error()` returns the thread-local last error string.

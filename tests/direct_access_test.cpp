@@ -29,6 +29,7 @@
 
 #include <gtest/gtest.h>
 #include <bcsv/bcsv.h>
+#include "test_temp_utils.h"
 #include <bcsv/bcsv.hpp>
 
 #include <cstddef>
@@ -740,6 +741,7 @@ TEST_F(DirectAccessTest, CodecMatrix_Flat_PacketLZ4) {
 }
 
 TEST_F(DirectAccessTest, CodecMatrix_Flat_PacketLZ4Batch) {
+    SKIP_WITHOUT_BATCH_CODEC();
     const size_t N = 10000;
     auto path = testFile("flat_batchlz4.bcsv");
     writeTestFileWithCodec<bcsv::WriterFlat<bcsv::Layout>>(
@@ -791,6 +793,7 @@ TEST_F(DirectAccessTest, CodecMatrix_ZoH_PacketLZ4) {
 }
 
 TEST_F(DirectAccessTest, CodecMatrix_ZoH_PacketLZ4Batch) {
+    SKIP_WITHOUT_BATCH_CODEC();
     const size_t N = 10000;
     auto path = testFile("zoh_batchlz4.bcsv");
     writeTestFileWithCodec<bcsv::WriterZoH<bcsv::Layout>>(
@@ -842,6 +845,7 @@ TEST_F(DirectAccessTest, CodecMatrix_Delta_PacketLZ4) {
 }
 
 TEST_F(DirectAccessTest, CodecMatrix_Delta_PacketLZ4Batch) {
+    SKIP_WITHOUT_BATCH_CODEC();
     const size_t N = 10000;
     auto path = testFile("delta_batchlz4.bcsv");
     writeTestFileWithCodec<bcsv::WriterDelta<bcsv::Layout>>(
@@ -864,6 +868,7 @@ TEST_F(DirectAccessTest, CodecMatrix_Delta_PacketLZ4Batch) {
 // ============================================================================
 
 TEST_F(DirectAccessTest, DefaultCodec_FullSequentialParity) {
+    SKIP_WITHOUT_BATCH_CODEC();
     const size_t N = 5000;
     auto path = testFile("default_seq_parity.bcsv");
     // WriterDelta + BATCH_COMPRESS = default codec combo
@@ -1331,6 +1336,7 @@ TEST_F(DirectAccessTest, Edge_JumpPattern_Delta) {
 
 // Delta + batch LZ4 — the default combo that triggered both bugs
 TEST_F(DirectAccessTest, Edge_DefaultCombo_EveryRow) {
+    SKIP_WITHOUT_BATCH_CODEC();
     const size_t N = 3000;
     auto path = testFile("edge_default_every.bcsv");
     writeTestFileWithCodec<bcsv::WriterDelta<bcsv::Layout>>(
@@ -1631,6 +1637,7 @@ TEST_F(DirectAccessTest, EndOfFileLeavesNoErrorMessage) {
 // child process with limits.
 #ifndef _WIN32
 TEST_F(DirectAccessTest, NoFileIndex_IndexIsBuiltWhileReadingAhead) {
+    SKIP_WITHOUT_BATCH_CODEC();
     const auto path = testFile("noindex_ahead.bcsv");
     constexpr int64_t N = 20000;
     {
@@ -1681,6 +1688,7 @@ TEST_F(DirectAccessTest, NoFileIndex_IndexIsBuiltWhileReadingAhead) {
 #ifndef _WIN32
 // The open file is read, not whatever has its name now.
 TEST_F(DirectAccessTest, NoFileIndex_FileRemovedOrReplacedAfterOpen) {
+    SKIP_WITHOUT_BATCH_CODEC();
     const auto path = testFile("noindex_gone.bcsv");
     const auto other = testFile("noindex_other.bcsv");
     for (bool replace : {false, true}) {

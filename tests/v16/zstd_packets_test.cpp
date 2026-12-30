@@ -197,6 +197,7 @@ TEST_F(ZstdPacketsTest, HostileFrames) {
         append(declared, sizeof(declared));
         append(block.data(), block.size());
         append(&checksum, sizeof(checksum));
+        append("BIDXEIDX", 8);   // the start of a footer: the packet was finished, so what is wrong with it is damage
         writeFile(path, bytes);
 
         const size_t rows = readRows(path).rows;

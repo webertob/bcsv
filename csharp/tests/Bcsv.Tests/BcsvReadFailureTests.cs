@@ -142,21 +142,36 @@ public class BcsvReadFailureTests : IDisposable
     }
 
     [Fact]
-    public void ReadNext_WhereACrashCutTheFile_ThrowsAfterTheCompleteRows()
+    public void ReadNext_WhereACrashCutTheFile_EndsAfterTheCompleteRows()
     {
         var path = Recording();
         var bytes = File.ReadAllBytes(path);
         File.WriteAllBytes(path, bytes.AsSpan(0, bytes.Length * 6 / 10).ToArray());
 
         using var reader = new BcsvReader();
-        reader.Open(path, rebuildFooter: true);
+        reader.Open(path);
         int rows = 0;
-        var ex = Assert.Throws<BcsvException>(() =>
-        {
-            while (reader.ReadNext()) AssertRow(reader.Row, rows++);
-        });
-        Assert.Contains("truncated", ex.Message);
+        while (reader.ReadNext()) AssertRow(reader.Row, rows++);
+        Assert.Equal("", reader.ErrorMessage);
         Assert.Equal(reader.RowCount, rows);
+        Assert.InRange(rows, 1, Rows - 1);
+    }
+
+    [Fact]
+    public void ReadNext_WhereTheLastPacketOfACrashedFileIsDamaged_Throws()
+    {
+        var path = Recording();
+        var bytes = File.ReadAllBytes(path);
+        int footer = bytes.AsSpan().LastIndexOf("BIDX"u8);
+        bytes[footer - 1] ^= 1;   // its checksum
+        File.WriteAllBytes(path, bytes.AsSpan(0, footer).ToArray());
+
+        using var reader = new BcsvReader();
+        Assert.False(reader.TryOpen(path));
+        reader.Open(path, rebuildFooter: true);   // the packets before
+        int rows = 0;
+        Assert.Throws<BcsvException>(() => { while (reader.ReadNext()) AssertRow(reader.Row, rows++); });
+        Assert.InRange(rows, 1, Rows - 1);
     }
 
     [Fact]
