@@ -408,17 +408,10 @@ namespace bcsv {
         return visitColumnType(type, []<typename T>() { return alignof(T); });
     }
 
-    /// 0 for VOID. A switch over constants, because Flat001 asks for the size of every cell.
+    /// 0 for VOID.
     inline constexpr size_t sizeOf(ColumnType type) {
-        switch (type) {
-            case ColumnType::BOOL:
-            case ColumnType::UINT8:  case ColumnType::INT8: case ColumnType::FLOAT8_E4M3: case ColumnType::FLOAT8_E5M2: return 1;
-            case ColumnType::UINT16: case ColumnType::INT16: case ColumnType::FLOAT16: return 2;
-            case ColumnType::UINT32: case ColumnType::INT32: case ColumnType::FLOAT:  return 4;
-            case ColumnType::UINT64: case ColumnType::INT64: case ColumnType::DOUBLE: return 8;
-            case ColumnType::STRING: return sizeof(std::string);
-            default:                 return 0;
-        }
+        if (type == ColumnType::VOID) return 0;
+        return visitColumnType(type, []<typename T>() { return sizeof(T); });
     }
 
     inline constexpr std::string_view toString(ColumnType type) {

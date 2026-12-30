@@ -36,7 +36,7 @@ namespace detail {
             case 2:  std::memcpy(dst, src, 2); break;
             case 4:  std::memcpy(dst, src, 4); break;
             case 8:  std::memcpy(dst, src, 8); break;
-            default: break;   // VOID
+            default: break;
         }
     }
 }
@@ -67,6 +67,13 @@ inline void RowCodecFlat001<LayoutType>::setup(const LayoutType& layout)
         break;
     }
     offsets_ptr_ = packed_offsets.data();
+
+    cells_.clear();
+    for (size_t i = 0; i < count; ++i) {
+        if (types[i] == ColumnType::BOOL || types[i] == ColumnType::VOID) continue;
+        const size_t size = types[i] == ColumnType::STRING ? 0 : sizeOf(types[i]);
+        cells_.push_back({layout.columnOffset(i), static_cast<uint32_t>(size)});
+    }
 }
 
 
@@ -82,20 +89,14 @@ inline std::span<std::byte> RowCodecFlat001<LayoutType>::serialize(
     const uint32_t bits_sz  = rowHeaderSize();
     const uint32_t data_sz  = wire_data_size_;
     const uint32_t fixed_sz = wireFixedSize();
-    const size_t   count    = layout_->columnCount();
-
-    const ColumnType* types   = layout_->columnTypes().data();
-    const uint32_t*   offsets = layout_->columnOffsets().data();
 
     // ── Pre-scan: sum string payload sizes for a single buffer.resize() ──
     // Clamp to MAX_STRING_LENGTH — the write loop below truncates to that
     // limit, and the buffer size must match the bytes actually written
     // (an unclamped size would leave uninitialized bytes in the row span).
     size_t strg_payload = 0;
-    for (size_t i = 0; i < count; ++i) {
-        if (types[i] == ColumnType::STRING) {
-            strg_payload += std::min(row.strg_[offsets[i]].size(), MAX_STRING_LENGTH);
-        }
+    for (const Cell& cell : cells_) {
+        if (cell.size == 0) strg_payload += std::min(row.strg_[cell.offset].size(), MAX_STRING_LENGTH);
     }
 
     // Resize buffer once for the entire row
@@ -111,14 +112,9 @@ inline std::span<std::byte> RowCodecFlat001<LayoutType>::serialize(
     size_t len_off  = off_row + bits_sz + data_sz;
     size_t pay_off  = off_row + fixed_sz;
 
-    for (size_t i = 0; i < count; ++i) {
-        const ColumnType type = types[i];
-        const uint32_t   off  = offsets[i];
-
-        if (type == ColumnType::BOOL) {
-            // bools already bulk-copied via bits_
-        } else if (type == ColumnType::STRING) {
-            const std::string& str = row.strg_[off];
+    for (const Cell& cell : cells_) {
+        if (cell.size == 0) {
+            const std::string& str = row.strg_[cell.offset];
             const uint16_t len = static_cast<uint16_t>(std::min(str.size(), MAX_STRING_LENGTH));
             std::memcpy(&buffer[len_off], &len, sizeof(uint16_t));
             len_off += sizeof(uint16_t);
@@ -127,9 +123,8 @@ inline std::span<std::byte> RowCodecFlat001<LayoutType>::serialize(
                 pay_off += len;
             }
         } else {
-            const size_t len = sizeOf(type);
-            detail::copyCell(&buffer[wire_off], &row.data_[off], len);
-            wire_off += len;
+            detail::copyCell(&buffer[wire_off], &row.data_[cell.offset], cell.size);
+            wire_off += cell.size;
         }
     }
 
@@ -148,14 +143,10 @@ inline void RowCodecFlat001<LayoutType>::deserialize(
     const uint32_t bits_sz  = rowHeaderSize();
     const uint32_t data_sz  = wire_data_size_;
     const uint32_t fixed_sz = wireFixedSize();
-    const size_t   count    = layout_->columnCount();
 
     if (fixed_sz > buffer.size()) [[unlikely]] {
         throw std::runtime_error("RowCodecFlat001::deserialize() failed: buffer too short");
     }
-
-    const ColumnType* types   = layout_->columnTypes().data();
-    const uint32_t*   offsets = layout_->columnOffsets().data();
 
     // bits_ is sequentially packed bool values — bulk copy
     if (bits_sz > 0) {
@@ -166,13 +157,8 @@ inline void RowCodecFlat001<LayoutType>::deserialize(
     size_t len_off  = bits_sz + data_sz;
     size_t pay_off  = fixed_sz;
 
-    for (size_t i = 0; i < count; ++i) {
-        const ColumnType type = types[i];
-        const uint32_t   off  = offsets[i];
-
-        if (type == ColumnType::BOOL) {
-            // bools already bulk-copied via bits_
-        } else if (type == ColumnType::STRING) {
+    for (const Cell& cell : cells_) {
+        if (cell.size == 0) {
             uint16_t len = 0;
             std::memcpy(&len, &buffer[len_off], sizeof(uint16_t));
             len_off += sizeof(uint16_t);
@@ -181,7 +167,7 @@ inline void RowCodecFlat001<LayoutType>::deserialize(
                 throw std::runtime_error("RowCodecFlat001::deserialize() string payload overflow");
             }
 
-            std::string& str = row.strg_[off];
+            std::string& str = row.strg_[cell.offset];
             if (len > 0) {
                 str.assign(reinterpret_cast<const char*>(&buffer[pay_off]), len);
                 pay_off += len;
@@ -189,9 +175,8 @@ inline void RowCodecFlat001<LayoutType>::deserialize(
                 str.clear();
             }
         } else {
-            const size_t len = sizeOf(type);
-            detail::copyCell(&row.data_[off], &buffer[wire_off], len);
-            wire_off += len;
+            detail::copyCell(&row.data_[cell.offset], &buffer[wire_off], cell.size);
+            wire_off += cell.size;
         }
     }
 }
