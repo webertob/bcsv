@@ -304,18 +304,6 @@ TEST_F(VersionGateTest, ForeignMagicIsStillInvalidMagic) {
     EXPECT_NE(reader.getErrorMsg().find("Invalid magic number"), std::string::npos) << reader.getErrorMsg();
 }
 
-// Bits this version does not define are not written: a later version may give
-// them a meaning. 1.5.26 stored 0xE8 as 0xF8.
-TEST_F(VersionGateTest, WriterDropsUndefinedFlagBits) {
-    for (uint16_t passed : {uint16_t{0x00E8}, uint16_t{0xFFE8}, uint16_t{0xFFE2}, uint16_t{0xFFE4}}) {
-        fs::path path = writeFile("flags.bcsv", static_cast<bcsv::FileFlags>(passed));
-        const auto kept = static_cast<bcsv::FileFlags>(passed) & bcsv::detail::DEFINED_FILE_FLAGS;
-        EXPECT_EQ(static_cast<bcsv::FileFlags>(storedFlags(path)),   // Delta: from the row codec
-                  (kept & ~bcsv::ROW_CODEC_FLAGS_MASK) | bcsv::FileFlags::DELTA_ENCODING) << std::hex << passed;
-        expectReadsBack(path);
-    }
-}
-
 /// True if the enum has a name for V: compilers print "(bcsv::FileFlags)32" for a value without one.
 template<bcsv::FileFlags V>
 bool hasName() {
@@ -327,7 +315,7 @@ bool hasName() {
     return signature.find("FileFlags)") == std::string::npos;
 }
 
-// A flag missing in the mask would be dropped by Writer::open() without a word.
+// A flag missing in the mask would be refused as unknown.
 TEST_F(VersionGateTest, MaskHoldsExactlyTheFlagsOfTheEnum) {
     [&]<size_t... Bit>(std::index_sequence<Bit...>) {
         ([&] {

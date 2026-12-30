@@ -28,6 +28,7 @@
 
 #include <cassert>
 #include <cstddef>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -39,9 +40,6 @@ namespace bcsv {
 template<typename LayoutType>
 class RowCodecDispatch {
     using RowType = typename LayoutType::RowType;
-    using FlatCodec    = RowCodecFlat001<LayoutType>;
-    using ZoHCodec     = RowCodecZoH001<LayoutType>;
-    using DeltaCodec   = RowCodecDelta002<LayoutType>;
 
 public:
     using SerializeFn = std::span<std::byte> (*)(void* codec, RowType& row, ByteBuffer& buffer);
@@ -87,47 +85,13 @@ public:
             throw std::logic_error("RowCodecDispatch::setup() failed: layout is not set");
         }
 
-        destroy();
         switch (id) {
-            case RowCodecId::FLAT001: {
-                auto* codec = new FlatCodec();
-                codec->setup(*layout_);
-                ctx_ = codec;
-                codec_id_ = id;
-                serialize_fn_ = &serializeFlat;
-                deserialize_fn_ = &deserializeFlat;
-                reset_fn_ = &resetFlat;
-                destroy_fn_ = &destroyFlat;
-                clone_fn_ = &cloneFlat;
-                break;
-            }
-            case RowCodecId::ZOH001: {
-                auto* codec = new ZoHCodec();
-                codec->setup(*layout_);
-                ctx_ = codec;
-                codec_id_ = id;
-                serialize_fn_ = &serializeZoH;
-                deserialize_fn_ = &deserializeZoH;
-                reset_fn_ = &resetZoH;
-                destroy_fn_ = &destroyZoH;
-                clone_fn_ = &cloneZoH;
-                break;
-            }
-            case RowCodecId::DELTA002: {
-                auto* codec = new DeltaCodec();
-                codec->setup(*layout_);
-                ctx_ = codec;
-                codec_id_ = id;
-                serialize_fn_ = &serializeDelta;
-                deserialize_fn_ = &deserializeDelta;
-                reset_fn_ = &resetDelta;
-                destroy_fn_ = &destroyDelta;
-                clone_fn_ = &cloneDelta;
-                break;
-            }
-            default:
-                throw std::logic_error("RowCodecDispatch::setup() failed: unsupported codec id");
+            case RowCodecId::FLAT001:  return bind<RowCodecFlat001<LayoutType>>(id);
+            case RowCodecId::ZOH001:   return bind<RowCodecZoH001<LayoutType>>(id);
+            case RowCodecId::DELTA002: return bind<RowCodecDelta002<LayoutType>>(id);
+            case RowCodecId::DELTA003: throw std::logic_error("Row codec DELTA003 (delta_sparse) is not implemented yet");
         }
+        throw std::logic_error("RowCodecDispatch::setup() failed: unsupported codec id");
     }
 
     void setup(RowCodecId id, const LayoutType& layout) {
@@ -135,8 +99,8 @@ public:
         setup(id);
     }
 
-    void selectCodec(uint8_t fileMinor, FileFlags flags, const LayoutType& layout) {
-        setup(resolveRowCodecId(fileMinor, flags), layout);
+    void selectCodec(FileFlags flags, const LayoutType& layout) {
+        setup(resolveRowCodecId(flags), layout);
     }
 
     void destroy() noexcept {
@@ -182,6 +146,20 @@ private:
     DestroyFn destroy_fn_{nullptr};
     CloneFn clone_fn_{nullptr};
 
+    template<typename Codec>
+    void bind(RowCodecId id) {
+        auto codec = std::make_unique<Codec>();
+        codec->setup(*layout_);
+        destroy();
+        ctx_ = codec.release();
+        codec_id_ = id;
+        serialize_fn_   = [](void* c, RowType& row, ByteBuffer& buffer) { return static_cast<Codec*>(c)->serialize(row, buffer); };
+        deserialize_fn_ = [](void* c, std::span<const std::byte> buffer, RowType& row) { static_cast<Codec*>(c)->deserialize(buffer, row); };
+        reset_fn_       = [](void* c) { static_cast<Codec*>(c)->reset(); };
+        destroy_fn_     = [](void* c) { delete static_cast<Codec*>(c); };
+        clone_fn_       = [](const void* c) -> void* { return new Codec(*static_cast<const Codec*>(c)); };
+    }
+
     void copyFrom(const RowCodecDispatch& other) {
         layout_ = other.layout_;
         codec_id_ = other.codec_id_;
@@ -214,66 +192,6 @@ private:
         other.reset_fn_ = nullptr;
         other.destroy_fn_ = nullptr;
         other.clone_fn_ = nullptr;
-    }
-
-    static std::span<std::byte> serializeFlat(void* codec, RowType& row, ByteBuffer& buffer) {
-        return static_cast<FlatCodec*>(codec)->serialize(row, buffer);
-    }
-
-    static std::span<std::byte> serializeZoH(void* codec, RowType& row, ByteBuffer& buffer) {
-        return static_cast<ZoHCodec*>(codec)->serialize(row, buffer);
-    }
-
-    static void deserializeFlat(void* codec, std::span<const std::byte> buffer, RowType& row) {
-        static_cast<FlatCodec*>(codec)->deserialize(buffer, row);
-    }
-
-    static void deserializeZoH(void* codec, std::span<const std::byte> buffer, RowType& row) {
-        static_cast<ZoHCodec*>(codec)->deserialize(buffer, row);
-    }
-
-    static void resetFlat(void* codec) {
-        static_cast<FlatCodec*>(codec)->reset();
-    }
-
-    static void resetZoH(void* codec) {
-        static_cast<ZoHCodec*>(codec)->reset();
-    }
-
-    static void destroyFlat(void* codec) {
-        delete static_cast<FlatCodec*>(codec);
-    }
-
-    static void destroyZoH(void* codec) {
-        delete static_cast<ZoHCodec*>(codec);
-    }
-
-    static void* cloneFlat(const void* codec) {
-        return new FlatCodec(*static_cast<const FlatCodec*>(codec));
-    }
-
-    static void* cloneZoH(const void* codec) {
-        return new ZoHCodec(*static_cast<const ZoHCodec*>(codec));
-    }
-
-    static std::span<std::byte> serializeDelta(void* codec, RowType& row, ByteBuffer& buffer) {
-        return static_cast<DeltaCodec*>(codec)->serialize(row, buffer);
-    }
-
-    static void deserializeDelta(void* codec, std::span<const std::byte> buffer, RowType& row) {
-        static_cast<DeltaCodec*>(codec)->deserialize(buffer, row);
-    }
-
-    static void resetDelta(void* codec) {
-        static_cast<DeltaCodec*>(codec)->reset();
-    }
-
-    static void destroyDelta(void* codec) {
-        delete static_cast<DeltaCodec*>(codec);
-    }
-
-    static void* cloneDelta(const void* codec) {
-        return new DeltaCodec(*static_cast<const DeltaCodec*>(codec));
     }
 };
 

@@ -35,6 +35,12 @@ class ColumnType(enum.Enum):
 
     STRING = 11
 
+    FLOAT16 = 12
+
+    FLOAT8_E4M3 = 13
+
+    FLOAT8_E5M2 = 14
+
 BOOL: ColumnType = ColumnType.BOOL
 
 UINT8: ColumnType = ColumnType.UINT8
@@ -58,6 +64,12 @@ FLOAT: ColumnType = ColumnType.FLOAT
 DOUBLE: ColumnType = ColumnType.DOUBLE
 
 STRING: ColumnType = ColumnType.STRING
+
+FLOAT16: ColumnType = ColumnType.FLOAT16
+
+FLOAT8_E4M3: ColumnType = ColumnType.FLOAT8_E4M3
+
+FLOAT8_E5M2: ColumnType = ColumnType.FLOAT8_E5M2
 
 class ColumnDefinition:
     def __init__(self, name: str, type: ColumnType) -> None: ...
@@ -105,6 +117,14 @@ class FileFlags(enum.IntFlag):
 
     DELTA_ENCODING = 16
 
+    SCHEMA_SECTION = 32
+
+    DELTA_SPARSE = 64
+
+    ZSTD_COMPRESS = 128
+
+    HEADER_METADATA = 256
+
 NONE: FileFlags = FileFlags.NONE
 
 ZERO_ORDER_HOLD: FileFlags = FileFlags.ZERO_ORDER_HOLD
@@ -116,6 +136,14 @@ STREAM_MODE: FileFlags = FileFlags.STREAM_MODE
 BATCH_COMPRESS: FileFlags = FileFlags.BATCH_COMPRESS
 
 DELTA_ENCODING: FileFlags = FileFlags.DELTA_ENCODING
+
+SCHEMA_SECTION: FileFlags = FileFlags.SCHEMA_SECTION
+
+DELTA_SPARSE: FileFlags = FileFlags.DELTA_SPARSE
+
+ZSTD_COMPRESS: FileFlags = FileFlags.ZSTD_COMPRESS
+
+HEADER_METADATA: FileFlags = FileFlags.HEADER_METADATA
 
 class Writer:
     def __init__(self, layout: Layout, row_codec: str = "delta") -> None: ...

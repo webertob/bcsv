@@ -55,22 +55,9 @@ void assertStringColumnsArePopulatedByGenerators(const bench::DatasetProfile& pr
 
 template <typename RowLhs, typename RowRhs>
 bool columnValuesDiffer(const RowLhs& lhs, const RowRhs& rhs, const bcsv::Layout& layout, size_t column) {
-    switch (layout.columnType(column)) {
-        case bcsv::ColumnType::VOID: return false;
-        case bcsv::ColumnType::BOOL: return lhs.template get<bool>(column) != rhs.template get<bool>(column);
-        case bcsv::ColumnType::INT8: return lhs.template get<int8_t>(column) != rhs.template get<int8_t>(column);
-        case bcsv::ColumnType::INT16: return lhs.template get<int16_t>(column) != rhs.template get<int16_t>(column);
-        case bcsv::ColumnType::INT32: return lhs.template get<int32_t>(column) != rhs.template get<int32_t>(column);
-        case bcsv::ColumnType::INT64: return lhs.template get<int64_t>(column) != rhs.template get<int64_t>(column);
-        case bcsv::ColumnType::UINT8: return lhs.template get<uint8_t>(column) != rhs.template get<uint8_t>(column);
-        case bcsv::ColumnType::UINT16: return lhs.template get<uint16_t>(column) != rhs.template get<uint16_t>(column);
-        case bcsv::ColumnType::UINT32: return lhs.template get<uint32_t>(column) != rhs.template get<uint32_t>(column);
-        case bcsv::ColumnType::UINT64: return lhs.template get<uint64_t>(column) != rhs.template get<uint64_t>(column);
-        case bcsv::ColumnType::FLOAT: return lhs.template get<float>(column) != rhs.template get<float>(column);
-        case bcsv::ColumnType::DOUBLE: return lhs.template get<double>(column) != rhs.template get<double>(column);
-        case bcsv::ColumnType::STRING: return lhs.template get<std::string>(column) != rhs.template get<std::string>(column);
-    }
-    return false;
+    const bcsv::ColumnType type = layout.columnType(column);
+    if (type == bcsv::ColumnType::VOID) return false;
+    return bcsv::visitColumnType(type, [&]<typename T>() { return lhs.template get<T>(column) != rhs.template get<T>(column); });
 }
 
 template <typename RowType>

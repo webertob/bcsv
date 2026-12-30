@@ -96,8 +96,7 @@ inline PacketScanReport scanPackets(std::istream& is, const FileHeader& header,
     PacketScanReport report;
     report.end = firstPacketOffset;
 
-    const FileCodecId codec = resolveFileCodecId(header.versionMinor(),
-                                                 header.getCompressionLevel(), header.getFlags());
+    const FileCodecId codec = resolveFileCodecId(header.getCompressionLevel(), header.getFlags());
     if (codec == FileCodecId::STREAM_001 || codec == FileCodecId::STREAM_LZ4_001) {
         return report;
     }

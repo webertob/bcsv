@@ -119,15 +119,15 @@ public:
                     "BCSV_HAS_BATCH_CODEC (CMake: BCSV_ENABLE_BATCH_CODEC=ON)");
 #endif
                 break;
-            default:
-                throw std::logic_error(
-                    "FileCodecDispatch::setup: unsupported FileCodecId");
+            case FileCodecId::PACKET_ZSTD_BATCH_001:
+                throw std::logic_error("File codec PACKET_ZSTD_BATCH_001 (packet_zstd_batch) is not implemented yet");
         }
+        if (!ctx_) throw std::logic_error("FileCodecDispatch::setup: unsupported FileCodecId");
     }
 
     /// Convenience: resolve codec from header fields, then construct.
-    void select(uint8_t fileMinor, uint8_t compressionLevel, FileFlags flags) {
-        setup(resolveFileCodecId(fileMinor, compressionLevel, flags));
+    void select(uint8_t compressionLevel, FileFlags flags) {
+        setup(resolveFileCodecId(compressionLevel, flags));
     }
 
     void destroy() noexcept {

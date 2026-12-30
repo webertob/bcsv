@@ -1240,6 +1240,9 @@ NB_MODULE(_bcsv, m) {
         .value("FLOAT", bcsv::ColumnType::FLOAT)
         .value("DOUBLE", bcsv::ColumnType::DOUBLE)
         .value("STRING", bcsv::ColumnType::STRING)
+        .value("FLOAT16", bcsv::ColumnType::FLOAT16)
+        .value("FLOAT8_E4M3", bcsv::ColumnType::FLOAT8_E4M3)
+        .value("FLOAT8_E5M2", bcsv::ColumnType::FLOAT8_E5M2)
         .export_values();
 
     // ColumnDefinition struct
@@ -1309,6 +1312,10 @@ NB_MODULE(_bcsv, m) {
         .value("STREAM_MODE", bcsv::FileFlags::STREAM_MODE)
         .value("BATCH_COMPRESS", bcsv::FileFlags::BATCH_COMPRESS)
         .value("DELTA_ENCODING", bcsv::FileFlags::DELTA_ENCODING)
+        .value("SCHEMA_SECTION", bcsv::FileFlags::SCHEMA_SECTION)
+        .value("DELTA_SPARSE", bcsv::FileFlags::DELTA_SPARSE)
+        .value("ZSTD_COMPRESS", bcsv::FileFlags::ZSTD_COMPRESS)
+        .value("HEADER_METADATA", bcsv::FileFlags::HEADER_METADATA)
         .export_values();
 
     // Writer class - variant-based, supports runtime codec selection

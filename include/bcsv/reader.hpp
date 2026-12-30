@@ -139,8 +139,7 @@ namespace bcsv {
 
             // Initialize file-level codec (framing, decompression, checksums)
             // setupRead also opens the first packet for packet-based codecs.
-            file_codec_.select(file_header_.versionMinor(),
-                               compressionLevel(), file_header_.getFlags());
+            file_codec_.select(compressionLevel(), file_header_.getFlags());
             file_codec_.setupRead(stream_, file_header_);
 
             row_pos_ = 0;
@@ -176,11 +175,7 @@ namespace bcsv {
             
             row_ = RowType(layout);
 
-            // Initialize codec dispatch — version-gated codec selection.
-            // Uses file minor version + flags to select the correct codec
-            // for backward compatibility.  See resolveRowCodecId().
-            row_codec_.selectCodec(file_header_.versionMinor(),
-                                   file_header_.getFlags(), row_.layout());
+            row_codec_.selectCodec(file_header_.getFlags(), row_.layout());
 
             return true;
             
@@ -325,8 +320,7 @@ namespace bcsv {
         std::streampos originalPos = Base::stream_.tellg();
 
         // Initialize a separate row codec for direct-access deserialization
-        da_row_codec_.selectCodec(Base::file_header_.versionMinor(),
-                                  Base::file_header_.getFlags(), Base::row_.layout());
+        da_row_codec_.selectCodec(Base::file_header_.getFlags(), Base::row_.layout());
 
         // additionally read file footer
         try {

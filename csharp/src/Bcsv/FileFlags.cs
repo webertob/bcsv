@@ -26,4 +26,15 @@ public enum FileFlags
     /// <see cref="BcsvWriter"/> constructor.
     /// </summary>
     DeltaEncoding  = 1 << 4,
+    /// <summary>Column names and types are compressed. <b>Output-only</b>, set by the writer. Since 1.6.</summary>
+    SchemaSection  = 1 << 5,
+    /// <summary>
+    /// Delta row codec in which idle columns cost nothing. <b>Output-only</b>, on the
+    /// same terms as <see cref="ZeroOrderHold"/>. Since 1.6.
+    /// </summary>
+    DeltaSparse    = 1 << 6,
+    /// <summary>With <see cref="BatchCompress"/>: compress with zstd instead of LZ4. Since 1.6.</summary>
+    ZstdCompress   = 1 << 7,
+    /// <summary>The header has metadata. <b>Output-only</b>, set by the writer. Since 1.6.</summary>
+    HeaderMetadata = 1 << 8,
 }

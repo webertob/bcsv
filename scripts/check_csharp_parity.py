@@ -12,12 +12,14 @@ notice when they drift, which is what this script is for — edit one side,
 forget the other, and CI says so instead of a binding shipping a behaviour
 the other one does not have.
 
-Two checks:
+Three checks:
 
   1. P/Invoke parity — the set of bcsv_* entry points declared in
      NativeMethods.cs vs BcsvNative.cs.
   2. Body parity — the shared wrapper files, compared after normalising
      away the namespace form, indentation, blank lines and using-directives.
+  3. Enum parity — ColumnType, FileFlags and SamplerMode in both trees vs
+     the C API header.
 
 Usage:
     python scripts/check_csharp_parity.py            # 0 if in sync
@@ -38,6 +40,14 @@ UNITY_DIR = REPO_ROOT / "unity" / "Runtime" / "Scripts"
 
 NUGET_PINVOKE = NUGET_DIR / "NativeMethods.cs"
 UNITY_PINVOKE = UNITY_DIR / "BcsvNative.cs"
+C_HEADER = REPO_ROOT / "include" / "bcsv" / "bcsv_c_api.h"
+
+# C# enum -> C enum and the prefix of its members.
+ENUMS = {
+    "ColumnType": ("bcsv_type_t", "BCSV_TYPE_"),
+    "FileFlags": ("bcsv_file_flags_t", "BCSV_FLAG_"),
+    "SamplerMode": ("bcsv_sampler_mode_t", "BCSV_SAMPLER_"),
+}
 
 # Matches P/Invoke declarations like:  static extern ... bcsv_foo_bar(
 FUNC_RE = re.compile(r"\bbcsv_\w+(?=\s*\()")
@@ -217,6 +227,35 @@ def check_pinvoke(verbose: bool) -> list[str]:
     return problems
 
 
+def enum_members(path: Path, pattern: str, prefix: str = "") -> dict[str, int]:
+    """Members of the enum whose body `pattern` captures, spelled alike for C and C#."""
+    match = re.search(pattern, strip_comments(path.read_text(encoding="utf-8")))
+    if not match:
+        return {}
+    members = {}
+    for name, value, shift in re.findall(r"(\w+)\s*=\s*(\d+)(?:\s*<<\s*(\d+))?", match.group(1)):
+        name = name.removeprefix(prefix).replace("_", "").lower()
+        members["zeroorderhold" if name == "zoh" else name] = int(value) << int(shift or 0)
+    return members
+
+
+def check_enums(verbose: bool) -> list[str]:
+    problems = []
+    for name, (c_name, prefix) in ENUMS.items():
+        expected = enum_members(C_HEADER, r"typedef enum\s*\{([^}]*)\}\s*" + c_name + ";", prefix)
+        if not expected:
+            problems.append(f"enum {c_name} not found in {C_HEADER.name}")
+        for path in (NUGET_DIR / f"{name}.cs", UNITY_PINVOKE):
+            actual = enum_members(path, rf"\benum {name}\s*\{{([^}}]*)\}}")
+            if actual != expected:
+                differing = sorted(k for k, _ in expected.items() ^ actual.items())
+                problems.append(f"enum {name} in {path.relative_to(REPO_ROOT)} differs from {c_name}: "
+                                + ", ".join(dict.fromkeys(differing)))
+        if verbose:
+            print(f"Enum {name}: {len(expected)} members")
+    return problems
+
+
 def check_bodies(verbose: bool, show_diff: bool) -> list[str]:
     nuget_files = {p.name for p in NUGET_DIR.glob("*.cs")}
     unity_files = {p.name for p in UNITY_DIR.glob("*.cs")}
@@ -270,14 +309,16 @@ def main() -> int:
                         help="print the drifting lines for each mismatched file")
     args = parser.parse_args()
 
-    problems = check_pinvoke(args.verbose) + check_bodies(args.verbose, args.diff)
+    problems = (check_pinvoke(args.verbose) + check_enums(args.verbose)
+                + check_bodies(args.verbose, args.diff))
 
     if problems:
         print("\nC# binding drift detected:", file=sys.stderr)
         for p in problems:
             print(f"  - {p}", file=sys.stderr)
-        print("\nThe NuGet and Unity bindings are the same code in two namespaces. "
-              "Apply the change to both, then re-run.", file=sys.stderr)
+        print("\nThe NuGet and Unity bindings are the same code in two namespaces, "
+              "their enums those of the C API. Apply the change everywhere, then re-run.",
+              file=sys.stderr)
         return 1
 
     print("C# binding parity OK")

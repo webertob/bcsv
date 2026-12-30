@@ -186,6 +186,22 @@ namespace BCSV.Tests
             }
         }
 
+        [Test]
+        public void WhatIsNotImplementedYetIsRefused()
+        {
+            string path = TmpFile("zstd.bcsv");
+            using (var layout = TwoColumns())
+            using (var writer = new BcsvWriter(layout))
+            {
+                Assert.Throws<BcsvException>(() => layout.AddColumn("half", ColumnType.Float16));
+                Assert.Throws<BcsvException>(() => layout.SetColumnType(0, ColumnType.Float8E4M3));
+                Assert.AreEqual(2, layout.ColumnCount);
+                Assert.Throws<BcsvException>(
+                    () => writer.Open(path, flags: FileFlags.BatchCompress | FileFlags.ZstdCompress));
+                Assert.IsFalse(File.Exists(path));
+            }
+        }
+
         // ── A file that cannot be finished ──────────────────────────────
 
         [Test]

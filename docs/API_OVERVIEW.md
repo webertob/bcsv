@@ -128,7 +128,7 @@ bcsv_layout_destroy(layout);
 - **Row position semantics**: `bcsv_reader_index()` returns the core `rowPos()`. It starts at 0; after each successful sequential `bcsv_reader_next()` it is **1-based** (the count of rows consumed, so the current row is `bcsv_reader_index() - 1`), while after random-access `bcsv_reader_read(reader, index)` it is the **0-based** `index` passed to `read()`. `bcsv_sampler_source_row_pos()` follows the sequential convention (1-based after a matching row). Python `Reader.row_pos()` follows the same sequential convention (0 before reading, 1-based count of rows consumed after `read_next()`).
 - **Handle ownership**: layout handles passed to writer/CSV-writer creation are borrowed, as is a reader passed to the sampler; keep the owner alive until the borrower is destroyed. `bcsv_writer_row()` / `bcsv_reader_row()` return borrowed handles that must not be destroyed. `bcsv_shutdown()` closes/destroys all live handles in kind order at exit (ADR-0006).
 - **CSV reader/writer**: `bcsv_csv_reader_create(layout, delimiter, decimal_sep)` and `bcsv_csv_writer_create(layout, delimiter, decimal_sep)` for reading and writing plain CSV files through the same row API.
-- **File flags**: `bcsv_file_flags_t` enum supports `BCSV_FLAG_NONE`, `BCSV_FLAG_ZOH`, `BCSV_FLAG_NO_FILE_INDEX`, `BCSV_FLAG_STREAM_MODE`, `BCSV_FLAG_BATCH_COMPRESS`, `BCSV_FLAG_DELTA_ENCODING`.
+- **File flags**: `bcsv_file_flags_t` enum supports `BCSV_FLAG_NONE`, `BCSV_FLAG_ZOH`, `BCSV_FLAG_NO_FILE_INDEX`, `BCSV_FLAG_STREAM_MODE`, `BCSV_FLAG_BATCH_COMPRESS`, `BCSV_FLAG_DELTA_ENCODING` and, since 1.6, `BCSV_FLAG_SCHEMA_SECTION`, `BCSV_FLAG_DELTA_SPARSE`, `BCSV_FLAG_ZSTD_COMPRESS`, `BCSV_FLAG_HEADER_METADATA`.
 - **Error API**: `bcsv_last_error()` returns the thread-local last error string.
   `bcsv_clear_last_error()` explicitly resets error state. Row accessors give a
   fresh error channel per call (`docs/ERROR_HANDLING.md` §5); other functions
@@ -405,10 +405,10 @@ with Delta they read slower (0.76 times). To compare library versions, use
 
 ---
 
-## File Flags, and the two that are output-only
+## File Flags, and those that are output-only
 
 `FileFlags` is a bit set carried in every file's header, and it is reported by
-every binding. Three of its five members are settings a caller chooses; **two are
+every binding. Some of its members are settings a caller chooses; **the others are
 outputs, and passing them to a writer does nothing.**
 
 | flag | value | settable at open? |
@@ -416,19 +416,23 @@ outputs, and passing them to a writer does nothing.**
 | `NO_FILE_INDEX` | 2 | yes |
 | `STREAM_MODE` | 4 | yes |
 | `BATCH_COMPRESS` | 8 | yes |
+| `ZSTD_COMPRESS` (1.6) | 128 | yes, with `BATCH_COMPRESS` and a compression level of at least 1 |
 | `ZERO_ORDER_HOLD` | 1 | **no — set from the row codec** |
 | `DELTA_ENCODING` | 16 | **no — set from the row codec** |
+| `DELTA_SPARSE` (1.6) | 64 | **no — set from the row codec** |
+| `SCHEMA_SECTION` (1.6) | 32 | **no — set if compressing the column names pays off** |
+| `HEADER_METADATA` (1.6) | 256 | **no — set if the header has metadata** |
+
+A combination that no file can have, or a bit without a meaning, makes `open()` fail, before an
+existing file is overwritten. (1.5 ignored such bits.)
+
+> **Development state:** the four flags of 1.6 are registered but not implemented. Writers refuse
+> `ZSTD_COMPRESS`, and readers refuse files that have one of the four.
 
 The row-codec bits describe how the rows in a file were actually encoded, so
 they cannot be a request. A writer strips them from whatever the caller passed
 and sets them from its own codec, because a header claiming one codec while the
-rows were produced by another is a file no reader can trust:
-
-```cpp
-// include/bcsv/writer.hpp
-const FileFlags safeFlags = (flags & ~ROW_CODEC_FLAGS_MASK)
-                          | RowCodecFileFlags<CodecType>::value;
-```
+rows were produced by another is a file no reader can trust.
 
 That is correct and deliberate. What it is not is visible — so **this compiles,
 reads as if it works, and has no effect**:

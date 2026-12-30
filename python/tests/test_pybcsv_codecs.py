@@ -117,12 +117,25 @@ class TestFileFlags(unittest.TestCase):
     """
 
     def test_flags_exist(self):
-        self.assertIsNotNone(pybcsv.FileFlags.NONE)
-        self.assertIsNotNone(pybcsv.FileFlags.ZERO_ORDER_HOLD)
-        self.assertIsNotNone(pybcsv.FileFlags.NO_FILE_INDEX)
-        self.assertIsNotNone(pybcsv.FileFlags.STREAM_MODE)
-        self.assertIsNotNone(pybcsv.FileFlags.BATCH_COMPRESS)
-        self.assertIsNotNone(pybcsv.FileFlags.DELTA_ENCODING)
+        # The values are those of the C++ enum, and docs/FORMAT.md 2.2.
+        self.assertEqual({f.name: f.value for f in pybcsv.FileFlags if f}, {
+            "ZERO_ORDER_HOLD": 1, "NO_FILE_INDEX": 2, "STREAM_MODE": 4, "BATCH_COMPRESS": 8,
+            "DELTA_ENCODING": 16, "SCHEMA_SECTION": 32, "DELTA_SPARSE": 64,
+            "ZSTD_COMPRESS": 128, "HEADER_METADATA": 256})
+
+    def test_what_is_not_implemented_yet_is_refused(self):
+        layout = pybcsv.Layout()
+        for column_type in (pybcsv.ColumnType.FLOAT16, pybcsv.ColumnType.FLOAT8_E4M3,
+                            pybcsv.ColumnType.FLOAT8_E5M2):
+            with self.assertRaisesRegex(RuntimeError, "not implemented"):
+                layout.add_column("x", column_type)
+        layout.add_column("x", pybcsv.ColumnType.INT32)
+        writer = pybcsv.Writer(layout)
+        path = _tmp()
+        flags = pybcsv.FileFlags.BATCH_COMPRESS | pybcsv.FileFlags.ZSTD_COMPRESS
+        with self.assertRaisesRegex(RuntimeError, "does not implement"):
+            writer.open(path, True, 6, 64, flags)
+        self.assertFalse(os.path.exists(path))
 
     def test_combining_flags_yields_a_FileFlags_not_an_int(self):
         combined = pybcsv.FileFlags.BATCH_COMPRESS | pybcsv.FileFlags.NO_FILE_INDEX
@@ -147,7 +160,7 @@ class TestFileFlags(unittest.TestCase):
         """The end the defect actually blocked: passing a combination to a writer.
 
         The row-codec bits are set from the codec rather than from this argument
-        (see ``ROW_CODEC_FLAGS_MASK`` in ``writer.hpp``), so a delta file always
+        (see ``WRITER_OWNED_FLAGS`` in ``definitions.h``), so a delta file always
         reads back with DELTA_ENCODING set whatever was asked for.  What must
         survive is everything outside that mask.
         """

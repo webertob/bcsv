@@ -122,7 +122,7 @@ namespace bcsv {
         }
         requireReadable();
         if (const_section_.magic == BCSV_MAGIC_1_6) {
-            detail::validateFlags(getFlags());
+            detail::validateFlags(getCompressionLevel(), getFlags());
         } else {
             setFlags(getFlags() & detail::FILE_FLAGS_1_5);
         }
@@ -143,7 +143,7 @@ namespace bcsv {
 
     template<LayoutConcept LayoutType>
     inline void FileHeader::writeToBinary(std::ostream& stream, const LayoutType& layout) {
-        detail::validateFlags(getFlags());
+        detail::validateFlags(getCompressionLevel(), getFlags());
         stampVersion();
         const_section_.column_count = static_cast<uint16_t>(layout.columnCount());
 
@@ -218,15 +218,9 @@ namespace bcsv {
                 throw std::runtime_error("Failed to read column data types");
             }
 
-            // Validate column types are within known range
-            for (uint16_t i = 0; i < const_section_.column_count; ++i) {
-                if (columnTypes[i] > ColumnType::STRING && columnTypes[i] != ColumnType::VOID) [[unlikely]] {
-                    throw std::runtime_error("Invalid column type (" + 
-                                           std::to_string(static_cast<uint8_t>(columnTypes[i])) + 
-                                           ") at column index " + std::to_string(i));
-                }
+            for (const ColumnType type : columnTypes) {
+                detail::requireKnownType(type, const_section_.magic);
             }
-
 
             // Read column name lengths
             std::vector<uint16_t> nameLengths(const_section_.column_count);

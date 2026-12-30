@@ -359,9 +359,8 @@ codec, defaulting to `RowCodecDelta002<Layout>`. The Writer knows what format it
 writes. All serialize calls are direct member function calls, fully inlined.
 
 **Reader** holds `RowCodecDispatch<Layout>` — runtime codec selection via
-function pointers. At `open()` time, `selectCodec(fileMinor, flags, layout)`
-uses the file header's minor version and feature flags to select the correct
-codec via `resolveRowCodecId(fileMinor, flags)`.  The selected codec is
+function pointers. At `open()` time, `selectCodec(flags, layout)` selects the
+codec by the flags of the file header.  The selected codec is
 constructed on the heap via `new`, and function pointers (`serialize_fn_`,
 `deserialize_fn_`, `reset_fn_`, `destroy_fn_`, `clone_fn_`) are wired.
 Subsequent `deserialize()` calls go through a single indirect call — branch
@@ -375,23 +374,14 @@ predictor learns the target after the first row.
 - `WriterZoH<Layout>` → `Writer<Layout, RowCodecZoH001<Layout>>` (ZoH encoding)
 - `WriterDelta<Layout>` → `Writer<Layout, RowCodecDelta002<Layout>>` (same as default)
 - `Writer::open()` defaults to flags `BATCH_COMPRESS | DELTA_ENCODING`; the
-  writer strips the row-codec bits (`ZERO_ORDER_HOLD`, `DELTA_ENCODING`) from
+  writer strips the row-codec bits (`ROW_CODEC_FLAGS_MASK`) from
   caller flags and sets them from its compile-time codec (`RowCodecFileFlags`),
   so the header flags always match the encoded rows. The file codec is then
-  selected at runtime from compression level, `STREAM_MODE` and `BATCH_COMPRESS`.
+  selected at runtime from the compression level and the remaining flags.
 
-**Reader** — version-gated runtime selection from file header:
-- `Reader::open()` reads the file header, then calls
-  `RowCodecDispatch::selectCodec(fileMinor, flags, layout)` which calls
-  `resolveRowCodecId(fileMinor, flags)` to map
-  `DELTA_ENCODING` → `RowCodecId::DELTA002`,
-  `ZERO_ORDER_HOLD` → `RowCodecId::ZOH001`,
-  otherwise → `RowCodecId::FLAT001`.
-- The `fileMinor` parameter enables version-gated dispatch: when a future
-  minor version adds a new codec (e.g., `DELTA003`), the registry maps
-  `minor >= N` to the new codec while preserving the old codec for older files.
-- See `resolveRowCodecId()` and `resolveFileCodecId()` in `definitions.h`
-  and the `VERSIONING.md §Codec Registry` for full details.
+**Reader** — runtime selection from the flags of the file header, never from the
+version. See `resolveRowCodecId()` and `resolveFileCodecId()` in `definitions.h`
+and the tables in `VERSIONING.md` § Codec Registry.
 
 #### Naming Convention
 

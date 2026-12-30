@@ -840,6 +840,28 @@ public class BcsvTests : IDisposable
         Assert.False(reader.FileFlags.HasFlag(FileFlags.DeltaEncoding));
     }
 
+    [Fact]
+    public void WhatIsNotImplementedYet_IsRefused()
+    {
+        using var layout = new BcsvLayout();
+        foreach (var type in new[] { ColumnType.Float16, ColumnType.Float8E4M3, ColumnType.Float8E5M2 })
+        {
+            var refused = Assert.Throws<BcsvException>(() => layout.AddColumn("x", type));
+            Assert.Contains("not implemented", refused.Message);
+        }
+        Assert.Equal(0, layout.ColumnCount);
+        layout.AddColumn("x", ColumnType.Int32);
+        Assert.Throws<BcsvException>(() => layout.SetColumnType(0, ColumnType.Float16));
+        Assert.Equal(ColumnType.Int32, layout.ColumnType(0));
+        layout.SetColumnType(0, ColumnType.Int64);
+        using var writer = new BcsvWriter(layout);
+        var path = TmpFile("zstd.bcsv");
+        var ex = Assert.Throws<BcsvException>(
+            () => writer.Open(path, flags: FileFlags.BatchCompress | FileFlags.ZstdCompress));
+        Assert.Contains("does not implement", ex.Message);
+        Assert.False(File.Exists(path));
+    }
+
     /// <summary>
     /// An unrecognised codec name used to fall through to delta, so a typo
     /// recorded in a codec nobody asked for. pybcsv has always rejected one;

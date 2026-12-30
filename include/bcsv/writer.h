@@ -99,8 +99,8 @@ namespace bcsv {
         /// The flags actually written to the file header, which are not
         /// necessarily the ones passed to open(): the row-codec bits are
         /// replaced from the compile-time codec so the header can never
-        /// disagree with the codec that produced the rows (see
-        /// ROW_CODEC_FLAGS_MASK in writer.hpp). Exposed so a caller can check
+        /// disagree with the codec that produced the rows, and SCHEMA_SECTION
+        /// and HEADER_METADATA describe what the writer stored. Exposed so a caller can check
         /// what it actually got instead of assuming, which nothing but
         /// reopening the file allowed before 1.5.17. Meaningful only once the
         /// file is open.

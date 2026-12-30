@@ -4,7 +4,7 @@ Detail that does not fit in `.github/copilot-instructions.md`. **Read that file 
 it carries the build commands, layout, naming conventions, error model and design patterns,
 and it is the canonical copy of all of them. This file adds four things it deliberately
 leaves out: the public API surface, the header-by-header source inventory, the CMake
-option/preset matrix, and the procedure for adding a version-gated codec.
+option/preset matrix, and the procedure for adding a codec.
 
 For humans: `README.md` (overview), `ARCHITECTURE.md` (design rationale and wire format).
 
@@ -206,36 +206,27 @@ Executables land in `build/<preset>/bin/` (or `build/bin/` for a plain
 The C# and Unity bindings are the same source in two namespaces — see the note in
 `csharp/README.md` before editing either.
 
-## Adding a New Codec (Version-Gated Registry)
+## Adding a New Codec
 
-When a new minor version introduces a row or file codec, follow this recipe. A
-`static_assert` in `definitions.h` breaks the build if you add an enum value without
-completing these steps.
+**Flags select the codec, never the version.** A flag combination that a file of 1.5 can have
+means the same codec in every later version. So a new codec needs a new flag, and a new flag
+needs a new minor version, which older programs refuse as a whole.
 
-### Row codec (e.g. adding DELTA003 in v1.7)
-
-1. **Create codec files**: `include/bcsv/codec_row/row_codec_delta003.h` and `.hpp`.
-   Leave `row_codec_delta002.h/.hpp` untouched — the old codec stays for backward compat.
-2. **Add the enum value** in `definitions.h`: `DELTA003` in `RowCodecId`, bump `ROW_CODEC_COUNT`.
-3. **Add the version threshold** in `resolveRowCodecId()` (`definitions.h`):
-   ```cpp
-   if ((flags & FileFlags::DELTA_ENCODING) != FileFlags::NONE)
-       return (fileMinor >= 7) ? RowCodecId::DELTA003 : RowCodecId::DELTA002;
-   ```
-4. **Add the dispatch case** in `RowCodecDispatch::setup()` (`codec_row/row_codec_dispatch.h`) —
-   a new `case RowCodecId::DELTA003:` block with trampoline functions.
-5. **Bump the version** in `VERSION.txt` with `scripts/update_version.sh 1.7.0`,
-   update `README.md`/`CHANGELOG.md`, commit **before** creating tag `git tag v1.7.0`
-   (see `VERSIONING.md`).
-6. **Update** the version→codec table in `VERSIONING.md` § Codec Registry.
-7. **Add tests**: a cross-version test that writes with the v1.7 codec, patches the header
-   to minor 6, and verifies the old codec is selected.
-
-### File codec (e.g. adding PACKET_LZ4_BATCH_002 in v1.8)
-
-Same pattern — add the enum to `FileCodecId`, bump `FILE_CODEC_COUNT`, add the threshold in
-`resolveFileCodecId()`, add the case in `FileCodecDispatch::setup()`
-(`codec_file/file_codec_dispatch.h`).
+1. **Codec files**: e.g. `include/bcsv/codec_row/row_codec_delta003.h`. An existing codec never
+   changes its bytes.
+2. **`definitions.h`**: the flag in `FileFlags`, `DEFINED_FILE_FLAGS` and, for a row codec,
+   `ROW_CODEC_FLAGS_MASK`; the id in `RowCodecId` or `FileCodecId`; one line in
+   `resolveRowCodecId()` or `resolveFileCodecId()`; the allowed combinations in `validateFlags()`.
+   A flag that is registered before its code exists is also in `UNIMPLEMENTED_FILE_FLAGS`, so
+   that files with it are refused.
+3. **Dispatch**: one line in `RowCodecDispatch::setup()` or `FileCodecDispatch::setup()`. The
+   compiler warns if a codec id has no case there.
+4. **Row codec**: `RowCodecFileFlags` and the writer alias in `writer.h`. The writer sets the flag.
+5. **The same flag in the bindings**: `bcsv_c_api.h`, `FileFlags.cs`, `BcsvNative.cs`,
+   `bindings.cpp`, `_bcsv.pyi`. `CApiEnums.MatchTheLibrary` and `scripts/check_csharp_parity.py` compare them.
+6. **Documents**: `docs/FORMAT.md` 2.2, the table in `VERSIONING.md` § Codec Registry.
+7. **Tests**: `tests/v16/registry_test.cpp` for the flag, and a test that finds the flag in the
+   written file. A codec that is silently not used returns correct values too.
 
 ### Removing old codecs
 

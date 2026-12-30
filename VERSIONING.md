@@ -385,43 +385,40 @@ it with any new header section or header-size API.
 
 ## Codec Registry
 
-Backward compatibility for minor versions is achieved through **version-gated
-codec selection**.  When a new minor version introduces a new row or file codec,
-the old codec is kept alongside the new one.  The library uses the file header's
-minor version to select the correct codec:
+The flags and the compression level in the header select the codecs, never the version. A
+combination that a file of 1.5 can have means the same codec in every later version.
+A new codec gets a new flag and is kept alongside the old ones.
 
 ```
-resolveRowCodecId(fileMinor, flags)   →  RowCodecId
-resolveFileCodecId(fileMinor, compressionLevel, flags)  →  FileCodecId
+resolveRowCodecId(flags)                    →  RowCodecId
+resolveFileCodecId(compressionLevel, flags)  →  FileCodecId
 ```
 
-### Version → Codec Mapping
-
-| Wire minor | Row codec selection | File codec selection |
+| Row codec flag | Codec | Since |
 |---|---|---|
-| **5** (`1.5.x`) | Flag-only via `resolveRowCodecId(fileMinor, flags)`: `DELTA_ENCODING` → `DELTA002`, `ZERO_ORDER_HOLD` → `ZOH001`, otherwise `FLAT001` | Compression level + flags via `resolveFileCodecId(fileMinor, level, flags)`: `STREAM_MODE` selects `STREAM_001` / `STREAM_LZ4_001`; `BATCH_COMPRESS` + level > 0 selects `PACKET_LZ4_BATCH_001`; otherwise `PACKET_001` / `PACKET_LZ4_001` |
+| none | `FLAT001` | 1.5 |
+| `ZERO_ORDER_HOLD` | `ZOH001` | 1.5 |
+| `DELTA_ENCODING` | `DELTA002` | 1.5 |
+| `DELTA_SPARSE` | `DELTA003` | 1.6 |
 
-In 1.5.x the `fileMinor` parameter is reserved for future thresholds and does
-not currently change selection: the flags and compression level alone select
-the codec. The `FileFlags` bits map to row codecs (`ZERO_ORDER_HOLD`,
-`DELTA_ENCODING`) and file structure (`STREAM_MODE`, `BATCH_COMPRESS`,
-`NO_FILE_INDEX`); `NO_FILE_INDEX` skips packet-index entries (packet codecs
-still write the minimal 28-byte footer; stream codecs write no footer).
+| File codec: flags and level | Codec | Since |
+|---|---|---|
+| `STREAM_MODE`, level 0 / above 0 | `STREAM_001` / `STREAM_LZ4_001` | 1.5 |
+| level 0 | `PACKET_001` | 1.5 |
+| level above 0 | `PACKET_LZ4_001` | 1.5 |
+| `BATCH_COMPRESS`, level above 0 | `PACKET_LZ4_BATCH_001` | 1.5 |
+| `BATCH_COMPRESS` and `ZSTD_COMPRESS`, level above 0 | `PACKET_ZSTD_BATCH_001` | 1.6 |
 
-*This table grows as new codecs are added in future minor versions.*
+`NO_FILE_INDEX` does not select a codec: packet codecs still write the minimal 28-byte
+footer, without index entries. `SCHEMA_SECTION` and `HEADER_METADATA` (1.6) describe the header.
 
 ### Codec Lifecycle
 
-- **Added**: At a minor version bump (e.g., v1.7 adds DELTA003)
-- **Retained**: Old codecs live alongside new ones for backward compatibility
-- **Removed**: Only on a **major** version bump (e.g., v2.0 may drop FLAT001)
+- **Added**: at a minor version, with a new flag
+- **Retained**: old codecs stay, and their bytes never change
+- **Removed**: only at a **major** version
 
-### Adding a New Codec — Checklist
-
-See the `HOW TO ADD A NEW CODEC` recipe comments in `definitions.h` (above
-`resolveRowCodecId()` and `resolveFileCodecId()`) and the detailed recipe in
-`SKILLS.md`.  A `static_assert` guardrail in `definitions.h` will **break the
-build** if a new enum value is added without updating the registry.
+To add one, follow "Adding a New Codec" in `SKILLS.md`.
 
 ## Troubleshooting
 

@@ -694,7 +694,7 @@ private:
         bool ok = header.read(is);
 
         if (!ok) {
-            if (header.magic == FOOTER_BIDX_MAGIC) {
+            if (detail::isFooterMagic(header.magic)) {
                 is.clear();
                 is.seekg(pos);
                 return false;   // Footer reached

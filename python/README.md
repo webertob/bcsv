@@ -491,7 +491,7 @@ pybcsv.FileFlags.NO_FILE_INDEX in flags    # True
 > `int`, which every write function then rejected as the wrong type. Any single
 > flag worked; nothing else did. Upgrade if you need more than one.
 
-**Three of the five are settings; two are outputs.**
+**Some are settings; the others are outputs.**
 
 | flag | value | settable at `open()`? |
 |---|---:|---|
@@ -500,6 +500,8 @@ pybcsv.FileFlags.NO_FILE_INDEX in flags    # True
 | `BATCH_COMPRESS` | 8 | yes |
 | `ZERO_ORDER_HOLD` | 1 | **no — comes from `row_codec`** |
 | `DELTA_ENCODING` | 16 | **no — comes from `row_codec`** |
+
+The flags that 1.6 adds are in [docs/API_OVERVIEW.md](../docs/API_OVERVIEW.md).
 
 The row-codec bits describe how the rows were actually encoded, so they are not
 a request: a writer replaces whatever you pass for them with its own codec's

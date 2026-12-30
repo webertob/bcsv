@@ -20,7 +20,13 @@ namespace BCSV
         Int64  = 8,
         Float  = 9,
         Double = 10,
-        String = 11
+        String = 11,
+        /// <summary>IEEE binary16. Since 1.6.</summary>
+        Float16     = 12,
+        /// <summary>OCP 8-bit float without infinity. Since 1.6.</summary>
+        Float8E4M3  = 13,
+        /// <summary>OCP 8-bit float with infinity. Since 1.6.</summary>
+        Float8E5M2  = 14
     }
 
     [System.Flags]
@@ -47,6 +53,17 @@ namespace BCSV
         /// <see cref="BcsvWriter"/> constructor.
         /// </summary>
         DeltaEncoding  = 1 << 4,
+        /// <summary>Column names and types are compressed. <b>Output-only</b>, set by the writer. Since 1.6.</summary>
+        SchemaSection  = 1 << 5,
+        /// <summary>
+        /// Delta row codec in which idle columns cost nothing. <b>Output-only</b>, on the
+        /// same terms as <see cref="ZeroOrderHold"/>. Since 1.6.
+        /// </summary>
+        DeltaSparse    = 1 << 6,
+        /// <summary>With <see cref="BatchCompress"/>: compress with zstd instead of LZ4. Since 1.6.</summary>
+        ZstdCompress   = 1 << 7,
+        /// <summary>The header has metadata. <b>Output-only</b>, set by the writer. Since 1.6.</summary>
+        HeaderMetadata = 1 << 8,
     }
 
     public enum SamplerMode

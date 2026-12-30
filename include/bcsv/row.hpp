@@ -901,7 +901,7 @@ namespace bcsv {
     void RowStatic<ColumnTypes...>::clear()
     {
         if constexpr (Index < COLUMN_COUNT) {
-            std::get<Index>(data_) = defaultValueT<column_type<Index>>();
+            std::get<Index>(data_) = column_type<Index>{};
             clear<Index + 1>();
         }
     }

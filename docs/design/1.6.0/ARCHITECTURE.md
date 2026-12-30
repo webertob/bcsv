@@ -213,9 +213,8 @@ Bits and combinations: FORMAT.md 2.2. The caller of `Writer::open()` may set `ZS
 - `Writer::open()` replaces the bits it owns as today; for any other violation it returns `false` with a text.
 
 **Flags select the codec, never the minor version.** A flag combination that is valid in 1.5 selects the same codec in 1.6.
-`convertFile()` depends on that: it copies Delta002 packets unchanged between 1.5 and 1.6 files, in both directions. The recipe in `SKILLS.md`
-and in the comments of `definitions.h` (`fileMinor >= 7 ? DELTA003 : DELTA002`) says the opposite and is replaced together
-with the first new flag. The `resolve…CodecId()` functions lose their unused `fileMinor` parameter.
+`convertFile()` depends on that: it copies Delta002 packets unchanged between 1.5 and 1.6 files, in both directions. The recipe is in `SKILLS.md`.
+The `resolve…CodecId()` functions lose their unused `fileMinor` parameter.
 
 **Defaults do not change:** Delta002 with batch LZ4, level 6. Switching the default to `delta_sparse` later would not
 change the format and could be done in a 1.6.x patch release.
