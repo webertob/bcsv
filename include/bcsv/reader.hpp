@@ -142,9 +142,10 @@ namespace bcsv {
             file_codec_.select(file_header_.versionMinor(),
                                compressionLevel(), file_header_.getFlags());
             row_pos_ = 0;
-            row_failed_ = false;
+            missing_rows_ = 0;
             position_moved_ = false;
             file_codec_.setupRead(stream_, file_header_);
+            row_failed_ = file_codec_.packetFirstRow() != 0;   // the packets before it are missing
 
         } catch (const std::exception& ex) {
             err_msg_ = ex.what();
@@ -229,7 +230,7 @@ namespace bcsv {
         // directly: the batch codec's background thread may be touching the
         // stream concurrently, so its state is not ours to inspect here.
         if (!file_codec_.readGood(stream_)) {
-            setEndMessage();
+            endOfData();
             return false;
         }
 
@@ -238,7 +239,7 @@ namespace bcsv {
 
         // Check for EOF sentinel
         if (rowRawData.data() == EOF_SENTINEL.data()) {
-            setEndMessage();
+            endOfData();
             return false;
         }
 
@@ -263,15 +264,14 @@ namespace bcsv {
                     if (endsInZeros()) return false;
                     throw std::runtime_error("Error: Cannot repeat previous row on the first row of a packet");
                 }
-                row_codec_.reset();
+                startPacket();
             }
             row_pos_++;
             return true;
         }
 
-        // Reset RowCodec state if a packet boundary was crossed
         if (file_codec_.packetBoundaryCrossed()) {
-            row_codec_.reset();
+            startPacket();
         }
 
         // Deserialize row via row codec (Item 11)
@@ -308,9 +308,38 @@ namespace bcsv {
     void Reader<LayoutType>::resumeAfterFailedRow() {
         const bool standsAlone = row_codec_.isFlat() && file_codec_.codecId() == FileCodecId::STREAM_001;
         if (!standsAlone && !file_codec_.packetBoundaryCrossed()) {
-            throw std::runtime_error("Error: Row skipped, it cannot be decoded after a damaged row");
+            throw std::runtime_error("Error: Row skipped, it cannot be decoded after a damaged row or a missing packet");
         }
         row_failed_ = false;    // a known state again: the codecs start anew with a packet
+        missing_rows_ = file_codec_.packetFirstRow() - row_pos_;
+    }
+
+    /// The row codec starts anew with each packet. A packet says which row it starts with: one that is
+    /// gone, or there twice, shows here.
+    template<LayoutConcept LayoutType>
+    void Reader<LayoutType>::startPacket() {
+        const uint64_t expected = row_pos_ + missing_rows_;
+        if (file_codec_.packetFirstRow() != expected) {
+            throw std::runtime_error("Error: A packet starts with row " + std::to_string(file_codec_.packetFirstRow())
+                + " instead of row " + std::to_string(expected) + ": packets are missing or doubled");
+        }
+        row_codec_.reset();
+    }
+
+    /// No more rows. Throws if the footer says that there are more. (It may say less: bcsvRepair
+    /// up to 1.5.24 wrote such footers.)
+    template<LayoutConcept LayoutType>
+    void Reader<LayoutType>::endOfData() {
+        if (!row_failed_ && !file_header_.hasFlag(FileFlags::STREAM_MODE)) {
+            FileFooter footer;
+            file_codec_.waitForStream();
+            stream_.clear();
+            if (footer.read(stream_) && footer.rowCount() > row_pos_ + missing_rows_) {
+                throw std::runtime_error("Error: The data end after row " + std::to_string(row_pos_ + missing_rows_)
+                    + ", the file footer says " + std::to_string(footer.rowCount()) + " rows: packets are missing");
+            }
+        }
+        setEndMessage();
     }
 
     /// The end of the file is not an error, and none from before remains - unless
@@ -537,6 +566,11 @@ namespace bcsv {
                 static_cast<std::streamoff>(pktEntry.byte_offset))) {
             Base::err_msg_ = "Error: Failed to seek to packet at offset " +
                              std::to_string(pktEntry.byte_offset);
+            return false;
+        }
+        if (Base::file_codec_.packetFirstRow() != pktEntry.first_row) {
+            Base::err_msg_ = "Error: packet " + std::to_string(packetIdx) + " starts with another row than the file index says"
+                             " (footer inconsistent with the packets; repair with bcsvRepair)";
             return false;
         }
 

@@ -220,6 +220,9 @@ public:
         return packet_boundary_crossed_;
     }
 
+    /// First row of the current packet, by its header (0 if there is none).
+    uint64_t packetFirstRow() const noexcept { return packet_first_row_; }
+
     void reset() noexcept {
         packet_hash_.reset();
         packet_size_ = 0;

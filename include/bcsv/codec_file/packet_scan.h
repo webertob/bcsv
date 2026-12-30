@@ -235,7 +235,7 @@ inline StreamScan scanStreamRows(std::istream& is, const FileHeader& header,
         if (rowLen == 0) {   // repeats the row before
             const bool valid = columnCount == 0 ||
                                (header.hasFlag(FileFlags::ZERO_ORDER_HOLD) && scan.rows > 0);
-            if (!valid) {
+            if (!valid || size != 1) {   // the writer uses one byte
                 scan.damaged = !detail::onlyZerosFollow(is, scan.end);
                 return scan;
             }

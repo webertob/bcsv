@@ -474,10 +474,11 @@ TEST_P(UnclosedFileTest, InconsistentFooterIsReportedNotServed) {
             }
         }
         EXPECT_FALSE(da.read(v.rows));
-        // The sequential reader follows the packets: every row, all correct.
+        // The sequential reader follows the packets: every row, all correct. Only a
+        // footer that says more shows that rows are missing.
         bool threw = true;
         EXPECT_EQ(sequentialRows(path, &threw), ROWS);
-        EXPECT_FALSE(threw);
+        EXPECT_EQ(threw, v.rows > ROWS);
     }
 }
 
@@ -513,6 +514,49 @@ TEST(UnclosedStreamFileTest, RebuildEndsWithoutPackets) {
             EXPECT_EQ(rb.rows, sequentialRows(p));
         }
         EXPECT_EQ(sequentialRows(path), ROWS);
+    }
+    fs::remove_all(dir);
+}
+
+// A repeat in a zero-order-hold stream is a single zero byte without a checksum. A changed
+// one, with another behind it, was read as a longer encoding of 0: a row was gone.
+TEST(UnclosedStreamFileTest, DamagedRepeat) {
+    const fs::path dir = bcsv_test::unique_temp_dir("unclosed_repeat");
+    const std::string path = (dir / "repeats.bcsv").string();
+    Layout layout;
+    layout.addColumn({"x", ColumnType::INT32});
+    for (size_t level : {size_t{0}, size_t{1}}) {
+        for (char value : {'\1', '\2'}) {
+            SCOPED_TRACE("level " + std::to_string(level) + ", byte " + std::to_string(value));
+            {
+                WriterZoH<Layout> w(layout);
+                ASSERT_TRUE(w.open(path, true, level, 64, FileFlags::STREAM_MODE | FileFlags::ZERO_ORDER_HOLD));
+                for (int i = 0; i < 40; ++i) { w.row().set(0, int32_t{i / 20 + 1}); w.writeRow(); }
+                w.close();
+            }
+            {
+                std::fstream f(path, std::ios::binary | std::ios::in | std::ios::out);
+                f.seekp(static_cast<std::streamoff>(fs::file_size(path) - 5));
+                f.put(value);
+            }
+            Reader<Layout> r;
+            ASSERT_TRUE(r.open(path));
+            size_t n = 0;
+            EXPECT_THROW(while (r.readNext()) ++n, std::runtime_error);
+            EXPECT_EQ(n, 35u);
+            r.close();
+            ReaderDirectAccess<Layout> da;
+            EXPECT_FALSE(da.open(path));
+            ASSERT_TRUE(da.open(path, true)) << da.getErrorMsg();
+            EXPECT_EQ(da.rowCount(), 35u);
+            da.close();
+#ifdef _WIN32
+            const fs::path tool = executableDir() / "bcsvRepair.exe";
+#else
+            const fs::path tool = executableDir() / "bcsvRepair";
+#endif
+            EXPECT_EQ(jsonRowsRecovered(runTool(tool, "-i \"" + path + "\" --dry-run --json").out), 35u);
+        }
     }
     fs::remove_all(dir);
 }
@@ -806,6 +850,32 @@ TEST_P(InterruptedFileTest, Footer) {
         ASSERT_TRUE(da.open(cut_, true)) << da.getErrorMsg();
         EXPECT_EQ(da.rowCount(), rows_);
     }
+}
+
+// Every packet is intact, but one is gone, or is there twice.
+TEST_P(InterruptedFileTest, MissingOrDoubledPacket) {
+    if (isStream()) GTEST_SKIP() << "stream files have no packets";
+    const size_t last = index_.size() - 1;
+    for (size_t k : {size_t{0}, size_t{1}, last}) {
+        const uint64_t from = index_[k].byte_offset;
+        const size_t next_row = k < last ? static_cast<size_t>(index_[k + 1].first_row) : rows_;
+        for (bool footer : {true, false}) {
+            SCOPED_TRACE("packet " + std::to_string(k) + (footer ? "" : ", no footer"));
+            const std::string file = footer ? data_ : data_.substr(0, packets_end_);
+            put(file.substr(0, packetEnd(k)) + file.substr(from));
+            expectDamage(next_row);
+            if (footer && k + 2 < index_.size()) {   // the index now leads to the copy
+                ReaderDirectAccess<Layout> da;
+                ASSERT_TRUE(da.open(cut_)) << da.getErrorMsg();
+                EXPECT_FALSE(da.read(next_row));
+            }
+            if (k == last && !footer) continue;   // simply ends earlier
+            put(file.substr(0, from) + file.substr(packetEnd(k)));
+            expectDamage(static_cast<size_t>(index_[k].first_row));
+        }
+    }
+    put(data_.substr(0, header_) + data_.substr(packets_end_));   // the footer only
+    expectDamage(0);
 }
 
 TEST_P(InterruptedFileTest, DamageIsStillAnError) {

@@ -229,9 +229,13 @@ def test_bulk_readers_on_inconsistent_footer(batch_file, tmp_path, variant):
     path = str(tmp_path / 'inconsistent.bcsv')
     replace_footer(batch_file, path, new_index, new_rows)
 
-    for name, values in _bulk_reads(path).items():
-        assert len(values) == N_ROWS, name
-        check_rows(values, N_ROWS)
+    if variant == 'rows_long':   # rows are missing
+        with pytest.raises(RuntimeError, match='packets are missing'):
+            _bulk_reads(path)
+    else:
+        for name, values in _bulk_reads(path).items():
+            assert len(values) == N_ROWS, name
+            check_rows(values, N_ROWS)
 
     # Direct access addresses rows through the index. A packet the index
     # assigns rows to but that holds others is an error, never wrong rows; a

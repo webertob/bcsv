@@ -65,7 +65,7 @@ struct Config {
 
     bool in_place   = false;
     bool backup     = false;
-    bool deep       = false;                  // also checksum batch packets that have a successor
+    bool deep       = false;                  // no effect: all packets are always checked
     bool dry_run    = false;
     bool json       = false;
     bool verbose    = false;
@@ -233,7 +233,7 @@ static RowWalk walkStreamRows(std::ifstream& is, bool verbose, size_t maxRowLeng
         }
 
         if (rowLen == 0) {
-            if (!zero.allowed(walk.rows)) {
+            if (!zero.allowed(walk.rows) || vle_bytes != 1) {
                 walk.stop = RowWalk::Stop::DAMAGED;
                 break;
             }
@@ -451,27 +451,20 @@ static bool looksLikeBatchFile(const std::string& path, bcsv::FileHeader header,
     return !bcsv::scanPackets(is, header, first_packet, false).index.empty();
 }
 
-/// Whether all that is lost is one batch packet that the end of the file cuts: the
-/// packet before it is verified, and nothing that belongs to a file follows. A
+/// Whether all that is lost is one batch packet that the end of the file cuts:
+/// complete packets precede it, and nothing that belongs to a file follows. A
 /// damaged size makes a packet look cut too; then a packet or a footer follows, or
 /// the bytes up to the end of the file are the whole packet.
 static bool onlyACutBatchPacketIsLeft([[maybe_unused]] const std::string& path,
-                                      [[maybe_unused]] const bcsv::FileHeader& header,
                                       [[maybe_unused]] const bcsv::PacketScanReport& scan,
                                       [[maybe_unused]] uint64_t file_size) {
 #ifdef BCSV_HAS_BATCH_CODEC
     if (!scan.has_tail || !scan.tail.truncated || scan.rows == 0) return false;
     std::ifstream is(path, std::ios::binary);
-    const uint64_t last = scan.index.back().byte_offset + sizeof(bcsv::PacketHeader);
-    is.seekg(static_cast<std::streamoff>(last));
-    if (!bcsv::FileCodecPacketLZ4Batch001::scanPacket(is, last, file_size, header.getPacketSize(), true).complete) {
-        return false;
-    }
 
     // Less than the declared size of the packet, which its header limits.
     const uint64_t begin = scan.tail_offset + sizeof(bcsv::PacketHeader);
     std::string rest(static_cast<size_t>(file_size - begin), '\0');
-    is.clear();
     is.seekg(static_cast<std::streamoff>(begin));
     if (!is.read(rest.data(), static_cast<std::streamsize>(rest.size()))) return false;
 
@@ -737,7 +730,7 @@ static uint64_t rowsReadableByIndex(const std::string& path, uint64_t first_row,
  * @brief Analyze a BCSV file and optionally repair it.
  *
  * Walks the file packet-by-packet from the start, validates packet
- * headers (and optionally payloads), builds a new packet index,
+ * headers and payloads, builds a new packet index,
  * and reports the results.
  *
  * @param cfg     Parsed CLI configuration
@@ -873,12 +866,10 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
     // The complete packets are what scanPackets() finds — the same walk
     // ReaderDirectAccess uses to rebuild a footer, so the footer written here
     // holds exactly the rows the sequential reader delivers from the result.
-    // --deep only adds decompressing + checksumming batch packets that have a
-    // successor (the last complete packet is always verified; packet and
-    // packet_lz4 packets are always checksummed).
+    // All of them are verified: a new footer must not hide a damaged packet.
 
     const bcsv::PacketScanReport scan =
-        bcsv::scanPackets(is, file_header, header_size, cfg.deep);
+        bcsv::scanPackets(is, file_header, header_size, /*verifyAll=*/true);
     is.close();
 
     if (!scan.error.empty()) {
@@ -911,8 +902,11 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
         // packet or its checksum; then it is not cut, but its rows are complete.
         if (tail.rows > 0 && (tail.truncated || content_end < result.file_size_original)) {
             salvage = walkCutPacket(cfg.input_file, file_header, layout, scan.tail_offset, content_end);
-            if (!tail.truncated && (salvage.stop != RowWalk::Stop::CUT
-                || !checksumMatchesUpTo(cfg.input_file, scan.tail_offset + sizeof(bcsv::PacketHeader),
+            // Kept only if the file simply ends in the packet, or with zero bytes behind its rows.
+            // Otherwise a row length can be damaged, and the rows behind it wrong.
+            const bool ends = salvage.stop == RowWalk::Stop::CUT || (tail.truncated && content_end <= salvage.end);
+            if (!ends || (!tail.truncated
+                && !checksumMatchesUpTo(cfg.input_file, scan.tail_offset + sizeof(bcsv::PacketHeader),
                                         salvage.end, content_end))) {
                 salvage = {};
             }
@@ -967,6 +961,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
         // The footer says what the file held. Its packets that the walk did not
         // reach are dropped, whether or not there is anything wrong with them.
         const uint64_t expected = existing_footer.rowCount();
+        if (effective_cut + existing_footer.encodedSize() != result.file_size_original) result.had_damage = true;
         result.rows_discarded = expected > total_rows ? expected - total_rows : 0;
         const size_t indexed = existing_footer.packetIndex().size();
         if (indexed > result.packets_found) {
@@ -1015,7 +1010,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
             && looksLikeBatchFile(cfg.input_file, file_header, header_size)) nothing_lost = false;
         if (!nothing_lost) result.rows_discarded.reset();
         result.only_a_cut_packet = !nothing_lost && batch
-            && onlyACutBatchPacketIsLeft(cfg.input_file, file_header, scan, result.file_size_original);
+            && onlyACutBatchPacketIsLeft(cfg.input_file, scan, result.file_size_original);
     }
     result.footer_size = new_footer.encodedSize();
 
@@ -1227,7 +1222,7 @@ int main(int argc, char* argv[]) {
     app.add_option("-o,--output", cfg.output_file, "Write repaired file to OUTPUT (copy mode)");
     app.add_flag("--in-place", cfg.in_place, "Modify input file directly (replace its damaged end)");
     app.add_flag("--backup", cfg.backup, "With --in-place: copy original to FILE.bak first (FILE.bak.1, ... if that exists)");
-    app.add_flag("--deep", cfg.deep, "Also decompress and checksum every batch-LZ4 packet, not only the last (slower)");
+    app.add_flag("--deep", cfg.deep, "No effect: every packet is always checked (kept for compatibility)");
     app.add_flag("--dry-run", cfg.dry_run, "Analyze only - report what the repair would write, modify nothing");
     app.add_flag("--json", cfg.json, "Machine-readable JSON output to stdout");
     app.add_flag("-v,--verbose", cfg.verbose, "Print progress (packets scanned, rows counted)");
@@ -1242,7 +1237,7 @@ int main(int argc, char* argv[]) {
         "  bcsvRepair -i broken.bcsv --dry-run\n"
         "  bcsvRepair -i broken.bcsv -o repaired.bcsv\n"
         "  bcsvRepair -i broken.bcsv --in-place --backup\n"
-        "  bcsvRepair -i broken.bcsv -o repaired.bcsv --deep --verbose");
+        "  bcsvRepair -i broken.bcsv -o repaired.bcsv --verbose");
 
     if (auto rc = bcsv_cli::parseHandled(app, argc, argv, 2)) return *rc;
 
@@ -1262,7 +1257,6 @@ int main(int argc, char* argv[]) {
 
         if (cfg.verbose) {
             std::cerr << "bcsvRepair: analyzing " << cfg.input_file << " ...\n";
-            if (cfg.deep) std::cerr << "  Deep validation enabled\n";
         }
 
         RepairResult result = analyzeAndRepair(cfg);

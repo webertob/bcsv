@@ -141,6 +141,7 @@ public:
     bool packetBoundaryCrossed() const noexcept {
         return packet_.packetBoundaryCrossed();
     }
+    uint64_t packetFirstRow() const noexcept { return packet_.packetFirstRow(); }
 
     void reset() noexcept {
         packet_.reset();
