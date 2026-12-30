@@ -2,14 +2,26 @@
 
 Everything in `CHANGELOG.md`, [1.5.28], holds for 1.6 too, with these differences.
 
-### Interrupted files
+### Interrupted and damaged files
 
-A file without a footer that ends anywhere opens with every reader and tool, in every language, delivers its complete rows and ends
-without an error. `Reader::hasFooter()` tells whether the writer reached `close()`. The rules are in `docs/ERROR_HANDLING.md`. Also for
-`packet_zstd_batch`, Delta003 and files of 1.6 with footer metadata.
+The owner's rule (`PLAN.md`), for every reader and tool, in every language:
 
-**Interrupted or damaged** is decided in one place: `detail::validDataFollows()` in `include/bcsv/codec_file/packet_scan.h`. A file
-with a valid footer needs no call: what cannot be read there is damaged. Used by `Reader`, `ReaderDirectAccess` and `bcsvRepair`; `convertFile()` (2.4) should call it as well.
+- A file that simply ends opens, delivers its complete rows and ends without an error. `Reader::hasFooter()` tells whether the writer
+  reached `close()`. Zero bytes behind the last complete packet or row are padding.
+- A packet, row or footer that is all there but wrong is an error, also at the end of a file without footer. `readNext()` reports a
+  damaged footer when it gets there; up to 2.1 it ignored it. A row or packet that is filled up with zero bytes is all there, and wrong.
+
+`include/bcsv/codec_file/file_end.h` decides this, once, where reading stops: `fileEndsInPacket()`, `fileEndsInRow()` and `packetsEndAt()`.
+The file codecs call it, `ReaderDirectAccess`, `scanStreamRows()` and `bcsvRepair` as well, and `convertFile()` (2.4) can. In 1.6 it also checks footers with metadata.
+
+What the format does not let anyone detect, in a file without a footer:
+
+- A wrong row length, or packet size of a batch codec, near the end that points behind the end of the file, with nothing valid behind it, looks like a cut row or packet.
+- The rows of a cut `packet` or `packet_lz4` packet have no checksum yet, so changed values in them are delivered. That includes a row that zero bytes have filled up.
+- Zero bytes behind a row of a zero-order-hold file are repeats of that row.
+- A changed byte in a footer that is itself cut, unless its structure or the checksum of its metadata is wrong.
+
+`Reader.count_rows()` and `bcsv_to_parquet()` of pybcsv and `BcsvPlayer` in Unity no longer take the packets before the damage for the whole file: they fail.
 
 ### Where 1.6 had fixed the same defect
 

@@ -219,6 +219,7 @@ TEST(FooterMagic, BothEndThePackets) {
         const size_t footer = text.rfind("BIDX");
         ASSERT_NE(footer, std::string::npos);
         bytes[footer + 3] = '2';
+        bytes.resize(footer + 4);   // interrupted there: a whole footer would have to be valid
         writeFile(file, bytes);
 
         Reader<Layout> reader;

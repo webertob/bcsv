@@ -415,14 +415,17 @@ rows of a cut packet are lost; call `writer.flush()` to limit that. `packet` and
 `packet_lz4` also deliver the complete rows of the cut packet. These rows have no
 checksum yet: the checksum follows at the end of the packet.
 
-**Interrupted or damaged?** Data that cannot be read raises `RuntimeError` if the file
-has a valid footer, or if valid packets or rows follow it: then something in between is
-damaged. If nothing valid follows and there is no footer, it is the end of an
-interrupted file. (A stream-mode file never has a footer: a wrong checksum in its last row is
-damage if the file ends exactly behind that row.) A file without a footer has no checksum over the whole file; to know
-whether a file is complete, run `bcsvValidate` (`pybcsv.tools.run("bcsvValidate", path)`),
-which reports a missing footer. `open(path, rebuild_footer=True)` additionally opens a
-file whose footer or packets are damaged, with the packets before the damage.
+**Interrupted or damaged?** A file that simply ends, inside a packet, row or footer or
+with zero bytes behind its last complete packet or row, was interrupted: what it holds is
+valid. Damage raises `RuntimeError`: a packet, row or footer that is all there but does
+not match its checksum or is malformed, and an incomplete one with valid data behind it. A
+damaged footer is reported when a reader gets to it, at the end of the data.
+`packet` and `packet_lz4` deliver rows before the checksum of their packet is checked, so
+the error can come after wrong values. A file without a footer has no checksum over the
+whole file; to know whether a file is complete, run `bcsvValidate`
+(`pybcsv.tools.run("bcsvValidate", path)`), which reports a missing footer.
+`ReaderDirectAccess.open(path, rebuild_footer=True)` opens a damaged file with the rows
+before the damage.
 
 `bcsvRepair -o repaired.bcsv broken.bcsv` (or `--in-place --backup`) keeps the complete
 packets and writes a footer; afterwards the footer, the sequential reader and

@@ -982,11 +982,12 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
 
         // Nobody can tell how many rows a cut batch packet held, but a file that just ends there is a
         // normal case. It is damage if the file goes on, or if nothing shows that the header is right.
-        const uint64_t behind = scan.has_tail ? scan.tail_offset + 1 : effective_cut;
         ends_early = total_rows > 0
             && ((scan.has_tail && scan.tail.truncated) || isZeroFilled(content_end))
             && (!scan.index.empty() || header_has_checksum)
-            && !bcsv::detail::validDataFollows(rest, file_header, behind, total_rows)
+            && trailer.start_magic != bcsv::FOOTER_EIDX_MAGIC
+            && (scan.has_tail ? !bcsv::detail::packetOrFooterFollows(rest, scan.tail_offset + 1, total_rows, header_size)
+                              : bcsv::detail::packetsEndAt(rest, effective_cut, header_size))
             && !(scan.has_tail && isWholeBatchPacket(cfg.input_file, file_header, scan.tail_offset));
         if (metadata.empty() && magic == bcsv::FOOTER_BID2_MAGIC) {
             result.warnings.push_back("The footer is damaged: its metadata is lost");

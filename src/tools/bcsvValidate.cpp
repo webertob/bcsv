@@ -110,6 +110,7 @@ static std::string whyIncomplete(const std::string& path, const bcsv::FileHeader
     std::ifstream is(path, std::ios::binary);
     const auto scan = bcsv::scanStreamRows(is, header, header.headerSize(),
                                            bcsv::detail::dataColumnCount(layout));
+    if (scan.damaged) return "a row is damaged";
     return scan.end == file_size ? "" : "the file ends inside a row: it was cut off";
 }
 

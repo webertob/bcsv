@@ -200,15 +200,15 @@ TEST(FooterMetadata, FilesWithoutFooter) {
 
 // ── Damage ──────────────────────────────────────────────────────────────────
 
-/// Sequential reading works, everything that needs the footer says that there is none.
-/// `interrupted`: nothing at the end of the file looks like one, so direct access counts the rows itself.
-void expectNoFooter(const fs::path& file, int rows, bool cleanEnd = true, bool interrupted = false) {
+/// A complete but damaged footer is an error: for sequential reading at the end, for direct access at once.
+/// `interrupted`: it is missing or cut. That is no error, and direct access counts the rows itself.
+void expectNoFooter(const fs::path& file, int rows, bool interrupted = false) {
     Reader<Layout> reader;
     ASSERT_TRUE(reader.open(file)) << reader.getErrorMsg();
     ASSERT_FALSE(reader.hasFooter());
     ASSERT_TRUE(reader.footerMetadata().empty());
     ASSERT_EQ(reader.headerMetadata().size(), 1u);
-    if (cleanEnd) {
+    if (interrupted) {
         ASSERT_EQ(countRows(reader), rows);
         ASSERT_EQ(reader.getErrorMsg(), "");
     } else {
@@ -227,7 +227,7 @@ void expectNoFooter(const fs::path& file, int rows, bool cleanEnd = true, bool i
         direct.close();
     } else {
         ASSERT_FALSE(direct.open(file));
-        ASSERT_EQ(direct.getErrorMsg(), "Error: FileFooter missing or invalid (use rebuildFooter=true to reconstruct)");
+        ASSERT_NE(direct.getErrorMsg().find("damaged after row " + std::to_string(rows)), std::string::npos) << direct.getErrorMsg();
         ASSERT_FALSE(direct.isOpen());
     }
     ASSERT_TRUE(direct.open(file, true)) << direct.getErrorMsg();
@@ -247,21 +247,16 @@ TEST(FooterDamage, EveryFlippedBitAndEveryCut) {
             for (unsigned bit = 0; bit < 8; ++bit) {
                 SCOPED_TRACE(std::to_string(at - start) + " bit " + std::to_string(bit));
                 writeFile(file, flipBit(good, at, bit));
-                // Without its first magic the footer is damage behind the last packet.
-                // Without the magic of its trailer it looks like one that was not written completely.
-                const size_t trailer = good.size() - sizeof(FileFooter::ConstSection);
-                ASSERT_NO_FATAL_FAILURE(expectNoFooter(file, 3, /*cleanEnd=*/at >= start + 4,
-                                                       /*interrupted=*/at >= trailer && at < trailer + 4));
+                ASSERT_NO_FATAL_FAILURE(expectNoFooter(file, 3));
             }
             SCOPED_TRACE("cut at " + std::to_string(at - start));
             writeFile(file, truncate(good, at));
-            ASSERT_NO_FATAL_FAILURE(expectNoFooter(file, 3, true, /*interrupted=*/true));
+            ASSERT_NO_FATAL_FAILURE(expectNoFooter(file, 3, /*interrupted=*/true));
         }
     }
 }
 
-/// The start of a footer proves that the packets before it were finished: what cannot be read there is
-/// damaged. Without it the recording was interrupted, which is no error.
+/// A damaged packet is an error with a footer, with the start of one and without.
 TEST(FooterDamage, StartOfAFooterBehindADamagedPacket) {
     const ScopedTempDir dir("footer_start");
     const fs::path file = dir.path() / "a.bcsv";
@@ -278,8 +273,7 @@ TEST(FooterDamage, StartOfAFooterBehindADamagedPacket) {
                 Reader<Layout> reader;
                 ASSERT_TRUE(reader.open(file)) << reader.getErrorMsg();
                 const auto readAll = [&] { while (reader.readNext()) {} };
-                if (kept > 0) EXPECT_THROW(readAll(), std::runtime_error);
-                else          EXPECT_NO_THROW(readAll());
+                EXPECT_THROW(readAll(), std::runtime_error);
             }
         }
     }
@@ -592,11 +586,7 @@ TEST_F(Repair, ADamagedFooterCostsItsMetadataOnlyIfThatIsDamaged) {
         const size_t start = good.size() - footerOf(file_).encodedSize();
         for (const bool inMetadata : {false, true}) {   // or in the index
             writeFile(file_, flipBit(good, inMetadata ? start + 20 : good.size() - TRAILER - 1, 0));
-            const fs::path text = dir_.path() / "validate.txt";
-            EXPECT_EQ(runTool("bcsvValidate", quoted(file_) + " --json", text), 1);
-            const Bytes validated = readFile(text);
-            EXPECT_NE(std::string(validated.begin(), validated.end()).find("no valid file footer"), std::string::npos);
-
+            EXPECT_EQ(runTool("bcsvValidate", quoted(file_)), 2);   // damaged: reading it fails
             EXPECT_EQ(run("--in-place"), 0) << report_;
             EXPECT_TRUE(reports("\"had_footer\": false")) << report_;
             EXPECT_TRUE(reports("\"rows_discarded\": 0")) << report_;
