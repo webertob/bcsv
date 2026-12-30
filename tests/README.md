@@ -51,8 +51,9 @@ Notable contracts pinned by these files:
 - **Releases before 1.5.0** (`golden_legacy_test.cpp`, cases in
   `golden/golden_legacy_spec.hpp`): files of 1.2.0, 1.3.0, 1.4.0, 1.4.3 and of
   1.5.0 built without git must be read; files of 1.0 and 1.1 must be refused.
-  What the library cannot do yet is skipped through two tables at the top of the
-  test. `golden/generate_golden_legacy.sh` regenerates the files.
+  Every reading tool must give for a file of 1.2.0 what it gives for a file of
+  today with the same rows, after `bcsvRepair` for the crashed ones.
+  `golden/generate_golden_legacy.sh` regenerates the files.
 - **Version gate** (`version_gate_test.cpp`): Rule A (major must match), Rule B
   (newer minor refused before anything behind the version is read), Rule C (patch
   accepted in both directions); magic and version must fit together; which flags

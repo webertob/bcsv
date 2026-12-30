@@ -42,4 +42,19 @@ inline int runProgram(const std::filesystem::path& program, const std::string& a
 #endif
 }
 
+#ifdef BCSV_TOOL_DIR   // BUILD_TOOLS=ON
+inline std::filesystem::path toolPath(const std::string& name) {
+#ifdef _WIN32
+    return std::filesystem::path(BCSV_TOOL_DIR) / (name + ".exe");
+#else
+    return std::filesystem::path(BCSV_TOOL_DIR) / name;
+#endif
+}
+
+/// runProgram() for a CLI tool of this build.
+inline int runTool(const std::string& name, const std::string& args, const std::filesystem::path& output = {}) {
+    return runProgram(toolPath(name), args, output);
+}
+#endif
+
 }  // namespace bcsv_test

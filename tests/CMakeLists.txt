@@ -91,30 +91,18 @@ else()
     )
 endif()
 
-# Integration tests execute the CLI tools; make sure building the test target
-# alone builds the tools those tests invoke too (when tools are enabled).
+# The tests run the CLI tools; make sure building the test target alone builds
+# them too (when tools are enabled).
 if(TARGET bcsvRepair)
-    add_dependencies(bcsv_gtest bcsvRepair)
-endif()
-if(TARGET bcsvCast)
-    add_dependencies(bcsv_gtest bcsvCast)
-endif()
-if(TARGET csv2bcsv)
-    add_dependencies(bcsv_gtest csv2bcsv)
+    add_dependencies(bcsv_gtest csv2bcsv bcsv2csv bcsvHead bcsvTail bcsvHeader bcsvSampler
+                     bcsvValidate bcsvRepair bcsvCompare bcsvCast)
+    target_compile_definitions(bcsv_gtest PRIVATE BCSV_TOOL_DIR="$<TARGET_FILE_DIR:bcsvRepair>")
 endif()
 
 # golden_compat_test.cpp and golden_legacy_test.cpp read the committed files of
-# released versions; the former runs the tools on the crashed ones.
+# released versions, also with the tools.
 target_compile_definitions(bcsv_gtest PRIVATE
     BCSV_GOLDEN_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/data")
-foreach(_tool Repair Validate)
-    if(TARGET bcsv${_tool})
-        string(TOUPPER ${_tool} _TOOL)
-        add_dependencies(bcsv_gtest bcsv${_tool})
-        target_compile_definitions(bcsv_gtest PRIVATE
-            BCSV_GOLDEN_${_TOOL}="$<TARGET_FILE:bcsv${_tool}>")
-    endif()
-endforeach()
 
 # Readers of released versions for the tests in v16/ (skipped without the tags)
 add_subdirectory(compat)

@@ -334,13 +334,13 @@ All have the magic `BCSV`. **Releases 1.3.0 to 1.4.3** write the 24-byte header 
 | 0 | 4 | `BCSV` |
 | 4 | 3 | version, not reliable |
 | 7 | 1 | compression level |
-| 8 | 2 | flags: bit 0 = `ZERO_ORDER_HOLD`, bits 1 and 2 as in 2.2 |
+| 8 | 2 | flags: bits 0 to 2 as in 2.2; ignore the others |
 | 10 | 2 | column count N, not 0 |
 | 12 | 4 | packet size |
 | 16 | | N types as u8; then N × u16 name length; then the names |
 
-**Which header is it?** Byte 4 = 1 and bytes 10–11 not 0: a short header. (In the 24-byte header, bytes 10–11 are the top of the creation time and always 0.) It is a file of release 1.2 if this layout fits: all types are
-≤ 11 and the names end exactly at the first packet, the footer or the end of the file. Otherwise it is refused as a file of release 1.0 or 1.1, which used 16-bit type codes. The version bytes do not tell: releases built
+**Which header is it?** Byte 4 = 0 or 1 and bytes 10–11 not 0: a short header. (In the 24-byte header, bytes 10–11 are the top of the creation time and always 0.) It is a file of release 1.2 if this layout fits: all types are
+≤ 11 or VOID, the packet size is within its limit, and the names end exactly at a packet header (with a correct checksum, because sizes alone can fit by chance), the footer or the end of the file; in stream mode, which 1.0 and 1.1 did not have, rows may follow. Otherwise it is refused as a file of release 1.0 or 1.1, which used 16-bit type codes. The version bytes do not tell: releases built
 without git stamp other numbers than tagged ones.
 
 **Release 1.2:** packets, rows and footer are those of 1.5.

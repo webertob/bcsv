@@ -462,8 +462,8 @@ for i in range(layout.column_count()):
 ### 3. Handle Version Differences
 
 The file's `major.minor.patch` is stored in the header. Do **not** compare for
-exact equality: a 1.5.25 reader opens a 1.5.0 file (and a 1.6.x reader opens a
-1.5.x file). `Reader::open()` already enforces the compatibility gate
+exact equality: a 1.5.25 reader opens a 1.5.0 file (and a 1.6.x reader opens every
+file of release 1.2 and later). `Reader::open()` already enforces the compatibility gate
 (`VERSIONING.md` Rules A/B/C): the major version must match exactly, the file's
 minor version must be `<=` the reader's minor version, and patch is ignored.
 Inspect or log the header with:

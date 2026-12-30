@@ -19,6 +19,7 @@
 #include <type_traits>
 #include <utility>
 #include "file_header.h"
+#include "legacy_1x.h"
 
 namespace bcsv {
 
@@ -43,19 +44,6 @@ namespace bcsv {
             const_section_.flags |= static_cast<uint16_t>(flag);
         } else {
             const_section_.flags &= ~static_cast<uint16_t>(flag);
-        }
-    }
-
-    /// Releases 1.0 to 1.2 had no creation time: the version bytes were at offset 4
-    /// and the column count at offset 10. Today those bytes belong to the creation
-    /// time in seconds, whose top two bytes (offset 10 and 11) are always 0. The
-    /// version itself is not reliable: builds without git stamped 0.0.0 or 1.0.3.
-    inline void FileHeader::refuseShortHeader() const {
-        const uint64_t time = const_section_.creation_time;
-        if (const_section_.magic == BCSV_MAGIC && (time & 0xFF) <= 1 && (time >> 48) != 0) {
-            throw detail::IncompatibleVersionError(
-                "Incompatible file version: the file was written by a bcsv release from 1.0 to 1.2. "
-                "Their file format is not supported; read the file with the release that wrote it.");
         }
     }
 
@@ -192,7 +180,14 @@ namespace bcsv {
 
     inline detail::Schema FileHeader::readHeader(std::istream& stream) {
         stream.read(reinterpret_cast<char*>(&const_section_), sizeof(const_section_));
-        if (stream.gcount() >= static_cast<std::streamsize>(SHORT_HEADER_SIZE)) refuseShortHeader();
+        if (const auto count = stream.gcount(); detail::isShortHeader(const_section_, count)) {
+            stream.clear();
+            stream.seekg(-count, std::ios::cur);
+            detail::ShortHeader old = detail::readShortHeader(stream);
+            const_section_ = old.fixed;
+            header_size_ = old.size;
+            return std::move(old.schema);
+        }
         if (!stream.good()) {
             throw std::runtime_error("Failed to read BCSV header from stream");
         }

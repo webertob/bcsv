@@ -140,8 +140,6 @@ namespace bcsv {
         void writeToBinary(std::ostream& stream, const LayoutType& layout);
 
     private:
-        static constexpr size_t SHORT_HEADER_SIZE = 12;   ///< Fixed header of releases 1.0-1.2, no longer read
-
         /// Sets magic and version to those of this library.
         void stampVersion();
         /// Reads the whole header, with the checks of docs/FORMAT.md 2.1 before the schema.
@@ -149,7 +147,6 @@ namespace bcsv {
         /// Magic and version gate. Uses only the magic and the version bytes, which newer
         /// versions keep in place; the rest of a newer header may mean anything.
         void requireReadable() const;
-        void refuseShortHeader() const;
 
         ConstSection const_section_;
         size_t       header_size_ = 0;

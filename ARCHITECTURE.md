@@ -420,6 +420,7 @@ include/bcsv/           C++20 headers (generated version_generated.h lives in bu
   csv_reader.h / .hpp    CsvReader
   csv_writer.h / .hpp    CsvWriter
   file_header.h / file_header.hpp  FileHeader (24-byte ConstSection + variable schema)
+  legacy_1x.h            Header of files of release 1.2; refuses those of 1.0 and 1.1
   packet_header.h        PacketHeader (16-byte struct)
   file_footer.h          FileFooter (24-byte ConstSection + PacketIndex)
   codec_row/             Row codec headers/implementations: flat001, zoh001, delta002, dispatch
@@ -499,7 +500,7 @@ Clamped to `MIN_PACKET_SIZE` (64 KB) – `MAX_PACKET_SIZE` (1 GB).
 - ✅ `LayoutGuard` — RAII structural lock for Layout during Writer/Reader lifetime
 - ✅ LZ4 stream classes are non-movable (internal pointers into ring buffer)
 
-**Breaking changes**: File format incompatible with v1.2.x (streaming wire format, new PacketHeader)
+**Breaking changes**: File format incompatible with v1.1.x (streaming wire format, new PacketHeader)
 
 ---
 

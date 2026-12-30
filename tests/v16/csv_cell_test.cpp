@@ -10,6 +10,7 @@
 /// @file csv_cell_test.cpp
 /// @brief One table of cells x types for CsvReader and csv2bcsv: both must agree.
 
+#include "support/run_program.hpp"
 #include "test_temp_utils.h"
 
 #include <bcsv/bcsv.h>
@@ -186,12 +187,11 @@ std::string expectedText(const Case& c, ColumnType type, char status) {
 }
 
 fs::path csv2bcsv() {
-#ifdef BCSV_GOLDEN_VALIDATE   // all tools are in one directory
-    fs::path tool = fs::path(BCSV_GOLDEN_VALIDATE);
-    tool.replace_filename("csv2bcsv" + tool.extension().string());
-    if (fs::exists(tool)) return tool;
-#endif
+#ifdef BCSV_TOOL_DIR
+    return bcsv_test::toolPath("csv2bcsv");
+#else
     return {};
+#endif
 }
 
 #define SKIP_WITHOUT_CSV2BCSV() \
