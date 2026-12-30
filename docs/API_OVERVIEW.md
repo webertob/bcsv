@@ -102,6 +102,33 @@ if (const auto* unit = reader.headerMetadata().column(1, "unit")) { std::get<std
 - `writer.setCreationTime(t)` replaces the time in the header, for example with 0 (unknown) for
   files that must be equal byte for byte.
 
+### Converting files (1.6)
+
+`convertFile()` writes a file of any readable version again: in the format of 1.6, with other codecs or metadata, or as a
+file that every program of bcsv 1.5 can read.
+
+```cpp
+bcsv::convertFile("old.bcsv", "new.bcsv");                               // any version to 1.6
+
+bcsv::ConvertOptions options;
+options.target = bcsv::FormatTarget::V1_5;
+options.drop_metadata = true;                                            // else refused if there is any
+const bcsv::ConvertReport report = bcsv::convertFile("new.bcsv", "for_1_5.bcsv", options);
+for (const std::string& change : report.changes) std::puts(change.c_str());   // "row codec: delta_sparse -> delta"
+```
+
+- Packets are copied as they are if the codecs, the level, the packet size and the column types stay the same; otherwise all
+  rows are written again. The values never change.
+- For 1.5, `delta_sparse` becomes `delta` and `packet_zstd_batch` becomes `packet_lz4_batch` with level 6, unless `row_codec` and
+  `file_codec` name others. Metadata and the columns FLOAT16 and FLOAT8 are refused, before anything is written, without
+  `drop_metadata` and `widen_small_floats`.
+- The output is read back and compared before it gets its name. An error is an exception; it leaves no output and no temporary file, and an existing
+  output, which needs `overwrite`, unchanged.
+- An interrupted recording, which has no footer and simply ends, is converted without any option: all complete rows. `changes` says that the
+  footer is missing and how many bytes at the end were incomplete.
+- Damage is an error. All checksums are compared before anything is written, also if the packets are only copied. With `salvage` the rows before the
+  first damage are converted.
+
 ### When to Use
 
 - ✅ High-performance applications (millions of rows/sec)

@@ -85,7 +85,9 @@ manual builds must supply both (see `README.md` § Installation).
 | `row_visitors.h` | C++20 concepts: `ConstRowVisitor`, `MutableRowVisitor` |
 | `reader_concept.h`, `writer_concept.h` | Reader/Writer concept definitions |
 | `reader.h` / `reader.hpp` | `Reader<>`, `ReaderDirectAccess<>` |
-| `writer.h` / `writer.hpp` | `Writer<>` (default Delta002) and codec aliases |
+| `writer.h` / `writer.hpp` | `Writer<>` (default Delta002), codec aliases, `visitWriter()` for a codec chosen at run time |
+| `codec_names.h` | `toString()`, `rowCodecId()`, `fileCodecId()`, `fileCodecFlags()` — codec names of all APIs and tools |
+| `file_convert.h` / `file_convert.hpp` | `convertFile()` — other codecs or metadata, downgrade to 1.5; the only code that writes a 1.5 header |
 | `csv_cell.h` | `parseCell<T>()`, `CellStatus`: the rules for typed CSV cells (`CsvReader` and `csv2bcsv`) |
 | `csv_reader.h` / `csv_reader.hpp` | `CsvReader` |
 | `csv_writer.h` / `csv_writer.hpp` | `CsvWriter` |

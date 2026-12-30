@@ -245,32 +245,14 @@ struct FileCodecSettings {
 /// The flag of the row codec is not among them: the writer sets it.
 inline FileCodecSettings resolveCodecFlags(const std::string& file_codec,
                                            size_t compression_level) {
-    FileCodecSettings s;
-
-    const bool has_zstd  = (file_codec == "packet_zstd_batch");
-    const bool has_batch = (file_codec == "packet_lz4_batch" || has_zstd);
-    const bool compressed = (has_batch ||
-                            file_codec == "packet_lz4" ||
-                            file_codec == "stream_lz4");
-    const bool is_stream = (file_codec == "stream_lz4" ||
-                            file_codec == "stream");
-
-    if (has_batch) {
-#ifdef BCSV_HAS_BATCH_CODEC
-        s.flags = s.flags | bcsv::FileFlags::BATCH_COMPRESS;
-#else
+    const bcsv::FileCodecId id = bcsv::fileCodecId(file_codec);
+#ifndef BCSV_HAS_BATCH_CODEC
+    if (bcsv::detail::hasFlag(bcsv::fileCodecFlags(id), bcsv::FileFlags::BATCH_COMPRESS))
         throw std::runtime_error(
             "Batch codec not available (BCSV_ENABLE_BATCH_CODEC=OFF). "
             "Use --file-codec packet_lz4 instead.");
 #endif
-    }
-    if (has_zstd)
-        s.flags = s.flags | bcsv::FileFlags::ZSTD_COMPRESS;
-    if (is_stream)
-        s.flags = s.flags | bcsv::FileFlags::STREAM_MODE;
-
-    s.comp_level = compressed ? compression_level : 0;
-    return s;
+    return {bcsv::fileCodecFlags(id), bcsv::isCompressed(id) ? compression_level : 0};
 }
 
 /// Build a short encoding description string for summary output.
@@ -288,61 +270,8 @@ struct CodecNames {
 };
 
 inline CodecNames codecNamesFromFlags(bcsv::FileFlags flags, uint8_t comp_level) {
-    CodecNames names;
-
-    switch (bcsv::resolveRowCodecId(flags)) {
-        case bcsv::RowCodecId::FLAT001:  names.row_codec = "flat"; break;
-        case bcsv::RowCodecId::ZOH001:   names.row_codec = "zoh"; break;
-        case bcsv::RowCodecId::DELTA002: names.row_codec = "delta"; break;
-        case bcsv::RowCodecId::DELTA003: names.row_codec = "delta_sparse"; break;
-    }
-
-    // File codec — mirrors resolveFileCodecId() logic
-    const bool stream    = (flags & bcsv::FileFlags::STREAM_MODE) != bcsv::FileFlags::NONE;
-    const bool batch     = (flags & bcsv::FileFlags::BATCH_COMPRESS) != bcsv::FileFlags::NONE;
-    const bool compressed = comp_level > 0;
-
-    if (stream) {
-        names.file_codec = compressed ? "stream_lz4" : "stream";
-    } else if (batch && compressed) {
-        const bool zstd = (flags & bcsv::FileFlags::ZSTD_COMPRESS) != bcsv::FileFlags::NONE;
-        names.file_codec = zstd ? "packet_zstd_batch" : "packet_lz4_batch";
-    } else {
-        names.file_codec = compressed ? "packet_lz4" : "packet";
-    }
-
-    return names;
-}
-
-// ── Writer dispatch helper ────────────────────────────────────────
-
-/// Open the appropriate Writer type based on the row_codec
-/// string and call `action(writer)`.  The caller provides a generic
-/// lambda that works with any Writer type (via auto&).
-///
-/// Usage:
-///     bcsv_cli::withWriter(layout, row_codec, [&](auto& writer) {
-///         writer.open(path, overwrite, comp_level, block_kb, flags);
-///         // … write loop …
-///         writer.close();
-///     });
-template<typename LayoutType, typename Action>
-void withWriter(const LayoutType& layout,
-                const std::string& row_codec,
-                Action&& action) {
-    if (row_codec == "delta") {
-        bcsv::WriterDelta<LayoutType> writer(layout);
-        action(writer);
-    } else if (row_codec == "delta_sparse") {
-        bcsv::WriterDeltaSparse<LayoutType> writer(layout);
-        action(writer);
-    } else if (row_codec == "zoh") {
-        bcsv::WriterZoH<LayoutType> writer(layout);
-        action(writer);
-    } else {
-        bcsv::WriterFlat<LayoutType> writer(layout);
-        action(writer);
-    }
+    return {std::string(toString(bcsv::resolveRowCodecId(flags))),
+            std::string(toString(bcsv::resolveFileCodecId(comp_level, flags)))};
 }
 
 // ── Index range parsing ───────────────────────────────────────────

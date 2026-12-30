@@ -704,7 +704,9 @@ namespace bcsv {
         bool intact = true;
         uint64_t cutRows = 0;
         if (report.has_tail) {
-            intact = report.tail.truncated && countCutPacketRows(report.tail_offset, dataStart, cutRows);
+            const RowWalk walk = walkCutPacket(Base::stream_, Base::file_header_, Base::layout(), report);
+            intact  = walk.intact;
+            cutRows = walk.rows;
         } else {
             intact = detail::packetsEndAt(Base::stream_, report.end, dataStart);
         }
@@ -714,50 +716,6 @@ namespace bcsv {
             report.rows += cutRows;
         }
         file_footer_.setIndex(std::move(report.index), report.rows);
-        return intact;
-    }
-
-    /// Rows that readNext() delivers from the packet in which the file ends, by
-    /// reading it the same way with codecs of its own. False if it is damaged.
-    template<LayoutConcept LayoutType>
-    bool ReaderDirectAccess<LayoutType>::countCutPacketRows(uint64_t packetOffset, uint64_t firstPacketOffset,
-                                                            uint64_t& rows) {
-        const bool hasData = detail::dataColumnCount(Base::layout()) > 0;
-        const bool zoh = Base::file_header_.hasFlag(FileFlags::ZERO_ORDER_HOLD);
-        std::istream& stream = Base::stream_;
-        PacketHeader header;
-        if (!detail::readPacketHeaderAt(stream, packetOffset, UINT64_MAX, header)) return false;
-        stream.seekg(0, std::ios::end);
-        stream.setstate(std::ios::eofbit);
-        if (!detail::fileEndsInPacket(stream, packetOffset, header.first_row_index, firstPacketOffset)) return false;
-
-        FileCodecDispatch codec;
-        codec.select(Base::compressionLevel(), Base::fileFlags());
-        RowType row(Base::layout());
-        da_row_codec_.reset();
-        bool intact = true;
-        rows = 0;
-        try {
-            stream.clear();
-            stream.seekg(static_cast<std::streamoff>(packetOffset));
-            codec.setupRead(stream, Base::file_header_);
-            while (true) {
-                const auto raw = codec.readRow(stream);
-                if (raw.data() == EOF_SENTINEL.data()) break;
-                if (raw.data() != ZOH_REPEAT_SENTINEL.data()) {
-                    da_row_codec_.deserialize(raw, row);
-                } else if (hasData && (!zoh || rows == 0)) {
-                    intact = detail::onlyZerosFollow(stream, static_cast<uint64_t>(std::streamoff(stream.tellg())));
-                    break;
-                }
-                ++rows;
-            }
-        } catch (const std::bad_alloc&) {
-            throw;
-        } catch (const std::exception&) {
-            intact = false;
-        }
-        da_row_codec_.reset();
         return intact;
     }
 

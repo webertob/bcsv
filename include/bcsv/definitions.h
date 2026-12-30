@@ -518,4 +518,4 @@ namespace bcsv {
             (std::is_convertible_v<std::decay_t<T>, bool> && !std::is_arithmetic_v<std::decay_t<T>>);  // For std::_Bit_reference
     }    
 
-} // namespace bcsv
+} // namespace bcsv

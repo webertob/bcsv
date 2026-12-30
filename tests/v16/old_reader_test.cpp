@@ -90,13 +90,16 @@ TEST(OldReader, RefusesFilesOfThisVersion) {
     const bcsv_test::ScopedTempDir dir("old_reader_1_6");
     const fs::path file = dir.path() / "current.bcsv";
     using F = bcsv::FileFlags;
-    struct Mode { size_t level; F flags; size_t columns = 1; bool metadata = false; };
+    struct Mode { size_t level; F flags; size_t columns = 1; bool metadata = false; bcsv::ColumnType type = bcsv::ColumnType::INT64; };
     const Mode modes[] = {{6, F::BATCH_COMPRESS}, {0, F::NONE}, {1, F::NO_FILE_INDEX}, {0, F::STREAM_MODE},
-                          {1, F::NONE, 50}, {1, F::BATCH_COMPRESS, 1, true}, {0, F::NONE, 50, true}};
+                          {1, F::NONE, 50}, {1, F::BATCH_COMPRESS, 1, true}, {0, F::NONE, 50, true},
+                          {6, F::BATCH_COMPRESS, 1, false, bcsv::ColumnType::FLOAT16},
+                          {0, F::NONE, 1, false, bcsv::ColumnType::FLOAT8_E4M3},
+                          {0, F::STREAM_MODE, 1, false, bcsv::ColumnType::FLOAT8_E5M2}};
     for (const Mode& mode : modes) {
         SCOPED_TRACE(&mode - modes);
         bcsv::Layout layout;
-        for (size_t i = 0; i < mode.columns; ++i) layout.addColumn({"column_" + std::to_string(i), bcsv::ColumnType::INT64});
+        for (size_t i = 0; i < mode.columns; ++i) layout.addColumn({"column_" + std::to_string(i), mode.type});
         bcsv::Writer<bcsv::Layout> writer(layout);
         if (mode.metadata) {
             bcsv::Metadata metadata;
@@ -106,7 +109,9 @@ TEST(OldReader, RefusesFilesOfThisVersion) {
         ASSERT_TRUE(writer.open(file, true, mode.level, 64, mode.flags)) << writer.getErrorMsg();
         EXPECT_EQ(bcsv::detail::hasFlag(writer.fileFlags(), F::SCHEMA_SECTION), mode.columns > 1);
         EXPECT_EQ(bcsv::detail::hasFlag(writer.fileFlags(), F::HEADER_METADATA), mode.metadata);
-        writer.row().set<int64_t>(0, 42);
+        bcsv::visitColumnType(mode.type, [&]<typename T>() {
+            if constexpr (!std::is_same_v<T, std::string>) writer.row().set(0, static_cast<T>(42));
+        });
         writer.writeRow();
         writer.close();
 

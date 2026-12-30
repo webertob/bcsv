@@ -374,4 +374,4 @@ namespace bcsv {
         row_cnt_++;
     }
 
-} // namespace bcsv
+} // namespace bcsv

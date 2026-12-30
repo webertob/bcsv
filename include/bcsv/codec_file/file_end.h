@@ -42,6 +42,7 @@
 #include <cstring>
 #include <exception>
 #include <istream>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -157,6 +158,41 @@ namespace bcsv::detail {
         return false;
     }
 
+    /// The offset behind the last byte that is not zero, or `from`.
+    inline uint64_t contentEnd(std::istream& is, uint64_t from) {
+        is.clear();
+        is.seekg(0, std::ios::end);
+        uint64_t end = static_cast<uint64_t>(std::streamoff(is.tellg()));
+        std::vector<char> block(64 * 1024);
+        while (end > from) {
+            const uint64_t size = std::min<uint64_t>(block.size(), end - from);
+            is.seekg(static_cast<std::streamoff>(end - size));
+            if (!is.read(block.data(), static_cast<std::streamsize>(size))) return end;
+            const auto last = std::string_view(block.data(), static_cast<size_t>(size)).find_last_not_of('\0');
+            if (last != std::string_view::npos) return end - size + last + 1;
+            end -= size;
+        }
+        return from;
+    }
+
+    /// For something from offset `begin` on that seems to be cut by the end of the file: whether it is
+    /// all there, and only its size is damaged. isWhole(data) tells whether `data`, which starts at
+    /// `begin`, is complete according to its checksum. Zero bytes may follow, and its last bytes may be zero.
+    template<typename IsWhole>
+    bool wholeDespiteItsSize(std::istream& is, uint64_t begin, uint64_t maxSize, IsWhole&& isWhole) {
+        const uint64_t content = contentEnd(is, begin);
+        if (content - begin > maxSize) return false;
+        ByteBuffer bytes(static_cast<size_t>(content - begin + sizeof(uint64_t)));
+        is.clear();
+        is.seekg(static_cast<std::streamoff>(begin));
+        is.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        const size_t held = static_cast<size_t>(is.gcount());
+        for (size_t size = static_cast<size_t>(content - begin); size <= held; ++size) {
+            if (isWhole(std::span<const std::byte>(bytes.data(), size))) return true;
+        }
+        return false;
+    }
+
     /// Whether only zero bytes, or nothing, follow from offset `from` on.
     inline bool onlyZerosFollow(std::istream& is, uint64_t from) {
         std::vector<char> buf(64 * 1024);
@@ -256,7 +292,17 @@ namespace bcsv::detail {
         is.clear();
         is.seekg(0, std::ios::end);
         const uint64_t size = static_cast<uint64_t>(std::streamoff(is.tellg()));
-        return !streamRowFollows(is, size - held + 1, maxRowLength);
+        // With its length unknown, the row may start anywhere behind the first byte. At the first
+        // one, too: a length that is 0 now was read as a row of its own.
+        const auto isWhole = [](std::span<const std::byte> data) {
+            for (size_t start = 0; start <= sizeof(uint64_t) && start + sizeof(uint32_t) < data.size(); ++start) {
+                const auto row = data.subspan(start, data.size() - start - sizeof(uint32_t));
+                if (Checksum::compute32(row.data(), row.size()) == unalignedRead<uint32_t>(row.data() + row.size())) return true;
+            }
+            return false;
+        };
+        return !streamRowFollows(is, size - held + 1, maxRowLength) &&
+               !wholeDespiteItsSize(is, size - held, maxRowLength + 16, isWhole);
     }
 
 } // namespace bcsv::detail

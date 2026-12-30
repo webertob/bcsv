@@ -436,8 +436,9 @@ public:
         const uint64_t blockStart = payloadStart + sizeof(sizes);
         if (blockStart > fileSize || compressed > fileSize - blockStart ||
             fileSize - blockStart - compressed < sizeof(uint64_t)) {
-            scan.truncated = true;
-            scan.error = "packet truncated (compressed block)";
+            scan.only_size_wrong = wholeDespiteItsSizes(is, payloadStart, algorithm, header.getPacketSize());
+            scan.truncated = !scan.only_size_wrong;
+            scan.error = scan.truncated ? "packet truncated (compressed block)" : "packet size damaged";
             return scan;
         }
         const uint64_t packetEnd = blockStart + compressed + sizeof(uint64_t);
@@ -500,6 +501,24 @@ public:
     }
 
 private:
+
+    /// Whether a packet that seems to be cut is all there, and only its compressed size is wrong.
+    static bool wholeDespiteItsSizes(std::istream& is, uint64_t payloadStart, BlockAlgorithm algorithm, uint64_t packetSizeLimit) {
+        return detail::wholeDespiteItsSize(is, payloadStart, UINT32_MAX, [&](std::span<const std::byte> data) {
+            constexpr size_t SIZES = 2 * sizeof(uint32_t);
+            if (data.size() <= SIZES + sizeof(uint64_t)) return false;
+            const auto block = data.subspan(SIZES, data.size() - SIZES - sizeof(uint64_t));
+            const uint32_t uncompressed = unalignedRead<uint32_t>(data.data());
+            if (packetSizeError(algorithm, uncompressed, block.size(), packetSizeLimit)) return false;
+            try {
+                ByteBuffer payload(uncompressed);
+                BlockCodec::decompress(algorithm, block, payload);
+                return Checksum::compute(payload.data(), payload.size()) == unalignedRead<uint64_t>(block.data() + block.size());
+            } catch (const std::runtime_error&) {
+                return false;
+            }
+        });
+    }
 
     static BlockAlgorithm blockAlgorithm(const FileHeader& header) {
         return header.hasFlag(FileFlags::ZSTD_COMPRESS) ? BlockAlgorithm::ZSTD : BlockAlgorithm::LZ4;
@@ -782,7 +801,11 @@ private:
         if (compressed_size > remaining_bytes ||
             remaining_bytes - compressed_size < sizeof(uint64_t)) {
             is.setstate(std::ios::eofbit);
-            if (endsHere()) return false;
+            if (endsHere() && !wholeDespiteItsSizes(is, static_cast<uint64_t>(std::streamoff(pos)) + sizeof(PacketHeader),
+                                                    algorithm_, packet_size_limit_)) {
+                is.clear();
+                return false;
+            }
             throw std::runtime_error(
                 "FileCodecPacketBatch001: packet truncated (compressed block exceeds file size)");
         }

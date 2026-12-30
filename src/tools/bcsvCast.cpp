@@ -428,7 +428,7 @@ static void applyPlan(
     }
 
     size_t total_rows = 0;
-    bcsv_cli::withWriter(dst_layout, names.row_codec, [&](auto& writer) {
+    bcsv::visitWriter(dst_layout, bcsv::rowCodecId(names.row_codec), [&](auto& writer) {
         writer.open(output_path, true, comp_level, block_size_kb, flags);
 
         while (reader.readNext()) {

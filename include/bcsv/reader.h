@@ -164,7 +164,6 @@ namespace bcsv {
     protected:
         void    buildFileFooter();
         bool    indexInterruptedFile();
-        bool    countCutPacketRows(uint64_t packetOffset, uint64_t firstPacketOffset, uint64_t& rows);
         bool    buildMissingIndex();
         bool    loadPacket(size_t packetIdx);
         bool    deserializeCachedRow(size_t rowInPacket, size_t index);

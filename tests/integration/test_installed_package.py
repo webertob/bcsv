@@ -85,6 +85,8 @@ int main(int, char** argv) {
         if (reader.row().get<double>(0) != double(rows)) return 3;
         ++rows;
     }
+    const std::string copy = std::string(argv[1]) + ".1_5";
+    if (bcsv::convertFile(argv[1], copy, {.target = bcsv::FormatTarget::V1_5}).rows != 100) return 5;
     std::puts(bcsv::getVersion().c_str());
     return rows == 100 ? 0 : 4;
 }

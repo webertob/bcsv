@@ -320,8 +320,9 @@ public:
                 row.resize(static_cast<size_t>(rowLen));
                 is.read(reinterpret_cast<char*>(row.data()), static_cast<std::streamsize>(rowLen));
                 if (is.gcount() != static_cast<std::streamsize>(rowLen)) {
-                    scan.truncated = true;
-                    scan.error = "packet truncated (row data)";
+                    scan.only_size_wrong = wholeDespiteItsTerminator(is, payloadStart);
+                    scan.truncated = !scan.only_size_wrong;
+                    scan.error = scan.truncated ? "packet truncated (row data)" : "packet terminator damaged";
                     return scan;
                 }
                 hash.update(row);
@@ -410,12 +411,29 @@ protected:
         return true;
     }
 
+    /// Whether a packet that seems to be cut is all there, and only its terminator is wrong: it was
+    /// taken for the length of a row.
+    static bool wholeDespiteItsTerminator(std::istream& is, uint64_t payloadStart) {
+        return detail::wholeDespiteItsSize(is, payloadStart, UINT32_MAX, [](std::span<const std::byte> data) {
+            uint64_t terminator = 0;
+            const size_t size = vleEncode<uint64_t, true>(PCKT_TERMINATOR, &terminator, sizeof(terminator));
+            if (data.size() < size + sizeof(uint64_t)) return false;
+            const size_t rows = data.size() - size - sizeof(uint64_t);
+            Checksum::Streaming hash;
+            hash.update(data.first(rows));
+            hash.update(&terminator, size);
+            return hash.finalize() == unalignedRead<uint64_t>(data.data() + rows + size);
+        });
+    }
+
     /// After a failed read inside the packet: true if the file simply ends here
     /// (interrupted), false if data is damaged. Nothing more can be read either way.
     BCSV_NOINLINE bool endsHere(std::istream& is) {
-        const bool end = detail::fileEndsInPacket(is, static_cast<uint64_t>(std::streamoff(packet_pos_)),
+        const uint64_t packet = static_cast<uint64_t>(std::streamoff(packet_pos_));
+        const bool end = detail::fileEndsInPacket(is, packet,
                                                   packet_first_row_,
-                                                  static_cast<uint64_t>(std::streamoff(first_packet_pos_)));
+                                                  static_cast<uint64_t>(std::streamoff(first_packet_pos_)))
+                         && !wholeDespiteItsTerminator(is, packet + sizeof(PacketHeader));
         is.setstate(std::ios::eofbit);
         if (end) packet_open_ = false;
         return end;
