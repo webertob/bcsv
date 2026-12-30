@@ -153,9 +153,7 @@ int main(int argc, char* argv[]) {
         auto& generator = timeseries ? profile.generateTimeSeries : profile.generate;
 
         // ── Resolve codec flags ─────────────────────────────────────
-        auto codec = bcsv_cli::resolveCodecFlags(cfg.file_codec,
-                                                  cfg.row_codec,
-                                                  cfg.compression_level);
+        auto codec = bcsv_cli::resolveCodecFlags(cfg.file_codec, cfg.compression_level);
 
         // ── Write ───────────────────────────────────────────────────
         auto start_time = std::chrono::steady_clock::now();

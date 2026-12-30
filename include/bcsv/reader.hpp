@@ -552,7 +552,7 @@ namespace bcsv {
      * @brief Deserialize a row from the in-memory packet cache.
      *
      * For stateless codecs (Flat001): directly deserializes the target row.
-     * For stateful codecs (ZoH001/Delta002): maintains a decode watermark
+     * For stateful codecs (ZoH001 and the delta codecs): maintains a decode watermark
      * within the packet.  Forward reads continue from the watermark;
      * backward reads (or first access) reset the codec and decode from
      * the beginning of the packet.  Same-row re-reads return the cached
@@ -590,7 +590,7 @@ namespace bcsv {
             return true;
         }
 
-        // ── Stateful codec path (ZoH001 / Delta002) ────────────────────
+        // ── Stateful codec path (ZoH001, Delta002/003) ──────────────────
         // Same-row re-read: return cached row_ unchanged
         if (rowInPacket == cached_decode_pos_) {
             Base::row_pos_ = index;

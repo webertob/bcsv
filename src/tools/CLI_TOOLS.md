@@ -124,7 +124,7 @@ csv2bcsv --skip-header --names 'time,value' data.csv  # Replace a junk header
 csv2bcsv --types 'id=uint64,3:5=float' data.csv       # Force column types
 csv2bcsv --rows '0:9999' --cols '0:3,temp' data.csv   # Convert a subset
 csv2bcsv --sample 0 data.csv                          # Full pre-scan (one write pass)
-csv2bcsv --row-codec delta data.csv output.bcsv       # Explicit delta codec
+csv2bcsv --row-codec delta_sparse wide.csv out.bcsv   # Many columns that rarely change; reading needs 1.6
 csv2bcsv --benchmark data.csv output.bcsv             # Measure throughput
 ```
 
@@ -146,7 +146,7 @@ csv2bcsv --benchmark data.csv output.bcsv             # Measure throughput
 | `--strict` | Abort instead of clamping forced-type misfits | |
 | `--skip-partial-rows` | Skip rows whose field count mismatches (default: abort) | |
 | `--pad-partial-rows` | Pad short rows with empty cells (default: abort) | |
-| `--row-codec CODEC` | Row codec: `delta`, `zoh`, `flat` | `delta` |
+| `--row-codec CODEC` | Row codec: `delta`, `delta_sparse`, `zoh`, `flat` | `delta` |
 | `--file-codec CODEC` | File codec: `packet_lz4_batch`, `packet_zstd_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | `packet_lz4_batch` |
 | `--compression-level N` | Compression level, 0-9 (`packet_lz4_batch`: 6+ = LZ4HC; `packet_zstd_batch`: the zstd level, at least 1) | `6` |
 | `--block-size N` | Block size in KB | `8192` |
@@ -442,7 +442,7 @@ bcsvSampler -c 'X[0][1] > 0' -s 'X[0][0], X[0][1]' data.bcsv out.bcsv  # Both
 | `-c, --conditional EXPR` | Row filter (boolean expression) | none (pass all) |
 | `-s, --selection EXPR` | Column projection (comma-separated) | none (all) |
 | `-m, --mode MODE` | Boundary mode: `truncate` or `expand` | `truncate` |
-| `--row-codec CODEC` | Row codec: `delta`, `zoh`, `flat` | `delta` |
+| `--row-codec CODEC` | Row codec: `delta`, `delta_sparse`, `zoh`, `flat` | `delta` |
 | `--file-codec CODEC` | File codec: `packet_lz4_batch`, `packet_zstd_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | `packet_lz4_batch` |
 | `--compression-level N` | Compression level, 0-9 (`packet_lz4_batch`: 6+ = LZ4HC; `packet_zstd_batch`: the zstd level, at least 1) | `6` |
 | `--block-size N` | Block size in KB | `8192` |
@@ -503,7 +503,7 @@ bcsvGenerator -p weather_timeseries -d random -o stress.bcsv  # Random (stress t
 | `-p, --profile NAME` | Dataset profile | `mixed_generic` |
 | `-n, --rows N` | Number of rows | `10000` |
 | `-d, --data-mode MODE` | `timeseries` or `random` | `timeseries` |
-| `--row-codec CODEC` | Row codec: `delta`, `zoh`, `flat` | `delta` |
+| `--row-codec CODEC` | Row codec: `delta`, `delta_sparse`, `zoh`, `flat` | `delta` |
 | `--file-codec CODEC` | File codec (see below) | `packet_lz4_batch` |
 | `--compression-level N` | Compression level, 0-9 (`packet_lz4_batch`: 6+ = LZ4HC; `packet_zstd_batch`: the zstd level, at least 1) | `6` |
 | `--block-size N` | Block size in KB | `8192` |

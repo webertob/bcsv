@@ -30,7 +30,8 @@ public enum FileFlags
     SchemaSection  = 1 << 5,
     /// <summary>
     /// Delta row codec in which idle columns cost nothing. <b>Output-only</b>, on the
-    /// same terms as <see cref="ZeroOrderHold"/>. Since 1.6.
+    /// same terms as <see cref="ZeroOrderHold"/> — pass <c>"delta_sparse"</c> to the
+    /// <see cref="BcsvWriter"/> constructor. Since 1.6.
     /// </summary>
     DeltaSparse    = 1 << 6,
     /// <summary>With <see cref="BatchCompress"/>: compress with zstd instead of LZ4. Since 1.6.</summary>

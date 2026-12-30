@@ -218,9 +218,6 @@ namespace bcsv {
             WRITER_OWNED_FLAGS | FileFlags::NO_FILE_INDEX | FileFlags::STREAM_MODE |
             FileFlags::BATCH_COMPRESS | FileFlags::ZSTD_COMPRESS;
 
-        /// Defined, but this library has no code for them yet. Whoever adds it removes the flag here.
-        inline constexpr FileFlags UNIMPLEMENTED_FILE_FLAGS = FileFlags::DELTA_SPARSE;
-
         /// The flags of files up to 1.5. Writers up to 1.5.26 also stored any other
         /// bit the caller passed, so readers ignore the rest in those files.
         inline constexpr FileFlags FILE_FLAGS_1_5 = static_cast<FileFlags>(0x001F);
@@ -240,8 +237,6 @@ namespace bcsv {
             if (hasFlag(flags, FileFlags::ZSTD_COMPRESS) &&
                 (!hasFlag(flags, FileFlags::BATCH_COMPRESS) || hasFlag(flags, FileFlags::STREAM_MODE) || compressionLevel == 0))
                 fail("ZSTD_COMPRESS needs BATCH_COMPRESS, a compression level of at least 1 and no STREAM_MODE");
-            if (hasFlag(flags, UNIMPLEMENTED_FILE_FLAGS))
-                fail("this version of bcsv does not implement all of these features yet");
         }
     }
 

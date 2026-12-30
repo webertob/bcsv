@@ -166,7 +166,10 @@ public sealed class BcsvReader : IDisposable, IEnumerable<BcsvRow>
         return false;
     }
 
-    /// <summary>Current row (reference — data changes on ReadNext/Read).</summary>
+    /// <summary>
+    /// Current row (reference — data changes on ReadNext/Read). Do not call its setters:
+    /// the next row reuses the cells that did not change.
+    /// </summary>
     public BcsvRow Row => _row;
 
     /// <summary>

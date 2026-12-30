@@ -21,6 +21,7 @@
 #include "codec_row/row_codec_flat001.h"
 #include "codec_row/row_codec_zoh001.h"
 #include "codec_row/row_codec_delta002.h"
+#include "codec_row/row_codec_delta003.h"
 #include "file_header.h"
 #include "metadata.h"
 #include "codec_file/file_codec_dispatch.h"
@@ -50,6 +51,12 @@ namespace bcsv {
     template<typename LayoutType>
     struct RowCodecFileFlags<RowCodecDelta002<LayoutType>> {
         static constexpr FileFlags value = FileFlags::DELTA_ENCODING;
+    };
+
+    /// Sparse delta codec requires the DELTA_SPARSE flag in the file header.
+    template<typename LayoutType>
+    struct RowCodecFileFlags<RowCodecDelta003<LayoutType>> {
+        static constexpr FileFlags value = FileFlags::DELTA_SPARSE;
     };
 
     /**
@@ -151,5 +158,9 @@ namespace bcsv {
 
     template<LayoutConcept LayoutType>
     using WriterDelta = Writer<LayoutType, RowCodecDelta002<LayoutType>>;
+
+    /// As WriterDelta, but columns that rarely change cost nothing. Programs before 1.6 cannot read the files.
+    template<LayoutConcept LayoutType>
+    using WriterDeltaSparse = Writer<LayoutType, RowCodecDelta003<LayoutType>>;
 
 } // namespace bcsv

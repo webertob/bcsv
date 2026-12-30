@@ -104,6 +104,7 @@ int main(int argc, char** argv) try {
     writeFiles<WriterFlat<Layout>>(argv[1], "flat");
     writeFiles<WriterZoH<Layout>>(argv[1], "zoh");
     writeFiles<WriterDelta<Layout>>(argv[1], "delta");
+    writeFiles<WriterDeltaSparse<Layout>>(argv[1], "delta_sparse");
     return 0;
 } catch (const std::exception& ex) {
     std::fprintf(stderr, "%s\n", ex.what());

@@ -126,7 +126,7 @@ inline void addCodecOptions(CLI::App&    app,
                             size_t&      block_size_kb) {
     // take_last(): the legacy linear parser let a repeated codec flag override
     // earlier occurrences (last wins) rather than erroring; preserve that.
-    app.add_option("--row-codec", row_codec, "Row codec: delta, zoh, flat")
+    app.add_option("--row-codec", row_codec, "Row codec: delta, delta_sparse, zoh, flat")
         ->check(CLI::IsMember(rowCodecChoices()))
         ->take_last()
         ->capture_default_str();

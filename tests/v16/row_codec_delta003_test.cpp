@@ -13,7 +13,6 @@
 #include "../../benchmark/src/bench_static_layouts.hpp"
 
 #include <bcsv/bcsv.h>
-#include <bcsv/codec_row/row_codec_delta003.hpp>
 #include <gtest/gtest.h>
 
 #include <bit>

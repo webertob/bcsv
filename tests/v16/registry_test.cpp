@@ -42,7 +42,6 @@ std::string errorOf(const std::function<void()>& action) {
 
 /// Every combination against docs/FORMAT.md 2.2, written down in numbers.
 TEST(FileFlagRules, EveryCombination) {
-    constexpr unsigned NOT_IMPLEMENTED_YET = 0x0040;
     for (const uint8_t level : {uint8_t{0}, uint8_t{1}, uint8_t{9}}) {
         for (unsigned flags = 0; flags <= 0xFFFF; ++flags) {
             const unsigned rowCodec = flags & 0x0051;
@@ -51,14 +50,9 @@ TEST(FileFlagRules, EveryCombination) {
             const bool valid = flags <= 0x01FF && oneRowCodec && (!zstd || ((flags & 0x000C) == 0x0008 && level > 0));
 
             const std::string error = errorOf([&] { detail::validateFlags(level, static_cast<FileFlags>(flags)); });
-            const std::string expected = !valid                       ? "Invalid file flags"
-                                       : flags & NOT_IMPLEMENTED_YET ? "does not implement"
-                                                                     : "";
-            if (expected.empty() ? !error.empty() : error.find(expected) == std::string::npos) {
-                FAIL() << "level " << int(level) << ", flags " << std::hex << flags << ": '" << error << "'";
-            }
-            if (valid) {
-                ASSERT_EQ(error.find("unknown"), std::string::npos) << std::hex << flags;
+            ASSERT_EQ(error.empty(), valid) << "level " << int(level) << ", flags " << std::hex << flags << ": '" << error << "'";
+            if (!valid) {
+                ASSERT_EQ(error.rfind("Invalid file flags", 0), 0u) << error;
             }
         }
     }
@@ -81,14 +75,6 @@ TEST(FileFlagRules, FlagsSelectTheCodecs) {
         EXPECT_EQ(resolveRowCodecId(other | FileFlags::DELTA_SPARSE), RowCodecId::DELTA003);
         EXPECT_EQ(resolveFileCodecId(1, other | zstd), FileCodecId::PACKET_ZSTD_BATCH_001);
     }
-}
-
-TEST(FileFlagRules, UnimplementedRowCodecIsRefused) {
-    const Layout layout({{"x", ColumnType::INT32}});
-    RowCodecDispatch<Layout> rowCodec;
-    rowCodec.setup(RowCodecId::FLAT001, layout);   // a codec bound before does not stay with the new layout
-    EXPECT_NE(errorOf([&] { rowCodec.setup(RowCodecId::DELTA003, layout); }).find("delta_sparse"), std::string::npos);
-    EXPECT_FALSE(rowCodec.isSetup());
 }
 
 /// One bit after the other: passed to open(), then looked up in the file.
@@ -126,6 +112,7 @@ TEST(WriterFlags, EachBitIsStoredReplacedOrRefused) {
     check.operator()<WriterFlat<Layout>>(0x0000);
     check.operator()<WriterZoH<Layout>>(0x0001);
     check.operator()<WriterDelta<Layout>>(0x0010);
+    check.operator()<WriterDeltaSparse<Layout>>(0x0040);
 }
 
 TEST(WriterFlags, ARefusedOpenCreatesNoDirectory) {

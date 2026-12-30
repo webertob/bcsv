@@ -121,7 +121,7 @@ def write_dataframe(df,
         filename: Output BCSV filename (str or pathlib.Path)
         compression_level: Compression level (0=no compression, 1-9 of the file codec; 6+ selects
             LZ4HC on the default batch codec, default: 6)
-        row_codec: Row codec to use ('flat', 'zoh', or 'delta', default: 'delta')
+        row_codec: Row codec to use ('delta', 'delta_sparse', 'zoh', or 'flat', default: 'delta')
         type_hints: Optional dictionary mapping column names to specific BCSV types
         strict: If True, raise ValueError when any column contains NaN/None
                 values (equivalent to nan_policy="raise"; kept for backward

@@ -11,7 +11,7 @@
  * @file repair_test.cpp
  * @brief Comprehensive tests for bcsvRepair tool
  *
- * Tests cover the file codecs x 3 row codecs with realistic parameters:
+ * Tests cover the file codecs x row codecs with realistic parameters:
  *   - 72-column schema (6 per type: bool, int/uint 8/16/32/64, float, double, string)
  *   - 8 MB packet size (library default = 8192 KB)
  *   - Enough rows to fill 3+ valid packets, plus 1-2 damaged
@@ -52,7 +52,7 @@ namespace fs = std::filesystem;
 // Codec enum for unified write helper
 // ============================================================================
 
-enum class RowCodec { Flat, ZoH, Delta };
+enum class RowCodec { Flat, ZoH, Delta, DeltaSparse };
 
 // ============================================================================
 // Test fixture
@@ -173,6 +173,11 @@ protected:
             case RowCodec::Delta: {
                 WriterDelta<Layout> w(layout);
                 openAndWrite(w, flags | FileFlags::DELTA_ENCODING);
+                break;
+            }
+            case RowCodec::DeltaSparse: {
+                WriterDeltaSparse<Layout> w(layout);
+                openAndWrite(w, flags | FileFlags::DELTA_SPARSE);
                 break;
             }
         }
@@ -386,7 +391,8 @@ INSTANTIATE_TEST_SUITE_P(Codecs, PacketRepairTest, ::testing::Values(
     PacketRepairParam{"Packet_Delta",   RowCodec::Delta, 0, FileFlags::NONE},
     PacketRepairParam{"PacketLZ4_Flat", RowCodec::Flat,  1, FileFlags::NONE},
     PacketRepairParam{"PacketLZ4_ZoH",  RowCodec::ZoH,   1, FileFlags::NONE},
-    PacketRepairParam{"PacketLZ4_Delta",RowCodec::Delta, 1, FileFlags::NONE}
+    PacketRepairParam{"PacketLZ4_Delta",RowCodec::Delta, 1, FileFlags::NONE},
+    PacketRepairParam{"Packet_DeltaSparse", RowCodec::DeltaSparse, 0, FileFlags::NONE}
 ), [](const auto& info) { return info.param.name; });
 
 // ============================================================================
@@ -450,7 +456,8 @@ INSTANTIATE_TEST_SUITE_P(Codecs, StreamRepairTest, ::testing::Values(
     StreamRepairParam{"Stream_Delta",     RowCodec::Delta, 0},
     StreamRepairParam{"StreamLZ4_Flat",   RowCodec::Flat,  1},
     StreamRepairParam{"StreamLZ4_ZoH",    RowCodec::ZoH,   1},
-    StreamRepairParam{"StreamLZ4_Delta",  RowCodec::Delta, 1}
+    StreamRepairParam{"StreamLZ4_Delta",  RowCodec::Delta, 1},
+    StreamRepairParam{"Stream_DeltaSparse", RowCodec::DeltaSparse, 0}
 ), [](const auto& info) { return info.param.name; });
 
 // ============================================================================

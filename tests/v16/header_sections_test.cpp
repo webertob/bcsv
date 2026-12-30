@@ -72,10 +72,10 @@ size_t plainSize(const Layout& layout) {
 
 // ── The bytes ───────────────────────────────────────────────────────────────
 
-// docs/FORMAT.md 9, with DELTA_ENCODING in place of DELTA_SPARSE.
+// The header of docs/FORMAT.md 9.
 TEST(HeaderSections, ExampleOfTheFormatDocument) {
     const Bytes expected = storeLE(fileBytes(
-        "42435331 0000000000000000 010600 00 1001 0400 00000100"
+        "42435331 0000000000000000 010600 00 4001 0400 00000100"
         "08000a0b 0100 0200 0100 0500 74 6f6e 76 7374617465"
         "02000000 35000000 35000000 04000000"
         "003c 626373762e636f6c2e302e756e6974 05 08 6d73"
@@ -87,7 +87,7 @@ TEST(HeaderSections, ExampleOfTheFormatDocument) {
 
     const ScopedTempDir dir("header_example");
     const fs::path file = dir.path() / "example.bcsv";
-    WriterDelta<Layout> writer(layout);
+    WriterDeltaSparse<Layout> writer(layout);
     writer.setCreationTime(0);
     writer.setMetadata(exampleMetadata());
     ASSERT_TRUE(writer.open(file, true, 0, 64, FileFlags::NONE)) << writer.getErrorMsg();
