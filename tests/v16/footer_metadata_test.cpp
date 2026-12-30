@@ -9,6 +9,7 @@
 
 /** @file footer_metadata_test.cpp  Metadata in the footer, the check of the footer in open(), repair (docs/FORMAT.md 8). */
 
+#include "support/example_file.hpp"
 #include "support/header_bytes.hpp"
 #include "support/metadata_helpers.hpp"
 #include "support/run_program.hpp"
@@ -44,47 +45,15 @@ FileFooter footerOf(const fs::path& file) {
 
 // The complete file of docs/FORMAT.md 9.
 TEST(FooterMetadata, ExampleOfTheFormatDocument) {
-    const std::string header =
-        "42435331 0000000000000000 010600 00 4001 0400 00000100"
-        "08000a0b 0100 0200 0100 0500 74 6f6e 76 7374617465"
-        "02000000 35000000 35000000 04000000 003c 626373762e636f6c2e302e756e6974 05 08 6d73"
-        "2418 322e756e6974 05 0c 6d2f73 0008 6f6b 01 04 01 000c 72756e 02 04 03 db5011a589a3a4e8"
-        "d66c5290";
-    const std::string packet =
-        "504b4354 0000000000000000 a428bfb8"
-        "80 25030a000000000000f83f2469646c65"
-        "08 01"
-        "58 02 08000204 01 02 1c72756e"
-        "10 2200"
-        "68 63 040409 08 000000000000f87f"
-        "fcffffff01 c375915d2c494b6d";
-    const std::string footer =
-        "42494432"
-        "02000000 10000000 10000000 01000000 001c 726f77735f6f6b 03 04 05 fdbfc34f28934866"
-        "7a00000000000000 0000000000000000"
-        "45494458 50000000 0500000000000000 00d22440f90ed61c";
-    Bytes expected = fileBytes(header + packet + footer);
-    if (version::PATCH != 0) expected = withHeaderChecksum(storeLE(expected, 14, 1, version::PATCH));
+    const Bytes expected = exampleFile();
 
-    const Layout layout({{"t", ColumnType::INT64}, {"on", ColumnType::BOOL}, {"v", ColumnType::DOUBLE}, {"state", ColumnType::STRING}});
     const ScopedTempDir dir("footer_example");
     const fs::path file = dir.path() / "example.bcsv";
-    WriterDeltaSparse<Layout> writer(layout);
+    WriterDeltaSparse<Layout> writer(exampleLayout());
     writer.setCreationTime(0);
     writer.setMetadata(exampleMetadata());
     ASSERT_TRUE(writer.open(file, true, 0, 64, FileFlags::NONE)) << writer.getErrorMsg();
-    const auto write = [&](int64_t t, bool on, double v, const char* state) {
-        writer.row().set(0, t);
-        writer.row().set(1, on);
-        writer.row().set(2, v);
-        writer.row().set(3, std::string(state));
-        writer.writeRow();
-    };
-    write(5, true, 1.5, "idle");
-    write(5, true, 1.5, "idle");
-    write(6, false, 1.5, "run");
-    write(7, false, 1.5, "idle");
-    write(8, true, 2.0, "run");
+    writeExampleRows(writer);
     writer.setFooterMetadata(rowsOk(5));
     writer.close();
     EXPECT_EQ(readFile(file), expected);
@@ -95,7 +64,7 @@ TEST(FooterMetadata, ExampleOfTheFormatDocument) {
     EXPECT_EQ(reader.rowCount(), 5u);
     EXPECT_EQ(textOf(reader.headerMetadata()), textOf(exampleMetadata()));
     EXPECT_EQ(textOf(reader.footerMetadata()), textOf(rowsOk(5)));
-    EXPECT_EQ(reader.fileFooter().encodedSize(), fileBytes(footer).size());
+    EXPECT_EQ(reader.fileFooter().encodedSize(), 80u);
     ASSERT_TRUE(reader.read(4));
     EXPECT_EQ(reader.row().get<double>(2), 2.0);
 }
@@ -200,14 +169,15 @@ TEST(FooterMetadata, FilesWithoutFooter) {
 
 // ── Damage ──────────────────────────────────────────────────────────────────
 
-/// Sequential reading works, everything that needs the footer says that there is none.
-void expectNoFooter(const fs::path& file, int rows, bool cleanEnd = true) {
+/// A complete but damaged footer is an error: for sequential reading at the end, for direct access at once.
+/// `interrupted`: it is missing or cut. That is no error, and direct access counts the rows itself.
+void expectNoFooter(const fs::path& file, int rows, bool interrupted = false) {
     Reader<Layout> reader;
     ASSERT_TRUE(reader.open(file)) << reader.getErrorMsg();
     ASSERT_FALSE(reader.hasFooter());
     ASSERT_TRUE(reader.footerMetadata().empty());
     ASSERT_EQ(reader.headerMetadata().size(), 1u);
-    if (cleanEnd) {
+    if (interrupted) {
         ASSERT_EQ(countRows(reader), rows);
         ASSERT_EQ(reader.getErrorMsg(), "");
     } else {
@@ -216,9 +186,19 @@ void expectNoFooter(const fs::path& file, int rows, bool cleanEnd = true) {
     }
 
     ReaderDirectAccess<Layout> direct;
-    ASSERT_FALSE(direct.open(file));
-    ASSERT_EQ(direct.getErrorMsg(), "Error: FileFooter missing or invalid (use rebuildFooter=true to reconstruct)");
-    ASSERT_FALSE(direct.isOpen());
+    if (interrupted) {
+        ASSERT_TRUE(direct.open(file)) << direct.getErrorMsg();
+        ASSERT_FALSE(direct.hasFooter());
+        ASSERT_EQ(direct.rowCount(), static_cast<size_t>(rows));
+        if (rows > 0) {
+            ASSERT_TRUE(direct.read(static_cast<size_t>(rows) - 1)) << direct.getErrorMsg();
+        }
+        direct.close();
+    } else {
+        ASSERT_FALSE(direct.open(file));
+        ASSERT_NE(direct.getErrorMsg().find("damaged after row " + std::to_string(rows)), std::string::npos) << direct.getErrorMsg();
+        ASSERT_FALSE(direct.isOpen());
+    }
     ASSERT_TRUE(direct.open(file, true)) << direct.getErrorMsg();
     ASSERT_FALSE(direct.hasFooter());
     ASSERT_EQ(direct.rowCount(), static_cast<size_t>(rows));
@@ -236,12 +216,34 @@ TEST(FooterDamage, EveryFlippedBitAndEveryCut) {
             for (unsigned bit = 0; bit < 8; ++bit) {
                 SCOPED_TRACE(std::to_string(at - start) + " bit " + std::to_string(bit));
                 writeFile(file, flipBit(good, at, bit));
-                // Without its first magic the footer is damage behind the last packet.
-                ASSERT_NO_FATAL_FAILURE(expectNoFooter(file, 3, /*cleanEnd=*/at >= start + 4));
+                ASSERT_NO_FATAL_FAILURE(expectNoFooter(file, 3));
             }
             SCOPED_TRACE("cut at " + std::to_string(at - start));
             writeFile(file, truncate(good, at));
-            ASSERT_NO_FATAL_FAILURE(expectNoFooter(file, 3));
+            ASSERT_NO_FATAL_FAILURE(expectNoFooter(file, 3, /*interrupted=*/true));
+        }
+    }
+}
+
+/// A damaged packet is an error with a footer, with the start of one and without.
+TEST(FooterDamage, StartOfAFooterBehindADamagedPacket) {
+    const ScopedTempDir dir("footer_start");
+    const fs::path file = dir.path() / "a.bcsv";
+    for (const Metadata& metadata : {Metadata(), rowsOk(2500)}) {
+        for (const FileFlags flags : {FileFlags::NONE, detail::DEFAULT_WRITE_FLAGS}) {
+            ASSERT_NO_FATAL_FAILURE(writeFileWithRows(file, 2500, metadata, flags));
+            const Bytes good = readFile(file);
+            const FileFooter footer = footerOf(file);
+            const size_t start = good.size() - footer.encodedSize();
+            const Bytes damaged = flipBit(good, footer.packetIndex().back().byte_offset + 40, 3);
+            for (const size_t kept : {size_t{0}, size_t{20}, footer.encodedSize()}) {
+                SCOPED_TRACE(std::to_string(metadata.size()) + " pairs, " + std::to_string(kept) + " bytes of the footer");
+                writeFile(file, truncate(damaged, start + kept));
+                Reader<Layout> reader;
+                ASSERT_TRUE(reader.open(file)) << reader.getErrorMsg();
+                const auto readAll = [&] { while (reader.readNext()) {} };
+                EXPECT_THROW(readAll(), std::runtime_error);
+            }
         }
     }
 }
@@ -529,7 +531,9 @@ TEST_F(Repair, ADamagedPacketDoesNotCostTheFooterMetadata) {
     const uint64_t last = footerOf(file_).packetIndex()[2].byte_offset;
     const Bytes damaged = flipBit(readFile(file_), last + 40, 3);
     writeFile(file_, damaged);
-    EXPECT_EQ(run("--in-place"), 0) << report_;
+    EXPECT_EQ(run("--in-place"), 1) << report_;   // the footer counts 500 rows more
+    EXPECT_EQ(readFile(file_), damaged);
+    EXPECT_EQ(run("--in-place --backup"), 0) << report_;
     expectReadable(file_, 2000, rowsOk(2500));
 
     // The footer is damaged as well: its metadata has its own checksum.
@@ -551,11 +555,7 @@ TEST_F(Repair, ADamagedFooterCostsItsMetadataOnlyIfThatIsDamaged) {
         const size_t start = good.size() - footerOf(file_).encodedSize();
         for (const bool inMetadata : {false, true}) {   // or in the index
             writeFile(file_, flipBit(good, inMetadata ? start + 20 : good.size() - TRAILER - 1, 0));
-            const fs::path text = dir_.path() / "validate.txt";
-            EXPECT_EQ(runTool("bcsvValidate", quoted(file_) + " --json", text), 1);
-            const Bytes validated = readFile(text);
-            EXPECT_NE(std::string(validated.begin(), validated.end()).find("no valid file footer"), std::string::npos);
-
+            EXPECT_EQ(runTool("bcsvValidate", quoted(file_)), 2);   // damaged: reading it fails
             EXPECT_EQ(run("--in-place"), 0) << report_;
             EXPECT_TRUE(reports("\"had_footer\": false")) << report_;
             EXPECT_TRUE(reports("\"rows_discarded\": 0")) << report_;
@@ -784,7 +784,7 @@ TEST(Validate, CreationTimesOfAnySize) {
     const fs::path file = dir.path() / "a.bcsv", text = dir.path() / "output.txt";
     const std::pair<uint64_t, std::string> cases[] = {
         {0, "(not set)"}, {1, "1970-01-01 00:00:01 UTC"}, {9300000000, "2264-09-14 21:20:00 UTC"},
-        {253402300799, "9999-12-31 23:59:59 UTC"}, {253402300800, "253402300800 (out of range)"},
+        {10413792000, "2300-01-01 00:00:00 UTC"}, {253402300799, "9999-12-31 23:59:59 UTC"}, {253402300800, "253402300800 (out of range)"},
         {UINT64_MAX, "18446744073709551615 (out of range)"}};
     for (const auto& [time, expected] : cases) {
         Writer<Layout> writer(Layout({{"x", ColumnType::INT32}}));

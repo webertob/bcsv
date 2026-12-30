@@ -135,8 +135,8 @@ TEST_P(GoldenLegacy, Values) {
     const Case& c = testCase();
     const auto cols = golden::columns(c.schema);
 
-    // Sequential. The unflushed tail of a crashed file may be cut anywhere, and
-    // the reader may report that by throwing.
+    // Sequential. The unflushed tail of a crashed file may be cut anywhere, which
+    // is no error.
     uint64_t rows = 0;
     {
         bcsv::Reader<bcsv::Layout> reader;
@@ -147,11 +147,9 @@ TEST_P(GoldenLegacy, Values) {
                 ASSERT_EQ(diff, "") << "sequential read";
                 ++rows;
             }
-            if (!c.crash) {
-                EXPECT_EQ(reader.getErrorMsg(), "");
-            }
+            EXPECT_EQ(reader.getErrorMsg(), "");
         } catch (const std::exception& ex) {
-            EXPECT_TRUE(c.crash) << "readNext() threw after " << rows << " rows: " << ex.what();
+            ADD_FAILURE() << "readNext() threw after " << rows << " rows: " << ex.what();
         }
     }
     if (c.crash) {
@@ -165,12 +163,8 @@ TEST_P(GoldenLegacy, Values) {
 
     bcsv::ReaderDirectAccess<bcsv::Layout> direct;
     if (c.crash) {
-        ASSERT_TRUE(direct.open(file(), /*rebuildFooter=*/true)) << direct.getErrorMsg();
-        ASSERT_LE(direct.rowCount(), rows);
-        // flush() closes the packet from 1.3.0 on; 1.2.0 only flushed the stream
-        if (dir() != "1.2.0") {
-            EXPECT_EQ(direct.rowCount(), c.durable);
-        }
+        ASSERT_TRUE(direct.open(file())) << direct.getErrorMsg();
+        ASSERT_EQ(direct.rowCount(), rows);
     } else {
         ASSERT_TRUE(direct.open(file())) << direct.getErrorMsg();
         ASSERT_EQ(direct.rowCount(), c.rows);

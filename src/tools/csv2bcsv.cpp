@@ -77,6 +77,9 @@ struct Config {
     std::string file_codec = bcsv_cli::DEFAULT_FILE_CODEC;  // packet_lz4_batch | ...
     size_t compression_level = bcsv::DEFAULT_COMPRESSION_LEVEL;
     size_t block_size_kb     = bcsv::DEFAULT_PACKET_SIZE_KB;
+
+    std::vector<std::string> metadata_text, metadata_json;  // --metadata, --metadata-json
+    bcsv::Metadata metadata;  // of both, for the file header
 };
 
 // Automatic delimiter detection: the candidate found most often outside quotes on the first
@@ -476,6 +479,7 @@ static WriteResult writePass(const Config& config, std::vector<ColumnPlan>& plan
 
     bool write_ok = true;
     auto write_rows = [&](auto& writer) {
+        writer.setMetadata(config.metadata);
         if (!writer.open(tmp_path.string(), /*overwrite=*/true,
                          codec_settings.comp_level, config.block_size_kb,
                          codec_settings.flags)) {
@@ -543,7 +547,7 @@ static WriteResult writePass(const Config& config, std::vector<ColumnPlan>& plan
         writer.close();
     };
 
-    bcsv_cli::withWriter(out_layout, config.row_codec, write_rows);
+    bcsv::visitWriter(out_layout, bcsv::rowCodecId(config.row_codec), write_rows);
     result.ok = write_ok;
     return result;
 }
@@ -616,6 +620,13 @@ int main(int argc, char* argv[]) {
                  "Print timing stats (wall clock, rows/s, MB/s) to stderr");
     app.add_flag("--json", config.json_output,
                  "With --benchmark: emit JSON timing blob to stderr");
+    // One KEY=VALUE per option, so that INPUT_FILE is not taken for another one.
+    app.add_option("--metadata", config.metadata_text,
+                   "Add a text to the metadata of the file header (repeatable)")
+        ->type_name("KEY=VALUE")->allow_extra_args(false);
+    app.add_option("--metadata-json", config.metadata_json,
+                   "The same for a value that is JSON text; it is stored unchecked")
+        ->type_name("KEY=JSON")->allow_extra_args(false);
     bcsv_cli::addCodecOptions(app, config.row_codec, config.file_codec,
                               config.compression_level, config.block_size_kb);
     app.add_option("INPUT_FILE", config.input_file, "Input CSV file path")
@@ -676,6 +687,24 @@ int main(int argc, char* argv[]) {
                     throw ArgError(std::string("--rows: ") + e.what());
                 }
             }
+
+            const auto addMetadata = [&config](const std::vector<std::string>& pairs, bool json) {
+                const char* option = json ? "--metadata-json: " : "--metadata: ";
+                for (const std::string& pair : pairs) {
+                    const size_t eq = pair.find('=');
+                    if (eq == std::string::npos)
+                        throw ArgError(option + ("expected KEY=VALUE, got '" + pair + "'"));
+                    const std::string value = pair.substr(eq + 1);
+                    try {
+                        config.metadata.set(pair.substr(0, eq), json ? bcsv::MetadataValue(bcsv::Json{value})
+                                                                     : bcsv::MetadataValue(value));
+                    } catch (const std::invalid_argument& e) {
+                        throw ArgError(option + std::string(e.what()));
+                    }
+                }
+            };
+            addMetadata(config.metadata_text, false);
+            addMetadata(config.metadata_json, true);
         } catch (const ArgError& e) {
             std::cerr << "Error: " << e.what() << std::endl;
             return 2;
@@ -730,6 +759,12 @@ int main(int argc, char* argv[]) {
         ProbeResult probe;
         try {
             probe = probePass(config, config.sample_rows, nullptr);
+            // An attribute of a column that the output does not have
+            try {
+                config.metadata.requireStorable({}, buildLayout(probe.plan).columnCount());
+            } catch (const std::invalid_argument& e) {
+                throw ArgError(std::string("--metadata: ") + e.what());
+            }
         } catch (const ArgError& e) {
             std::cerr << "Error: " << e.what() << std::endl;
             return 2;
@@ -881,8 +916,8 @@ int main(int argc, char* argv[]) {
             if (config.json_output) {
                 // JSON blob to stderr (keeps stdout clean for piping)
                 std::cerr << "{\"tool\":\"csv2bcsv\""
-                          << ",\"input_file\":\"" << config.input_file << "\""
-                          << ",\"output_file\":\"" << config.output_file << "\""
+                          << ",\"input_file\":" << bcsv_cli::jsonStr(config.input_file)
+                          << ",\"output_file\":" << bcsv_cli::jsonStr(config.output_file)
                           << ",\"rows\":" << row_count
                           << ",\"columns\":" << out_columns
                           << ",\"input_bytes\":" << input_file_size

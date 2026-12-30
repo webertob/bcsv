@@ -156,7 +156,7 @@ PATH in an activated venv with no compiler or CMake required:
 | `bcsvCast` | Change/narrow column types |
 | `bcsvSampler` | Filter/project rows with a condition expression |
 | `bcsvValidate` | Integrity-check a file |
-| `bcsvRepair` | Recover data from truncated/corrupted files |
+| `bcsvRepair` | Give interrupted files a footer, recover data from damaged files |
 | `bcsvCompare` | Compare two files (with float tolerance) |
 | `bcsvGenerator` | Generate synthetic test datasets |
 
@@ -382,7 +382,7 @@ Random-access reader — reads any row by index without scanning.
 
 ```python
 da = pybcsv.ReaderDirectAccess()
-da.open(filename: str, rebuild_footer: bool = False)  # rebuild: index the complete packets of a file without a footer
+da.open(filename: str, rebuild_footer: bool = False)  # rebuild: also open a file with a damaged footer or packet
                                         # (stream mode: rows are counted, there is no index and read(index) fails)
 da.read(index: int) -> list             # read row at index
 da.row_count() -> int
@@ -401,14 +401,31 @@ da[i]                 # read row at index i
 ### Files whose writer never reached close()
 
 A writer ended by a crash or `SIGKILL` leaves no footer, and usually a cut last
-packet. What each reader does with such a file:
+packet. This is normal for interrupted measurements: every reader opens such a file
+and delivers its complete rows, without an exception or a warning. A row that is cut
+is not delivered.
 
 | Reader | Result |
 |---|---|
-| `Reader` (sequential) | every row of the complete packets, then `RuntimeError` at the cut one (`packet`/`packet_lz4` files also deliver the complete rows of the cut packet first) |
-| `ReaderDirectAccess.open(path, rebuild_footer=True)`, `Reader.count_rows()` | index the complete packets; `row_count()` is their rows. The walk is bounded by the file. A stream-mode file has no packets: its rows are counted, and `read(index)` fails |
-| `read_to_arrow`, `read_columns`, `read_dataframe`, `read_polars` | the rows the packets hold — what the sequential `Reader` delivers, so a cut packet raises `RuntimeError` |
-| `iter_arrow_batches` on a `ReaderDirectAccess` opened with `rebuild_footer=True` | the rows of the complete packets |
+| `Reader`, `Sampler`, `read_to_arrow`, `read_columns`, `read_dataframe`, `read_polars` | the complete rows |
+| `ReaderDirectAccess.open(path)`, `Reader.count_rows()` | the same rows, counted and indexed by walking the file once. `iter_arrow_batches` works too. A stream-mode file has no packets: its rows are counted, and `read(index)` fails |
+
+With the default codec (`packet_lz4_batch`) a packet is one compressed block, so the
+rows of a cut packet are lost; call `writer.flush()` to limit that. `packet` and
+`packet_lz4` also deliver the complete rows of the cut packet. These rows have no
+checksum yet: the checksum follows at the end of the packet.
+
+**Interrupted or damaged?** A file that simply ends, inside a packet, row or footer or
+with zero bytes behind its last complete packet or row, was interrupted: what it holds is
+valid. Damage raises `RuntimeError`: a packet, row or footer that is all there but does
+not match its checksum or is malformed, and an incomplete one with valid data behind it. A
+damaged footer is reported when a reader gets to it, at the end of the data.
+`packet` and `packet_lz4` deliver rows before the checksum of their packet is checked, so
+the error can come after wrong values. A file without a footer has no checksum over the
+whole file; to know whether a file is complete, run `bcsvValidate`
+(`pybcsv.tools.run("bcsvValidate", path)`), which reports a missing footer.
+`ReaderDirectAccess.open(path, rebuild_footer=True)` opens a damaged file with the rows
+before the damage.
 
 `bcsvRepair -o repaired.bcsv broken.bcsv` (or `--in-place --backup`) keeps the complete
 packets and writes a footer; afterwards the footer, the sequential reader and

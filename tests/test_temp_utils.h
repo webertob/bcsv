@@ -118,6 +118,16 @@ static inline void bcsv_test_remove_dir(const char* path) {
     if (path && *path) (void)BCSV_TEST_RMDIR(path);
 }
 
+/* A build without the batch codec cannot write such files. */
+#ifndef BCSV_HAS_BATCH_CODEC
+#  ifndef __cplusplus
+#    define BCSV_FLAG_BATCH_COMPRESS BCSV_FLAG_NONE
+#  endif
+#  define SKIP_WITHOUT_BATCH_CODEC() GTEST_SKIP() << "this build has no batch codec"
+#else
+#  define SKIP_WITHOUT_BATCH_CODEC() (void)0
+#endif
+
 #ifdef __cplusplus
 
 #include <atomic>

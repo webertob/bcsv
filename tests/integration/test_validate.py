@@ -376,3 +376,23 @@ class TestValidateIncomplete:
         assert "Result: FAILED" in r.stderr
         run_tool(tools["bcsvRepair"], "-i", path, "--in-place")
         assert run_tool(tools["bcsvValidate"], "-i", path).returncode == 0
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Defects fixed in 1.5.28
+# ═══════════════════════════════════════════════════════════════════════
+
+class TestDefects1528:
+    @pytest.mark.parametrize("tolerance", [(), ("--tolerance", "0.1")])
+    @pytest.mark.parametrize("tool", ["bcsvValidate", "bcsvCompare"])
+    def test_nan_and_infinity_equal_themselves(self, tools, tmp_path, tool, tolerance):
+        files = []
+        for name, value in (("a", "nan"), ("b", "nan"), ("c", "2.5")):
+            csv = tmp_path / f"{name}.csv"
+            csv.write_text(f"x,y\n1.5,inf\n{value},-inf\n")
+            files.append(tmp_path / f"{name}.bcsv")
+            run_tool(tools["csv2bcsv"], "--types", "double,float", csv, files[-1])
+        args = ("-i", files[0], "--compare") if tool == "bcsvValidate" else (files[0],)
+        run_tool(tools[tool], *args, files[1], *tolerance)
+        r = run_tool(tools[tool], *args, files[2], *tolerance, check=False)
+        assert r.returncode == 1

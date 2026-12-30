@@ -17,6 +17,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <numeric>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -174,6 +175,7 @@ static std::vector<ColumnProbeState> scanFile(
                                  " (" + reader.getErrorMsg() + ")");
     }
 
+    bcsv_cli::noteIfInterrupted(input_path, reader);
     const auto& layout   = reader.layout();
     size_t      num_cols = layout.columnCount();
 
@@ -426,9 +428,15 @@ static void applyPlan(
         std::cerr << "Row codec: " << names.row_codec << std::endl;
     }
 
+    // Columns keep their index, so all metadata stays.
+    std::vector<size_t> sources(num_cols);
+    std::iota(sources.begin(), sources.end(), size_t{0});
+
     size_t total_rows = 0;
-    bcsv_cli::withWriter(dst_layout, names.row_codec, [&](auto& writer) {
-        writer.open(output_path, true, comp_level, block_size_kb, flags);
+    bcsv::visitWriter(dst_layout, bcsv::rowCodecId(names.row_codec), [&](auto& writer) {
+        bcsv_cli::copyMetadata(reader, writer, sources);
+        if (!writer.open(output_path, true, comp_level, block_size_kb, flags))
+            throw std::runtime_error("Cannot open output file: " + writer.getErrorMsg());
 
         while (reader.readNext()) {
             ++total_rows;
@@ -589,29 +597,6 @@ static void printJson(const Config&                   config,
     std::cout << "\n  ]\n}\n";
 }
 
-// Write the plan to `target` crash-safely: convert into a temp file in the target's
-// directory, then atomically rename over `target`. Used by both -o and --in-place, so
-// a mid-convert failure (e.g. an unparseable forced string) never destroys an existing
-// file. The temp lives in the target's directory to keep the rename on one filesystem.
-static void writeViaTemp(const std::string&    input,
-                         const fs::path&       target,
-                         std::vector<ColPlan>& plan,
-                         double                tol,
-                         bcsv::FileFlags       flags,
-                         uint8_t               comp,
-                         size_t                block_kb,
-                         bool                  verbose) {
-    fs::path tmp_path = bcsv_cli::makeTempSibling(target, "bcsvCast");
-    try {
-        applyPlan(input, tmp_path.string(), plan, tol, flags, comp, block_kb, verbose);
-        fs::rename(tmp_path, target);
-    } catch (...) {
-        if (fs::exists(tmp_path))
-            fs::remove(tmp_path);
-        throw;
-    }
-}
-
 // ── Main ────────────────────────────────────────────────────────────
 
 int main(int argc, char* argv[]) {
@@ -769,6 +754,7 @@ int main(int argc, char* argv[]) {
                     plan[i].original  = layout.columnType(i);
                     plan[i].requested = requested[i];
                 }
+                bcsv_cli::noteIfInterrupted(config.input_file, reader);
                 flags       = reader.fileHeader().getFlags();
                 comp        = reader.fileHeader().getCompressionLevel();
                 packet_size = reader.fileHeader().getPacketSize();
@@ -824,14 +810,20 @@ int main(int argc, char* argv[]) {
 
         // Convert phase — apply-always-writes: an output path always produces a
         // file, even when the plan is a no-op (spec §12). Both -o and --in-place go
-        // through writeViaTemp (temp + atomic rename) so a mid-convert failure never
-        // destroys an existing file.
+        // through writeViaTemp (temp + atomic rename).
         if (config.convert) {
             fs::path input_fs(config.input_file);
+            // Crash-safe for -o and --in-place: a failure midway (e.g. an unparseable
+            // forced string) never destroys an existing file.
+            const auto apply = [&](const fs::path& target) {
+                bcsv_cli::writeViaTemp(target, "bcsvCast", [&](const fs::path& tmp) {
+                    applyPlan(config.input_file, tmp.string(), plan, config.tolerance,
+                              flags, comp, block_size_kb, config.verbose);
+                });
+            };
 
             if (config.in_place) {
-                writeViaTemp(config.input_file, input_fs, plan, config.tolerance,
-                             flags, comp, block_size_kb, config.verbose);
+                apply(input_fs);
                 if (config.verbose)
                     std::cerr << "In-place overwrite complete." << std::endl;
             } else {
@@ -865,8 +857,7 @@ int main(int argc, char* argv[]) {
                               << effective_output << std::endl;
                 }
 
-                writeViaTemp(config.input_file, out_fs, plan, config.tolerance,
-                             flags, comp, block_size_kb, config.verbose);
+                apply(out_fs);
                 if (config.verbose)
                     std::cerr << "Converted file written to " << effective_output << std::endl;
             }

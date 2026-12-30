@@ -76,7 +76,7 @@ internal readonly struct NativeLease
 
     [DoesNotReturn]
     internal static void ThrowEnded() => throw new ObjectDisposedException(null,
-        "The reader, writer or sampler this was borrowed from has been disposed.");
+        "The reader, writer or sampler this was borrowed from has been disposed, or the sampler got a new expression.");
 }
 
 /// <summary>

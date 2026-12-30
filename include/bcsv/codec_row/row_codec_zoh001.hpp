@@ -424,12 +424,12 @@ RowCodecZoH001<LayoutStatic<ColumnTypes...>>::serialize(
         size_t writeOff = bufferSizeOld + headerSize;
         serializeAllInOrder<0>(row, buffer, writeOff);
 
-        std::memcpy(&buffer[bufferSizeOld], row_header_.data(), headerSize);
+        std::memcpy(buffer.data() + bufferSizeOld, row_header_.data(), headerSize);
 
         // Bulk-copy current row to prev (tuple assignment)
         prev_data_ = row.data_;
 
-        return {&buffer[bufferSizeOld], buffer.size() - bufferSizeOld};
+        return {buffer.data() + bufferSizeOld, buffer.size() - bufferSizeOld};
     }
 
     // Compare current row against prev to build change header
@@ -467,9 +467,9 @@ RowCodecZoH001<LayoutStatic<ColumnTypes...>>::serialize(
     size_t writeOff = bufferSizeOld + row_header_.sizeBytes();
     serializeInOrder<0>(row, buffer, writeOff);
 
-    std::memcpy(&buffer[bufferSizeOld], row_header_.data(), row_header_.sizeBytes());
+    std::memcpy(buffer.data() + bufferSizeOld, row_header_.data(), row_header_.sizeBytes());
 
-    return {&buffer[bufferSizeOld], buffer.size() - bufferSizeOld};
+    return {buffer.data() + bufferSizeOld, buffer.size() - bufferSizeOld};
 }
 
 // ────────────────────────────────────────────────────────────────────────────

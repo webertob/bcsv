@@ -56,6 +56,8 @@
 #include "codec_file/file_codec_dispatch.h"     // FileCodec runtime dispatch
 #include "row_visitors.h"  // Row visitor pattern concepts and helpers
 #include "writer.h"
+#include "codec_names.h"
+#include "file_convert.h"           // convertFile()
 #include "reader_concept.h"          // ReaderConcept
 #include "writer_concept.h"          // WriterConcept
 #include "csv_writer.h"              // CsvWriter
@@ -74,5 +76,6 @@
 #include "codec_row/row_codec_delta002.hpp"     // Delta row codec implementation
 #include "codec_row/row_codec_delta003.hpp"     // Delta003 codec implementation
 #include "writer.hpp"
+#include "file_convert.hpp"
 #include "csv_writer.hpp"         // CsvWriter implementation
 #include "csv_reader.hpp"         // CsvReader implementation

@@ -34,6 +34,17 @@ license. Argument parsing, help text, and validation are provided by the
 bundled [CLI11](https://github.com/CLIUtils/CLI11) parser (BSD-3-Clause;
 see [LICENSE](../../LICENSE)).
 
+**Interrupted files.** A file that ends early (no footer, a cut last packet or
+row) is normal for a recording that was stopped. The reading tools process all
+complete data and succeed. Only `bcsvValidate` reports such a file.
+
+**Damaged files.** A packet, row or footer that does not match its checksum is
+an error: a tool that reads it says so and exits non-zero (`bcsvCompare`,
+`bcsvValidate`: 2, or 1 where `bcsvValidate` reports the footer). The tools
+check what they read, so `bcsvHead` or `--rows` can stop in front of damage.
+`packet` and `packet_lz4` files hand out the rows of a packet before its
+checksum is reached. To check a whole file, use `bcsvValidate`.
+
 ## Quick Start
 
 ```bash
@@ -150,6 +161,8 @@ csv2bcsv --benchmark data.csv output.bcsv             # Measure throughput
 | `--file-codec CODEC` | File codec: `packet_lz4_batch`, `packet_zstd_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | `packet_lz4_batch` |
 | `--compression-level N` | Compression level, 0-9 (`packet_lz4_batch`: 6+ = LZ4HC; `packet_zstd_batch`: the zstd level, at least 1) | `6` |
 | `--block-size N` | Block size in KB | `8192` |
+| `--metadata KEY=VALUE` | Add a text to the metadata in the file header; repeatable | |
+| `--metadata-json KEY=JSON` | The same for JSON text, which is stored unchecked | |
 | `-f, --overwrite` | Overwrite an existing output file | |
 | `-v, --verbose` | Verbose output | |
 | `--benchmark` | Print timing stats to stderr | |
@@ -157,6 +170,15 @@ csv2bcsv --benchmark data.csv output.bcsv             # Measure throughput
 | `-h, --help` | Show help message | |
 
 Exit codes: 0 = success, 1 = runtime error, 2 = argument error.
+
+**Metadata** (files of 1.6) is written into the header, so it survives a crash
+and works with every file codec. A key that starts with `bcsv.` is reserved;
+of those, `bcsv.col.<i>.unit` and `bcsv.col.<i>.description` (column `<i>` of the
+output, from 0) and `bcsv.provenance.*` take a text.
+
+```bash
+csv2bcsv --metadata car=A7 --metadata bcsv.col.1.unit=m/s run.csv run.bcsv
+```
 
 ### SPEC grammar (shared with bcsvCast)
 
@@ -290,6 +312,8 @@ bcsv2csv --cols '0:2,temp' data.bcsv           # Columns 0-2 and 'temp'
 bcsv2csv -d $'\t' --no-header data.bcsv        # Tab-separated, no header
 ```
 
+The output must not be the input file.
+
 ### Options
 
 | Option | Description | Default |
@@ -332,7 +356,7 @@ bcsv2csv --slice ::2 data.bcsv       # Every 2nd row (stepping is --slice-only)
 
 `--rows` conflicts with the legacy `--firstRow/--lastRow/--slice` flags (exit 2).
 Negative `--rows` indices need the row count: direct-access files answer it from
-the footer; stream-mode files cost one extra counting pass.
+the footer; files without one (stream mode, interrupted) cost one extra counting pass.
 
 ---
 
@@ -344,14 +368,16 @@ Display column index, name, and type. Header-only read — works instantly on an
 
 ```bash
 bcsvHeader data.bcsv          # Display schema
-bcsvHeader -v data.bcsv       # Verbose (includes codec info)
+bcsvHeader -v data.bcsv       # Version, creation time, sizes, codecs, row count
+bcsvHeader -m data.bcsv       # Metadata and column attributes
 ```
 
 ### Options
 
 | Option | Description |
 |--------|-------------|
-| `-v, --verbose` | Additional details (file size, compression level, row/file codecs, row count when available) |
+| `-v, --verbose` | Additional details (file version and magic, creation time, file size, sizes of header and footer, compression level, row/file codecs, row count when available) |
+| `-m, --metadata` | Metadata of header and footer, column attributes included, as `key (type) = value` |
 | `-h, --help` | Show help message |
 
 ### Output
@@ -369,8 +395,28 @@ Layout (4 columns)  [ 1xbool, 1xfloat, 1xint32, 1xstring ]
   3    active  bool
 ```
 
-With `-v`, the header also prints file size, compression level, row codec,
-file codec and row count (row count is omitted when no footer is present).
+With `-v`, the header also prints:
+
+```text
+File version: 1.6.0 (magic BCS1)
+Created: 2026-12-30 10:00:00 UTC
+File size: 4.12 KB
+Sections: header 112 bytes (schema 29, metadata 55), footer 44 bytes
+Compression level: 6
+Row codec: delta
+File codec: packet_lz4_batch
+Row count: 1000
+```
+
+Without a footer (stream mode, interrupted) the file is walked once to count its rows.
+A schema that is marked `compressed` is stored as a section. With `-m` the
+metadata follows:
+
+```text
+Header metadata:
+  bcsv.col.2.unit (string) = "m/s"
+  car (string) = "A7"
+```
 
 ---
 
@@ -437,6 +483,8 @@ bcsvSampler -s 'X[0][0], X[0][2]' data.bcsv projected.bcsv         # Project col
 bcsvSampler -c 'X[0][1] > 0' -s 'X[0][0], X[0][1]' data.bcsv out.bcsv  # Both
 ```
 
+The output must not be the input file, also with `-f`.
+
 ### Options
 
 | Option | Description | Default |
@@ -455,6 +503,11 @@ bcsvSampler -c 'X[0][1] > 0' -s 'X[0][0], X[0][1]' data.bcsv out.bcsv  # Both
 
 Exit codes: 0 = success, 1 = runtime error, 2 = argument error (missing or
 unparseable expression, bad options).
+
+The metadata of the input is copied. Column attributes follow their column: a
+selected column (`X[0][2]`, `X[-1][0]`, `X[0]`) keeps them, a computed one has
+none. `nulls_filled` is left out, because rows are dropped. A stream-mode output
+has no footer, so the pairs of the footer go into its header.
 
 ### Expression Syntax
 
@@ -556,7 +609,7 @@ Validate BCSV files in three modes: structure inspection, pattern validation aga
 
 ```bash
 bcsvValidate -i data.bcsv                                   # Structure check
-bcsvValidate -i data.bcsv --deep                             # Parse every row
+bcsvValidate -i data.bcsv --deep                             # Also check the packet index
 bcsvValidate -i data.bcsv -p sensor_noisy -n 10000           # Pattern validation
 bcsvValidate -i a.bcsv --compare b.bcsv                      # File comparison
 bcsvValidate -i a.bcsv --compare b.csv --tolerance 1e-6      # With float tolerance
@@ -573,9 +626,10 @@ bcsvValidate --list                                          # List profiles
 | `-n, --rows N` | Expected row count | profile default |
 | `-d, --data-mode MODE` | `timeseries` or `random` | `timeseries` |
 | `--compare FILE` | Second file for comparison (BCSV or CSV) | |
+| `--metadata` | With `--compare`: header and footer metadata must be equal too (BCSV only) | |
 | `--tolerance TOL` | Float/double comparison tolerance | `0.0` |
 | `--max-errors N` | Maximum mismatches to report | `10` |
-| `--deep` | Parse every row during structure check | |
+| `--deep` | Also read every row by index (every row is read once without it) | |
 | `--json` | Machine-readable JSON output | |
 | `--list` | List available profiles and exit | |
 | `-v, --verbose` | Verbose output | |
@@ -591,8 +645,14 @@ bcsvValidate --list                                          # List profiles
 
 The structure check fails for a file that is not complete: a packet-mode file
 without a valid footer (cut off, or its writer was never closed), or a stream-mode
-file that ends inside a row. The rows it holds are still counted and readable;
+file that ends inside a row. `--compare` and `--profile` fail for a file that ends inside a
+row or packet. The rows it holds are still counted and readable;
 `"error"` in the JSON output says what is missing. See `bcsvRepair`.
+
+The structure check also shows the sizes of header and footer and their
+metadata; in JSON they are `header_size`, `header_metadata` and
+`footer_metadata` (`{"key": {"type": ..., "value": ...}}`, bytes as hex, JSON
+metadata as a string).
 
 ---
 
@@ -600,7 +660,7 @@ file that ends inside a row. The rows it holds are still counted and readable;
 
 Recover data from BCSV files where the writer was interrupted before completing the write (crash, power loss, killed process). Supports all file codecs and all row codecs.
 
-**Packet-mode** files (packet, packet_lz4, packet_lz4_batch, packet_zstd_batch): walks the packet chain at the exact offsets its framing gives, keeps every complete packet, salvages the complete rows of a cut `packet`/`packet_lz4` packet, and writes a footer. It is the same walk `ReaderDirectAccess` uses to rebuild a missing footer (`open(path, rebuild_footer=True)`, Python `Reader.count_rows()`), so after a repair the footer's row count, the rows the sequential reader delivers and the `--dry-run` count are the same number. The last complete packet is always decompressed and checksummed; `--deep` does the same for every batch packet (`packet`/`packet_lz4` packets are always checksummed). A file without any complete packet gets an empty footer, as if its writer had closed with zero rows.
+**Packet-mode** files (packet, packet_lz4, packet_lz4_batch, packet_zstd_batch): walks the packet chain at the exact offsets its framing gives, keeps every complete packet, salvages the complete rows of a cut `packet`/`packet_lz4` packet, and writes a footer. It is the same walk `ReaderDirectAccess` uses to index a file without a footer (Python `Reader.count_rows()`), so after a repair the footer's row count, the rows the sequential reader delivers and the `--dry-run` count are the same number. The last complete packet is always decompressed and checksummed; `--deep` does the same for every batch packet (`packet`/`packet_lz4` packets are always checksummed). A file without any complete packet gets an empty footer, as if its writer had closed with zero rows.
 
 **Stream-mode** files (stream, stream_lz4): walks row-by-row using per-row XXH32 checksums, truncates at the last valid row.
 
@@ -641,7 +701,7 @@ bcsvRepair -i broken.bcsv -o rows.bcsv --ignore-header-checksum   # Save the row
 ### Notes
 
 - The batch codecs (`packet_lz4_batch`, the default, and `packet_zstd_batch`) compress an entire packet as one block; if the block is cut, zero rows can be recovered from that packet. `packet`/`packet_lz4` recover the complete rows of a cut packet. A packet whose checksum fails is discarded together with everything after it.
-- A writer ended by a crash or `SIGKILL` leaves no footer and a cut last packet. Without a repair, the sequential reader delivers the rows of the complete packets and then fails at the cut one, and `ReaderDirectAccess` with `rebuild_footer=True` indexes the complete packets. Repair the file to give it a footer, so that random access, the bulk readers (`read_to_arrow`, `read_columns`, `read_dataframe`) and other tools read it without an error.
+- A writer ended by a crash or `SIGKILL` leaves no footer and a cut last packet. No repair is needed to read it: every reader and tool delivers its complete rows without an error (the tools print one line on stderr). A repair gives it a footer: it then opens without a walk through the file, and `bcsvValidate` accepts it.
 - Files repaired by bcsvRepair 1.5.24 or older can carry a footer one batch packet short; repair them again. Direct access refuses a packet that disagrees with the footer (`footer inconsistent with the packets`) instead of serving wrong rows.
 - Use `--dry-run --json` in CI pipelines to detect interrupted writes.
 - **Metadata.** The header with its metadata stays as it is. The metadata in the footer has its own checksum: it is kept unless it is damaged itself, or cannot be found because the end of the file is damaged too. A warning says so.
@@ -649,8 +709,8 @@ bcsvRepair -i broken.bcsv -o rows.bcsv --ignore-header-checksum   # Save the row
 - `rows_discarded` and `recovery_pct` in JSON output say how many rows the repair drops and what share it keeps. With a valid footer they are measured against the footer's row count. Without one they are `null` ("unknown" in the text output) when data follows that cannot be read, for example a cut batch packet, because nobody can tell how many rows it held. A row cut by the end of the file never was complete and does not count.
 - `--in-place` writes the new end of the file first and changes the length last. If a write fails, for example because the disk is full, the file is put back as it was and the exit code is 1.
 - **Damage in front of readable data.** The sequential reader stops at the first damaged packet, and a repair keeps what it can read. But as long as the footer is valid, `ReaderDirectAccess` still reads the packets behind the damage by index. A repair lists such rows as a warning.
-- **Interrupted recordings are a normal case.** A file that just ends early (no footer, a cut last packet or row, zero bytes at the end) is repaired with `--in-place` alone. Exception: zero bytes at the end of a flat file of 1.5, whose header has no checksum. If that header had lost its zero-order-hold flag, they would be rows.
-- **`--in-place` without `--backup` refuses** to cut off what may still be rows: behind damage that more packets, rows or a footer follow, all of the file (then the header may be damaged), or rows that can still be read by index. Use `-o`, or `--backup`, and keep the original.
+- **Interrupted recordings are a normal case.** A file that just ends early (no footer, a cut last packet or row, zero bytes at the end) is repaired with `--in-place` alone. Exception: zero bytes at the end of a compressed flat file of 1.5, whose header has no checksum. If that header had lost its zero-order-hold flag, they would be rows. (In an uncompressed file the first row shows whether it is flat.)
+- **`--in-place` without `--backup` refuses** to cut off what may still be rows: behind damage that more packets, rows or a footer follow, all of the file (then the header may be damaged), or rows that a valid footer counts. Use `-o`, or `--backup`, and keep the original.
 - **Zero bytes behind the data.** After a power loss the end of a file can be filled with zero bytes. They are never counted as rows, and a row that ends in them is dropped as incomplete, except in a zero-order-hold file, where a zero byte means "same as the row before": there the rows are kept, and a warning gives their number if there are 512 or more.
 - `backup` in JSON output is the path of the copy `--backup` made.
 
@@ -732,6 +792,7 @@ bcsvCompare -v a.bcsv b.bcsv                           # verbose mismatch report
 | `--tolerance TOL` | Float/double comparison epsilon | `0.0` |
 | `--rows RANGES` | Row indices to compare (inclusive, e.g. `0:99,-10:`) | all rows |
 | `--cols RANGES` | Column indices to compare (inclusive, e.g. `2:5`) | all columns |
+| `--metadata` | Header and footer metadata must be equal too | off |
 | `-v, --verbose` | Report mismatch details to stdout | off |
 | `-h, --help` | Show help message | — |
 
@@ -814,6 +875,9 @@ bcsvCast --scan --json data.bcsv            # Machine-readable plan (agent-frien
 | `--static SPEC` | from SPEC | if output given | applies anyway; clamps lossy cells |
 
 Default mode (no flag): `--optimize` when an output path is present, else `--scan`.
+
+The output keeps the codecs, the packet size and all metadata of the input. Its
+creation time is the time of the conversion.
 
 ### Type SPEC
 

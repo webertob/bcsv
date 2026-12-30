@@ -55,6 +55,7 @@
 
 #include "file_codec_concept.h"
 #include "../block_codec.hpp"
+#include "file_end.h"
 #include "../byte_buffer.h"
 #include "../checksum.hpp"
 #include "../definitions.h"
@@ -130,6 +131,8 @@ public:
         read_current_ = &read_a_;
         read_next_    = &read_b_;
         read_cursor_  = 0;
+
+        first_packet_pos_ = is.tellg();
 
         // Read and decompress first packet synchronously on main thread.
         // BG thread is started lazily on first packet boundary (decodeNextRow).
@@ -433,8 +436,9 @@ public:
         const uint64_t blockStart = payloadStart + sizeof(sizes);
         if (blockStart > fileSize || compressed > fileSize - blockStart ||
             fileSize - blockStart - compressed < sizeof(uint64_t)) {
-            scan.truncated = true;
-            scan.error = "packet truncated (compressed block)";
+            scan.only_size_wrong = wholeDespiteItsSizes(is, payloadStart, algorithm, header.getPacketSize());
+            scan.truncated = !scan.only_size_wrong;
+            scan.error = scan.truncated ? "packet truncated (compressed block)" : "packet size damaged";
             return scan;
         }
         const uint64_t packetEnd = blockStart + compressed + sizeof(uint64_t);
@@ -497,6 +501,24 @@ public:
     }
 
 private:
+
+    /// Whether a packet that seems to be cut is all there, and only its compressed size is wrong.
+    static bool wholeDespiteItsSizes(std::istream& is, uint64_t payloadStart, BlockAlgorithm algorithm, uint64_t packetSizeLimit) {
+        return detail::wholeDespiteItsSize(is, payloadStart, UINT32_MAX, [&](std::span<const std::byte> data) {
+            constexpr size_t SIZES = 2 * sizeof(uint32_t);
+            if (data.size() <= SIZES + sizeof(uint64_t)) return false;
+            const auto block = data.subspan(SIZES, data.size() - SIZES - sizeof(uint64_t));
+            const uint32_t uncompressed = unalignedRead<uint32_t>(data.data());
+            if (packetSizeError(algorithm, uncompressed, block.size(), packetSizeLimit)) return false;
+            try {
+                ByteBuffer payload(uncompressed);
+                BlockCodec::decompress(algorithm, block, payload);
+                return Checksum::compute(payload.data(), payload.size()) == unalignedRead<uint64_t>(block.data() + block.size());
+            } catch (const std::runtime_error&) {
+                return false;
+            }
+        });
+    }
 
     static BlockAlgorithm blockAlgorithm(const FileHeader& header) {
         return header.hasFlag(FileFlags::ZSTD_COMPRESS) ? BlockAlgorithm::ZSTD : BlockAlgorithm::LZ4;
@@ -707,36 +729,43 @@ private:
         bool ok = header.read(is);
 
         if (!ok) {
-            if (detail::isFooterMagic(header.magic)) {
-                is.clear();
-                is.seekg(pos);
-                return false;   // Footer reached
-            } else if (is.eof()) {
-                // Raw EOF (footer-less / crashed file): restore a defined
-                // stream state.  End-of-data is reported to the main thread
-                // exclusively via the return value (bg_has_next_packet_) —
-                // never via stream flags, which the main thread must not
-                // poll while this may run on the BG thread.
-                is.clear();
-                return false;
-            } else {
-                is.clear();
-                is.seekg(pos);
-                throw std::runtime_error(
-                    "FileCodecPacketBatch001: failed to read packet header");
+            // Footer or end of the file - or damage, which is no end. The stream is
+            // left in a defined state: the end is reported to the main thread
+            // exclusively via the return value (bg_has_next_packet_), never via
+            // stream flags, which it must not poll while this may run on the BG
+            // thread.
+            const bool end = !is.bad() && detail::packetsEndAt(is, static_cast<uint64_t>(std::streamoff(pos)),
+                                                                     static_cast<uint64_t>(std::streamoff(first_packet_pos_)));
+            is.clear();
+            is.seekg(pos);
+            if (!end) {
+                throw std::runtime_error(detail::isFooterMagic(header.magic)
+                    ? "FileCodecPacketBatch001: the file footer is damaged"
+                    : "FileCodecPacketBatch001: failed to read packet header");
             }
+            return false;
         }
+        // The file may simply end inside this packet (interrupted).
+        auto endsHere = [&] {
+            const bool end = detail::fileEndsInPacket(is, static_cast<uint64_t>(std::streamoff(pos)),
+                                                      header.first_row_index,
+                                                      static_cast<uint64_t>(std::streamoff(first_packet_pos_)));
+            is.clear();
+            return end;
+        };
 
         // 2. Read sizes (checked individually for better diagnostics).
         uint32_t uncompressed_size = 0;
         uint32_t compressed_size   = 0;
         is.read(reinterpret_cast<char*>(&uncompressed_size), sizeof(uncompressed_size));
         if (!is || is.gcount() != sizeof(uncompressed_size)) {
+            if (endsHere()) return false;
             throw std::runtime_error(
                 "FileCodecPacketBatch001: failed to read uncompressed_size");
         }
         is.read(reinterpret_cast<char*>(&compressed_size),   sizeof(compressed_size));
         if (!is || is.gcount() != sizeof(compressed_size)) {
+            if (endsHere()) return false;
             throw std::runtime_error(
                 "FileCodecPacketBatch001: failed to read compressed_size");
         }
@@ -771,6 +800,12 @@ private:
         }
         if (compressed_size > remaining_bytes ||
             remaining_bytes - compressed_size < sizeof(uint64_t)) {
+            is.setstate(std::ios::eofbit);
+            if (endsHere() && !wholeDespiteItsSizes(is, static_cast<uint64_t>(std::streamoff(pos)) + sizeof(PacketHeader),
+                                                    algorithm_, packet_size_limit_)) {
+                is.clear();
+                return false;
+            }
             throw std::runtime_error(
                 "FileCodecPacketBatch001: packet truncated (compressed block exceeds file size)");
         }
@@ -973,6 +1008,7 @@ private:
     std::istream* is_ptr_{nullptr};
 
     // Packet bookkeeping.
+    std::streampos first_packet_pos_{0};  ///< Set in setupRead, read-only afterwards.
     size_t   packet_size_limit_{MIN_PACKET_SIZE};
     BlockAlgorithm algorithm_{BlockAlgorithm::LZ4}; ///< Of the file being read (set in setupRead).
     bool     build_index_{true};          ///< Main-thread only (set in setupWrite).

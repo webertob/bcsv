@@ -48,6 +48,7 @@ set(TEST_SOURCES
     direct_access_test.cpp
     stream_operator_test.cpp
     sampler_test.cpp
+    defects_1528_test.cpp
     bcsv_coverage_gaps_test.cpp
     repair_test.cpp
     unclosed_file_test.cpp
@@ -94,6 +95,9 @@ else()
         gtest_main
     )
 endif()
+
+# Abort on an index outside of a container, e.g. &buffer[0] of an empty one.
+target_compile_definitions(bcsv_gtest PRIVATE $<$<CONFIG:Debug>:_GLIBCXX_ASSERTIONS>)
 
 # The tests run the CLI tools; make sure building the test target alone builds
 # them too (when tools are enabled).

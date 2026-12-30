@@ -250,6 +250,13 @@ namespace bcsv {
                 (!hasFlag(flags, FileFlags::BATCH_COMPRESS) || hasFlag(flags, FileFlags::STREAM_MODE) || compressionLevel == 0))
                 fail("ZSTD_COMPRESS needs BATCH_COMPRESS, a compression level of at least 1 and no STREAM_MODE");
         }
+
+        /// What Writer::open() writes without flags: the batch codec, if the build has it.
+#ifdef BCSV_HAS_BATCH_CODEC
+        inline constexpr FileFlags DEFAULT_WRITE_FLAGS = FileFlags::BATCH_COMPRESS;
+#else
+        inline constexpr FileFlags DEFAULT_WRITE_FLAGS = FileFlags::NONE;
+#endif
     }
 
     /**
@@ -511,4 +518,4 @@ namespace bcsv {
             (std::is_convertible_v<std::decay_t<T>, bool> && !std::is_arithmetic_v<std::decay_t<T>>);  // For std::_Bit_reference
     }    
 
-} // namespace bcsv
+} // namespace bcsv

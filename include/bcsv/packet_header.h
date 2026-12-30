@@ -252,6 +252,7 @@ namespace bcsv {
         bool        complete = false;  ///< every byte present, terminator found, checksum verified (or not checked, see counted)
         bool        truncated = false; ///< not complete because the file ends inside it (otherwise: damaged)
         bool        counted  = false;  ///< rows holds the packet's row count (false: batch packet hopped without decompressing)
+        bool        only_size_wrong = false; ///< damaged, but all there: a size, the length of a row or the terminator is wrong
         uint64_t    rows     = 0;      ///< complete: rows in the packet; incomplete: complete rows before the cut (row-framed codecs only)
         uint64_t    end      = 0;      ///< complete: offset just past the packet; incomplete: offset just past the last complete row
         const char* error    = nullptr;///< why the packet is not complete
