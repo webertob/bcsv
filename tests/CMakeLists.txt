@@ -117,6 +117,7 @@ endforeach()
 
 # Reader of a released version for the tests in v16/ (skipped without the tag)
 add_subdirectory(compat)
+add_subdirectory(fuzz)
 
 include(GoogleTest)
 gtest_discover_tests(bcsv_gtest DISCOVERY_TIMEOUT 60)

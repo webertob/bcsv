@@ -92,7 +92,8 @@ Format: FORMAT.md sections 3 and 4.
 struct SectionHead {                                                     // the first 12 bytes, checked
     SectionId id; bool lz4; uint32_t raw_size, stored_size;
     static constexpr size_t SIZE = 12;
-    static SectionHead parse(std::span<const std::byte, SIZE> head, SectionId expected, uint64_t available);
+    static SectionHead parse(std::span<const std::byte, SIZE> head, SectionId expected,
+                             uint64_t max_raw_size, uint64_t available);
     size_t bodySize() const { return size_t(stored_size) + 8; }
 };
 void encodeSection(SectionId id, std::span<const std::byte> raw, ByteBuffer& out);                    // appends
@@ -101,7 +102,8 @@ void decodeSection(std::span<const std::byte> section, const SectionHead& head, 
 
 - `parse()` makes all checks that need no payload. A caller reads 12 bytes, calls `parse()`, and only
   then allocates and reads `bodySize()` bytes. The header reader does the same.
-- `available` is the number of bytes that really follow in the file. The header reader compares the declared size of the names with it before it allocates (up to 16 MiB).
+- `max_raw_size` is the limit of FORMAT.md section 4. The caller passes it, because the one for SCHEMA depends on the column count.
+- `available` is the number of bytes that really follow the head in the file. The header reader compares the declared size of the names with it before it allocates (up to 16 MiB).
 - Compression is `LZ4_compress_default`: deterministic for one LZ4 version, and without the 256 KB state of LZ4 HC, which matters on small targets.
 - Errors: `std::runtime_error("Invalid SCHEMA section: <reason>")` or `… METADATA …`. A damaged section in the header fails `open()`.
 - An unknown id is an error, not something to skip. A changed payload gets a new id; there is no version field.

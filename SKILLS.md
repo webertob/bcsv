@@ -88,6 +88,8 @@ both (see `README.md` § Installation).
 | `csv_writer.h` / `csv_writer.hpp` | `CsvWriter` |
 | `file_header.h` / `file_header.hpp` | `FileHeader` — fixed 24-byte header + variable schema section |
 | `file_footer.h` | `FileFooter`, `PacketIndexEntry` — EOF index (declarations + inline implementation) |
+| `section.h` | `SectionHead`, `encodeSection()`, `decodeSection()` — framed block with checksum and optional LZ4 (internal) |
+| `metadata.h` / `metadata.hpp` | `Metadata`, `MetadataValue`, `Json` — typed key/value pairs and column attributes |
 | `packet_header.h` | `PacketHeader` — per-packet header (magic, row index, checksum) |
 | `bitset.h` / `bitset.hpp` | `Bitset<N>` (fixed) / `Bitset<>` (dynamic, SOO) — change tracking + bool storage |
 | `byte_buffer.h` | `LazyAllocator<T>`, `ByteBuffer` — no-init byte vector |
@@ -148,6 +150,7 @@ Root options (see root `CMakeLists.txt`, `cmake/GetGitVersion.cmake`,
 | `BCSV_WERROR` | ON | Treat compiler warnings as errors |
 | `BCSV_STRICT_VERSION` | OFF | Fail configure if `VERSION.txt` cannot be verified against git tags |
 | `BCSV_ENABLE_STRESS_TESTS` | OFF | Add the optional `lz4_stress_test.cpp` GTest source |
+| `BCSV_BUILD_FUZZERS` | OFF | Build the libFuzzer targets in `tests/fuzz/` (Clang only) |
 
 Benchmark options (defined in `benchmark/CMakeLists.txt`, active when `BUILD_BENCHMARKS=ON`):
 
