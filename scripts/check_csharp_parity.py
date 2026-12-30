@@ -2,7 +2,7 @@
 """
 Check parity between the NuGet and Unity C# bindings.
 
-The two trees are the same code twice. Fourteen files under
+The two trees are the same code twice. Fifteen files under
 csharp/src/Bcsv/ and unity/Runtime/Scripts/ share a name and, modulo the
 namespace form, a body. They cannot be merged into one physical source:
 the NuGet package publishes `namespace Bcsv;` (file-scoped) and Unity's
@@ -42,11 +42,14 @@ NUGET_PINVOKE = NUGET_DIR / "NativeMethods.cs"
 UNITY_PINVOKE = UNITY_DIR / "BcsvNative.cs"
 C_HEADER = REPO_ROOT / "include" / "bcsv" / "bcsv_c_api.h"
 
-# C# enum -> C enum and the prefix of its members.
+# C# enum -> C enum, the prefix of its members, and that of the C# members
+# (BcsvFormat.V1_6 is BCSV_FORMAT_1_6: a C# name cannot start with a digit).
 ENUMS = {
-    "ColumnType": ("bcsv_type_t", "BCSV_TYPE_"),
-    "FileFlags": ("bcsv_file_flags_t", "BCSV_FLAG_"),
-    "SamplerMode": ("bcsv_sampler_mode_t", "BCSV_SAMPLER_"),
+    "ColumnType": ("bcsv_type_t", "BCSV_TYPE_", ""),
+    "FileFlags": ("bcsv_file_flags_t", "BCSV_FLAG_", ""),
+    "SamplerMode": ("bcsv_sampler_mode_t", "BCSV_SAMPLER_", ""),
+    "BcsvFormat": ("bcsv_format_t", "BCSV_FORMAT_", "V"),
+    "BcsvMetaType": ("bcsv_meta_type_t", "BCSV_META_", ""),
 }
 
 # Matches P/Invoke declarations like:  static extern ... bcsv_foo_bar(
@@ -58,8 +61,8 @@ EXCLUDED_FUNCS = {
 }
 
 # Files that exist on one side only, by design.
-#   NuGet-only: ColumnType/FileFlags/SamplerMode live inside other files on the
-#               Unity side; NativeMethods.cs is checked by the P/Invoke pass.
+#   NuGet-only: the enums of ENUMS live inside BcsvNative.cs on the Unity
+#               side; NativeMethods.cs is checked by the P/Invoke pass.
 #   Unity-only: BcsvNative.cs (P/Invoke pass) plus the MonoBehaviour components,
 #               which depend on UnityEngine and have no NuGet counterpart.
 UNPAIRED_OK = {
@@ -72,6 +75,7 @@ UNPAIRED_OK = {
     # the bcsv_shutdown entry point itself is declared in both P/Invoke sets.
     "BcsvRuntime.cs",
     "NativeMethods.cs", "ColumnType.cs", "FileFlags.cs", "SamplerMode.cs",
+    "BcsvFormat.cs", "BcsvMetaType.cs",
     "BcsvNative.cs", "BcsvPlayer.cs", "BcsvRecorder.cs",
 }
 
@@ -146,8 +150,8 @@ KNOWN_DIVERGENCE: dict[str, set[str]] = {}
 # Normalising these keeps the gate on behaviour. Value-type nullables (long?,
 # int?) are NOT stripped — those are real and present on both sides.
 NULLABLE_REF_RE = re.compile(
-    r"\b(object|string|BcsvLayout|BcsvRow|BcsvReader|BcsvWriter|ColumnData"
-    r"|IReadOnlyDictionary<[^<>]*>|Dictionary<[^<>]*>|List<[^<>]*>"
+    r"\b(object|string|int\[\]|BcsvLayout|BcsvRow|BcsvReader|BcsvWriter|ColumnData"
+    r"|BcsvMetadata|BcsvConvertOptions|IReadOnlyDictionary<[^<>]*>|Dictionary<[^<>]*>|List<[^<>]*>"
     r"|KeyValuePair<[^<>]*>)\?"
 )
 
@@ -241,12 +245,12 @@ def enum_members(path: Path, pattern: str, prefix: str = "") -> dict[str, int]:
 
 def check_enums(verbose: bool) -> list[str]:
     problems = []
-    for name, (c_name, prefix) in ENUMS.items():
+    for name, (c_name, prefix, cs_prefix) in ENUMS.items():
         expected = enum_members(C_HEADER, r"typedef enum\s*\{([^}]*)\}\s*" + c_name + ";", prefix)
         if not expected:
             problems.append(f"enum {c_name} not found in {C_HEADER.name}")
         for path in (NUGET_DIR / f"{name}.cs", UNITY_PINVOKE):
-            actual = enum_members(path, rf"\benum {name}\s*\{{([^}}]*)\}}")
+            actual = enum_members(path, rf"\benum {name}\s*\{{([^}}]*)\}}", cs_prefix)
             if actual != expected:
                 differing = sorted(k for k, _ in expected.items() ^ actual.items())
                 problems.append(f"enum {name} in {path.relative_to(REPO_ROOT)} differs from {c_name}: "

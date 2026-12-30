@@ -33,7 +33,7 @@ public sealed class BcsvWriter : IDisposable
     ~BcsvWriter() => Dispose(false);
 
     private NativeLease _lease;   // taken on the first loan of a row or layout
-    internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open() : _lease;
+    internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open(writable: true) : _lease;
 
     public void Dispose()
     {
@@ -112,6 +112,83 @@ public sealed class BcsvWriter : IDisposable
             compression, blockSizeKb, (int)flags);
         _error = ok ? null : NativeMethods.LastError();
         return ok;
+    }
+
+    /// <summary>
+    /// Metadata for the header of the next file: call before Open. It survives a crash.
+    /// Each call replaces what was set before; Close() forgets it, a failed open keeps it.
+    /// </summary>
+    /// <exception cref="BcsvException">
+    /// The file is open, or the metadata does not fit: a reserved key, an attribute of a
+    /// column that the layout does not have, or a key that the footer metadata has too.
+    /// </exception>
+    public void SetMetadata(BcsvMetadata metadata) => Set(metadata, footer: false);
+
+    /// <summary>
+    /// Metadata for the footer, which Close() writes: call at any time before it. A
+    /// stream-mode file has no footer: then this call, or Open after it, fails.
+    /// </summary>
+    public void SetFooterMetadata(BcsvMetadata metadata) => Set(metadata, footer: true);
+
+    private void Set(BcsvMetadata metadata, bool footer)
+    {
+        if (metadata == null) throw new ArgumentNullException(nameof(metadata));
+        nint native = metadata.ToNative();
+        try
+        {
+            Require(footer ? NativeMethods.bcsv_writer_set_footer_metadata(_handle, native)
+                           : NativeMethods.bcsv_writer_set_metadata(_handle, native),
+                    footer ? "SetFooterMetadata" : "SetMetadata");
+        }
+        finally { NativeMethods.bcsv_metadata_destroy(native); }
+    }
+
+    /// <summary>
+    /// Takes over the header metadata of an open reader, also keys that only a newer
+    /// release knows. Call before Open.
+    /// </summary>
+    /// <param name="columns">
+    /// For a writer with other columns: column k gets the attributes of the reader's column
+    /// columns[k], or none for -1. Null if the columns are the same.
+    /// </param>
+    public void CopyMetadata(BcsvReader reader, int[]? columns = null)
+    {
+        if (reader == null) throw new ArgumentNullException(nameof(reader));
+        // A closed reader would give an empty copy, and the loss would go unnoticed.
+        if (!reader.IsOpen) throw new BcsvException("CopyMetadata failed: the reader has no open file");
+        nint native = NativeMethods.bcsv_reader_copy_header_metadata(reader.Handle);
+        Require(native != 0, "CopyMetadata");
+        try
+        {
+            if (columns != null)
+            {
+                var sources = new nuint[columns.Length];
+                for (int i = 0; i < columns.Length; i++)   // -1 is SIZE_MAX there
+                    sources[i] = columns[i] < 0 ? unchecked((nuint)ulong.MaxValue) : (nuint)columns[i];
+                Require(NativeMethods.bcsv_metadata_select_columns(native, sources, (nuint)sources.Length),
+                        "CopyMetadata");
+            }
+            Require(NativeMethods.bcsv_writer_set_metadata(_handle, native), "CopyMetadata");
+        }
+        finally { NativeMethods.bcsv_metadata_destroy(native); }
+        GC.KeepAlive(reader);
+    }
+
+    /// <summary>
+    /// The creation time of the next file in seconds since 1970, 0 = unknown: call before
+    /// Open. Without it Open takes the current time.
+    /// </summary>
+    public void SetCreationTime(long unixSeconds)
+    {
+        if (unixSeconds < 0) throw new ArgumentOutOfRangeException(nameof(unixSeconds));
+        Require(NativeMethods.bcsv_writer_set_creation_time(_handle, (ulong)unixSeconds), "SetCreationTime");
+    }
+
+    private void Require(bool ok, string what)
+    {
+        if (ok) return;
+        _error = NativeMethods.LastError();
+        throw new BcsvException($"{what} failed: {_error}");
     }
 
     /// <summary>The flags actually written to the file header.</summary>

@@ -108,6 +108,12 @@ namespace BCSV
         public BcsvRow Row => _row;
         public long CurrentIndex => (long)NativeMethods.bcsv_csv_reader_index(_handle);
 
+        /// <summary>
+        /// Since the file was opened: cells that did not fit their column (read as 0 or false),
+        /// and lines skipped for their number of cells.
+        /// </summary>
+        public long ParseErrorCount => (long)NativeMethods.bcsv_csv_reader_parse_error_count(_handle);
+
         public IEnumerator<BcsvRow> GetEnumerator()
         {
             while (ReadNext())

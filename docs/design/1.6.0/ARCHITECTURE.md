@@ -342,6 +342,7 @@ OUT_OF_RANGE to its own clamp/tolerance policy; that policy stays in the tool.
 | Set before close | `writer.setFooterMetadata(m)` | `bcsv_writer_set_footer_metadata` | `writer.set_footer_metadata(d)` | `writer.SetFooterMetadata(m)` |
 | Copy header metadata, also unknown keys; optional list of source columns | `writer.setMetadata(m.selectColumns(c))` | `bcsv_metadata_select_columns`, then set | `writer.open(…, metadata_from=reader, metadata_columns=)` | `writer.CopyMetadata(reader, columns)` |
 | Fixed creation time (0 = unknown) | `writer.setCreationTime(t)` | `bcsv_writer_set_creation_time` | `writer.open(…, creation_time=)` | `writer.SetCreationTime(t)` |
+| Creation time, read | `fileHeader().getCreationTime()` | `bcsv_reader_creation_time` | `reader.creation_time()` | `reader.CreationTime` |
 | Sparse delta writer | `WriterDeltaSparse<L>` | `bcsv_writer_create_ex(layout, "delta_sparse")` | `row_codec="delta_sparse"` | `rowCodec: "delta_sparse"` |
 | Convert a file (section 8) | `convertFile(in, out, options)` | `bcsv_convert_file` | `pybcsv.convert_file(…)` | `BcsvFile.Convert(…)` |
 | Parse errors in CSV | `parseErrorCount()` (exists) | `bcsv_csv_reader_parse_error_count` | `parse_error_count()` | `ParseErrorCount` |
