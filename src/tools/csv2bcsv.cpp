@@ -688,23 +688,12 @@ int main(int argc, char* argv[]) {
                 }
             }
 
-            const auto addMetadata = [&config](const std::vector<std::string>& pairs, bool json) {
-                const char* option = json ? "--metadata-json: " : "--metadata: ";
-                for (const std::string& pair : pairs) {
-                    const size_t eq = pair.find('=');
-                    if (eq == std::string::npos)
-                        throw ArgError(option + ("expected KEY=VALUE, got '" + pair + "'"));
-                    const std::string value = pair.substr(eq + 1);
-                    try {
-                        config.metadata.set(pair.substr(0, eq), json ? bcsv::MetadataValue(bcsv::Json{value})
-                                                                     : bcsv::MetadataValue(value));
-                    } catch (const std::invalid_argument& e) {
-                        throw ArgError(option + std::string(e.what()));
-                    }
-                }
-            };
-            addMetadata(config.metadata_text, false);
-            addMetadata(config.metadata_json, true);
+            try {
+                bcsv_cli::addMetadata(config.metadata, config.metadata_text, "--metadata", false);
+                bcsv_cli::addMetadata(config.metadata, config.metadata_json, "--metadata-json", true);
+            } catch (const std::invalid_argument& e) {
+                throw ArgError(e.what());
+            }
         } catch (const ArgError& e) {
             std::cerr << "Error: " << e.what() << std::endl;
             return 2;
