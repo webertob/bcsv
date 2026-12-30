@@ -515,6 +515,13 @@ namespace bcsv {
             }
 
             if (rowRawData.data() == ZOH_REPEAT_SENTINEL.data()) {
+                const bool canRepeat = i > 0 && Base::file_header_.hasFlag(FileFlags::ZERO_ORDER_HOLD);
+                if (!canRepeat && Base::layout().columnCount() > 0) {
+                    cached_rows_.clear();
+                    Base::err_msg_ = "Error: row " + std::to_string(i) + " of packet " + std::to_string(packetIdx) +
+                                     " has length 0, but there is no row it may repeat";
+                    return false;
+                }
                 cached_rows_.emplace_back();  // Empty = ZoH sentinel
             } else {
                 cached_rows_.emplace_back(rowRawData.begin(), rowRawData.end());
@@ -575,14 +582,6 @@ namespace bcsv {
         // ── Stateless codec fast path (Flat001) ─────────────────────────
         if (da_row_codec_.isFlat()) {
             const auto& rawRow = cached_rows_[rowInPacket];
-            if (rawRow.empty()) {
-                // Flat codec never produces ZoH sentinels — this indicates a
-                // corrupt/mismatched file.  Return error rather than silently
-                // returning stale row_ data.
-                Base::err_msg_ = "Error: Unexpected empty row in flat-codec packet at position " +
-                                 std::to_string(rowInPacket);
-                return false;
-            }
             auto rowSpan = std::span<const std::byte>(rawRow.data(), rawRow.size());
             da_row_codec_.deserialize(rowSpan, Base::row_);
             Base::row_pos_ = index;
@@ -621,13 +620,7 @@ namespace bcsv {
         // sequential Reader::readNext() path which also skips the codec.
         for (size_t r = decodeFrom; r <= rowInPacket; ++r) {
             const auto& rawRow = cached_rows_[r];
-            if (rawRow.empty()) {
-                if (r == 0) {
-                    Base::err_msg_ = "Error: ZoH repeat on first row of packet";
-                    return false;
-                }
-                // row_ retains previous values (ZoH hold)
-            } else {
+            if (!rawRow.empty()) {
                 auto rowSpan = std::span<const std::byte>(rawRow.data(), rawRow.size());
                 da_row_codec_.deserialize(rowSpan, Base::row_);
             }
