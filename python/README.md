@@ -342,7 +342,7 @@ with pybcsv.Writer(layout) as w:
 ```
 
 Row codec options: `"delta"` (default), `"delta_sparse"` (1.6; as delta, but columns that rarely change
-cost nothing), `"zoh"` (zero-order hold), `"flat"`.
+cost nothing and repeated strings become short references), `"zoh"` (zero-order hold), `"flat"`.
 
 ### Reader
 

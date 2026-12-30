@@ -219,22 +219,25 @@ In the key row "previous" is 0 or the empty string. So code 0 there **sets** the
 
 ### 7.4 Dictionary
 
-Each STRING column has a dictionary. Entries are numbered from 0. After each literal both sides do the same:
+Each STRING column has a dictionary. Entries are numbered from 0. After each literal that is not empty both sides do the same:
 
 - If the dictionary is open and with this literal it has at most 4096 entries and 65536 bytes, **and** all dictionaries together have at most 65536 entries and 4 MiB, append the literal.
 - Otherwise close this dictionary until the packet ends. It keeps its entries and gets no new ones, even if a later literal would fit.
 
+An empty literal changes nothing: it gets no number and closes no dictionary.
+
 ### 7.5 Encoder
 
 An encoder must: use code 0 if the bits are unchanged; else code 1 if it is not the key row, previous + gradient is not NaN and has exactly the new bits; else the fewest delta bytes (at least 1).
-It must use a dictionary entry if there is one, and activate only slots that change. NaN sums are excluded because their bits differ between processors.
+It must use a dictionary entry if there is one, and activate only slots that change. The empty string never has an entry, so a change to it is always a literal. NaN sums are excluded because their bits differ between processors.
 
 ### 7.6 Decoder checks
 
 Reject: a row that ends too early; bytes left over; fill bits that are not 0; a code above size + 1; code 1 for a numeric slot in the key row; a slot number too large or already active; code 0 in the
 activation list; n = 0; a literal above 65535 bytes; a dictionary entry that does not exist.
 
-A decoder accepts every other valid coding that an encoder must not write, e.g. a `vle` or a delta with unneeded bytes.
+A decoder accepts every other valid coding that an encoder must not write, e.g. a `vle` or a delta with unneeded bytes, or a literal that is already in the
+dictionary; it becomes a further entry (within the limits of 7.4).
 
 After a rejected row the state is unknown. All further rows of the packet are invalid.
 
