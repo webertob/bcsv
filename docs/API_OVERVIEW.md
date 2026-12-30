@@ -88,7 +88,7 @@ if (const auto* unit = reader.headerMetadata().column(1, "unit")) { std::get<std
   known at the end. It is lost if the writer crashes, and stream-mode files, which have no footer,
   refuse it. A key can be in one of the two, not in both.
 - `metadata()` leaves out the reserved keys; `headerMetadata()` and `footerMetadata()` return all.
-- `reader.hasFooter()` is false for a file whose writer crashed and for one with a damaged footer.
+- `reader.hasFooter()` is false for stream-mode files, after a crash of the writer, and if the footer is damaged.
   Such a file opens and `readNext()` reads its rows, but there is no footer metadata.
 - Keys are 1 to 1024 bytes of UTF-8. Those that start with `bcsv.` are reserved: `setColumn()` accepts
   the attributes `unit`, `description` (text), `index`, `volatile`, `monotonic`, `ordered`,

@@ -110,6 +110,7 @@ target_compile_definitions(bcsv_gtest PRIVATE
 # Prints hashes of files that must have the same bytes on every platform.
 add_executable(write_reference_files v16/support/write_reference_files.cpp)
 target_link_libraries(write_reference_files PRIVATE bcsv)
+set_target_properties(write_reference_files PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 # Readers of released versions for the tests in v16/ (skipped without the tags)
 add_subdirectory(compat)
