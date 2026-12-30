@@ -52,7 +52,7 @@ void fillRow(Row& row, int r) {
             if constexpr (std::is_same_v<T, std::string>) row.set(c, "text " + std::to_string(value));
             else if constexpr (std::is_same_v<T, bool>)   row.set(c, value % 2 != 0);
             else if constexpr (std::is_integral_v<T>)     row.set(c, static_cast<T>(value));
-            else                                          row.set(c, static_cast<T>(value) * static_cast<T>(0.125));
+            else                                          row.set(c, static_cast<T>(value * 0.125));
         });
     }
 }
