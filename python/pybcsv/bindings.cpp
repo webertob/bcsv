@@ -1681,6 +1681,9 @@ NB_MODULE(_bcsv, m) {
                     }
                 }
 
+                // Buffers for the rows that are there: the default batch_size is much for many columns.
+                batch_size = std::min(batch_size, r.rowCount() - std::min(start_row, r.rowCount()));
+
                 size_t out_cols = col_names.size();
                 std::vector<std::vector<uint8_t>> numeric_bufs(out_cols);
                 std::vector<ArrowStrings> string_bufs(out_cols);

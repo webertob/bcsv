@@ -1478,5 +1478,46 @@ class TestWireFormatUnchanged(_TempDirCase):
         self.assertEqual(raw_a[:4] + raw_a[12:], raw_b[:4] + raw_b[12:])
 
 
+class TestNestedNulls(_TempDirCase):
+    """A null struct or list is a null of each of its leaf columns, also if
+    their fields are declared not nullable: then Arrow's child arrays hold a
+    value there, which gave 0 without an error up to 1.5.27."""
+
+    def test_null_parent_follows_null_policy(self):
+        for leaf_nullable in (True, False):
+            x = pa.field("x", pa.float32(), nullable=leaf_nullable)
+            item = pa.field("item", pa.float32(), nullable=leaf_nullable)
+            cases = {
+                "struct": (pa.struct([x]), {"x": 1.0}),
+                "struct in struct": (
+                    pa.struct([pa.field("s", pa.struct([x]), nullable=False)]),
+                    {"s": {"x": 1.0}},
+                ),
+                "list": (pa.list_(item, 2), [1.0, 1.0]),
+                "list of structs": (
+                    pa.list_(pa.struct([x]), 2),
+                    [{"x": 1.0}, {"x": 1.0}],
+                ),
+            }
+            for name, (dtype, value) in cases.items():
+                with self.subTest(name, leaf_nullable=leaf_nullable):
+                    src, out = self.path("src.parquet"), self.path("o.bcsv")
+                    table = pa.table({"v": pa.array([value, value, None, value], dtype)})
+                    pq.write_table(table, src)
+                    # chunk_size=2: the null is in a sliced batch.
+                    with self.assertRaisesRegex(ValueError, "Null value detected.* at row 2"):
+                        parquet_to_bcsv(src, out, force=True, chunk_size=2)
+
+                    result = parquet_to_bcsv(
+                        src, out, force=True, chunk_size=2, null_policy="nan"
+                    )
+                    back = self.path("back.parquet")
+                    bcsv_to_parquet(out, back, force=True, unflatten=False)
+                    columns = pq.read_table(back).columns
+                    self.assertEqual(result["nulls_filled"], len(columns))
+                    for column in columns:
+                        self.assertEqual(_is_nan(column), [False, False, True, False])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -287,43 +287,16 @@ def _extract_flat_array(batch: pa.RecordBatch, flat_name: str) -> pa.Array:
 
     arr = batch.column(col_idx)
 
+    # list_element() and struct_field() hand the nulls of a list or struct down to
+    # its elements; the child arrays themselves can hold any value there.
     for part in parts[1:]:
         if isinstance(part, int):
-            if pa.types.is_fixed_size_list(arr.type):
-                list_size = arr.type.list_size
-                if part < 0 or part >= list_size:
-                    raise ValueError(
-                        f"List index {part} out of range [0, {list_size}) "
-                        f"for column '{flat_name}'."
-                    )
-                # FixedSizeList values are row-major: element `i` of row `r` lives
-                # at child[r*list_size + i].  Extracting element `part` across all
-                # rows is therefore a *strided* gather, not a contiguous slice.
-                # flatten() yields the logical, offset-adjusted row-major child.
-                num_rows = len(arr)
-                flat_values = arr.flatten()
-                gather = pa.array(
-                    [r * list_size + part for r in range(num_rows)],
-                    type=pa.int64(),
-                )
-                arr = flat_values.take(gather)
-            else:
-                arr = arr[part]
-        else:
-            if pa.types.is_struct(arr.type):
-                for j in range(arr.type.num_fields):
-                    if arr.type.field(j).name == part:
-                        arr = arr.field(j)
-                        break
-                else:
-                    raise ValueError(
-                        f"Field '{part}' not found in struct at '{flat_name}'"
-                    )
-            else:
-                raise ValueError(
-                    f"Cannot descend into '{part}' in '{flat_name}': "
-                    f"not a struct, got {arr.type}"
-                )
+            arr = pc.list_element(arr, part)
+            continue
+        index = arr.type.get_field_index(part) if pa.types.is_struct(arr.type) else -1
+        if index < 0:
+            raise ValueError(f"Field '{part}' of '{flat_name}' not found in {arr.type}")
+        arr = pc.struct_field(arr, [index])
 
     return arr
 

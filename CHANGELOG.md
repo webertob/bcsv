@@ -67,6 +67,13 @@ the API stays compatible.
   `ErrorMessage` of the sampler's `Reader` says why; it is empty at the end of the
   data. A `BcsvRow` that is kept while an expression is set throws
   `ObjectDisposedException` (it could read freed memory).
+- **pybcsv, Parquet to BCSV:** a null struct became 0 without an error, with every
+  `null_policy`, if its field was declared not nullable, and a null fixed-size list
+  ended with `ArrowIndexError`. Both are now nulls of each of their columns and follow
+  `null_policy`.
+- **pybcsv `read_arrow_batch()`,** and so `iter_arrow_batches()` and
+  `bcsv_to_parquet()`, reserved memory for a whole batch (512,000 rows by default)
+  also if the file had fewer: more than 12 GB for 20,000 columns and 2 rows.
 - **Writer:** an `open()` that is refused (column names too long, a codec this
   build lacks) leaves an existing file as it is, creates neither file nor
   directory, and can be repeated.
