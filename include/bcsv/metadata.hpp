@@ -16,7 +16,6 @@
 
 #include <algorithm>
 #include <bit>
-#include <cassert>
 #include <charconv>
 #include <cstring>
 #include <functional>
@@ -39,19 +38,24 @@ namespace bcsv {
 
         // --- keys -----------------------------------------------------------------------------
 
-        inline constexpr std::string_view COLUMN_PREFIX     = "bcsv.col.";
-        inline constexpr std::string_view PROVENANCE_PREFIX = "bcsv.provenance.";
+        inline constexpr std::string_view COLUMN_PREFIX = "bcsv.col.";
 
-        struct ColumnAttribute {
+        struct RegisteredName {
             std::string_view name;
             MetadataType     type;
         };
-        inline constexpr ColumnAttribute COLUMN_ATTRIBUTES[] = {
+        inline constexpr RegisteredName COLUMN_ATTRIBUTES[] = {
             {"unit", MetadataType::STRING},     {"description", MetadataType::STRING},
             {"index", MetadataType::BOOL},      {"volatile", MetadataType::BOOL},
             {"monotonic", MetadataType::BOOL},  {"ordered", MetadataType::BOOL},
             {"source_nullable", MetadataType::BOOL},
             {"nulls_filled", MetadataType::UINT64},
+        };
+        inline constexpr RegisteredName FILE_KEYS[] = {
+            {"bcsv.provenance.source_path", MetadataType::STRING},
+            {"bcsv.provenance.source_sha256", MetadataType::STRING},
+            {"bcsv.provenance.converter", MetadataType::STRING},
+            {"bcsv.provenance.null_policy", MetadataType::STRING},
         };
 
         struct ColumnKey {
@@ -76,12 +80,11 @@ namespace bcsv {
         }
 
         inline bool isRegistered(std::string_view key, MetadataType type) {
-            if (const auto column_key = parseColumnKey(key)) {
-                return std::ranges::any_of(COLUMN_ATTRIBUTES, [&](const ColumnAttribute& a) {
-                    return a.name == column_key->attribute && a.type == type;
-                });
-            }
-            return key.starts_with(PROVENANCE_PREFIX) && key.size() > PROVENANCE_PREFIX.size();
+            const auto listed = [type](std::span<const RegisteredName> names, std::string_view name) {
+                return std::ranges::any_of(names, [&](const auto& n) { return n.name == name && n.type == type; });
+            };
+            const auto column_key = parseColumnKey(key);
+            return column_key ? listed(COLUMN_ATTRIBUTES, column_key->attribute) : listed(FILE_KEYS, key);
         }
 
         // --- text -----------------------------------------------------------------------------
@@ -315,7 +318,7 @@ namespace bcsv {
     // --- payload ------------------------------------------------------------------------------
 
     inline void Metadata::encode(ByteBuffer& payload) const {
-        assert(!empty());
+        if (empty()) throw std::logic_error("Metadata: nothing to encode, leave the section out");
         const auto append = [&payload](std::span<const std::byte> bytes) {
             payload.insert(payload.end(), bytes.begin(), bytes.end());
         };

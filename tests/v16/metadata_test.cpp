@@ -23,11 +23,20 @@
 
 #include "support/byte_strings.hpp"
 
-// Counts what the current thread allocates with new, for the tests of hostile input.
-// (ByteBuffer uses malloc and is not counted.)
+// Counts what the current thread allocates with new, for the tests of hostile input. (ByteBuffer
+// uses malloc and is not counted.) Sanitizers bring their own operator new and must keep it: the
+// count then stays 0, and the fuzz target checks the memory with -rss_limit_mb.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define BCSV_TEST_SANITIZED
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#define BCSV_TEST_SANITIZED
+#endif
+#endif
 namespace {
 thread_local size_t allocated_bytes = 0;
 }
+#ifndef BCSV_TEST_SANITIZED
 void* operator new(size_t size) {
     allocated_bytes += size;
     if (void* p = std::malloc(size ? size : 1)) return p;
@@ -35,6 +44,7 @@ void* operator new(size_t size) {
 }
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, size_t) noexcept { std::free(p); }
+#endif
 
 namespace {
 
@@ -65,6 +75,34 @@ void expectValue(const Metadata& metadata, std::string_view key, const T& expect
     ASSERT_NE(value, nullptr) << key;
     ASSERT_TRUE(std::holds_alternative<T>(*value)) << key;
     EXPECT_EQ(std::get<T>(*value), expected) << key;
+}
+
+/// Append an entry with a NULL value whose first `shared` bytes are those of the previous key.
+void appendKey(ByteBuffer& payload, size_t shared, std::string_view key) {
+    vleEncode<uint32_t, true>(static_cast<uint32_t>(shared), payload);
+    vleEncode<uint32_t, true>(static_cast<uint32_t>(key.size() - shared), payload);
+    const auto suffix = std::as_bytes(std::span(key)).subspan(shared);
+    payload.insert(payload.end(), suffix.begin(), suffix.end());
+    payload.resize(payload.size() + 2);
+    payload[payload.size() - 2] = payload[payload.size() - 1] = std::byte{0};
+}
+
+ByteBuffer countOf(size_t count) {
+    ByteBuffer payload(4);
+    const auto value = static_cast<uint32_t>(count);
+    std::memcpy(payload.data(), &value, sizeof(value));
+    return payload;
+}
+
+/// Payload with NULL values, to get keys that set() refuses.
+ByteBuffer payloadOf(const std::vector<std::string>& sorted_keys) {
+    ByteBuffer payload = countOf(sorted_keys.size());
+    std::string_view previous;
+    for (const auto& key : sorted_keys) {
+        appendKey(payload, static_cast<size_t>(std::ranges::mismatch(key, previous).in1 - key.begin()), key);
+        previous = key;
+    }
+    return payload;
 }
 
 // --- examples of FORMAT.md section 9 ---------------------------------------------------------
@@ -164,6 +202,32 @@ TEST(Metadata, EqualContentGivesEqualBytes) {
     EXPECT_EQ(b.find("\xC3\xA5"), nullptr);
 }
 
+TEST(Metadata, EmptyHasNoEncoding) {
+    ByteBuffer payload;
+    EXPECT_THROW(Metadata().encode(payload), std::logic_error);
+    EXPECT_TRUE(payload.empty());
+}
+
+TEST(Metadata, CopyAndMove) {
+    const std::string big(20 * MIB, 'x');   // fits once, not twice
+    Metadata a;
+    a.set("k", big);
+    Metadata b = a;
+    EXPECT_EQ(a.size(), 1u);
+    Metadata c = std::move(a);
+    a.set("other", big);   // moved-from: empty, and nothing counted
+    EXPECT_EQ(a.size(), 1u);
+    a = std::move(c);
+    EXPECT_NE(a.find("k"), nullptr);
+    c.set("k", big);
+    b = Metadata();
+    b.set("other", big);
+    EXPECT_THROW(a.set("other", big), std::invalid_argument);   // the count moved along
+    a = b;
+    EXPECT_THROW(a.set("k", big), std::invalid_argument);
+    EXPECT_EQ(b.size(), 1u);
+}
+
 TEST(Metadata, SetRejectsWhatAFileCannotHold) {
     Metadata m;
     m.set(std::string(1024, 'k'), 1.0);
@@ -197,55 +261,32 @@ TEST(Metadata, ReservedKeysMustBeRegistered) {
     m.set("bcsv.col.65534.description", "last");
     for (const char* hint : {"index", "volatile", "monotonic", "ordered", "source_nullable"}) m.setColumn(7, hint, true);
     m.setColumn(7, "nulls_filled", uint64_t{3});
-    m.set("bcsv.provenance.source_path", "a.parquet");
-    m.set("bcsv.provenance.anything", Json{"{}"});
+    for (const char* name : {"source_path", "source_sha256", "converter", "null_policy"}) {
+        m.set(std::string("bcsv.provenance.") + name, "text");
+    }
     m.set("bcsv", 1.0);   // not reserved: no dot
-    EXPECT_EQ(m.size(), 11u);
+    EXPECT_EQ(m.size(), 13u);
 
     for (const char* key : {"bcsv.", "bcsv.other", "bcsv.col.", "bcsv.col.unit", "bcsv.col.1", "bcsv.col.1.",
                             "bcsv.col..unit", "bcsv.col.01.unit", "bcsv.col.00.unit", "bcsv.col.-1.unit",
                             "bcsv.col.+1.unit", "bcsv.col. 1.unit", "bcsv.col.1x.unit", "bcsv.col.1.Unit",
-                            "bcsv.col.1.unit.x", "bcsv.col.99999999999999999999999.unit", "bcsv.provenance."}) {
+                            "bcsv.col.1.unit.x", "bcsv.col.99999999999999999999999.unit", "bcsv.provenance.",
+                            "bcsv.provenance.other", "bcsv.provenance.source_path.x"}) {
         EXPECT_THROW(m.set(key, "s"), std::invalid_argument) << key;
     }
+    EXPECT_THROW(m.set("bcsv.provenance.converter", Json{"{}"}), std::invalid_argument);
     EXPECT_THROW(m.setColumn(0, "unit", true), std::invalid_argument);
     EXPECT_THROW(m.setColumn(0, "unit", Json{"s"}), std::invalid_argument);
     EXPECT_THROW(m.setColumn(0, "index", uint64_t{1}), std::invalid_argument);
     EXPECT_THROW(m.setColumn(0, "nulls_filled", int64_t{1}), std::invalid_argument);
-    EXPECT_EQ(m.size(), 11u);
+    EXPECT_EQ(m.size(), 13u);
+    // A decoder takes them all.
+    EXPECT_EQ(Metadata::decode(payloadOf({"bcsv.other", "bcsv.provenance.other"})).size(), 2u);
 
     EXPECT_TRUE(Metadata::isReserved("bcsv.x"));
     EXPECT_FALSE(Metadata::isReserved("bcsv"));
     EXPECT_EQ(*m.column(0, "unit"), MetadataValue("s"));
     EXPECT_EQ(m.column(1, "unit"), nullptr);
-}
-
-/// Append an entry with a NULL value whose first `shared` bytes are those of the previous key.
-void appendKey(ByteBuffer& payload, size_t shared, std::string_view key) {
-    vleEncode<uint32_t, true>(static_cast<uint32_t>(shared), payload);
-    vleEncode<uint32_t, true>(static_cast<uint32_t>(key.size() - shared), payload);
-    const auto suffix = std::as_bytes(std::span(key)).subspan(shared);
-    payload.insert(payload.end(), suffix.begin(), suffix.end());
-    payload.resize(payload.size() + 2);
-    payload[payload.size() - 2] = payload[payload.size() - 1] = std::byte{0};
-}
-
-ByteBuffer countOf(size_t count) {
-    ByteBuffer payload(4);
-    const auto value = static_cast<uint32_t>(count);
-    std::memcpy(payload.data(), &value, sizeof(value));
-    return payload;
-}
-
-/// Payload with NULL values, to get keys that set() refuses.
-ByteBuffer payloadOf(const std::vector<std::string>& sorted_keys) {
-    ByteBuffer payload = countOf(sorted_keys.size());
-    std::string_view previous;
-    for (const auto& key : sorted_keys) {
-        appendKey(payload, static_cast<size_t>(std::ranges::mismatch(key, previous).in1 - key.begin()), key);
-        previous = key;
-    }
-    return payload;
 }
 
 std::vector<std::string> keysOf(const Metadata& metadata) {

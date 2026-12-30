@@ -57,8 +57,19 @@ namespace bcsv {
     public:
         using Entry = std::pair<std::string, MetadataValue>;
 
+        Metadata() = default;
+        Metadata(const Metadata&) = default;
+        Metadata(Metadata&& other) noexcept   ///< `other` is empty afterwards and can be used again
+            : entries_(std::move(other.entries_)), cost_(std::exchange(other.cost_, 0)) {}
+        Metadata& operator=(Metadata other) noexcept {   // copies and moves
+            entries_.swap(other.entries_);
+            cost_ = other.cost_;
+            return *this;
+        }
+
         /// Insert or replace. Throws std::invalid_argument for a key or value that a file cannot
         /// hold, and if the size limit would be exceeded; the object is then unchanged.
+        /// Entries after `key` have to move: many calls are fast (linear in total) only in ascending key order.
         void                 set(std::string key, MetadataValue value);
         bool                 erase(std::string_view key);
         const MetadataValue* find(std::string_view key) const noexcept;   ///< nullptr: absent
@@ -79,8 +90,8 @@ namespace bcsv {
         auto         end() const noexcept { return entries_.end(); }
         const Entry& operator[](size_t index) const { return entries_[index]; }
 
-        /// Append the payload of a METADATA section. Not for empty metadata, which has no encoding.
-        /// Equal content gives equal bytes.
+        /// Append the payload of a METADATA section. Equal content gives equal bytes.
+        /// Throws std::logic_error if there are no entries: empty metadata has no encoding.
         void                 encode(ByteBuffer& payload) const;
         /// Throws std::runtime_error for every payload that encode() cannot produce.
         static Metadata      decode(std::span<const std::byte> payload);

@@ -170,7 +170,7 @@ Room for real use: five attributes on each of 65,535 columns need 29.6 MiB. The 
 | `bcsv.col.<i>.index`, `.volatile`, `.monotonic`, `.ordered` | BOOL | Hints (F2) |
 | `bcsv.col.<i>.source_nullable` | BOOL | The Parquet source field was nullable (F3) |
 | `bcsv.col.<i>.nulls_filled` | UINT64 | Nulls replaced by the converter; footer, only if > 0 (F3) |
-| `bcsv.provenance.<name>` | any | Written by converters: `source_path`, `source_sha256`, `converter`, `null_policy` |
+| `bcsv.provenance.source_path`, `.source_sha256`, `.converter`, `.null_policy` | STRING | Written by converters (F3, F9) |
 
 **Copying.** A program must be able to copy keys that it does not know, for example those of a newer patch release. So copying never goes through `set()`: a `Metadata` object is
 copied as a whole, and `selectColumns(sources)` returns a copy in which output column k has the attributes, known or not, of source column `sources[k]`. Every binding has a call that uses these two (7.1).
@@ -358,7 +358,7 @@ public:
     const MetadataValue* find(std::string_view key) const noexcept;
     void                 setColumn(size_t column, std::string_view attribute, MetadataValue value);
     const MetadataValue* column(size_t column, std::string_view attribute) const;
-    Metadata             selectColumns(std::span<const size_t> sources) const;   // npos: no source column
+    Metadata             selectColumns(std::span<const size_t> sources) const;   // SIZE_MAX: no source column
     static bool          isReserved(std::string_view key) noexcept;
     size_t size() const; bool empty() const; auto begin() const; auto end() const; auto& operator[](size_t) const;
     void                 encode(ByteBuffer& payload) const;
