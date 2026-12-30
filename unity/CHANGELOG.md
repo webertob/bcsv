@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
+## [1.5.28] - unreleased
+
+### Fixed
+
+- Native library: setting an expression on a sampler that has delivered rows no
+  longer returns the row, or the columns, of the previous selection.
+
 ## [1.5.27] - 2026-12-30
 
 ### Fixed

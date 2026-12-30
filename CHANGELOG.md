@@ -10,6 +10,30 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.5.28] - unreleased
+
+Two fixes: a data loss in `bcsvRepair --in-place` and wrong rows of a `Sampler`.
+No change of the file format; the API stays compatible.
+
+### Fixed
+
+- **`bcsvRepair --in-place`** without `--backup` refuses a repair that drops rows,
+  or that cannot tell whether it does: exit code 1, the file is not touched. With
+  one damaged bit in the file header it replaced an intact file by an empty one
+  and reported success. A crashed file is repaired in place as before if only an
+  incomplete row or the footer is missing; one that ends inside a batch packet,
+  or with zero bytes right behind a row, now needs `--backup` or `-o`.
+- **`bcsvRepair`:** `rows_discarded` is no longer 0 for a stream file in which a
+  damaged row length hides complete rows, and no longer unknown for a packet file
+  that ends with zero bytes behind a complete packet.
+- **Sampler (C++, C, Python, C#, Unity):** setting an expression on a `Sampler`
+  that has delivered rows discards the current row. It could go on returning the
+  row, or the columns, of the previous selection. `sourceRowPos()` is 0 and
+  Python's `row()` raises until the next row is read; an expression that does not
+  compile is removed.
+
+---
+
 ## [1.5.27] - 2026-12-30
 
 Fixes for silent data corruption and silent data loss. No change of the file
