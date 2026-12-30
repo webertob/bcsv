@@ -472,6 +472,7 @@ namespace bcsv {
     template<typename LayoutType> class RowCodecFlat001;
     template<typename LayoutType> class RowCodecZoH001;
     template<typename LayoutType> class RowCodecDelta002;
+    template<typename LayoutType> class RowCodecDelta003;
 
     class Row {
         // Codec friend access — direct access to bits_, data_, strg_ for serialization.
@@ -479,6 +480,7 @@ namespace bcsv {
         template<typename LT> friend class RowCodecFlat001;
         template<typename LT> friend class RowCodecZoH001;
         template<typename LT> friend class RowCodecDelta002;
+        template<typename LT> friend class RowCodecDelta003;
 
     private:
         // Immutable after construction
@@ -570,6 +572,7 @@ namespace bcsv {
         template<typename LT> friend class RowCodecFlat001;
         template<typename LT> friend class RowCodecZoH001;
         template<typename LT> friend class RowCodecDelta002;
+        template<typename LT> friend class RowCodecDelta003;
 
     private:
         // Immutable after construction
