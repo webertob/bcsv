@@ -155,7 +155,15 @@ inline std::span<const Slot> SlotList::strings() const noexcept {
 
 // ── Dictionaries ────────────────────────────────────────────────────────────
 
+inline size_t Dictionaries::capacity() const noexcept {
+    size_t entries = 0;
+    for (const Column& column : columns_) entries += column.entries.capacity();
+    return entries;
+}
+
 inline void Dictionaries::reset(size_t columns) {
+    // Otherwise packets that fill different columns would add up to MAX_COLUMN_ENTRIES for each.
+    if (capacity() > 2 * MAX_ENTRIES) columns_.clear();
     columns_.resize(columns);
     for (Column& column : columns_) {
         column.entries.clear();
@@ -170,7 +178,7 @@ inline void Dictionaries::reset(size_t columns) {
 
 inline bool Dictionaries::add(size_t column, std::string_view literal) {
     Column& c = columns_[column];
-    if (c.closed) return false;
+    if (c.closed || literal.empty()) return false;
     if (c.entries.size() == MAX_COLUMN_ENTRIES || c.bytes + literal.size() > MAX_COLUMN_BYTES ||
         entry_count_ == MAX_ENTRIES || text_.size() + literal.size() > MAX_BYTES) {
         c.closed = true;

@@ -444,6 +444,7 @@ writer.Open(path, flags: FileFlags.ZeroOrderHold | FileFlags.BatchCompress);
 The codec is chosen where the writer is constructed, and nowhere else. `delta` is the default.
 `delta_sparse` (1.6) is for files with many columns of which most rarely change: such a column costs nothing
 in a row, so wide recordings are smaller, above all without compression, and faster to write and to read.
+It also suits strings that come again, such as states or names: a repeat within a packet is a short reference.
 
 ```cpp
 bcsv::WriterZoH<bcsv::Layout> writer(layout);    // C++: a template argument

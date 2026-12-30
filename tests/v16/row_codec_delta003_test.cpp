@@ -335,6 +335,16 @@ TEST(CodecDelta003, StringLengths) {
     EXPECT_EQ(coder.decoded.get<std::string>(0), std::string(65535, 'y'));
 }
 
+/// Decodes `rows`; all but the last must be valid. Returns the error text of the last, or "".
+std::string decodeError(const std::vector<ColumnType>& types, const std::vector<std::string>& rows) {
+    const Layout layout = makeLayout(types);
+    RowCodecDelta003<Layout> decoder;
+    decoder.setup(layout);
+    Row row(layout);
+    for (size_t i = 0; i + 1 < rows.size(); ++i) decoder.deserialize(hex(rows[i]), row);
+    return errorOf([&] { decoder.deserialize(hex(rows.back()), row); });
+}
+
 // ── Dictionary (FORMAT.md, section 7.4) ─────────────────────────────────────
 
 /// STRING columns only. put() sets one cell and returns how the row codes it.
@@ -344,12 +354,12 @@ struct StringCoder {
     explicit StringCoder(size_t columns) : layout(makeLayout(std::vector(columns, ColumnType::STRING))), coder(layout), row(layout) {
         activate();
     }
-    /// A key row without text, then "" -> "?" -> "" in every column: entries 0 and 1 of 1 byte in all.
+    /// A key row without text, then "?" and "!" in every column: entries 0 and 1 of 1 byte.
     void activate() {
         coder.reset();
         row = Row(layout);
         coder.roundTrip(row);
-        for (const char* text : {"?", ""}) {
+        for (const char* text : {"?", "!"}) {
             for (size_t column = 0; column < layout.columnCount(); ++column) row.set(column, std::string(text));
             coder.roundTrip(row);
         }
@@ -378,11 +388,44 @@ TEST(CodecDelta003Dictionary, EachColumnHasItsOwn) {
     EXPECT_EQ(coder.put(0, "b"), LITERAL);
     EXPECT_EQ(coder.put(1, "a"), 2);
     EXPECT_EQ(coder.put(1, "?"), 0);
-    EXPECT_EQ(coder.put(1, ""), 1);
+    EXPECT_EQ(coder.put(1, "!"), 1);
     EXPECT_EQ(coder.put(1, "b"), 3);
     coder.activate();                            // a new packet: empty again
     EXPECT_EQ(coder.put(1, "b"), LITERAL);
     EXPECT_EQ(coder.put(1, "?"), 0);
+}
+
+/// The literal of an empty text is one byte, so it is no entry: a reference could be longer.
+TEST(CodecDelta003Dictionary, EmptyTextIsNoEntry) {
+    StringCoder coder(1);
+    for (int i = 2; i < 50; ++i) {
+        ASSERT_EQ(coder.put(0, std::to_string(i)), LITERAL);
+        ASSERT_EQ(coder.put(0, ""), LITERAL);
+    }
+    EXPECT_EQ(coder.put(0, "49"), 49);           // the empty texts have no numbers
+    // "a", "", "a" again, and entry 1, which would be the empty text
+    EXPECT_NE(decodeError({ColumnType::STRING}, {"01 0c 61", "01 04 00 01 04", "01 00", "01 08"}), "");
+}
+
+/// Packets that fill different columns must not add up.
+TEST(CodecDelta003Dictionary, MemoryIsBoundedOverPackets) {
+    using delta003_detail::Dictionaries;
+    constexpr size_t FULL = Dictionaries::MAX_ENTRIES / Dictionaries::MAX_COLUMN_ENTRIES;   // columns per packet
+    constexpr size_t PACKETS = 20;
+    for (const bool encoder : {false, true}) {
+        Dictionaries dictionaries;
+        for (size_t packet = 0; packet < PACKETS; ++packet) {
+            dictionaries.reset(PACKETS * FULL);
+            for (size_t column = packet * FULL; column < (packet + 1) * FULL; ++column) {
+                for (size_t i = 0; i < Dictionaries::MAX_COLUMN_ENTRIES; ++i) {
+                    if (encoder) (void)dictionaries.findOrAdd(column, std::to_string(i));
+                    else dictionaries.add(column, "x");
+                }
+                ASSERT_EQ(dictionaries.size(column), Dictionaries::MAX_COLUMN_ENTRIES);
+            }
+            ASSERT_LE(dictionaries.capacity(), 4 * Dictionaries::MAX_ENTRIES) << "packet " << packet;
+        }
+    }
 }
 
 TEST(CodecDelta003Dictionary, ClosesAtTheEntriesOfAColumn) {
@@ -403,9 +446,9 @@ TEST(CodecDelta003Dictionary, ClosesAtTheEntriesOfAColumn) {
 
 TEST(CodecDelta003Dictionary, ClosesAtTheBytesOfAColumn) {
     const std::string half(32767, 'h');
-    for (const size_t last : {size_t{32768}, size_t{32769}}) {   // 65536 or 65537 bytes with "?"
+    for (const size_t last : {size_t{32767}, size_t{32768}}) {   // 65536 or 65537 bytes with "?" and "!"
         SCOPED_TRACE(last);
-        const bool fits = last == 32768;
+        const bool fits = last == 32767;
         StringCoder coder(1);
         const std::string text(last, 'l');
         EXPECT_EQ(coder.put(0, half), LITERAL);
@@ -434,11 +477,11 @@ TEST(CodecDelta003Dictionary, ClosesAtTheEntriesOfAllColumns) {
 }
 
 TEST(CodecDelta003Dictionary, ClosesAtTheBytesOfAllColumns) {
-    StringCoder coder(66);                       // 66 bytes
-    const std::string text(65535, 't');
+    StringCoder coder(66);                       // 132 bytes
+    const std::string text(65534, 't');
     for (size_t column = 0; column < 63; ++column) ASSERT_EQ(coder.put(column, text), LITERAL);
-    // Now 63 * 65536 + 3 bytes; 65533 are left.
-    EXPECT_EQ(coder.put(63, std::string(65532, 'a')), LITERAL);
+    // Now 63 * 65536 + 6 bytes; 65530 are left.
+    EXPECT_EQ(coder.put(63, std::string(65529, 'a')), LITERAL);
     EXPECT_EQ(coder.put(64, "12"), LITERAL);     // 1 byte too much
     EXPECT_EQ(coder.put(64, "?"), 0);
     EXPECT_EQ(coder.put(64, "12"), LITERAL);
@@ -517,6 +560,7 @@ TEST(CodecDelta003Dictionary, RandomTextsEqualAModel) {
             for (size_t column = 0; column < columns; ++column) {
                 const std::string before = row.get<std::string>(column);
                 std::string text = !activation && random() % 3 == 0 ? before
+                    : random() % 8 == 0 ? std::string()
                     : std::to_string(random() % 6000) + std::string(random() % max_length, 'x');
                 if (text == before) {
                     if (!activation) continue;
@@ -531,6 +575,7 @@ TEST(CodecDelta003Dictionary, RandomTextsEqualAModel) {
                 }
                 put(static_cast<uint32_t>(text.size() * 2 + 1));
                 for (const char c : text) cells.push_back(static_cast<std::byte>(c));
+                if (text.empty()) continue;
                 model.closed = model.closed || model.entries.size() + 1 > 4096 || model.bytes + text.size() > 65536 ||
                                all_entries + 1 > 65536 || all_bytes + text.size() > (4u << 20);
                 if (model.closed) continue;
@@ -660,16 +705,6 @@ TEST(CodecDelta003, DictionaryAfterAnException) {
 }
 
 // ── Damaged input ───────────────────────────────────────────────────────────
-
-/// Decodes `rows`; all but the last must be valid. Returns the error text of the last, or "".
-std::string decodeError(const std::vector<ColumnType>& types, const std::vector<std::string>& rows) {
-    const Layout layout = makeLayout(types);
-    RowCodecDelta003<Layout> decoder;
-    decoder.setup(layout);
-    Row row(layout);
-    for (size_t i = 0; i + 1 < rows.size(); ++i) decoder.deserialize(hex(rows[i]), row);
-    return errorOf([&] { decoder.deserialize(hex(rows.back()), row); });
-}
 
 TEST(CodecDelta003, EveryRuleOfTheFormatIsChecked) {
     const std::vector U8(2, ColumnType::UINT8), I16(3, ColumnType::INT16), F32(1, ColumnType::FLOAT),

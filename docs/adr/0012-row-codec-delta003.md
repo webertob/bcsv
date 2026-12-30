@@ -18,7 +18,7 @@ and files readable after a crash.
 1. **One** new codec Delta003, flag `DELTA_SPARSE`, name `delta_sparse`.
 2. **Nobody buffers a packet.** The first row of a packet codes all columns. After it, every column is idle and costs nothing
    until the first row in which it changes. That row lists the newly active columns; from then on they have header bits.
-3. Strings: the first occurrence in a packet is written in full and gets a number; repeats write the number. The first string that would
+3. Strings: the first occurrence in a packet is written in full and gets a number; repeats write the number. The empty string gets none, because its literal is one byte already. The first string that would
    exceed a limit closes the dictionary of its column until the packet ends. Limits: per column 4096 entries and 64 KiB of text, for the whole codec 65,536 entries and 4 MiB.
 4. Header bits and payload follow a fixed column order, not the order of activation. The marker bit for "activation follows" exists only while a column is idle.
    The grammar is in [FORMAT.md](../FORMAT.md), section 7.

@@ -23,8 +23,7 @@
  * One implementation serves Layout and LayoutStatic: a cell is a base pointer plus an
  * offset, and only the accessors at the end of the class know the kind of row.
  *
- * A string that occurred before in the same column and packet is written as the number
- * of a dictionary entry.
+ * A string that the dictionary of its column holds is written as the number of the entry.
  */
 
 #include "../byte_buffer.h"
@@ -85,15 +84,18 @@ public:
     void reset(size_t columns);
 
     /// Adds a literal, or closes the dictionary of the column if a limit does not allow it.
-    /// Returns whether it was added.
+    /// An empty literal does neither. Returns whether it was added.
     bool add(size_t column, std::string_view literal);
 
     /// Encoder only: the number of the entry. NO_ENTRY: the value must be written as a
-    /// literal, and that has been added.
+    /// literal, for which add() has been called.
     size_t findOrAdd(size_t column, std::string_view value);
 
     size_t           size(size_t column) const noexcept { return columns_[column].entries.size(); }
     std::string_view entry(size_t column, size_t number) const noexcept;
+
+    /// Entries for which the columns hold memory: never more than 4 * MAX_ENTRIES.
+    size_t capacity() const noexcept;
 
 private:
     struct Entry { uint32_t offset, length; };              ///< in text_
