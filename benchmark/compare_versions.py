@@ -123,16 +123,18 @@ def build_lz4(cache: Path, compiler: str) -> list[Path]:
     return objects
 
 
-def build(version: Version, cache: Path, compiler: str, lz4: list[Path]) -> None:
-    """Compile bench_macro_datasets against the version's headers, unless already done."""
+def build(version: Version, cache: Path, compiler: str, lz4: list[Path],
+          program: str = "bench_macro_datasets", cxxflags: tuple[str, ...] = ()) -> None:
+    """Compile a harness program against the version's headers, unless already done."""
     include = version.tree / "include"
     harness = [ROOT / "benchmark" / "src", ROOT / "src" / "shared"]
     number = re.match(r"v?(\d+)\.(\d+)\.(\d+)", version.name) or \
         re.match(r"(\d+)\.(\d+)\.(\d+)", (version.tree / "VERSION.txt").read_text(encoding="utf-8"))
     if number is None:
         raise RuntimeError(f"{version.name}: no version number in VERSION.txt")
-    out = cache / "bin" / content_hash([include / "bcsv", *harness], f"{compiler} {FLAGS} {number[0]}")
-    version.binary = out / "bench_macro_datasets"
+    flags = [*FLAGS, *cxxflags]
+    out = cache / "bin" / content_hash([include / "bcsv", *harness], f"{compiler} {flags} {number[0]}")
+    version.binary = out / program
     if version.binary.exists():
         return
     header = (version.tree / "cmake" / "version.h.in").read_text(encoding="utf-8")
@@ -144,11 +146,11 @@ def build(version: Version, cache: Path, compiler: str, lz4: list[Path]) -> None
 
     started = time.time()
     partial = out / f"partial_{id(version)}"   # two names can stand for the same sources
-    compile_checked([CXX, "-std=c++20", *FLAGS, "-DBCSV_HAS_BATCH_CODEC=1", "-DXXH_INLINE_ALL",
+    compile_checked([CXX, "-std=c++20", *flags, "-DBCSV_HAS_BATCH_CODEC=1", "-DXXH_INLINE_ALL",
                      "-I", out / "gen", "-I", include, "-I", include / "xxHash-0.8.3",
                      "-I", ROOT / "include" / "lz4-1.10.0", *(arg for h in harness for arg in ("-I", h)),
-                     harness[0] / "bench_macro_datasets.cpp", *lz4, "-o", partial, "-lpthread"],
-                    out / "build.log")
+                     harness[0] / f"{program}.cpp", *lz4, "-o", partial, "-lpthread"],
+                    out / f"{program}.log")
     partial.replace(version.binary)
     print(f"  built {version.name} in {time.time() - started:.0f} s", flush=True)
 
@@ -252,10 +254,17 @@ def main() -> int:
     parser.add_argument("--out", default=None,
                         help="result directory (default: benchmark/results/<host>/compare_versions/<time>)")
     parser.add_argument("--build-cache", default=str(ROOT / "build" / "compare_versions"))
+    parser.add_argument("--program", default="bench_macro_datasets",
+                        choices=("bench_macro_datasets", "bench_gate_workloads"), help="harness to measure")
+    parser.add_argument("--cxxflags", default="",
+                        help="extra compiler flags for every version, e.g. --cxxflags='-falign-functions=64'")
+    parser.add_argument("--build-only", action="store_true",
+                        help="compile into the cache and stop, so that a later run only measures")
     parser.add_argument("-j", "--jobs", type=int, default=4, help="parallel compilations (default: 4)")
     args = parser.parse_args()
 
     cache = Path(args.build_cache).resolve()
+    cxxflags = tuple(args.cxxflags.split())
     try:
         cpus = parse_pin(args.pin)
         versions = [resolve(spec, cache) for spec in args.versions]
@@ -276,10 +285,12 @@ def main() -> int:
     try:
         lz4 = build_lz4(cache, compiler)
         with ThreadPoolExecutor(args.jobs) as pool:
-            list(pool.map(lambda v: build(v, cache, compiler, lz4), unique))
+            list(pool.map(lambda v: build(v, cache, compiler, lz4, args.program, cxxflags), unique))
     except (RuntimeError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
+    if args.build_only:
+        return 0
     if not args.no_control:
         versions[-1].binary = versions[0].binary
 
@@ -293,7 +304,7 @@ def main() -> int:
     payloads, failures = measure(versions, profiles, args, cpus)
 
     host = {k: v for k, v in platform_info().items() if k != "hostname"}
-    header = [f"{host['cpu_model']}, {compiler}, `{' '.join(FLAGS)}`, CPUs {', '.join(map(str, cpus)) or 'not pinned'}.",
+    header = [f"{host['cpu_model']}, {compiler}, `{' '.join([*FLAGS, *cxxflags])}`, CPUs {', '.join(map(str, cpus)) or 'not pinned'}.",
               f"{len(profiles)} profiles × {args.rows:,} rows ({args.data}), {args.repetitions} interleaved repetitions, "
               f"fastest of {args.iterations} passes each; {(time.time() - started) / 60:.1f} minutes."]
     text = report(versions, payloads, failures, header)
@@ -302,7 +313,7 @@ def main() -> int:
                                            "compare_versions" / f"{datetime.now():%Y%m%d_%H%M%S}")
     out.mkdir(parents=True, exist_ok=True)
     write_json(out / "versions.json", {
-        "host": host, "compiler": compiler, "flags": FLAGS, "pin_cpus": cpus,
+        "host": host, "compiler": compiler, "flags": [*FLAGS, *cxxflags], "pin_cpus": cpus,
         "options": {k: v for k, v in vars(args).items() if k not in ("out", "build_cache", "jobs")},
         "harness": git_state(ROOT), "versions": {v.name: v.source for v in versions},
         "failures": failures, "payloads": payloads,
