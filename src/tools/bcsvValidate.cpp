@@ -83,6 +83,9 @@ using bcsv_cli::formatTimestamp;
 /// file ends, even if that is inside a record.
 static std::string whyIncomplete(const std::string& path, const bcsv::FileHeader& header,
                                  const bcsv::Layout& layout, uint64_t file_size) {
+    if (!header.hasFlag(bcsv::FileFlags::STREAM_MODE) && bcsv_cli::footerIsDamaged(path)) {
+        return "no valid file footer: it is damaged and does not match its checksum (bcsvRepair writes a new one)";
+    }
     if (!header.hasFlag(bcsv::FileFlags::STREAM_MODE)) {
         return "no valid file footer: the file was cut off or its writer was never closed; "
                "rows may be missing (bcsvRepair writes a new footer)";
@@ -154,8 +157,15 @@ static int validateStructure(const Config& cfg) {
 
     if (has_footer) {
         row_count = da_reader.rowCount();
+        // Every row is read: a damaged packet must not pass. It throws.
+        size_t rows_read = 0;
+        while (da_reader.readNext()) ++rows_read;
+        if (rows_read != row_count) {
+            std::cerr << "Error: the footer states " << row_count << " rows, the file has " << rows_read << "\n";
+            row_walk_ok = false;
+        }
         if (cfg.deep) {
-            // Verify by reading every row
+            // Verify the index by reading every row through it
             for (size_t r = 0; r < row_count; ++r) {
                 if (!da_reader.read(r)) {
                     std::cerr << "Error: Failed to read row " << r << "\n";
@@ -254,6 +264,8 @@ static int validatePattern(const Config& cfg) {
         std::cerr << "Error: File does not exist: " << cfg.input_file << "\n";
         return 2;
     }
+
+    bcsv_cli::requireIntactFooter(cfg.input_file);
 
     // Resolve profile
     bench::DatasetProfile profile;
@@ -386,6 +398,9 @@ static int validateComparison(const Config& cfg) {
         std::cerr << "Error: File does not exist: " << cfg.compare_file << "\n";
         return 2;
     }
+
+    bcsv_cli::requireIntactFooter(cfg.input_file);
+    if (!isCsvFile(cfg.compare_file)) bcsv_cli::requireIntactFooter(cfg.compare_file);
 
     // Open file A (always BCSV)
     bcsv::Reader<bcsv::Layout> reader_a;
@@ -597,7 +612,7 @@ int main(int argc, char* argv[]) {
     app.add_option("--max-errors", cfg.max_errors, "Max mismatches to report")
         ->check(CLI::PositiveNumber)
         ->capture_default_str();
-    app.add_flag("--deep", cfg.deep, "Parse every row during structure check");
+    app.add_flag("--deep", cfg.deep, "Also read every row by index during the structure check");
     app.add_flag("--json", cfg.json, "Machine-readable JSON output to stdout");
     app.add_flag("-v,--verbose", cfg.verbose, "Verbose progress output");
 

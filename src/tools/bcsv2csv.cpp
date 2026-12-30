@@ -214,6 +214,8 @@ int main(int argc, char* argv[]) {
             throw std::runtime_error("Input file does not exist: " + config.input_file);
         }
 
+        bcsv_cli::requireIntactFooter(config.input_file);
+
         auto input_file_size = std::filesystem::file_size(config.input_file);
         auto bench_start = std::chrono::steady_clock::now();
 

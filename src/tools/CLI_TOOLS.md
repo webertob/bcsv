@@ -38,6 +38,13 @@ see [LICENSE](../../LICENSE)).
 row) is normal for a recording that was stopped. The reading tools process all
 complete data and succeed. Only `bcsvValidate` reports such a file.
 
+**Damaged files.** A packet, row or footer that does not match its checksum is
+an error: a tool that reads it says so and exits non-zero (`bcsvCompare`,
+`bcsvValidate`: 2, or 1 where `bcsvValidate` reports the footer). The tools
+check what they read, so `bcsvHead` or `--rows` can stop in front of damage.
+`packet` and `packet_lz4` files hand out the rows of a packet before its
+checksum is reached. To check a whole file, use `bcsvValidate`.
+
 ## Quick Start
 
 ```bash
@@ -597,7 +604,7 @@ Validate BCSV files in three modes: structure inspection, pattern validation aga
 
 ```bash
 bcsvValidate -i data.bcsv                                   # Structure check
-bcsvValidate -i data.bcsv --deep                             # Parse every row
+bcsvValidate -i data.bcsv --deep                             # Also check the packet index
 bcsvValidate -i data.bcsv -p sensor_noisy -n 10000           # Pattern validation
 bcsvValidate -i a.bcsv --compare b.bcsv                      # File comparison
 bcsvValidate -i a.bcsv --compare b.csv --tolerance 1e-6      # With float tolerance
@@ -617,7 +624,7 @@ bcsvValidate --list                                          # List profiles
 | `--metadata` | With `--compare`: header and footer metadata must be equal too (BCSV only) | |
 | `--tolerance TOL` | Float/double comparison tolerance | `0.0` |
 | `--max-errors N` | Maximum mismatches to report | `10` |
-| `--deep` | Parse every row during structure check | |
+| `--deep` | Also read every row by index (every row is read once without it) | |
 | `--json` | Machine-readable JSON output | |
 | `--list` | List available profiles and exit | |
 | `-v, --verbose` | Verbose output | |

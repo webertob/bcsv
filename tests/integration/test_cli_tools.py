@@ -1666,3 +1666,77 @@ class TestEveryToolReads:
             assert r.returncode == 1
             assert "1.0" in r.stderr and "1.1" in r.stderr, r.stderr
 
+
+READING_TOOLS = ["2csv", "head", "tail", "compare_good_bad", "compare_bad_good", "validate",
+                 "validate_compare", "sampler", "cast", "cast_static"]
+
+
+def reading_command(tool, bad, good, out):
+    return {
+        "2csv": ["bcsv2csv", bad, "-o", "-"],
+        "head": ["bcsvHead", "-n", "1000000", bad],
+        "tail": ["bcsvTail", "-n", "1000000", bad],
+        "compare_good_bad": ["bcsvCompare", good, bad],
+        "compare_bad_good": ["bcsvCompare", bad, good],
+        "validate": ["bcsvValidate", "-i", bad],
+        "validate_compare": ["bcsvValidate", "-i", good, "--compare", bad],
+        "sampler": ["bcsvSampler", "-c", "true", bad, out],
+        "cast": ["bcsvCast", "--optimize", bad, out],
+        "cast_static": ["bcsvCast", "--static", "0=int8", bad, out],
+    }[tool]
+
+
+def damage_spots(data, stream):
+    """Where to flip a bit: in packets and their checksums, or in rows, and in the footer."""
+    if stream:
+        return {"middle row": len(data) // 2, "last row": len(data) - 2}
+    size = struct.unpack_from("<I", data, len(data) - 20)[0]
+    footer = len(data) - size
+    offsets = [struct.unpack_from("<Q", data, i)[0] for i in range(footer + 4, len(data) - 24, 16)]
+    assert len(offsets) > 3
+    middle = len(offsets) // 2
+    return {
+        "first packet": offsets[0] + 40,
+        "middle packet": (offsets[middle] + offsets[middle + 1]) // 2,
+        "middle packet header": offsets[middle] + 1,
+        "middle packet checksum": offsets[middle + 1] - 1,
+        "last packet checksum": footer - 1,
+        "footer index": len(data) - 32,
+        "footer row count": len(data) - 16,
+        "footer checksum": len(data) - 1,
+    }
+
+
+@pytest.mark.parametrize("row_codec", ["flat", "delta_sparse"])
+@pytest.mark.parametrize("file_codec", ["packet", "packet_lz4", "packet_lz4_batch",
+                                        "packet_zstd_batch", "stream", "stream_lz4"])
+def test_damage_is_an_error_in_every_reading_tool(tools, tmp_path, row_codec, file_codec):
+    """The other side of the rule for interrupted files (TestEveryToolReads)."""
+    good, bad, out = tmp_path / "good.bcsv", tmp_path / "bad.bcsv", tmp_path / "out.bcsv"
+    r = run_tool(tools["bcsvGenerator"], "-o", good, "-n", "20000", "--block-size", "64",
+                 "--row-codec", row_codec, "--file-codec", file_codec, check=False)
+    if "BCSV_ENABLE_ZSTD=OFF" in r.stderr:
+        pytest.skip("this build has no zstd")
+    assert r.returncode == 0, r.stderr
+    for tool in READING_TOOLS:   # what fails below is the damage, not the command
+        command = reading_command(tool, good, good, out)
+        out.unlink(missing_ok=True)
+        r = subprocess.run([str(tools[command[0]]), *map(str, command[1:])], capture_output=True, timeout=30)
+        assert r.returncode == 0, (tool, r.stderr)
+    data = good.read_bytes()
+    for where, position in damage_spots(data, file_codec.startswith("stream")).items():
+        damaged = bytearray(data)
+        damaged[position] ^= 0x10
+        bad.write_bytes(damaged)
+        for tool in READING_TOOLS:
+            command = reading_command(tool, bad, good, out)
+            out.unlink(missing_ok=True)
+            r = subprocess.run([str(tools[command[0]]), *map(str, command[1:])], capture_output=True,
+                               timeout=30)
+            assert r.returncode != 0, (where, tool)
+            text = r.stderr.lower()
+            assert b"error" in text or b"failed" in text, (where, tool, r.stderr)
+            if tool in ("sampler", "cast", "cast_static"):
+                assert not out.exists(), (where, tool)
+        if where.startswith("footer"):   # bcsvHeader reads no rows
+            assert run_tool(tools["bcsvHeader"], bad, check=False).returncode == 1

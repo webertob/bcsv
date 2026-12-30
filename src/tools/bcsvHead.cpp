@@ -68,6 +68,8 @@ int main(int argc, char* argv[]) {
             std::cerr << "Delimiter: '" << config.delimiter << "'" << std::endl;
         }
 
+        bcsv_cli::requireIntactFooter(config.input_file);
+
         // Open BCSV file
         bcsv::Reader<bcsv::Layout> reader;
         if (!reader.open(config.input_file)) {

@@ -216,6 +216,9 @@ static int compareFiles(const Config& cfg) {
         m.file_a_val = std::to_string(readerA.rowCount());
         m.file_b_val = std::to_string(readerB.rowCount());
         result.mismatches.push_back(std::move(m));
+        // Damage is an error and not just a difference: read both to their ends.
+        while (readerA.readNext()) {}
+        while (readerB.readNext()) {}
         emitResult(result, metadata, cfg.verbose);
         readerA.close();
         readerB.close();
@@ -255,7 +258,11 @@ static int compareFiles(const Config& cfg) {
     size_t rowIdx = 0, valMismatchCount = 0;
     size_t maxMismatches = cfg.verbose ? 100 : 10;
 
-    while (readerA.readNext() && readerB.readNext()) {
+    for (;;) {
+        const bool moreA = readerA.readNext();
+        const bool moreB = readerB.readNext();   // also at the end of A: that checks B's last packet
+        if (!moreA || !moreB)
+            break;
         if (rowSpec.contains(rowIdx)) {
             for (auto& s : strategies) {
                 bool ok = bcsv_compare::compareCellWithStrategy(

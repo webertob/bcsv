@@ -62,6 +62,8 @@ int main(int argc, char* argv[]) {
             return 1;
         }
 
+        bcsv_cli::requireIntactFooter(config.input_file);
+
         // ReaderDirectAccess knows the row count; it needs a valid footer
         bcsv::ReaderDirectAccess<bcsv::Layout> direct;
         bcsv::Reader<bcsv::Layout> plain;

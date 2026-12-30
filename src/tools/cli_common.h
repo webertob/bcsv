@@ -594,6 +594,25 @@ inline std::string sectionSummary(const std::string& path, const bcsv::Reader<bc
     return text;
 }
 
+// ── Damaged files ─────────────────────────────────────────────────
+
+/// Whether the file ends with a footer that does not verify. That is damage,
+/// unlike a footer that is missing or cut off (an interrupted file).
+inline bool footerIsDamaged(const std::string& path) {
+    std::ifstream is(path, std::ios::binary);
+    uint32_t magic = 0;   // of the last part of a footer
+    is.seekg(-static_cast<std::streamoff>(sizeof(bcsv::FileFooter::ConstSection)), std::ios::end);
+    is.read(reinterpret_cast<char*>(&magic), sizeof(magic));
+    return is && magic == bcsv::FOOTER_EIDX_MAGIC && !bcsv::FileFooter().read(is);
+}
+
+/// For the tools that read a file: damage is an error, also where the rows look fine.
+inline void requireIntactFooter(const std::string& path) {
+    if (footerIsDamaged(path))
+        throw std::runtime_error("Damaged file footer in " + path +
+                                 ": it does not match its checksum (bcsvRepair writes a new one)");
+}
+
 // ── Metadata ──────────────────────────────────────────────────────
 
 /// A metadata value as JSON text. Bytes are hex; JSON metadata is stored unchecked,

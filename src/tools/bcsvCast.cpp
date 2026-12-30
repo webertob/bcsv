@@ -699,6 +699,8 @@ int main(int argc, char* argv[]) {
             throw std::runtime_error("Input file does not exist: " + config.input_file);
         }
 
+        bcsv_cli::requireIntactFooter(config.input_file);
+
         // A tolerance ≥ 0.5 makes the float→int wholeness test trivially true
         // (every value is within 0.5 of an integer), so it effectively disables it.
         if (config.tolerance >= 0.5)
