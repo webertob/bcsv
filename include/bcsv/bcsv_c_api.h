@@ -334,6 +334,7 @@ void                bcsv_row_set_double (bcsv_row_t row, int col, double      va
 void                bcsv_row_set_string (bcsv_row_t row, int col, const char* value);
 // Stores the nearest value, ties to even. A value that is too large becomes infinity, or NaN
 // in a FLOAT8_E4M3 column, which has no infinity. set_float8 takes both FLOAT8 types.
+// Both take float, so a double argument is rounded twice: to float, then to the column type.
 void                bcsv_row_set_float16(bcsv_row_t row, int col, float       value);
 void                bcsv_row_set_float8 (bcsv_row_t row, int col, float       value);
 

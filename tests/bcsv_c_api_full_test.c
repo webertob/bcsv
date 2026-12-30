@@ -1983,6 +1983,19 @@ static void test_row_set_and_array_safety(void) {
 }
 
 /* ── Writer open validation, reader_layout contract, layout assign ── */
+static void test_void_column(void) {
+    TEST_START("VOID Column");
+
+    bcsv_layout_t layout = bcsv_layout_create();
+    TEST_ASSERT(bcsv_layout_add_column(layout, 0, "v", (bcsv_type_t)255), "add a VOID column");
+    bcsv_row_t row = bcsv_row_create(layout);
+    TEST_ASSERT(bcsv_row_get_double(row, 0) == 0.0, "get_double of VOID");
+    TEST_ASSERT(strstr(bcsv_last_error(), "bcsv_row_get_double") && strstr(bcsv_last_error(), "VOID"),
+                "get_double names VOID and itself");
+    bcsv_row_destroy(row);
+    bcsv_layout_destroy(layout);
+}
+
 static void test_contracts_regressions(void) {
     TEST_START("Contracts: writer_open ranges, reader_layout, self-assign, NULL layout");
 
@@ -2140,6 +2153,7 @@ int main(void) {
     /* Row: all types */
     test_row_all_types();
     test_small_floats();
+    test_void_column();
     test_row_vectorized_all_types();
     test_row_string_edge_cases();
 

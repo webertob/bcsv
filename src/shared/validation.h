@@ -51,6 +51,11 @@ inline std::string stringifyCell(const bcsv::Row& row, size_t col) {
     return ss.str();
 }
 
+/// Equal, or at most `tolerance` apart. An infinity equals itself, although inf - inf is NaN.
+inline bool equalWithin(double a, double b, double tolerance) {
+    return a == b || std::fabs(a - b) <= tolerance;
+}
+
 /**
  * @brief Validates that two rows match cell-by-cell with optional float tolerance.
  *
@@ -75,7 +80,7 @@ public:
             match = e == a;
             if constexpr (!std::is_integral_v<T> && !std::is_same_v<T, std::string>) {
                 if (float_tol_ > 0.0)
-                    match = std::fabs(static_cast<double>(e) - static_cast<double>(a)) <= float_tol_;
+                    match = equalWithin(static_cast<double>(e), static_cast<double>(a), float_tol_);
             }
         });
 

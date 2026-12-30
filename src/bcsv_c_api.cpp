@@ -373,7 +373,7 @@ BCSV_NOINLINE double row_cell_widen(const bcsv::Row* r, size_t idx, const char* 
             row_type_error(fn, r, idx, "double (lossless-widened set: bool/int8..int32/uint8..uint32/float16/float8/float)");
         else
             return static_cast<double>(r->get<T>(idx));
-    });
+    }, fn);
 }
 
 BCSV_ALWAYS_INLINE double row_cell_to_double(

@@ -379,9 +379,19 @@ namespace bcsv {
         else static_assert(ALWAYS_FALSE<T>, "Unsupported type");
     };
 
-    /// Calls fn.template operator()<T>() with the C++ type of a column. Throws for VOID and unknown types.
+    namespace detail {
+        [[noreturn]] inline void throwNoCppType(const char* caller, ColumnType type) {
+            throw std::runtime_error(std::string(caller) + (type == ColumnType::VOID
+                ? std::string(": a VOID column has no value")
+                : ": unknown column type " + std::to_string(static_cast<int>(type))));
+        }
+    }
+
+    /// Calls fn.template operator()<T>() with the C++ type of a column. Throws for VOID and unknown
+    /// types; the message starts with `caller`.
     template<typename Fn>
-    BCSV_ALWAYS_INLINE constexpr decltype(auto) visitColumnType(ColumnType type, Fn&& fn) {
+    BCSV_ALWAYS_INLINE constexpr decltype(auto) visitColumnType(ColumnType type, Fn&& fn,
+                                                                const char* caller = "visitColumnType") {
         switch (type) {
             case ColumnType::BOOL:   return fn.template operator()<bool>();
             case ColumnType::UINT8:  return fn.template operator()<uint8_t>();
@@ -398,7 +408,7 @@ namespace bcsv {
             case ColumnType::FLOAT16:     return fn.template operator()<float16>();
             case ColumnType::FLOAT8_E4M3: return fn.template operator()<float8_e4m3>();
             case ColumnType::FLOAT8_E5M2: return fn.template operator()<float8_e5m2>();
-            default: throw std::runtime_error("Unknown column type");
+            default: detail::throwNoCppType(caller, type);
         }
     }
 

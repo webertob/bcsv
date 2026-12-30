@@ -144,6 +144,16 @@ def test_pandas(path):
     pd.testing.assert_frame_equal(got, df.astype({'b': np.float32}))
 
 
+def test_pandas_arrow_float16(path):
+    pd = pytest.importorskip('pandas')
+    pa = pytest.importorskip('pyarrow')
+    df = pd.DataFrame({'h': pd.array([1.5, None], dtype=pd.ArrowDtype(pa.float16()))})
+    pybcsv.write_dataframe(df, path)
+    got = pybcsv.read_dataframe(path)
+    assert got['h'].dtype == np.float16
+    np.testing.assert_array_equal(got['h'], np.array([1.5, np.nan], np.float16))
+
+
 @pytest.mark.parametrize('ctype, values', ALL, ids=ids)
 def test_csv(tmp_path, ctype, values):
     layout = pybcsv.Layout()

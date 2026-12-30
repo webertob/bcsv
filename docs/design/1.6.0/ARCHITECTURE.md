@@ -388,7 +388,7 @@ bool             bcsv_metadata_select_columns(bcsv_metadata_t, const size_t* sou
 
 Small floats: `float bcsv_row_get_float16(row, col)`, `void bcsv_row_set_float16(row, col, float)`, and the same pair
 `…_float8`, where the type of the column decides between E4M3 and E5M2 (say so in the header); each has its `try_get` twin. They convert natively, so no binding needs a half type.
-`bcsv_row_get_double` widens them too. Columnar buffers and array calls hold the raw 16- or 8-bit patterns.
+`bcsv_row_get_double` widens them too. Columnar buffers and the visitor hold the raw 16- or 8-bit patterns.
 
 ### 7.4 pybcsv
 

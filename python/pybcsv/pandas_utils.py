@@ -72,7 +72,7 @@ def _get_bcsv_type_from_pandas_dtype(dtype) -> ColumnType:
             # Default to INT64 for other integer types
             return ColumnType.INT64
     elif pd.api.types.is_float_dtype(dtype):
-        if dtype == np.float16:
+        if getattr(dtype, "numpy_dtype", dtype) == np.float16:   # also Arrow-backed
             return ColumnType.FLOAT16
         elif dtype == np.float32:
             return ColumnType.FLOAT
