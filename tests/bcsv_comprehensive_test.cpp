@@ -19,10 +19,12 @@
  */
 
 #include "bcsv/reader.h"
+#include "test_temp_utils.h"
 #include <gtest/gtest.h>
 #include <bcsv/bcsv.h>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <random>
 #include <iomanip>
 #include <cstring>
@@ -50,6 +52,7 @@ protected:
     std::uniform_int_distribution<int>      bool_dist_;
 
     std::vector<std::string> sample_strings_;
+    std::unique_ptr<bcsv_test::ScopedTempDir> temp_dir_;
     std::string              test_dir_;
 
     // Static layout with 2 columns for each supported data type (24 columns total)
@@ -102,18 +105,17 @@ protected:
             "Phi", "Chi", "Psi", "Omega", "", "Single", "Very Long String With Many Characters",
             "Special!@#$%^&*()Characters", "Unicode: αβγδε", "Numbers: 123456789"};
 
-        // Create a per-test directory so parallel CTest runs don't
-        // collide (each test's TearDown only removes its own files).
+        // Unique per-test temporary directory (parallel CTest safe, no cwd
+        // scratch); ScopedTempDir removes it recursively on destruction.
         const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
-        test_dir_        = (fs::path("bcsv_test_files") / (std::string(info->test_suite_name()) + "_" + info->name())).string();
-        fs::create_directories(test_dir_);
+        temp_dir_ = std::make_unique<bcsv_test::ScopedTempDir>(
+            std::string(info->test_suite_name()) + "_" + info->name());
+        test_dir_ = temp_dir_->string();
     }
 
     void TearDown() override {
-        // Clean up this test's private directory
-        if (fs::exists(test_dir_)) {
-            fs::remove_all(test_dir_);
-        }
+        // ScopedTempDir removes this test's private directory.
+        temp_dir_.reset();
     }
 
     // Test data structure for all types (with 2 columns each)
@@ -331,6 +333,37 @@ protected:
         EXPECT_DOUBLE_EQ(expected.double2, actual.template get<21>()) << "Row " << row_index << " double2 mismatch";
         EXPECT_EQ(expected.string1, actual.template get<22>()) << "Row " << row_index << " string1 mismatch";
         EXPECT_EQ(expected.string2, actual.template get<23>()) << "Row " << row_index << " string2 mismatch";
+    }
+
+    /// Number of the 24 columns whose values differ between two flexible rows.
+    static size_t countRowDifferences(const bcsv::Row& a, const bcsv::Row& b) {
+        size_t differences = 0;
+        const auto differs = [&differences](bool equal) { if (!equal) ++differences; };
+        differs(a.get<bool>(0) == b.get<bool>(0));
+        differs(a.get<bool>(1) == b.get<bool>(1));
+        differs(a.get<int8_t>(2) == b.get<int8_t>(2));
+        differs(a.get<int8_t>(3) == b.get<int8_t>(3));
+        differs(a.get<int16_t>(4) == b.get<int16_t>(4));
+        differs(a.get<int16_t>(5) == b.get<int16_t>(5));
+        differs(a.get<int32_t>(6) == b.get<int32_t>(6));
+        differs(a.get<int32_t>(7) == b.get<int32_t>(7));
+        differs(a.get<int64_t>(8) == b.get<int64_t>(8));
+        differs(a.get<int64_t>(9) == b.get<int64_t>(9));
+        differs(a.get<uint8_t>(10) == b.get<uint8_t>(10));
+        differs(a.get<uint8_t>(11) == b.get<uint8_t>(11));
+        differs(a.get<uint16_t>(12) == b.get<uint16_t>(12));
+        differs(a.get<uint16_t>(13) == b.get<uint16_t>(13));
+        differs(a.get<uint32_t>(14) == b.get<uint32_t>(14));
+        differs(a.get<uint32_t>(15) == b.get<uint32_t>(15));
+        differs(a.get<uint64_t>(16) == b.get<uint64_t>(16));
+        differs(a.get<uint64_t>(17) == b.get<uint64_t>(17));
+        differs(a.get<float>(18) == b.get<float>(18));
+        differs(a.get<float>(19) == b.get<float>(19));
+        differs(a.get<double>(20) == b.get<double>(20));
+        differs(a.get<double>(21) == b.get<double>(21));
+        differs(a.get<std::string>(22) == b.get<std::string>(22));
+        differs(a.get<std::string>(23) == b.get<std::string>(23));
+        return differences;
     }
 
     std::string getTestFilePath(const std::string& filename) {
@@ -927,19 +960,20 @@ TEST_F(BCSVTestSuite, CrossCompatibility_StaticWrite_FlexibleRead) {
     std::cout << "Cross-compatibility test (Static→Flexible) passed" << std::endl;
 }
 
-// Test 7: Performance Comparison Test
-TEST_F(BCSVTestSuite, Performance_FlexibleVsStatic) {
-    const size_t perf_rows   = 50000; // Larger dataset for reliable performance measurement
-    std::string  flex_file   = getTestFilePath("performance_flex.bcsv");
-    std::string  static_file = getTestFilePath("performance_static.bcsv");
+// Test 7: The flexible and static interfaces write the same file. No timing:
+// both files have the same size, layout (names and types) and rows.
+TEST_F(BCSVTestSuite, FlexibleAndStaticFilesHaveSameSize) {
+    const size_t rows        = 50000; // multi-packet file through both interfaces
+    std::string  flex_file   = getTestFilePath("flexible_vs_static_flex.bcsv");
+    std::string  static_file = getTestFilePath("flexible_vs_static_static.bcsv");
 
     std::vector<TestData> test_data;
-    for (size_t i = 0; i < perf_rows; ++i) {
+    test_data.reserve(rows);
+    for (size_t i = 0; i < rows; ++i) {
         test_data.push_back(generateTestData(i));
     }
 
-    // Measure flexible interface write time
-    auto start = std::chrono::steady_clock::now();
+    // Write the same data through the flexible interface...
     {
         auto                       layout = createFullFlexibleLayout();
         bcsv::Writer<bcsv::Layout> writer(layout);
@@ -947,17 +981,15 @@ TEST_F(BCSVTestSuite, Performance_FlexibleVsStatic) {
             FAIL() << "Failed to open writer for file: " << flex_file;
         }
 
-        for (size_t i = 0; i < perf_rows; ++i) {
+        for (size_t i = 0; i < rows; ++i) {
             populateFlexibleRow(writer, test_data[i]);
             writer.writeRow();
         }
 
         writer.close();
     }
-    auto flex_write_time = std::chrono::steady_clock::now() - start;
 
-    // Measure static interface write time
-    start = std::chrono::steady_clock::now();
+    // ...and through the static interface.
     {
         auto                               layout = createStaticLayout();
         bcsv::Writer<FullTestLayoutStatic> writer(layout);
@@ -965,30 +997,50 @@ TEST_F(BCSVTestSuite, Performance_FlexibleVsStatic) {
             FAIL() << "Failed to open writer for file: " << static_file;
         }
 
-        for (size_t i = 0; i < perf_rows; ++i) {
+        for (size_t i = 0; i < rows; ++i) {
             populateStaticRow(writer, test_data[i]);
             writer.writeRow();
         }
 
         writer.close();
     }
-    auto static_write_time = std::chrono::steady_clock::now() - start;
 
-    // Verify both files have same size (identical format)
+    // Identical format: same file size.
     EXPECT_EQ(fs::file_size(flex_file), fs::file_size(static_file));
 
-    // Report performance (for informational purposes)
-    auto flex_us   = std::chrono::duration_cast<std::chrono::microseconds>(flex_write_time).count();
-    auto static_us = std::chrono::duration_cast<std::chrono::microseconds>(static_write_time).count();
+    // Same layout and row contents through readers.
+    bcsv::Reader<bcsv::Layout> flex_reader;
+    bcsv::Reader<bcsv::Layout> static_reader;
+    ASSERT_TRUE(flex_reader.open(flex_file)) << flex_reader.getErrorMsg();
+    ASSERT_TRUE(static_reader.open(static_file)) << static_reader.getErrorMsg();
 
-    std::cout << "\nPerformance Results for " << perf_rows << " rows:" << std::endl;
-    std::cout << "  Flexible interface: " << flex_us << "us" << std::endl;
-    std::cout << "  Static interface: " << static_us << "us" << std::endl;
-    std::cout << "  File size: " << fs::file_size(flex_file) << " bytes" << std::endl;
+    const auto& flex_layout   = flex_reader.layout();
+    const auto& static_layout = static_reader.layout();
+    ASSERT_EQ(flex_layout.columnCount(), static_layout.columnCount());
+    EXPECT_EQ(flex_layout.columnCount(), 24u);
+    for (size_t c = 0; c < flex_layout.columnCount(); ++c) {
+        EXPECT_EQ(flex_layout.columnName(c), static_layout.columnName(c)) << "column " << c;
+        EXPECT_EQ(static_cast<int>(flex_layout.columnType(c)),
+                  static_cast<int>(static_layout.columnType(c)))
+            << "column " << c << " type differs";
+    }
 
-    // Both should complete successfully
-    EXPECT_GT(flex_us, 0);
-    EXPECT_GT(static_us, 0);
+    size_t rows_compared   = 0;
+    size_t mismatched_rows = 0;
+    while (true) {
+        const bool flex_has_row   = flex_reader.readNext();
+        const bool static_has_row = static_reader.readNext();
+        ASSERT_EQ(flex_has_row, static_has_row)
+            << "row counts differ after " << rows_compared << " rows";
+        if (!flex_has_row) break;
+        if (countRowDifferences(flex_reader.row(), static_reader.row()) != 0) ++mismatched_rows;
+        ++rows_compared;
+    }
+    EXPECT_EQ(rows_compared, rows);
+    EXPECT_EQ(mismatched_rows, 0u) << "row contents differ between the flexible and static files";
+
+    flex_reader.close();
+    static_reader.close();
 }
 
 // Test 8: CRC32 Corruption Detection Test

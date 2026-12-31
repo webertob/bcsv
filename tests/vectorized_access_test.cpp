@@ -291,8 +291,11 @@ TEST(VectorizedMixedTest, MixedColumnsPartialAccess) {
 }
 
 // =============================================================================
-// Performance Comparison Test (Optional - for manual benchmarking)
+// Access-path comparison: correctness plus informational timing
 // =============================================================================
+// The bulk-vs-individual speed claim lives in the benchmark suite. This test
+// checks that both access paths return the same values and prints the
+// best-of-5 timings for inspection; it makes no wall-clock assertion.
 
 TEST(VectorizedPerformanceTest, CompareIndividualVsBulk) {
     constexpr size_t NUM_COLUMNS = 100;
@@ -311,6 +314,21 @@ TEST(VectorizedPerformanceTest, CompareIndividualVsBulk) {
         row.set<int32_t>(i, static_cast<int32_t>(i));
     }
 
+    // Functional check: individual and bulk access return the same values.
+    {
+        int32_t individual[NUM_COLUMNS];
+        int32_t bulk[NUM_COLUMNS];
+        for (size_t i = 0; i < NUM_COLUMNS; ++i) {
+            individual[i] = row.get<int32_t>(i);
+        }
+        std::span<int32_t> bulk_span{bulk, NUM_COLUMNS};
+        row.get(0, bulk_span);
+        for (size_t i = 0; i < NUM_COLUMNS; ++i) {
+            EXPECT_EQ(individual[i], static_cast<int32_t>(i)) << "individual column " << i;
+            EXPECT_EQ(bulk[i], individual[i]) << "bulk column " << i;
+        }
+    }
+
     // Warmup both paths to stabilize caches and branch predictors
     for (size_t iter = 0; iter < WARMUP_ITERATIONS; ++iter) {
         int32_t buffer[NUM_COLUMNS];
@@ -322,35 +340,44 @@ TEST(VectorizedPerformanceTest, CompareIndividualVsBulk) {
         doNotOptimize(buffer);
     }
 
-    // Individual access
-    auto start_individual = std::chrono::steady_clock::now();
-    for (size_t iter = 0; iter < NUM_ITERATIONS; ++iter) {
-        int32_t buffer[NUM_COLUMNS];
-        for (size_t i = 0; i < NUM_COLUMNS; ++i) {
-            buffer[i] = row.get<int32_t>(i);
+    const auto measureIndividual = [&]() {
+        const auto start = std::chrono::steady_clock::now();
+        for (size_t iter = 0; iter < NUM_ITERATIONS; ++iter) {
+            int32_t buffer[NUM_COLUMNS];
+            for (size_t i = 0; i < NUM_COLUMNS; ++i) {
+                buffer[i] = row.get<int32_t>(i);
+            }
+            doNotOptimize(buffer);
         }
-        doNotOptimize(buffer);
+        return std::chrono::duration_cast<std::chrono::microseconds>(
+                   std::chrono::steady_clock::now() - start).count();
+    };
+    const auto measureBulk = [&]() {
+        const auto start = std::chrono::steady_clock::now();
+        for (size_t iter = 0; iter < NUM_ITERATIONS; ++iter) {
+            int32_t buffer[NUM_COLUMNS];
+            std::span<int32_t> buffer_span{buffer, NUM_COLUMNS};
+            row.get(0, buffer_span);
+            doNotOptimize(buffer);
+        }
+        return std::chrono::duration_cast<std::chrono::microseconds>(
+                   std::chrono::steady_clock::now() - start).count();
+    };
+
+    long long best_individual = -1;
+    long long best_bulk = -1;
+    for (int run = 0; run < 5; ++run) {
+        const auto individual_us = measureIndividual();
+        const auto bulk_us = measureBulk();
+        if (best_individual < 0 || individual_us < best_individual) best_individual = individual_us;
+        if (best_bulk < 0 || bulk_us < best_bulk) best_bulk = bulk_us;
     }
-    auto end_individual = std::chrono::steady_clock::now();
-    auto duration_individual = std::chrono::duration_cast<std::chrono::microseconds>(end_individual - start_individual);
 
-    // Bulk access
-    auto start_bulk = std::chrono::steady_clock::now();
-    for (size_t iter = 0; iter < NUM_ITERATIONS; ++iter) {
-        int32_t buffer[NUM_COLUMNS];
-        std::span<int32_t> buffer_span{buffer, NUM_COLUMNS};
-        row.get(0, buffer_span);
-        doNotOptimize(buffer);
+    // Informational only: no assertion on these timings.
+    std::cout << "Individual access (best of 5): " << best_individual << " us\n";
+    std::cout << "Bulk access (best of 5):       " << best_bulk << " us\n";
+    if (best_bulk > 0) {
+        std::cout << "Speedup:                       "
+                  << static_cast<double>(best_individual) / static_cast<double>(best_bulk) << "x\n";
     }
-    auto end_bulk = std::chrono::steady_clock::now();
-    auto duration_bulk = std::chrono::duration_cast<std::chrono::microseconds>(end_bulk - start_bulk);
-
-    std::cout << "Individual access: " << duration_individual.count() << " μs\n";
-    std::cout << "Bulk access:       " << duration_bulk.count() << " μs\n";
-    std::cout << "Speedup:           " << (double)duration_individual.count() / duration_bulk.count() << "x\n";
-
-    // We expect bulk access to not be dramatically slower than individual.
-    // Allow 2x margin to avoid flakiness from scheduling/cache jitter
-    // in CI or when run after a large test suite.
-    EXPECT_LE(duration_bulk.count(), duration_individual.count() * 2.0);
 }
