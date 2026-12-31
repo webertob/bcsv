@@ -35,6 +35,11 @@ the API stays compatible.
   Also zero bytes where the end marker of a packet should be (`packet` and
   `packet_lz4` without zero-order hold): the row in front of them can hold wrong
   values, and the checksum behind the marker is never reached.
+  Also a missing or doubled packet, and a footer that says more rows than the packets
+  hold: `readNext()` delivered the other rows without an error, and `read(index)`
+  could return a row of the wrong packet. (A footer that says
+  fewer, as `bcsvRepair` up to 1.5.24 could write it, is still read.) And a damaged
+  repeat in a zero-order-hold stream file: a changed byte could drop rows.
 - **Tools:** the reading tools print one line on stderr for an interrupted file;
   `bcsvValidate` reports it as before.
 - **`bcsvRepair --in-place`** without `--backup` refuses a repair that drops rows,
@@ -80,6 +85,12 @@ the API stays compatible.
 - **Rows without data:** files whose columns are all VOID can be read, and
   `ReaderDirectAccess::read()` works on files without columns. No undefined
   behaviour for layouts without columns.
+- **`bcsvRepair`** checks every packet. Without `--deep` it reported "no damage" for a
+  damaged batch packet in the middle of a file, and wrote a wrong row count if one was
+  missing or doubled. `--deep` has no effect any more.
+- **`bcsvRepair`** drops a `packet`/`packet_lz4` packet with a damaged row length. It
+  took the packet for one cut by the end of the file and kept rows with wrong values,
+  with a new, valid checksum.
 - **`bcsvRepair`** writes no packet index into a file with `NO_FILE_INDEX`.
 - **`bcsvCompare`** opens stream-mode files.
 - **`bcsvValidate --compare`, `bcsvCompare`:** NaN equals NaN, and an infinity

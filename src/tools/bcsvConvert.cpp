@@ -54,21 +54,17 @@ static void editMetadata(Config& cfg) {
 }
 
 /// Convert to OUTPUT_FILE, or with --in-place beside the input and then over it.
-/// A file that is replaced keeps its mode.
 static bcsv::ConvertReport convert(Config& cfg) {
     editMetadata(cfg);
     // --in-place on a link rewrites the file that it points to
     const fs::path target = cfg.in_place ? fs::canonical(cfg.input_file) : fs::path(cfg.output_file);
     bcsv::ConvertReport report;
     const auto write = [&](const fs::path& out) {
-        std::error_code ec;
-        const fs::file_status old = fs::status(target, ec);
         report = bcsv::convertFile(cfg.input_file, out, cfg.options);
-        if (fs::exists(old)) fs::permissions(out, old.permissions(), ec);
     };
     if (cfg.in_place) {
         cfg.options.overwrite = true;   // the temporary file exists
-        bcsv_cli::writeViaTemp(target, "bcsvConvert", write);
+        bcsv_cli::writeViaTemp(target, write);
     } else {
         write(target);
     }

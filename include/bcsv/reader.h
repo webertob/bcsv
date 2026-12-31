@@ -54,6 +54,7 @@ namespace bcsv {
         RowType                 row_;                   // current row, decoded data
         bool                    position_moved_ = false; // ReaderDirectAccess::read() took the stream elsewhere: readNext() cannot go on
         bool                    row_failed_ = false;     // the last row could not be read: what follows it in the packet cannot be decoded
+        uint64_t                missing_rows_ = 0;       // rows of the file before this one that failed, so row_pos_ does not count them
 
         
     public:
@@ -96,7 +97,9 @@ namespace bcsv {
         void                    release();                            // back to the state without a file
         bool                    readFileHeader();
         // Out of line: rare, and not in the way of the row-by-row path.
+        BCSV_NOINLINE void      endOfData();
         BCSV_NOINLINE void      setEndMessage();
+        BCSV_NOINLINE void      startPacket();
         BCSV_NOINLINE void      resumeAfterFailedRow();
         BCSV_NOINLINE bool      endsInZeros();
     };

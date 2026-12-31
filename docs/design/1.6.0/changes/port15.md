@@ -15,11 +15,11 @@ The owner's rule (`PLAN.md`), for every reader and tool, in every language:
 `include/bcsv/codec_file/file_end.h` decides this, once, where reading stops: `fileEndsInPacket()`, `fileEndsInRow()` and `packetsEndAt()`.
 The file codecs call it, `ReaderDirectAccess`, `scanStreamRows()`, `convertFile()` and `bcsvRepair` as well. `walkCutPacket()` in `packet_scan.h` reads
 the rows of a cut packet for the last three. In 1.6 the rules also cover footers with metadata, and a last row or packet that is all there but has a wrong size, which looks
-like a cut one: `wholeDespiteItsSize()` finds its checksum, or its end marker, at the end of the file.
+like a cut one: `wholeDespiteItsSize()` finds its checksum at the end of the file.
 
 What the format does not let anyone detect, in a file without a footer:
 
-- In a `packet` or `packet_lz4` packet that was not finished, a wrong row length that points behind the end of the file looks like a cut row.
+- In the last packet of a `packet` or `packet_lz4` file, a wrong row length that points behind the end of the file looks like a cut row.
 - The rows of a cut `packet` or `packet_lz4` packet have no checksum yet, so changed values in them are delivered. That includes a row that zero bytes have filled up, or that has taken the place of a wrong end marker in front of zero bytes.
 - Zero bytes behind a row of a zero-order-hold file are repeats of that row.
 - A changed byte in a footer that is itself cut, unless its structure or the checksum of its metadata is wrong.

@@ -140,6 +140,7 @@ public:
         // open() and the first decodeNextRow() (e.g. ReaderDirectAccess
         // reading the file footer).  [LIB-4]
         packet_open_ = readAndDecompressPacket(*is_ptr_, *read_current_);
+        packet_first_row_ = next_first_row_;
     }
 
     // ── Write lifecycle ─────────────────────────────────────────────────
@@ -344,6 +345,9 @@ public:
         return packet_boundary_crossed_;
     }
 
+    /// First row of the current packet, by its header (0 if there is none).
+    uint64_t packetFirstRow() const noexcept { return packet_first_row_; }
+
     /// Wait until the BG thread has finished reading ahead. Then the stream belongs
     /// to the main thread until the next packet boundary; it must be put back to
     /// where it was.
@@ -381,6 +385,7 @@ public:
         packet_boundary_crossed_ = true;
 
         packet_open_ = readAndDecompressPacket(is, *read_current_);
+        packet_first_row_ = next_first_row_;
         return packet_open_;
     }
 
@@ -837,9 +842,10 @@ private:
         uint64_t actual_checksum = hash.finalize();
         if (actual_checksum != expected_checksum) {
             throw std::runtime_error(
-                "FileCodecPacketBatch001: packet checksum mismatch");
+                "FileCodecPacketLZ4Batch001: packet checksum mismatch");
         }
 
+        next_first_row_ = header.first_row_index;
         return true;
     }
 
@@ -889,6 +895,7 @@ private:
 
             // Swap buffers.
             std::swap(read_current_, read_next_);
+            packet_first_row_ = next_first_row_;
             read_cursor_ = 0;
             packet_boundary_crossed_ = true;
 
@@ -963,6 +970,7 @@ private:
     // Variables written by BG thread BEFORE setting bg_task_=IDLE (under
     // mutex + cv_.notify) and read by main AFTER waitForBgIdle():
     //   bg_has_next_packet_ — whether read_next_ contains valid data
+    //   next_first_row_     — first row of the packet in read_next_
     //   packet_index_       — BG appends entries; main reads after join()
     //   compressed_buf_     — BG writes here; main never reads it directly
     //
@@ -1001,6 +1009,8 @@ private:
     size_t read_cursor_{0};               ///< Main-thread only: decode position.
     ByteBuffer compressed_read_buf_;      ///< Used by BG thread (and once synchronously in setupRead).
     bool bg_has_next_packet_{false};       ///< BG→main via sync protocol: true if read_next_ is valid.
+    uint64_t next_first_row_{0};           ///< BG→main via sync protocol.
+    uint64_t packet_first_row_{0};         ///< Main-thread only.
 
     // Stream pointers — set by main in setup*(), used by BG during tasks.
     // Safe: setup completes before BG is signaled; no concurrent access.

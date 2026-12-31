@@ -508,7 +508,8 @@ file. Run it with `pybcsv.tools.run("bcsvRepair", ...)`.
 `read_dataframe`) follow the packets: the footer's row count only sizes their
 first allocation, so a footer that disagrees with the packets (or a stream-mode
 file, which has none) never decides how many rows they return or how far they
-write. `ReaderDirectAccess` and `iter_arrow_batches` address rows through the
+write; if it says more rows than there are, they raise: packets are missing.
+`ReaderDirectAccess` and `iter_arrow_batches` address rows through the
 footer's index; a packet that holds other rows than the index assigns to it
 raises `RuntimeError` (`footer inconsistent with the packets`) rather than
 returning wrong rows. Files repaired by bcsvRepair 1.5.24 or older can carry a

@@ -449,7 +449,7 @@ ConvertReport convertFile(const std::filesystem::path& in, const std::filesystem
    1.5 header, and `Writer` has no option for it.
 5. Read the output back. After a copy, header, footer, row count and the hash of the whole file must match; after recoding, a hash over the values of all rows (as Flat001 bytes).
 
-The output is written to a temporary file next to it, which gets its name after step 5. So a failure leaves neither of them, and an existing output unchanged.
+The output is written to a temporary file next to it, which gets its name, and the permissions of a file that it replaces, after step 5. So a failure leaves neither of them, and an existing output unchanged.
 
 Memory use is a few packets plus the index. The output is a different path; in-place use is the caller's temp file and rename (`overwrite` accepts a temp file that exists). `changes` lists in words what is different, for example `row codec: delta_sparse -> delta`.
 Converting a file of the same version without options gives identical bytes.
@@ -459,8 +459,8 @@ recording, and converted without an option, if it has no footer and simply ends:
 fit into the file. Everything else is damage and refused without `salvage`: a wrong checksum, also of the last packet or row and with zero bytes behind it; a complete footer that is not valid; more data behind the spot.
 
 - The complete rows of a cut row-framed packet are kept, as the readers do; the copy adds the end marker and the checksum. A cut batch packet has no readable rows. Without any complete row the output has none.
-- A damaged size can make the last packet or row look cut. It is damage if a right checksum, or in a row-framed packet the end marker, is found at the end of the file nevertheless, or if a valid packet or row follows. In a
-  row-framed packet that has no end marker yet, a damaged row length cannot be told from a cut row.
+- A damaged size can make the last packet or row look cut. It is damage if a right checksum is found at the end of the file nevertheless, or if a valid packet or row follows. In the last
+  row-framed packet of a file without footer, a damaged row length cannot be told from a cut row: the bytes of an end marker can be data.
 - In a row-framed packet with zero bytes at the end, a row whose last bytes are part of them is left out, because the zeros may have replaced its end, unless it ends exactly with the file. In ZOH001 zero bytes are repeats
   of the row before and are kept; from 512 on `changes` has a hint.
 - A damaged file header (its checksum fails) is always refused: `salvage` is for rows. The output for 1.5 has no header checksum.

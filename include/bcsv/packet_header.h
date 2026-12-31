@@ -16,7 +16,6 @@
 #include <iosfwd>
 #include <istream>
 #include <ostream>
-#include <vector>
 #include "bcsv/definitions.h"
 #include "xxHash-0.8.3/xxhash.h"
 
@@ -132,99 +131,6 @@ namespace bcsv {
             return true;
         }
         
-        /**
-         * @brief Searches, reads and validates the next packet header from binary stream
-         * @param stream Input stream to read from
-         * @param position start position to search from, updated to position of packet header magic if found, else EoL
-         * @param maxScanBytes Maximum number of bytes to scan before giving up (0 = unlimited, default 64 MiB)
-         * @return true if read successful and header is valid
-         */
-        bool readNext(std::istream& stream, std::streampos& position, size_t maxScanBytes = 64 * 1024 * 1024) {
-            stream.clear();
-            stream.seekg(position);
-            if (!stream.good()) {
-                return false;
-            }
-
-            constexpr size_t CHUNK_SIZE = 8192;  // 8KB chunks
-            constexpr size_t HEADER_SIZE = sizeof(PacketHeader);
-            size_t totalScanned = 0;
-            std::vector<char> buffer(CHUNK_SIZE);
-            std::streamsize validBytes = 0;  // Number of valid bytes in buffer
-            std::streampos bufferStartPos = position;  // Track file position of buffer start
-            
-            while (stream.good()) {
-                // Enforce scan distance limit
-                if (maxScanBytes > 0 && totalScanned >= maxScanBytes) {
-                    return false;
-                }
-                // Read new data into buffer (after any existing data from sliding)
-                stream.read(buffer.data() + validBytes, CHUNK_SIZE - validBytes);
-                std::streamsize newBytes = stream.gcount();
-                totalScanned += static_cast<size_t>(newBytes);
-                validBytes += newBytes;
-                
-                if (validBytes < static_cast<std::streamsize>(HEADER_SIZE)) {
-                    break;  // Not enough data for a complete header
-                }
-                
-                // Search for PCKT_MAGIC bytes in the buffer
-                static constexpr auto pckt_le = std::bit_cast<std::array<char, 4>>(PCKT_MAGIC);
-                const std::string_view magic_sv(pckt_le.data(), 4);
-                std::string_view view(buffer.data(), static_cast<size_t>(validBytes));
-                size_t pos = view.find(magic_sv);
-                
-                while (pos != std::string_view::npos) {
-                    // Check if we have enough bytes for complete header
-                    if (pos + HEADER_SIZE > static_cast<size_t>(validBytes)) {
-                        // Not enough data - slide this occurrence to buffer start
-                        std::memmove(buffer.data(), buffer.data() + pos, validBytes - pos);
-                        validBytes -= static_cast<std::streamsize>(pos);
-                        bufferStartPos += static_cast<std::streamoff>(pos);
-                        
-                        // Stream is already positioned correctly after last read
-                        // No seekg() needed here!
-                        
-                        // Continue outer loop to read more data
-                        break;
-                    }
-                    
-                    // We have enough data - decode candidate header from bytes
-                    std::array<std::byte, HEADER_SIZE> rawCandidate{};
-                    std::memcpy(rawCandidate.data(), buffer.data() + pos, HEADER_SIZE);
-                    PacketHeader candidate = std::bit_cast<PacketHeader>(rawCandidate);
-                    
-                    // Validate magic (redundant but fast check)
-                    if (candidate.isValidMagic() && candidate.validateChecksum()) {
-                        // Valid header found - copy to this object
-                        *this = candidate;
-                        
-                        // Calculate actual file position
-                        position = bufferStartPos + static_cast<std::streamoff>(pos);
-                        
-                        return true;
-                    }
-                    
-                    // Invalid header, search for next occurrence after this position
-                    pos = view.find(magic_sv, pos + 1);
-                }
-                
-                // If no match found and we read a full chunk, prepare for next iteration
-                if (pos == std::string_view::npos) {
-                    if (validBytes == CHUNK_SIZE) {
-                        // Full chunk read, might have more data - slide to handle boundary
-                        constexpr size_t KEEP_BYTES = HEADER_SIZE - 1;
-                        std::memmove(buffer.data(), buffer.data() + validBytes - KEEP_BYTES, KEEP_BYTES);
-                        bufferStartPos += static_cast<std::streamoff>(validBytes - KEEP_BYTES);
-                        validBytes = KEEP_BYTES;
-                    } else {
-                        // Partial chunk means EOF - we've checked all data
-                        break;
-                    }
-                }
-            }
-            return false;
-        }
         /**
          * @brief Write packet header to binary stream
          * @param stream Output stream to write to

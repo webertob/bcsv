@@ -75,7 +75,9 @@ Zero bytes behind the last complete packet (in stream mode: row), as a power los
 leave them, are such an end too. *Damage* is an error: a packet, row or footer that is all
 there but does not match its checksum or is malformed, an incomplete one with valid data
 behind it, and zero bytes where the end marker of a packet should be. (Zero-order-hold
-files cannot tell the last from repeated rows.)
+files cannot tell the last from repeated rows.) So are missing or doubled packets: each
+packet says which row it starts with, and `readNext()` throws at the end of the data if
+the footer says that there are more rows.
 Whether a file is complete is a separate question: `bcsvValidate` answers it.
 
 `readNext()` throws on damaged data. Rows are coded against the rows before them, so

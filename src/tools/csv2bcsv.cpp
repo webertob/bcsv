@@ -774,18 +774,11 @@ int main(int argc, char* argv[]) {
         WriteResult wres;
         for (int attempt = 0; ; ++attempt) {
             bcsv::Layout layout = buildLayout(probe.plan);
-            fs::path     tmp    = bcsv_cli::makeTempSibling(fs::path(config.output_file), "csv2bcsv");
-            try {
-                wres = writePass(config, probe.plan, probe.n_csv_cols, layout, tmp);
-                if (wres.ok) {
-                    fs::rename(tmp, config.output_file);
-                    break;
-                }
-                fs::remove(tmp);
-            } catch (...) {
-                std::error_code ec;
-                fs::remove(tmp, ec);
-                throw;
+            const bcsv::detail::TemporaryFile tmp(config.output_file);
+            wres = writePass(config, probe.plan, probe.n_csv_cols, layout, tmp.path);
+            if (wres.ok) {
+                fs::rename(tmp.path, config.output_file);
+                break;
             }
 
             if (wres.strict_abort) {

@@ -89,7 +89,7 @@ static std::string whyIncomplete(const std::string& path, const bcsv::FileHeader
     }
     // Stream files never have a footer: they are complete if they end with a row.
     std::ifstream is(path, std::ios::binary);
-    const auto scan = bcsv::scanStreamRows(is, header, header.headerSize(),
+    const auto scan = bcsv::detail::scanStreamRows(is, header, header.headerSize(),
                                            bcsv::detail::dataColumnCount(layout));
     if (scan.damaged) return "a row is damaged";
     return scan.end == file_size ? "" : "the file ends inside a row: it was cut off";
@@ -105,7 +105,7 @@ static bool isCutOff(const std::string& path, const bcsv::Reader<bcsv::Layout>& 
     }
     if (reader.hasFooter()) return false;
     std::ifstream is(path, std::ios::binary);
-    const auto scan = bcsv::scanPackets(is, header, header.headerSize(), false);
+    const auto scan = bcsv::detail::scanPackets(is, header, header.headerSize(), false);
     is.clear();
     if (scan.has_tail) {
         // flush() leaves the header of the next packet behind

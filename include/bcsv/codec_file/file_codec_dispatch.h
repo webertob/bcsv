@@ -79,6 +79,7 @@ public:
     using FinishPacketReadFn     = void (*)(void* ctx, std::istream& is);
     using WaitForStreamFn        = void (*)(void* ctx);
     using PacketBoundaryCrossedFn = bool (*)(const void* ctx);
+    using PacketFirstRowFn       = uint64_t (*)(const void* ctx);
     using ResetFn                = void (*)(void* ctx);
     using SeekToPacketFn         = bool (*)(void* ctx, std::istream& is, std::streamoff offset);
     using FlushPacketFn          = bool (*)(void* ctx, std::ostream& os, uint64_t rowCnt);
@@ -221,6 +222,11 @@ public:
         return packet_boundary_crossed_fn_(ctx_);
     }
 
+    /// First row of the current packet, by its header. 0 without packets.
+    uint64_t packetFirstRow() const {
+        return packet_first_row_fn_ ? packet_first_row_fn_(ctx_) : 0;
+    }
+
     void reset() {
         assert(ctx_ && reset_fn_);
         reset_fn_(ctx_);
@@ -273,6 +279,7 @@ private:
     FinishPacketReadFn      finish_packet_read_fn_{nullptr};
     WaitForStreamFn         wait_for_stream_fn_{nullptr};
     PacketBoundaryCrossedFn packet_boundary_crossed_fn_{nullptr};
+    PacketFirstRowFn        packet_first_row_fn_{nullptr};
     ResetFn                 reset_fn_{nullptr};
     SeekToPacketFn          seek_to_packet_fn_{nullptr};
     FlushPacketFn           flush_packet_fn_{nullptr};
@@ -291,6 +298,7 @@ private:
         finish_packet_read_fn_ = nullptr;
         wait_for_stream_fn_ = nullptr;
         packet_boundary_crossed_fn_ = nullptr;
+        packet_first_row_fn_ = nullptr;
         reset_fn_ = nullptr;
         seek_to_packet_fn_ = nullptr;
         flush_packet_fn_ = nullptr;
@@ -312,6 +320,7 @@ private:
         finish_packet_read_fn_ = other.finish_packet_read_fn_;
         wait_for_stream_fn_ = other.wait_for_stream_fn_;
         packet_boundary_crossed_fn_ = other.packet_boundary_crossed_fn_;
+        packet_first_row_fn_ = other.packet_first_row_fn_;
         reset_fn_ = other.reset_fn_;
         seek_to_packet_fn_ = other.seek_to_packet_fn_;
         flush_packet_fn_ = other.flush_packet_fn_;
@@ -354,6 +363,11 @@ private:
         packet_boundary_crossed_fn_ = [](const void* ctx) -> bool {
             return static_cast<const ConcreteCodec*>(ctx)->packetBoundaryCrossed();
         };
+        if constexpr (requires(const ConcreteCodec& c) { c.packetFirstRow(); }) {
+            packet_first_row_fn_ = [](const void* ctx) -> uint64_t {
+                return static_cast<const ConcreteCodec*>(ctx)->packetFirstRow();
+            };
+        }
         // Codecs with an internal I/O thread provide readGood(); synchronous
         // codecs fall back to plain stream-state polling.
         if constexpr (requires(const ConcreteCodec& c, std::istream& is) {

@@ -51,7 +51,7 @@
 #include <string_view>
 #include <vector>
 
-namespace bcsv {
+namespace bcsv::detail {
 
 /// Result of scanPackets().
 struct PacketScanReport {
@@ -64,23 +64,21 @@ struct PacketScanReport {
     std::string error;            ///< non-empty when the file codec cannot be scanned by this build/input
 };
 
-namespace detail {
-    /// Columns that take part in a row. With none (no columns, or only VOID ones)
-    /// every row is empty, and a row of length 0 is not a repeat.
-    template<typename LayoutType>
-    size_t dataColumnCount(const LayoutType& layout) {
-        const auto& types = layout.columnTypes();
-        return types.size() - static_cast<size_t>(std::count(types.begin(), types.end(), ColumnType::VOID));
-    }
+/// Columns that take part in a row. With none (no columns, or only VOID ones)
+/// every row is empty, and a row of length 0 is not a repeat.
+template<typename LayoutType>
+size_t dataColumnCount(const LayoutType& layout) {
+    const auto& types = layout.columnTypes();
+    return types.size() - static_cast<size_t>(std::count(types.begin(), types.end(), ColumnType::VOID));
+}
 
-    inline bool readPacketHeaderAt(std::istream& is, uint64_t offset, uint64_t fileSize,
-                                   PacketHeader& header) {
-        if (offset + sizeof(PacketHeader) > fileSize) return false;
-        is.clear();
-        is.seekg(static_cast<std::streamoff>(offset));
-        return is.good() && header.read(is);
-    }
-} // namespace detail
+inline bool readPacketHeaderAt(std::istream& is, uint64_t offset, uint64_t fileSize,
+                               PacketHeader& header) {
+    if (offset + sizeof(PacketHeader) > fileSize) return false;
+    is.clear();
+    is.seekg(static_cast<std::streamoff>(offset));
+    return is.good() && header.read(is);
+}
 
 /**
  * @brief Walk the packets of a packet-mode file (see the file comment).
@@ -99,7 +97,7 @@ inline PacketScanReport scanPackets(std::istream& is, const FileHeader& header,
     if (codec == FileCodecId::STREAM_001 || codec == FileCodecId::STREAM_LZ4_001) {
         return report;
     }
-    if (const char* reason = detail::missingFileCodec(codec)) {
+    if (const char* reason = missingFileCodec(codec)) {
         // Distinguish "cannot inspect this codec in this build" from a healthy
         // file with zero packets (and from stream-mode files, which legitimately
         // have no packets).  bcsvRepair refuses the file instead of writing an
@@ -145,7 +143,7 @@ inline PacketScanReport scanPackets(std::istream& is, const FileHeader& header,
     uint64_t offset = firstPacketOffset;
     while (true) {
         PacketHeader hdr;
-        const bool hdrOk = detail::readPacketHeaderAt(is, offset, fileSize, hdr);
+        const bool hdrOk = readPacketHeaderAt(is, offset, fileSize, hdr);
 
         if (pending) {
             pending = false;
@@ -197,7 +195,7 @@ struct StreamScan {
  * @param is              the file, opened in binary mode; position and state are not restored
  * @param header          its file header
  * @param firstRowOffset  where the first row starts, right after the header
- * @param columnCount     detail::dataColumnCount(): only rows without data are empty in every row codec
+ * @param columnCount     dataColumnCount(): only rows without data are empty in every row codec
  */
 inline StreamScan scanStreamRows(std::istream& is, const FileHeader& header,
                                  uint64_t firstRowOffset, size_t columnCount) {
@@ -213,14 +211,14 @@ inline StreamScan scanStreamRows(std::istream& is, const FileHeader& header,
         try {
             size = vleDecode<uint64_t, true>(is, rowLen);
         } catch (const std::exception&) {
-            scan.damaged = !detail::fileEndsInRow(is, is.gcount() > 0 ? 1 : 0, maxRowLength);
+            scan.damaged = !fileEndsInRow(is, is.gcount() > 0 ? 1 : 0, maxRowLength);
             return scan;
         }
         if (rowLen == 0) {   // repeats the row before
             const bool valid = columnCount == 0 ||
                                (header.hasFlag(FileFlags::ZERO_ORDER_HOLD) && scan.rows > 0);
-            if (!valid) {
-                scan.damaged = !detail::onlyZerosFollow(is, scan.end);
+            if (!valid || size != 1) {   // the writer uses one byte
+                scan.damaged = !onlyZerosFollow(is, scan.end);
                 return scan;
             }
         } else {
@@ -237,7 +235,7 @@ inline StreamScan scanStreamRows(std::istream& is, const FileHeader& header,
                 is.read(reinterpret_cast<char*>(&expected), sizeof(expected));
             }
             if (!is) {
-                scan.damaged = !detail::fileEndsInRow(is, consumed, maxRowLength);
+                scan.damaged = !fileEndsInRow(is, consumed, maxRowLength);
                 return scan;
             }
             if (Checksum::compute32(row.data(), row.size()) != expected) {
@@ -255,7 +253,7 @@ inline StreamScan scanStreamRows(std::istream& is, const FileHeader& header,
 // ── The packet in which a recording ends ────────────────────────────────────
 
 /// Repeats at the end of a zero-order-hold file from which on they are reported.
-namespace detail { inline constexpr uint64_t ZERO_TAIL_WARNING_ROWS = 512; }
+inline constexpr uint64_t ZERO_TAIL_WARNING_ROWS = 512;
 
 /// Rows of an incomplete packet.
 struct RowWalk {
@@ -264,6 +262,7 @@ struct RowWalk {
     uint64_t repeats_at_end = 0;       ///< how many of the last ones are zero-order-hold repeats
     uint64_t largest_record = 0;       ///< bytes of the largest one, with its length
     bool     intact         = false;   ///< the file simply ends in this packet; else it is damaged
+    bool     zero_filled    = false;   ///< not intact, but only because zero bytes are where the packet should go on or end
 };
 
 /**
@@ -285,13 +284,13 @@ RowWalk walkCutPacket(std::istream& is, const FileHeader& header, const LayoutTy
     is.seekg(0, std::ios::end);
     const uint64_t file_size = static_cast<uint64_t>(std::streamoff(is.tellg()));
     is.setstate(std::ios::eofbit);
-    const bool ends = scan.tail.truncated && detail::fileEndsInPacket(is, scan.tail_offset, scan.rows, header.headerSize());
+    const bool ends = scan.tail.truncated && fileEndsInPacket(is, scan.tail_offset, scan.rows, header.headerSize());
     walk.intact = ends;
     const FileCodecId codec = resolveFileCodecId(header.getCompressionLevel(), header.getFlags());
     if (codec != FileCodecId::PACKET_001 && codec != FileCodecId::PACKET_LZ4_001) return walk;
 
     const bool zoh = header.hasFlag(FileFlags::ZERO_ORDER_HOLD);
-    const bool no_data = detail::dataColumnCount(layout) == 0;
+    const bool no_data = dataColumnCount(layout) == 0;
     try {
         FileCodecDispatch file_codec;
         RowCodecDispatch<LayoutType> row_codec;
@@ -308,11 +307,13 @@ RowWalk walkCutPacket(std::istream& is, const FileHeader& header, const LayoutTy
             const auto end = static_cast<uint64_t>(std::streamoff(is.tellg()));
             const bool repeat = bytes.data() == ZOH_REPEAT_SENTINEL.data();
             if (repeat && !no_data && !(zoh && walk.rows > 0)) {
-                walk.intact = false;   // zero bytes where the packet should go on or end
+                walk.intact = false;
+                walk.zero_filled = ends && onlyZerosFollow(is, walk.end);
                 return walk;
             }
             if (!repeat && !zoh && end > content_end && end < file_size) {
                 walk.intact = false;   // the row is among zero bytes, and they go on: no end marker
+                walk.zero_filled = ends;
                 return walk;
             }
             if (!repeat && decode) row_codec.deserialize(bytes, row);
@@ -328,4 +329,4 @@ RowWalk walkCutPacket(std::istream& is, const FileHeader& header, const LayoutTy
     }
 }
 
-} // namespace bcsv
+} // namespace bcsv::detail

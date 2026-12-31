@@ -270,7 +270,7 @@ TEST_F(ZstdPacketsTest, BuildWithoutZstdRefusesToRead) {
         FileHeader header;
         Layout layout;
         header.readFromBinary(in, layout);
-        EXPECT_EQ(scanPackets(in, header, header.headerSize(), false).error, NO_ZSTD_IN_BUILD);
+        EXPECT_EQ(detail::scanPackets(in, header, header.headerSize(), false).error, NO_ZSTD_IN_BUILD);
     }
 }
 

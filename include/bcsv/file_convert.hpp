@@ -35,7 +35,8 @@ namespace bcsv {
 
     namespace detail {
 
-        /// A file next to `target`; removed at the end unless it was renamed.
+        /// An empty file next to `target`, with the permissions of `target` if that exists; removed at the end
+        /// unless it was renamed.
         struct TemporaryFile {
             std::filesystem::path path;
 
@@ -44,6 +45,12 @@ namespace bcsv {
                 char suffix[32];
                 std::snprintf(suffix, sizeof(suffix), ".%08x%08x.tmp", random(), random());
                 path += suffix;
+                if (!std::ofstream(path)) throw std::runtime_error("Cannot create a file next to " + target.string());
+                std::error_code ignored;
+                const auto old = std::filesystem::status(target, ignored);
+                if (std::filesystem::exists(old)) {
+                    std::filesystem::permissions(path, old.permissions() | std::filesystem::perms::owner_write, ignored);
+                }
             }
             ~TemporaryFile() {
                 std::error_code ignored;

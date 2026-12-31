@@ -34,7 +34,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>   // mkstemp (POSIX), std::stod
+#include <cstdlib>   // std::stod
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -52,18 +52,6 @@
 #include <variant>
 #include <vector>
 #include <bcsv/bcsv.h>
-
-#ifdef __has_include
-#  if __has_include(<unistd.h>)
-#    include <sys/stat.h>  // stat, fchmod, umask
-#    include <unistd.h>
-#    define BCSV_CLI_HAS_MKSTEMP 1
-#  endif
-#endif
-
-#ifndef BCSV_CLI_HAS_MKSTEMP
-#  include <io.h>  // Windows/MSVC: _mktemp_s
-#endif
 
 namespace bcsv_cli {
 
@@ -698,48 +686,13 @@ inline bcsv::ColumnType parseColumnType(std::string s, bool allow_void = false) 
 
 // ── Crash-safe output: temp sibling for atomic rename ─────────────
 
-/// Create an empty temp file next to `target` (same directory, so the final
-/// rename stays on one filesystem) and return its path. Callers write into the
-/// temp file, then fs::rename() it over `target`; on failure they remove it.
-inline std::filesystem::path makeTempSibling(const std::filesystem::path& target,
-                                             const std::string&           prefix) {
-    const std::filesystem::path dir  = target.parent_path();
-    std::string                 tmpl = (dir / (prefix + "_XXXXXX")).string();
-#ifdef BCSV_CLI_HAS_MKSTEMP
-    int fd = mkstemp(tmpl.data());   // POSIX: creates + opens atomically
-    if (fd == -1)
-        throw std::runtime_error("Cannot create temp file in " +
-                                 (dir.empty() ? std::string(".") : dir.string()));
-    // mkstemp() makes a private file. Give it the mode of the file that it will
-    // replace, else that of any new file.
-    const mode_t mask = ::umask(0);
-    ::umask(mask);
-    struct stat old {};
-    (void)::fchmod(fd, ::stat(target.c_str(), &old) == 0 ? (old.st_mode & 0777) | S_IWUSR
-                                                         : 0666 & ~mask);
-    ::close(fd);  // writers overwrite via writer.open(..., true)
-#else
-    if (_mktemp_s(tmpl.data(), tmpl.size() + 1) != 0)  // Windows: name only (minor TOCTOU)
-        throw std::runtime_error("Cannot create temp file name in " +
-                                 (dir.empty() ? std::string(".") : dir.string()));
-#endif
-    return std::filesystem::path(tmpl);
-}
-
 /// Let write(temp_path) create a file beside `target`, then rename it over
 /// `target`. If it throws, the temp file is removed and `target` stays as it was.
 template<typename Write>
-void writeViaTemp(const std::filesystem::path& target, const std::string& prefix,
-                  Write&& write) {
-    const std::filesystem::path tmp = makeTempSibling(target, prefix);
-    try {
-        write(tmp);
-        std::filesystem::rename(tmp, target);
-    } catch (...) {
-        std::error_code ec;
-        std::filesystem::remove(tmp, ec);
-        throw;
-    }
+void writeViaTemp(const std::filesystem::path& target, Write&& write) {
+    const bcsv::detail::TemporaryFile tmp(target);
+    write(tmp.path);
+    std::filesystem::rename(tmp.path, target);
 }
 
 } // namespace bcsv_cli

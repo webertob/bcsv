@@ -220,6 +220,9 @@ public:
         return packet_boundary_crossed_;
     }
 
+    /// First row of the current packet, by its header (0 if there is none).
+    uint64_t packetFirstRow() const noexcept { return packet_first_row_; }
+
     void reset() noexcept {
         packet_hash_.reset();
         packet_size_ = 0;
@@ -411,15 +414,14 @@ protected:
         return true;
     }
 
-    /// Whether a packet that seems to be cut is all there: its terminator is in the right place, so the
-    /// length of a row is wrong, or it has the right checksum if only the terminator is wrong.
+    /// Whether a packet that seems to be cut is all there, and only its terminator is damaged: then it has
+    /// the right checksum. A damaged row length cannot be told from a cut: rows can hold any bytes.
     static bool wholeDespiteALength(std::istream& is, uint64_t payloadStart) {
         return detail::wholeDespiteItsSize(is, payloadStart, UINT32_MAX, [](std::span<const std::byte> data) {
             uint64_t terminator = 0;
             const size_t size = vleEncode<uint64_t, true>(PCKT_TERMINATOR, &terminator, sizeof(terminator));
             if (data.size() < size + sizeof(uint64_t)) return false;
             const size_t rows = data.size() - size - sizeof(uint64_t);
-            if (std::memcmp(data.data() + rows, &terminator, size) == 0) return true;
             Checksum::Streaming hash;
             hash.update(data.first(rows));
             hash.update(&terminator, size);

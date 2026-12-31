@@ -816,7 +816,7 @@ int main(int argc, char* argv[]) {
             // Crash-safe for -o and --in-place: a failure midway (e.g. an unparseable
             // forced string) never destroys an existing file.
             const auto apply = [&](const fs::path& target) {
-                bcsv_cli::writeViaTemp(target, "bcsvCast", [&](const fs::path& tmp) {
+                bcsv_cli::writeViaTemp(target, [&](const fs::path& tmp) {
                     applyPlan(config.input_file, tmp.string(), plan, config.tolerance,
                               flags, comp, block_size_kb, config.verbose);
                 });

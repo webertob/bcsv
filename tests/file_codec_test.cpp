@@ -715,7 +715,7 @@ TEST_F(FileCodecTest, ScanPacketsReportsUnsupportedBatchCodec) {
     FileHeader header(1, 1);
     header.setFlags(FileFlags::BATCH_COMPRESS);
     std::istringstream is(std::string(), std::ios::binary);
-    const auto report = scanPackets(is, header, 0, false);
+    const auto report = detail::scanPackets(is, header, 0, false);
     EXPECT_FALSE(report.error.empty());
     EXPECT_TRUE(report.index.empty());
     EXPECT_EQ(report.rows, 0u);
