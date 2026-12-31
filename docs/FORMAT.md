@@ -2,7 +2,7 @@
 
 This is the reference for writing a decoder, complete in itself: what 1.6 writes, and every older file that a 1.6 program must read. Reasons are in the [ADRs](adr/README.md), not here.
 
-**Status:** draft for 1.6.0; final when rc.1 is tagged. The hex examples are test vectors.
+**Status:** final for 1.6.0, frozen with 1.6.0-rc.1. The hex examples are test vectors.
 
 ## 1. Conventions
 

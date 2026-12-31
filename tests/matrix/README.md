@@ -9,7 +9,7 @@ so the suites meet in committed fixtures: each writer must reproduce them, each 
 | `files/<row codec>_<file codec>.bcsv` | those rows with metadata, creation time 1700000000, packet size 64 KiB, `flush()` after row 8 |
 | `files/…_plain.bcsv` | without metadata |
 | `files/<row codec>_v15.bcsv` | `<row codec>_packet` downgraded to 1.5: metadata dropped, small floats as FLOAT |
-| `golden.tsv` | rows and digests of every file in `tests/golden/data` |
+| `golden.tsv` | rows and digests of every file in `tests/golden/data`; `1.6.0-rc.1` there holds copies of `files/`, frozen with the format: never regenerate them |
 
 Uncompressed and zstd files are compared byte by byte (invariant 12), except for the patch byte of the version and the
 header checksum, which change with a patch release. LZ4 files are compared by value.
