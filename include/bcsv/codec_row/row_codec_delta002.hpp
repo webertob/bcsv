@@ -854,7 +854,7 @@ RowCodecDelta002<LayoutStatic<ColumnTypes...>>::serialize(
     }
 
     // Write header to buffer
-    std::memcpy(buffer.data(), row_header_.data(), headBytes);
+    if constexpr (TOTAL_HEADER_BITS > 0) std::memcpy(buffer.data(), row_header_.data(), headBytes);   // memcpy takes no null pointer
 
     // Bulk-copy current row into prev state (single tuple assignment)
     prev_data_ = row.data_;
@@ -877,7 +877,7 @@ void RowCodecDelta002<LayoutStatic<ColumnTypes...>>::deserialize(
         throw std::runtime_error(
             "RowCodecDelta002::deserialize() failed! Buffer too small for head Bitset.");
 
-    std::memcpy(row_header_.data(), buffer.data(), headBytes);
+    if constexpr (TOTAL_HEADER_BITS > 0) std::memcpy(row_header_.data(), buffer.data(), headBytes);
 
     // ── First-row state initialisation ───────────────────────────────────
     if (rows_seen_ == 0) {

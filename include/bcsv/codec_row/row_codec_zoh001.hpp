@@ -424,7 +424,7 @@ RowCodecZoH001<LayoutStatic<ColumnTypes...>>::serialize(
         size_t writeOff = bufferSizeOld + headerSize;
         serializeAllInOrder<0>(row, buffer, writeOff);
 
-        std::memcpy(buffer.data() + bufferSizeOld, row_header_.data(), headerSize);
+        if constexpr (COLUMN_COUNT > 0) std::memcpy(buffer.data() + bufferSizeOld, row_header_.data(), headerSize);   // memcpy takes no null pointer
 
         // Bulk-copy current row to prev (tuple assignment)
         prev_data_ = row.data_;
@@ -467,7 +467,7 @@ RowCodecZoH001<LayoutStatic<ColumnTypes...>>::serialize(
     size_t writeOff = bufferSizeOld + row_header_.sizeBytes();
     serializeInOrder<0>(row, buffer, writeOff);
 
-    std::memcpy(buffer.data() + bufferSizeOld, row_header_.data(), row_header_.sizeBytes());
+    if constexpr (COLUMN_COUNT > 0) std::memcpy(buffer.data() + bufferSizeOld, row_header_.data(), row_header_.sizeBytes());
 
     return {buffer.data() + bufferSizeOld, buffer.size() - bufferSizeOld};
 }
@@ -552,7 +552,7 @@ void RowCodecZoH001<LayoutStatic<ColumnTypes...>>::deserialize(
         throw std::runtime_error(
             "RowCodecZoH001::deserialize() failed! Buffer too small for head Bitset.");
     }
-    std::memcpy(row_header_.data(), buffer.data(), row_header_.sizeBytes());
+    if constexpr (COLUMN_COUNT > 0) std::memcpy(row_header_.data(), buffer.data(), row_header_.sizeBytes());
 
     // Extract bool values from header (matching the if constexpr pattern used in serialize)
     [&]<size_t... I>(std::index_sequence<I...>) {
