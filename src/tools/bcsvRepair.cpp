@@ -369,9 +369,9 @@ static bcsv::ByteBuffer metadataOfDamagedFooter(const std::string& path, uint64_
     is.seekg(static_cast<std::streamoff>(offset));
     if (!is.read(reinterpret_cast<char*>(&magic), sizeof(magic)) || magic != bcsv::FOOTER_BID2_MAGIC) return {};
     try {
-        const auto section = bcsv::readSection(is, bcsv::SectionId::METADATA, bcsv::MAX_METADATA_BYTES,
+        const auto section = bcsv::detail::readSection(is, bcsv::detail::SectionId::METADATA, bcsv::MAX_METADATA_BYTES,
                                                file_size - offset - sizeof(magic));
-        bcsv::Metadata::decode(bcsv::decodeSection(section, bcsv::SectionId::METADATA));
+        bcsv::Metadata::decode(bcsv::detail::decodeSection(section, bcsv::detail::SectionId::METADATA));
         return section;
     } catch (const std::runtime_error&) {
         return {};

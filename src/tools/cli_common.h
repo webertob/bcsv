@@ -509,7 +509,7 @@ inline std::string sectionSummary(const std::string& path, const bcsv::Reader<bc
             std::ifstream is(path, std::ios::binary);
             is.seekg(bcsv::FileHeader::FIXED_HEADER_SIZE + 8);
             is.read(reinterpret_cast<char*>(&stored), sizeof(stored));
-            schema = bcsv::SectionHead::SIZE + stored + bcsv::SectionHead::CHECKSUM_SIZE;
+            schema = bcsv::detail::SectionHead::SIZE + stored + bcsv::detail::SectionHead::CHECKSUM_SIZE;
         } else {
             for (size_t i = 0; i < reader.layout().columnCount(); ++i)
                 schema += 3 + reader.layout().columnName(i).size();

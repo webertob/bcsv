@@ -21,7 +21,7 @@
 /// Makes the checksum of the section at `at` right, if the section lies in `file`.
 /// Returns the offset behind the section, or the size of the file.
 inline size_t repairSection(std::string& file, size_t at) {
-    using bcsv::SectionHead;
+    using bcsv::detail::SectionHead;
     uint32_t stored = 0;
     if (at > file.size() || file.size() - at < SectionHead::SIZE) return file.size();
     std::memcpy(&stored, &file[at + 8], sizeof(stored));

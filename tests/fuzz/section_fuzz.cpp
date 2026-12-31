@@ -22,6 +22,10 @@
 #include <cstdlib>
 
 using namespace bcsv;
+using bcsv::detail::SectionHead;
+using bcsv::detail::SectionId;
+using bcsv::detail::decodeSection;
+using bcsv::detail::encodeSection;
 
 namespace {
 
