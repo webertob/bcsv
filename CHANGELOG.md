@@ -65,8 +65,8 @@ reads which file: [docs/MIGRATION_1.6.md](docs/MIGRATION_1.6.md). The format:
   `pybcsv.convert_file()`, `BcsvFile.Convert` and the tool `bcsvConvert` write a
   file again with other codecs or metadata, as 1.6 or as a file that every 1.5
   program reads. A file that is replaced keeps its permissions.
-  Without new codecs the data is copied, at more than 1 GB/s with two threads
-  ([figures](benchmark/BENCHMARK_REPORT_1.6.0.md#8-conversion)).
+  Without new codecs the data is copied, checked on a second thread
+  ([speed](benchmark/BENCHMARK_REPORT_1.6.0.md#8-conversion)).
 - **Header checksum** and **compressed column names and types**. A damaged header
   is now an error; up to 1.5 a flipped bit in a column type gave wrong values.
   A file grows by 4 bytes unless the compressed names save more.
