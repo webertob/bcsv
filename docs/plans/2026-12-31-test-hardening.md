@@ -1,10 +1,10 @@
 # BCSV — Test & MSVC Build Hardening Plan
 
-**Date:** 2026-12-31  
-**Status:** Draft — iteration 0 (review pending)  
-**Primary branch:** `quality/test-hardening-1.6.0` (base `origin/ci/1.6.0-diag2` @ `a8a3e11`)  
-**Mirror branch:** `quality/test-hardening-1.5.28` (base `origin/ci/1.5.28` @ `7a71d07`)  
-**PR targets (draft):** `quality/test-hardening-1.6.0` → `ci/1.6.0-diag2`; `quality/test-hardening-1.5.28` → `ci/1.5.28`  
+**Date:** 2026-12-31
+**Status:** Draft — iteration 1 (review round 1 incorporated; round 2 pending)
+**Primary branch:** `quality/test-hardening-1.6.0` (base `origin/ci/1.6.0-diag2` @ `a8a3e11`) — pushed as `6316049`, tracks `origin/quality/test-hardening-1.6.0`
+**Mirror branch:** `quality/test-hardening-1.5.28` (base `origin/ci/1.5.28` @ `7a71d07`) — created, to be pushed explicitly
+**PR targets (provisional):** `quality/test-hardening-1.6.0` → `ci/1.6.0-diag2`; `quality/test-hardening-1.5.28` → `ci/1.5.28`. **Final target is `master`** per `CONTRIBUTING.md`; `ci/*` PRs are interim while those branches are active and require maintainer confirmation that PRs into `ci/*` are wanted and that those branches will be merged forward (see §3.1).
 **Origin of findings:** Windows evaluation of 1.5.25 / 1.5.28 / 1.6.0-dev (MSVC 19.44.35228 + MSVC 19.52.37029, Intel Ultra 7 165H, 22 threads, 31.5 GB RAM, Windows 11 10.0.26300).
 
 ---
@@ -15,277 +15,280 @@ Make the Windows build and test suite **release-grade** for the active 1.5.28 an
 
 Done means:
 
-1. **MSVC 19.44 (VS 2022 17.14, the documented minimum toolchain) builds the current trees with the default `/W4 /WX`** — including the benchmark harnesses (`bench_macro_datasets`, `bench_codec_compare`), on 1.6.0 and 1.5.28.
-2. **A full Windows test run is green with no unexplained skips** (`ctest` including gtest discovery + tools + pytest; gtest itself green; zero timing flakes).
-3. **Tests are deterministic and cwd/tool-path independent**: no wall-clock competition assertions; no `_popen` shell-quoting; no relative `tmp/` scratch; subprocess output decoded as UTF-8.
+1. **MSVC 19.44 (VS 2022 17.14, the documented minimum toolchain) builds the current trees with the default `/W4 /WX`** — all targets including the benchmark harnesses (`bench_macro_datasets`, `bench_codec_compare`), on 1.6.0 and 1.5.28.
+2. **A full Windows test run is green with no unexplained skips**: `bcsv_gtest` 0 failed and 0 unexpected skips (only checked-in, platform/config-keyed allowlist entries), CTest 0 failed (`--no-tests=error`), pytest JUnit 0 failed and 0 unexpected skips, zero timing flakes.
+3. **Tests are deterministic and cwd/tool-path independent**: no wall-clock competition assertions; no `_popen`/`std::system` shell quoting; no relative `tmp/`/`bcsv_test_files/` scratch; subprocess output decoded as UTF-8.
 4. **The UTF-8 JSON sanitizer has direct unit coverage** on both branches; Windows runs the JSON control-character test instead of skipping it.
-5. **All changes are mirrored to the 1.5.28 branch** (common subset), continuously merged with `origin/ci/1.6.0-diag2` and `origin/ci/1.5.28`, pushed frequently, and proposed as PRs against the two active integration branches. No direct pushes to `ci/*` or `master`, no tag changes.
-6. **The release gate is documented and enforceable**: build matrix, required dependencies, skip allowlist, and a script that fails on unexpected skips.
+5. **All changes are mirrored to the 1.5.28 branch** (common subset), continuously merged with `origin/ci/1.6.0-diag2` and `origin/ci/1.5.28`, pushed frequently, and proposed as PRs against the active integration branches then carried to `master` when they land (or re-targeted if `ci/*` disappears) — with maintainer confirmation of the PR base. No direct pushes to `ci/*` or `master`, no tag changes.
+6. **The release gate is documented and enforceable**: build matrix, required dependencies, skip allowlist, per-platform expected test counts, and a self-tested script that fails on unexpected skips, deselection, missing suites and stale allowlist entries.
 7. **Approved by reviewers** (recorded in §10) and verified on Linux (HeavyHitter) in addition to local Windows.
 
-Non-goals: new features, performance tuning, rewriting the benchmark methodology, C#/Unity runtime execution on Windows (no Unity runtime here), 2.0.0, changing the 1.5.25 tag or any release tag.
+Non-goals: new features, performance tuning, rewriting benchmark methodology, C#/Unity runtime execution on Windows (no Unity runtime here), 2.0.0, changing the 1.5.25 tag or any release tag.
 
 ---
 
 ## 2. Evidence base (findings)
 
-Measured in the Windows evaluation; full logs in `tmp/` on the evaluation machine and summarised below so the plan is self-contained. All findings were re-checked against the branch tips fetched on 2026-12-31 unless marked.
+Measured in the Windows evaluation (logs in `tmp/` on the evaluation machine; key facts repeated here so the plan is self-contained) and re-checked against the branch tips fetched on 2026-12-31, plus round-1 reviewer probes. Upstream moved several times during the review session.
 
 | ID | Sev | Finding | Evidence | Status on latest tips (`a8a3e11` / `7a71d07`) | Workstream |
 |---|---|---|---|---|---|
-| **B1** | P0 | MSVC 19.44 cannot build 1.5.28 / 1.6.0 with default `/WX`: `C4702 unreachable code` at `include/bcsv/layout.h:401` (`LayoutStatic::columnName`) when `LayoutStatic<>` is instantiated (`tests/defects_1528_test.cpp`), reported as `error C2220`. | 1.5.28 `msvc1944` exit 12; 1.6.0-dev `msvc1944` exit 12; `msvc1952` clean. | **Still present** — `layout.h:401` identical on both tips. | W1 |
-| **B2** | P0 | MSVC 19.44 cannot compile `benchmark/src/bench_macro_datasets.cpp` or `bench_codec_compare.cpp`: `fatal error C1202: recursive type or function dependency context too complex` at `std::tuple<…42 types…>` (LayoutStatic / RowStatic visit instantiation). With `BCSV_WERROR=OFF` the rest of the tree builds. | 1.5.28 and 1.6.0-dev `msvc1944`; `msvc1952` clean. | **Likely still present** — re-verify after merging fresh tips (harness may have changed in rc.1); no known fix in log. | W2 |
-| **B3** | P0 (hist.) | 1.6.0-dev snapshot lost the JSON UTF-8 sanitizer during a refactor (`a32e445`): `bcsvValidate --json` emitted raw `0xFF`, invalid UTF-8 JSON, while no test existed on that branch. 1.5.28 snapshot emitted valid `\ufffd`-escaped JSON. 1.5.28 Python test failed only because `run_tool` decoded stdout with the Windows locale (cp1252), turning `é` into `Ã©`. | Raw-byte probe: 1.5.28 `{"name": "\\ufffd\xc3\xa9d"…}`, 1.6.0 snapshot `{"name": "\xff\xc3\xa9d"…}`. | **Resolved upstream**: 1.6.0 tip contains `92c435e` (fix) + `ccf705b` (`encoding="utf-8"`); 1.5.28 has `e745516` + `1a37acd`. **No unit test for `jsonEscape` on either branch.** | W4 |
-| **B4** | P2 (hist.) | 1.5.25 is broken with MSVC 19.52: `FixedBitsetTest.Modifiers_Reset` fails due to an MSVC 19.52 codegen defect (`Bitset::Reference::operator bool` constant-folds `true`); 1.5.25's Windows gtest is also red because its `_popen`-based tool runner mangles quoted paths. | 1.5.25 `msvc1952` gtest 917/1008; workaround `2fa1455` present in 1.5.28/1.6.0. | Not fixable in released 1.5.25 without a hotfix; 1.5.26+ fixed. Needs release-note / known-issue note. | W8 |
-| **T1** | P1 | `DirectAccessTest.Perf_HeadVsSequential` and `Perf_TailVsSequential` are one-shot wall-clock assertions; they fail in isolation on every build on this laptop (3/3). Probe shows the failure is cold-file open cost: direct HEAD total 10.6 ms = open 8.6 ms + packet load 1.7 ms + 99 rows 13 µs; warm open 0.18 ms; warm direct TAIL 1.1 ms vs sequential 7.5 ms. `Perf_CentralSlice_Delta` asserts nothing. | 1.6.0 m1952 full gtest 3000/3000 passed; m1944 failed `Perf_HeadVsSequential`; isolated reruns fail all builds. | **Still present** on both tips. | W5 |
+| **B1** | P0 | MSVC 19.44 cannot build 1.5.28 / 1.6.0 with default `/WX`: `C4702 unreachable code` at `include/bcsv/layout.h:401` (`LayoutStatic::columnName`) when `LayoutStatic<>` is instantiated (`tests/defects_1528_test.cpp`), reported as `error C2220`. | 1.5.28 `msvc1944` exit 12; 1.6.0-dev `msvc1944` exit 12; `msvc1952` clean. Review: `RANGE_CHECKING=true`, `checkRange` always throws for zero columns; exactly one warning in that TU. Latent same-pattern site: `LayoutStatic::operator==` (`layout.hpp:743-745` / ~`738-741`). | **Still present** — `layout.h:401` identical on both tips. | W1 |
+| **B2** | P0 | MSVC 19.44: `bench_macro_datasets.cpp` and `bench_codec_compare.cpp` fail `fatal error C1202` (recursive template dependency at `std::tuple`). **Reviewed root cause (confirmed on both tips):** only `RtlWaveformLayoutStatic` (290 columns: 2×u64 + 256×bool + 16×u8 + 8×u16 + 4×u32 + 4×u64) fails; the “41-type tuple” in the error is the remaining suffix of the 290-element tuple base chain. Failing operations: `RowStatic` copy/move constructors (`row.h:592-593`, defaulted recursive `std::tuple` ctor) and copy constructors of `RowCodecZoH001<L>`/`RowCodecDelta002<L>` (tuple members; `row_codec_zoh001.h:277`, `row_codec_delta002.h:233,364-365`). Paths: `bench::toStaticPool` (`std::vector<RowStatic<L>>::reserve/emplace_back` → move ctor) and `RowCodecDispatch<L>::bind<Codec>` clone (`row_codec_dispatch.h:160`; 1.5.28 `cloneZoH`/`cloneDelta` `:255,275`). **`Reader<RtlWaveformLayoutStatic>` cannot be instantiated at all on 19.44** — library compile bug, not just harness. All other 14 layouts compile clean. | Reproduced on `a8a3e11` and `7a71d07` with MSVC 19.44.35228 (a 10-line TU fails in ~58 s); `msvc1952` clean. 1.5.28 harness is the same refactored harness (`bench_macro_datasets.cpp` + `bench_static_layouts.hpp` byte-identical on both branches; `bench_round_trip.hpp` differs by 2 lines, `bench_codec_compare.cpp` by 2 comment lines; `bench_gate_workloads` only on 1.6.0). | **Still present on both tips.** | W2 |
+| **B3** | P0 (hist.) | 1.6.0-dev snapshot lost the JSON UTF-8 sanitizer during a refactor (`a32e445`): `bcsvValidate --json` emitted raw `0xFF`, invalid UTF-8 JSON, while no test existed on that branch. 1.5.28 snapshot emitted valid `\ufffd`-escaped JSON; its Python test failed only because `run_tool` decoded stdout with the Windows locale (cp1252), turning `é` into `Ã©`. | Raw-byte probe: 1.5.28 `{"name": "\\ufffd\xc3\xa9d"…}`, 1.6.0 snapshot `{"name": "\xff\xc3\xa9d"…}`. | **Resolved upstream:** 1.6.0 tip has `92c435e` (fix) + `ccf705b` (`encoding="utf-8"`); 1.5.28 has `e745516` + `1a37acd`; `src/shared/json_escape.h` is byte-identical on both tips (has `isUtf8` + `\ufffd` sanitizer). **No unit test for `jsonEscape` on either branch.** | W4 |
+| **B4** | P2 (hist.) | 1.5.25 is broken with MSVC 19.52: `FixedBitsetTest.Modifiers_Reset` fails due to an MSVC 19.52 codegen defect (`Bitset::Reference::operator bool` constant-folds `true`); 1.5.25's Windows gtest is also red because its `_popen`-based tool runner mangles quoted paths. | 1.5.25 `msvc1952` gtest 917/1008; workaround `2fa1455` present in 1.5.28/1.6.0. | Not fixable in released 1.5.25 without a hotfix; 1.5.26+ fixed. Needs release-note / known-issue note. Also verify `bcsv_old_*` compat binaries built from 1.5.25/1.5.27 tags under MSVC 19.52 (W7). | W8, W7 |
+| **T1** | P1 | `DirectAccessTest.Perf_HeadVsSequential`/`Perf_TailVsSequential` are one-shot wall-clock assertions; they fail in isolation on every build on this laptop (3/3). Probe: direct HEAD total 10.6 ms = cold open 8.6 ms + packet load 1.7 ms + 99 rows 13 µs; warm open 0.18 ms; warm direct TAIL 1.1 ms vs sequential 7.5 ms. `Perf_CentralSlice_Delta` asserts nothing. | 1.6.0 m1952 full gtest 3000/3000 passed; m1944 failed `Perf_HeadVsSequential`; isolated reruns fail all builds. | **Still present** on both tips. | W5 |
 | **T2** | P1 | Tool-spawning C++ tests use `_popen("tool" -i "path" … 2>NUL")`: cmd.exe quote stripping breaks quoted paths (exit 1, "The system cannot find the path specified"). Tools were fine (manual `bcsvRepair --dry-run` exit 0). 1.5.28/1.6.0 add an extra quote wrapper (workaround). | 1.5.25 9× `UnclosedFileTest.RepairFooterMatchesSequentialAndDryRun/*` failures; fixed test in 1.5.28. | Workaround present; **no argv-based runner**. | W3 |
-| **T3** | P1 | Tool lookup and scratch directories depend on the process working directory: `test_cast.cpp` searches `current_path()/bin`, `../bin`, `build/ninja-*`, writes `tmp/<suite>_<test>`; running `bcsv_gtest.exe` from repo root produced 90 bogus failures with the same binaries that pass under CTest's `WORKING_DIRECTORY=<build>/tests`. Other fixtures also use relative `tmp/`. | 1.5.25 first run: 81 `CastTest` + 9 `UnclosedFileTest` false failures. | Likely still present; needs audit on current tips. | W3 |
-| **T4** | P1 | Skipped tests hide coverage: (a) `InterruptedFileTest.{Footer,MissingOrDoubledPacket}` skip for stream codecs (14 skips in 1.6.0, 12 in 1.5.28); (b) full-disk tests skipped on Windows (`no /dev/full`, Python `resource`/`/dev/full`); (c) `test_json_output_with_control_characters` skipped on Windows because of the file name; (d) old-reader tests silently skip if reference binaries are absent; (e) `pytest_parquet_tools`, `pytest_publishing_guards` skip if pybcsv/pyarrow/PyYAML absent. | 1.5.28: 13 gtest skips + 10 pytest skips. 1.6.0: 15 gtest skips + 2 CTest skips + pytest skips. | Expect same on both tips (re-verify). | W7 (a,d,e), W4 (c), W6 (b) |
-| **T5** | P1 | Other timing/name problems: `LayoutSyncTest.SetColumns_DuplicatesTakeLinearTime` asserts `< 1.0 s`; `BCSVTestSuite.Performance_FlexibleVsStatic` asserts no performance (only file sizes and `time > 0`). | Source review of tests. | Present. | W5 |
-| **T6** | P2 | Write-failure coverage is POSIX-only; `CsvWriter` has a portable `open(std::ostream&)` hook that is not exploited; `Writer` has no stream seam, so full-disk footer-flush checks for tools are untested on Windows. | `csv_writer.h:89`; `writer.h` only file open; `test_cli_tools.py` `_run_limited` uses `resource` (POSIX only). | Present; add portable CsvWriter test + decision/gap note for Writer/tools. | W6 |
-| **P1** | P1 | No effective Windows release gate: 1.5.25 was tagged with a red Windows gtest suite (real MSVC 19.52 bug + broken harness + timing tests); 1.6.0 lost a feature fix and its test during branch divergence; skips are not audited. | Evaluation results; branch history. | Process gap. | W7, W8, §4–§5 |
-| **P2** | P2 | Tag/fetch hazard: local annotated tag `v1.6.0-rc.0` (object `9fdce0a`) points to commit `ccf705b`, while `origin` has `v1.6.0-rc.0` → `32925e0`; plain `git fetch --tags` fails with "would clobber existing tag". Another session is active in this clone. | `git cat-file -p v1.6.0-rc.0`; `git ls-remote --tags origin`; fetch rejected. | Ongoing while branches are active. | §4, W8 |
+| **T3** | P1 | Tool lookup and scratch depend on working directory: `test_cast.cpp` searches `current_path()/bin`, `../bin`, `build/ninja-*`, writes `tmp/<suite>_<test>`; other fixtures use relative `tmp/`; `bcsv_comprehensive_test.cpp:108`, `codec_dispatch_test.cpp:70`, `direct_access_test.cpp:61` write `bcsv_test_files/` (root workspace already has a stray `bcsv_test_files/codec_dispatch`). Review also found `tests/v16/csv_cell_test.cpp:201-214` still uses `std::system()` with the cmd.exe quote workaround. | 1.5.25 first run from repo root: 81 `CastTest` + 9 `UnclosedFileTest` false failures; source review list above. | Likely still present; audit on current tips. | W3 (except direct_access/comprehensive scratch → W5) |
+| **T4** | P1 | Skipped tests hide coverage. **Complete inventory (reviewed):** (a) `InterruptedFileTest.{Footer,MissingOrDoubledPacket}` skip for stream codecs — 14 skips on 1.6.0 (7 stream cases incl. `Stream_DeltaSparse` × 2), 12 on 1.5.28 (6 × 2); split preserves executed coverage (`8×14+6×7=154` vs `8×21−14=154` on 1.6.0; `8×9+6×6=108` vs `8×15−12=108` on 1.5.28); (b) Windows full-disk: `RepairTest.CopyToAFullDiskFails` (`no /dev/full`) is the only remaining runtime gtest skip after the split; disk-full tests in `flush_async`, `format_hardening`, `batch_codec_recovery` are `#ifdef __linux__` (compiled out, invisible to skip auditing); Python has 3 `pytest.importorskip("resource")` sites (3 `TestRepairDiskFull` incl. `no_footer` fixture, 1 `TestCsvDiskFull` file test, 4 parametrized `test_to_stdout` cases = 8 tests) and `/dev/full` skips; (c) `test_json_output_with_control_characters` skipped on Windows (`skipif os.name == "nt"`, file name); (d) old-reader tests skip if reference binaries absent — 6 `OldReader.*` + `v16/file_convert_test.cpp:419`; existing `BCSV_REQUIRE_OLD_READER` (singular) at `tests/compat/CMakeLists.txt:7`, default OFF, already ON in `ci.yml` for Linux; (e) `pytest_parquet_tools`, `pytest_publishing_guards` module-level skips; (f) other skips: `TestFileModes` (POSIX file modes), `test_versions.py` `stamped_tree` (`test_update_version_*` skip on Windows), 6 `@posix_only` tests in `benchmark/tests/test_benchmark_tools.py`, `charconv_compat_test` 3 locale skips (HeavyHitter may need `de_DE.UTF-8`/`fr_FR.UTF-8`), sanitizer/32-bit allocation skips, zstd/batch-disabled skips, `csv_cell`/golden tool-missing skips. | 1.5.28: 13 gtest skips + 10 pytest skips. 1.6.0: 15 gtest skips + 2 CTest skips + pytest skips. | Expect same on both tips (re-verify). | W7 (a,d,e,f), W4 (c), W6 (b) |
+| **T5** | P1 | Other timing/name problems: `LayoutSyncTest.SetColumns_DuplicatesTakeLinearTime` asserts `< 1.0 s`; `BCSVTestSuite.Performance_FlexibleVsStatic` asserts no performance (only equal file sizes and `time > 0`, does not compare layout/rows). **Additional wall-clock assertions found in review:** `VectorizedPerformanceTest.CompareIndividualVsBulk` (`vectorized_access_test.cpp`, `EXPECT_LE(duration_bulk, duration_individual * 2.0)`) and `UnclosedFileTest.RebuildIndexesTheCompleteRows` (`unclosed_file_test.cpp:322-326`, `EXPECT_LT(ms, 5000)` after `rebuildWithin(…, 20s)` whose timeout calls `_Exit(1)` and would abort a directly-run gtest binary). | Source review of tests. | Present. | W5 (W7 for unclosed rebuild bound) |
+| **T6** | P2 | Write-failure coverage is POSIX-only; `CsvWriter` has a portable `open(std::ostream&)` hook not exploited (close() flushes, tests `fail()`, clears and throws; `writeRow()`/`writeHeader()` do not check stream state); `Writer` has no stream seam; Windows full-disk footer-flush checks for tools untested. `bcsvHead`/`bcsvTail` have no output-file option (stdout only); `Writer::open`/`CsvWriter::open(path)` pre-check parent/permissions and open/truncate, and Writer needs `tellp()` for the packet index — a `\\.\pipe\…` path is unlikely to work. | `csv_writer.h:89`, `csv_writer.hpp` close semantics; `test_cli_tools.py` `_run_limited` uses `resource` (POSIX only). | Present; add portable CsvWriter test + re-scoped stdout-pipe spike/gap note. | W6 |
+| **T7** | P1 | Skip-audit blind spots: `gtest_discover_tests` runs each case as its own CTest process; `GTEST_SKIP` exits 0 so CTest JUnit reports **Passed**, not skipped. pytest internal skips are likewise invisible in `ctest --output-junit`; `PYTEST_ADDOPTS=-k 'not zstd'` deselection could make a “zero skips” check pass while tests do not run; `pytest_cli_tools` lacks `SKIP_RETURN_CODE` while `conftest.py` skips if binaries are not found (`BCSV_BUILD_DIR` must always be set); `helpers.py` turns any tool stderr containing `BCSV_ENABLE_BATCH_CODEC=OFF` into a skip; `ctest -j` can overlap timing tests; `#ifdef __linux__` tests are compiled out and invisible to skip auditing; `ctest --output-junit` needs CMake ≥ 3.21 while project minimum is 3.20. | Reviewer analysis of CMake/test harness. | Present. | W7, §6, §7 |
+| **P1** | P1 | No effective Windows release gate: 1.5.25 was tagged with a red Windows gtest suite (real MSVC 19.52 bug + broken harness + timing tests); 1.6.0 lost a feature fix and its test during branch divergence; skips are not audited. | Evaluation results; branch history. | Process gap. | W7, W8, §3–§7 |
+| **P2** | P2 | Tag/fetch hazard: local annotated tag `v1.6.0-rc.0` (object `9fdce0a`) points to commit `ccf705b`, while `origin` has `v1.6.0-rc.0` (object `162b841`) → commit `32925e0`; plain `git fetch --tags` fails "would clobber existing tag". Another session is active in this clone. `GetGitVersion.cmake` only fails on an exact tag on HEAD, so dev builds are safe; `git describe` prints misleading `v1.6.0-rc.0-28-g…`. | `git cat-file -p v1.6.0-rc.0`; `git ls-remote --tags origin`; fetch rejected. | Ongoing while branches are active. **Report this evidence to maintainers now** (PR description / comment); release manager fixes tags. | §3, W8 |
 
 Supporting facts:
 
 - Test counts (snapshot): 1.5.25 1008 gtest; 1.5.28 1248 gtest / 1270 ctest; 1.6.0 3015 gtest / 3040 ctest. gtest wall time per build 37 s → ~400 s → ~975 s (subprocess-heavy tests).
 - Performance lanes showed 1.6.0 flat/dense read median −22% vs 1.5.25 and serialize/deserialize roughly 2× faster; no perf work in this plan except ensuring the benchmark harness compiles everywhere.
 - HeavyHitter is reachable over SSH (Linux x86_64, GCC 16.2.1, Clang 23.1.7, cmake, ninja, python3, jobgate; `~/ws/bcsv` exists at `master`, SSH remote to GitHub works).
-- `xavier` (192.168.178.79) and `xavier2` (192.168.178.92) resolve but SSH pubkey auth was denied for the tried usernames; they are optional for ARM/Linux smoke tests once credentials are supplied.
+- `xavier` (192.168.178.79) and `xavier2` (192.168.178.92) resolve but SSH public-key auth was denied for the tested usernames; optional for ARM/Linux smoke tests once credentials are supplied (ask user now; non-blocking).
 
 ---
 
 ## 3. Branch, merge and transparency protocol
 
-The 1.5.28 and 1.6.0 branches are actively moving (`origin/ci/1.5.28` at `7a71d07`, `origin/ci/1.6.0-diag2` at `a8a3e11` at plan time). Our work lives on its own branches and must be re-synced frequently.
+The 1.5.28 and 1.6.0 branches are actively moving (`origin/ci/1.5.28` at `7a71d07`, `origin/ci/1.6.0-diag2` at `a8a3e11` at plan time — upstream moved several times during the review session). Our work lives on its own branches and must be re-synced frequently.
 
-### 3.1 Branches
+### 3.1 Branches, PR base and what must never be touched
 
 | Purpose | Branch | Base | PR target |
 |---|---|---|---|
-| Primary work | `quality/test-hardening-1.6.0` | `origin/ci/1.6.0-diag2` | `ci/1.6.0-diag2` |
-| Mirror / port | `quality/test-hardening-1.5.28` | `origin/ci/1.5.28` | `ci/1.5.28` |
-| Per-workstream (optional) | `quality/ws-<id>-<short>` | current primary tip | merged into primary by integrator |
+| Primary work | `quality/test-hardening-1.6.0` | `origin/ci/1.6.0-diag2` | `ci/1.6.0-diag2` (interim) → `master` (final, per `CONTRIBUTING.md`) |
+| Mirror / port | `quality/test-hardening-1.5.28` | `origin/ci/1.5.28` | `ci/1.5.28` (interim) → `master` (final) |
+| Per-workstream | `quality/ws-<id>-1.6.0` (optional `…-1.5.28` via integrator) | current primary tip | merged into primary by integrator; never pushed to `ci/*` |
 
-- Worktrees: `tmp/worktrees/hardening-1.6.0` and `tmp/worktrees/hardening-1.5.28`. Do not switch or modify `C:/ws/bcsv` (other session active there) or existing `tmp/wt/*` worktrees.
-- `git branch --unset-upstream` is done on both branches so an implicit `git push` cannot target an active `ci/*` branch. Always push explicitly:
-  `git push origin quality/test-hardening-1.6.0` (and `…-1.5.28`).
-- Never push to `ci/*` or `master`; never force-push; never create, move, or delete tags. Fetch with `git fetch origin --prune --no-tags <branch>` (or `--no-tags`) to avoid the tag conflict (P2).
+- Worktrees: `tmp/worktrees/hardening-1.6.0`, `tmp/worktrees/hardening-1.5.28`; workers get their own `tmp/worktrees/ws-<id>` (§5.2). Do not switch or modify `C:/ws/bcsv` (another session active there) or existing `tmp/wt/*` worktrees. `git worktree prune`/`gc`, any tag operation, and any repo/global config change are forbidden in the shared clone.
+- **Upstream/tracking rule:** a `quality/*` branch may track only its same-name `origin/quality/*` branch, never `ci/*`. At plan time `quality/test-hardening-1.6.0` tracks `origin/quality/test-hardening-1.6.0` (pushed `6316049`); `quality/test-hardening-1.5.28` has no upstream until its first explicit push (`git push -u origin quality/test-hardening-1.5.28`). Always verify with `git status -sb` / `git rev-parse --abbrev-ref '@{u}'` before pushing. Push explicitly (`git push origin quality/<branch>`), never `git push --all/--mirror/--tags`.
+- **Never touch:** `origin/ci/*`, `origin/release/*`, `origin/master` (no pushes), any `v*` tag (do not create, move, delete, or force-fetch), repo/global git config (no `remote.origin.tagOpt`), `git pull`, `git fetch --tags`/`--force`, `git tag`/`tag -d`, the main clone index/worktree/config, or `tmp/wt/*`. Fetch with `git fetch origin --prune --no-tags` (no trailing positional refspec; see §3.2).
+- **PR base policy:** `CONTRIBUTING.md` says PRs target `master`; PR history contains only dependabot PRs to `master`. `ci/1.6.0-diag2` and `ci/1.5.28` are active integration branches carrying “temporary diagnostic branch” commits. Interim PRs target those branches **only after maintainer confirmation** (asked in the PR description/comment at draft creation); state in both PRs that `master` is the final target and that maintainers must merge the active `ci/*` lines forward (or tell us the exact release branch to target). Before opening/updating a PR, check the base exists with `git ls-remote --heads origin <base>`; if a `ci/*` branch disappeared, fall back to the active release branch or `master` and record the change here. Maintainers merge PRs; we never merge.
+- **Maintainer approvals needed before specific work:** PR base policy; any CI-workflow edit (separate PR against `master` after approval); any production test hook (W6 candidate B); any toolset-specific benchmark reduction (W2 fallback B).
+- **Scratch/log locations:** writes to the main clone are allowed only under `C:\ws\bcsv\tmp\` (gitignored scratch lane: results/logs) and read-only reuse of `C:\ws\bcsv\build\ninja-msvc-release\_deps`; each worker uses its own worktree's `tmp/` and `build/`. If the `_deps` cache disappears or changes, fetch normally (network works on the laptop). Log results under the worktree's `tmp/results/` or the shared scratch lane; record paths in §9.
 
 ### 3.2 Sync with active work (avoid drift)
 
-Run at every checkpoint — at minimum **every 45 minutes of active work, before starting a task, before each push, and before opening/updating a PR**:
+Syncing is **integrator-only** and event-driven (cap: 45 min of active work): before starting a task, before each push, after each merge batch, and before updating a PR. Never sync mid-edit; workers never merge upstream into their worktrees. Commands verified correct (the previous draft had a broken trailing `origin` and the §9 claim of verification was wrong):
 
 ```bash
-# primary (1.6.0)
-git -C tmp/worktrees/hardening-1.6.0 fetch origin --prune --no-tags origin
+# primary (1.6.0) — fetch branches only, no tags (avoids the P2 tag clobber)
+git -C tmp/worktrees/hardening-1.6.0 fetch origin --prune --no-tags
 git -C tmp/worktrees/hardening-1.6.0 merge --no-edit origin/ci/1.6.0-diag2
 # mirror (1.5.28)
-git -C tmp/worktrees/hardening-1.5.28 fetch origin --prune --no-tags origin
+git -C tmp/worktrees/hardening-1.5.28 fetch origin --prune --no-tags
 git -C tmp/worktrees/hardening-1.5.28 merge --no-edit origin/ci/1.5.28
 ```
 
-- After each sync, re-run a quick compile/focused test on affected areas; record the result in §9 (Sync log).
-- If an upstream commit already fixes one of our items, **drop our duplicate** and update the finding status in §2 instead of fighting the merge. (B3 is already in this state; check B2/T3/T4 against the merged tip before implementing.)
-- Conflicts: upstream wins for release-specific content; re-apply our localized changes on top. Do not rewrite upstream history; use merge commits only (no rebase of pushed commits).
-- Port flow: common commits are cherry-picked/merged from primary to mirror (`quality/test-hardening-1.5.28`), then compiled and tested there. 1.6-only tests (e.g. `tests/v16`, golden data) stay on primary. Keep the mirror branch in lockstep with the same commit order so a later PR to 1.5.28 is a small, readable diff.
-- Order of merge-into-primary: integrator merges worker branches one at a time, runs focused tests after each, and syncs upstream again after the batch.
+- After each sync, re-run a quick compile/focused test on affected areas; record the result in §9 with the merged SHA.
+- If an upstream commit already fixes one of our items, **drop our duplicate only after a test proves it** and update the finding status in §2 instead of fighting the merge. (B3 is already in this state; re-check B2/T3/T4 against the merged tip before implementing.)
+- Conflicts: for hunks that carry our fix, ours on top of upstream; for upstream-only hunks, upstream wins. Inspect whether upstream already solves the issue, record the resolution in §9, never drop a finding silently. Merge commits only — **anything pushed is never rebased** (including worker branches).
+- Port flow (see §5.2): workers never touch the mirror worktree; the integrator cherry-picks/merges common commits from primary to `quality/test-hardening-1.5.28` (or delegates a separate `quality/ws-<id>-1.5.28` branch), applies them on 1.5.28 source, tests, commits. 1.6-only tests (`tests/v16`, golden data, `bench_gate_workloads`) stay on primary. Mark commits with a `Port-1.5.28: yes|no` trailer so port selection is deterministic. “Lockstep” means the same logical commit order, not identical SHAs.
+- Order of merge-into-primary (Wave 3): W1 → W4 → W3 → W6 → W2 → W5 → W7 (W7 after W3 because of `unclosed_file_test.cpp`; final order may shift if a worker finishes early, but never merge W7 before W3). Sync upstream again after each batch.
 
 ### 3.3 Commit, push, PR visibility
 
-- Commit style: conventional prefixes (`fix(build):`, `fix(layout):`, `test(harness):`, `test:`, `docs:`), one logical change per commit, mention finding ID (e.g. `fix(layout): avoid C4702 for empty LayoutStatic (B1)`).
-- Every green checkpoint is committed **and pushed immediately** to `origin/quality/…`; the plan's §9 Status log records SHA + short result. This makes work visible to the other session maintainers while they keep editing `ci/*`.
-- Draft PRs are opened after this plan is accepted by reviewers:
+- Commit style: conventional prefixes (`fix(build):`, `fix(layout):`, `test(harness):`, `test:`, `docs:`), one logical change per commit, mention finding ID (e.g. `fix(layout): avoid C4702 for empty LayoutStatic (B1)`), include `Port-1.5.28: yes|no` trailer.
+- **Pushing:** every green checkpoint is committed and pushed promptly. Workers push **only their own `quality/ws-<id>-1.6.0` branch** explicitly after each green checkpoint (transparency); integrator pushes `quality/test-hardening-1.6.0` and `quality/test-hardening-1.5.28` after merges/syncs. Never rely on implicit `git push`; verify `@{u}` first. The plan's §9 Status log records SHAs + short results.
+- Draft PRs are opened after this plan is accepted by reviewers and the maintainer base-policy question is asked (provisional base `ci/*`, noted in the PR body):
   - `quality/test-hardening-1.6.0` → `ci/1.6.0-diag2`
   - `quality/test-hardening-1.5.28` → `ci/1.5.28`
-  - Body links this plan, lists findings + status, test matrix, and explicitly says "draft while 1.6.0/1.5.28 are active; will be kept merged with the base; ready for review when the gate in §7 passes".
-- Mark PR ready only after §7 passes on merged tips; do not merge. If the active branches merge to `master` first, re-target the PR to `master` (same commits).
-- Update this plan's §2 status column and §9 after each merge/sync and at the end (commit + push).
+  - Body links this plan, lists findings + status, test matrix, the **tag mismatch evidence** (P2 — report now, release manager fixes tags), and explicitly says "draft while 1.6.0/1.5.28 are active; will be kept merged with the base; ready for review when the gate in §7 passes; final target master per CONTRIBUTING.md". Any CI workflow change is a separate PR against `master`.
+- Mark PR ready only after §7 passes on merged tips; do not merge. If the active branches merge to `master` first (or a `ci/*` branch is deleted), re-target the PR to the surviving release branch or `master` with the same commits.
+- Update this plan's §2 status column and §9 after each merge/sync and at the end (commit + push); integrator owns the plan file.
 
 ---
 
 ## 4. Workstreams
 
-Each workstream produces focused commits, evidence, and a verification summary. Worker agents get their own worktree + branch off the primary tip; the integrator merges and owns upstream syncing, pushing, and final verification.
+Each workstream produces focused commits, evidence, a verification summary and a `Port-1.5.28: yes|no` trailer. Worker agents get their own worktree + branch off the primary tip; the integrator merges, owns upstream syncing/pushing, ports to 1.5.28 and runs the full matrix.
 
 ### W1 — MSVC 19.44 `C4702` in `LayoutStatic` (P0, B1)
 
-**Scope:** `include/bcsv/layout.h` (`LayoutStatic::columnName`, line ~401) on both branches; optionally a cold `[[noreturn]]` helper in `layout.hpp` if that is preferred for all toolsets.
+**Scope (sole owner):** `include/bcsv/layout.h`, `include/bcsv/layout.hpp`, `tests/defects_1528_test.cpp` on both branches. (Review-verified: `RANGE_CHECKING = true` (`definitions.h:107`), `layout.h` byte-identical on both branches; for `LayoutStatic<>`, `checkRange` at `layout.hpp:667-673` always throws and the `return data_->columnName(index)` is unreachable; that TU emits exactly this one warning on 19.44 at `/W4`.)
 
 **Steps**
-1. Reproduce on current tip with MSVC 19.44 (`vcvars64.bat` from VS 2022) and default `BCSV_WERROR=ON`: compile `tests/defects_1528_test.cpp` (instantiates `LayoutStatic<>` in `rowsWithoutData`) → `C4702` at `layout.h:401`.
-2. Replace the runtime `checkRange(index); return data_->columnName(index);` with a compile-time split so a zero-column `LayoutStatic<>` does not produce code with an unreachable `return`:
-   - `if constexpr (sizeof...(ColumnTypes) == 0) { (void)index; throw std::out_of_range("LayoutStatic::columnName: Index out of range"); } else { checkRange(index); return data_->columnName(index); }`
-   - Keep the message identical to the existing `columnType()` runtime overload style; ensure `<stdexcept>`/`<string>` already included.
-3. Add/extend a test asserting `LayoutStatic<>::columnName(0)` throws `std::out_of_range` (same suite as `rowsWithoutData` / `layout` tests). Behavior must be unchanged.
-4. Verify with MSVC 19.44 **and** 19.52: configure Release `/WX`, build `bcsv_gtest` (plus `bcsv` interface consumers) clean; run full gtest.
-5. Cherry-pick to `quality/test-hardening-1.5.28`, repeat the 19.44 + 19.52 build/gtest check.
+1. Reproduce on current tip with MSVC 19.44 (`VS 2022 vcvars64.bat`), default `BCSV_WERROR=ON`: compile `tests/defects_1528_test.cpp` → `C4702 layout.h(401)` (`C2220`).
+2. In `LayoutStatic::columnName(size_t)` use a compile-time split for zero columns: `if constexpr (sizeof...(ColumnTypes) == 0) { (void)index; throw std::out_of_range("LayoutStatic::Column index out of range"); } else { checkRange(index); return data_->columnName(index); }`. **Keep the existing exception text** (`checkRange` throws `"LayoutStatic::Column index out of range"`, `layout.hpp:670`); do not introduce a new message. `LayoutStatic::columnType(size_t)` (`layout.h:405`), `Data::columnName`, `Data::setColumnName` did not warn for the empty instantiation in review probes — no change needed there.
+3. Fix the **latent same-pattern site** `LayoutStatic::operator==` (`layout.hpp:743-745` on 1.6.0, ~`738-741` on 1.5.28): review probes showed instantiating `operator==` for `LayoutStatic<>` emits the same C4702. Add `if constexpr (sizeof...(ColumnTypes) == 0) return true;` after `isCompatible` (preferred).
+4. Add a regression test in `tests/defects_1528_test.cpp` (same suite as `rowsWithoutData`): `EXPECT_THROW(LayoutStatic<>().columnName(0), std::out_of_range)`; keep the call inside `EXPECT_THROW` (an unguarded always-throwing call causes C4702 at following statements on 19.44). Cover `LayoutStatic<>` equality too if fixed. Verify the new test TU with `/WX` on 19.44.
+5. Verify the **full all-target build** (`cmake --build <build>`, default all: library, tools, tests incl. `tests/compat`/`tests/fuzz`, examples, all benchmarks) on MSVC 19.44 **and** 19.52, both branches; run full `bcsv_gtest` on both; run `bcsv_gtest --gtest_filter=Defects1528Test.*` (adjust suite name to actual).
+6. Port to `quality/test-hardening-1.5.28` (integrator; `Port-1.5.28: yes`), repeat 19.44 + 19.52 full build/gtest.
 
-**Acceptance:** `/W4 /WX` build of all tests succeeds on MSVC 19.44 and 19.52 on both branches; no API/behavior change; targeted + full gtest pass; commit message references B1.
-
-**Parallel:** independent; 30–45 min.
+**Acceptance:** default `/W4 /WX` full all-target build succeeds on MSVC 19.44 and 19.52 on both branches; no API/behavior change; empty `LayoutStatic<>` throws the same type and message; commit references B1.
+**Parallel:** independent; ~30–45 min + two full builds (serialized).
 
 ---
 
-### W2 — MSVC 19.44 `C1202` in benchmark harnesses (P0, B2)
+### W2 — MSVC 19.44 `C1202`: `RowStatic`/codec clone for the 290-column static layout (P0, B2)
 
-**Scope:** `benchmark/src/bench_macro_datasets.cpp`, `benchmark/src/bench_codec_compare.cpp` and the headers they pull in, on both branches (1.6.0 current refactored harness with `bench_round_trip.hpp` / `bench_static_layouts.hpp`; 1.5.28 legacy harness). Split as W2a (1.6.0) and W2b (1.5.28) if the implementations diverge too much; one worker may do both sequentially.
+**Scope (sole owner):** `include/bcsv/row.h`, `include/bcsv/row.hpp`, `include/bcsv/codec_row/*` (copy constructors / dispatch as needed), benchmark harness files only if needed, on both branches. Do **not** touch `include/bcsv/layout.h`/`layout.hpp` (W1 owns) without integrator approval. `bench_macro_datasets.cpp` and `bench_static_layouts.hpp` are byte-identical on both branches; `bench_round_trip.hpp` differs by 2 lines; `bench_codec_compare.cpp` by 2 comment lines; `bench_gate_workloads` exists only on 1.6.0 — no W2a/W2b split.
 
-**Steps**
-1. Re-check on merged current tip; reproduce:
-   - `cl` from VS 2022 (19.44), Release, `BCSV_WERROR=OFF` if needed: `bench_macro_datasets.cpp` and `bench_codec_compare.cpp` fail `fatal error C1202` at `std::tuple<bool,bool,…,uint64_t>::tuple(...)` (42-element static layout: `measurement_campaign` / `mixed_generic` etc.).
-   - Identify the exact instantiation chain: `LayoutStatic<Ts…>` (in `include/bcsv/layout.h:362` `using ColTypes = std::tuple<ColumnTypes...>`), `RowStatic` defaulted tuple copy, and the benchmark dispatch (`toStaticPool`, codec mode template operators). Use `/Bt+`/`/d1template...` or bisect by compiling a reduced TU to find the depth hotspot.
-2. Fix the harness (and only generic header code if a tiny change clearly helps both branches) so MSVC 19.44 stays under the template-recursion limit while preserving the measured semantics and JSON output:
-   - Preferred: split the per-profile / per-codec static-layout benchmark instantiations into several `.cpp` translation units (table-driven dispatch over a small registry, one TU per profile group or per codec family), so no TU instantiates all 42-column layouts × all codecs.
-   - Alternative: reduce tuple nesting in the harness binding (`RowStatic` construction/copy) or replace the 42-column `std::tuple` copy in benchmark helpers with direct per-cell initialization; verify this does not change serialized bytes/timings.
-   - Do **not** silently drop profiles/codecs or gate features behind `_MSC_VER` in a way that changes results; if a toolset-specific reduction is unavoidable, document it explicitly and keep the same output schema (ask reviewers first).
-3. Keep CLI, `--list`, JSON schema and result identities unchanged; compare JSON keys/labels before/after on MSVC 19.52 and 19.44.
-4. Acceptance checks on MSVC 19.44 and 19.52:
-   - `cmake --build <build> --target bench_macro_datasets bench_codec_compare bench_gate_workloads` succeeds with `/WX`.
-   - `bench_macro_datasets --rows=10000 --profile=mixed_generic --storage=all --codec=all --quiet --output=…` runs and validates rows; `--profile=measurement_campaign --storage=static --codec=all` runs (if feasible time).
-   - `bench_codec_compare --rows=1000 --profile=mixed_generic --storage=both --json=…` runs.
-5. Mirror the needed fix to 1.5.28 (`quality/test-hardening-1.5.28`), verifying the legacy harness's own targets compile under 19.44.
+**Root cause (confirmed by reviewer probes on 19.44.35228, both tips):**
+- Only `RtlWaveformLayoutStatic` (290 columns: 2×u64 + 256×bool + 16×u8 + 8×u16 + 4×u32 + 4×u64) fails. The 41-type `std::tuple` in the error is the remaining suffix of the 290-element tuple base chain (`290 − 249 = 41`). The other 14 layouts compile clean on 19.44.
+- Failing operations: `RowStatic` copy/move constructors (`row.h:592-593`, defaulted recursive `std::tuple` copy ctor) and the copy constructors of `RowCodecZoH001<L>` / `RowCodecDelta002<L>` (tuple members at `row_codec_zoh001.h:277`, `row_codec_delta002.h:233,364-365`). Copy/move assignment and all writer paths compile.
+- Path 1 (harness): `bench::toStaticPool` (`std::vector<RowStatic<L>>::reserve/emplace_back` → move ctor). A TU with only `toStaticPool<RtlWaveformLayoutStatic>` fails; a `deque`/`vector<unique_ptr>` pool compiles (probe).
+- Path 2 (library): `RowCodecDispatch<L>::bind<Codec>` clone callable (`row_codec_dispatch.h:160`: `new Codec(*static_cast<const Codec*>(c))`; 1.5.28 `cloneZoH`/`cloneDelta` at `:255,275`) instantiates the codec copy ctors. **`bcsv::Reader<RtlWaveformLayoutStatic>` cannot be instantiated at all on 19.44** (`open()` → `readFileHeader()` → `selectCodec` → `setup` → `bind<>` probes).
 
-**Acceptance:** both benchmark executables compile/link under MSVC 19.44 with default `/WX` on both branches; smoke runs validate; no schema/semantics change; commit references B2.
+**Chosen fix — Option A (library, behaviour-preserving, header-only):**
+1. `row.h`: replace the defaulted `RowStatic(const RowStatic&)` / `RowStatic(RowStatic&&)` (lines 592-593) with elementwise copy/move over an `index_sequence` copying `std::get<I>(data_)` (review probe: elementwise 290-element tuple copy compiles on 19.44). Preserve noexcept/trivial semantics where possible.
+2. `row_codec_zoh001.h` / `row_codec_delta002.h`: explicit elementwise copy constructors for the codec classes (iterate tuple members via `index_sequence`) so the dispatch clone compiles for the 290-column static layout.
+3. Check the `RowCodecDispatch` clone path after the copy ctor changes; no dispatch change expected. `RowCodecFlat001` copy is already fine.
+4. **Fallback Option B only if Option A is rejected in review:** in `bench_static_layouts.hpp`, make `dispatchStaticLayoutForProfile` return false for `rtl_waveform` under `_MSC_VER < 1950`, preserving the JSON schema via existing `"skipped"` static rows/candidate filtering; add a `benchmark/README.md` note; requires explicit reviewer sign-off. It leaves `Reader<RtlWaveformLayoutStatic>` broken on 19.44 — not preferred.
+5. Do **not** split benchmark TUs: a single layout's own library instantiation fails, so splitting does not fix it (and would break `compare_versions.py`'s single-TU compilation). No new TU, so `compare_versions.py` stays unchanged. Option A/B do not change the timed loop/data container, so no `HARNESS_REVISION` bump is needed (bump if that ever changes).
+6. Headers differ substantially between branches (`row.hpp`, codec headers ~100–175 diff lines): implement and verify separately on 1.6.0 and 1.5.28 (port via integrator).
+7. Verification on MSVC 19.44 and 19.52, both branches:
+   - `cmake --build <build>` (all targets) succeeds with default `/W4 /WX`, including `bench_macro_datasets`, `bench_codec_compare`, `bench_gate_workloads` (1.6.0 only), examples, tools, compat/fuzz.
+   - `bench_macro_datasets --rows=10000 --iterations=1 --profile=mixed_generic --storage=all --codec=all --quiet --output=…` runs and validates; `--profile=measurement_campaign --rows=10000 --iterations=1 --storage=static --codec=all` and `--profile=rtl_waveform --rows=10000 --iterations=1 --storage=static --codec=all` run.
+   - `bench_codec_compare --rows=1000 --profile=mixed_generic --storage=both --json=…` and `--profile=rtl_waveform --storage=static` run.
+   - Add/keep a library-level compile check (or rely on the benchmark plus a focused TU) proving `Reader<RtlWaveformLayoutStatic>`/`Writer<…>` compile on 19.44; put in `tests/` only if compile time stays sane.
+   - Compare JSON keys/labels before/after on 19.52; run full `bcsv_gtest` after header changes (RowStatic/codec copy semantics).
 
-**Parallel:** W2a/W2b can run in two worktrees but compile tests must be staggered (2 local `cl` processes max, see §5).
-
----
-
-### W3 — Deterministic, cwd-independent test process harness (P1, T2, T3)
-
-**Scope:** `tests/test_temp_utils.h`, `tests/unclosed_file_test.cpp`, `tests/repair_test.cpp`, `tests/test_cast.cpp`, and any other gtest that spawns tools or uses relative paths; `tests/CMakeLists.txt` (`BCSV_TOOL_DIR` already defined for gtest on 1.6.0 — confirm/port to 1.5.28).
-
-**Steps**
-1. Audit all `current_path()`, relative `"tmp/"`, `_popen`/`popen`, `system`, `executableDir` usages in `tests/` (1.6.0 also has `tests/v16/*` using `BCSV_TOOL_DIR`; 1.5.28 older fixtures). List them in the commit message/PR.
-2. Add to `test_temp_utils.h` (shared by both branches):
-   - `tool_path(const char* name)` — from `BCSV_TOOL_DIR` if defined, else directory of the test executable (`GetModuleFileNameA`/`/proc/self/exe`/`_NSGetExecutablePath`); returns empty path on failure so tests fail loudly with the expected path.
-   - `run_tool(tool, args)` — **argv-based**, no shell: Windows `CreateProcessW` (proper argument quoting via `CommandLineToArgvW` inverse rules) with stdout/stderr redirected to temp files and wait; POSIX `fork`+`execv`/`posix_spawn` with temp files; returns `{exit_code, stdout, stderr}`. No `_popen` quoting rules anywhere.
-   - Ensure `ScopedTempDir` already lives here and is used for all scratch (unique per process; safe for parallel CTest).
-3. Replace `runTool` in `unclosed_file_test.cpp` and `repair_test.cpp` (and any `run_cast`/tool invocation in `test_cast.cpp` or v16 tests that still use shell or cwd-relative lookup) with the shared helper; remove the cmd.exe extra-quote workaround.
-4. `test_cast.cpp`: drop `findCastBin()` path guessing; use `tool_path("bcsvCast")`; move its `tmp/<suite>_<test>` scratch to `ScopedTempDir`. Port the related fixture install/uninstall helpers only where they belong.
-5. Include `stdout`/`stderr` tail in every tool assertion message (GTest `<< run.stdout << run.stderr`).
-6. Verification:
-   - From `C:\…\<build>\tests`, `C:\…\<build>`, and the repo root run:
-     `bin\bcsv_gtest.exe --gtest_filter="CastTest.*:PacketCodecs/*:RepairTest.*"` → all pass and no `tmp/` created in cwd.
-   - Run the full `bcsv_gtest` from `<build>/tests` (canonical CTest cwd) and from repo root once (or a representative subset if full is too slow) — all pass.
-   - On Linux via HeavyHitter: build + run the same filters + full gtest (POSIX path of the runner).
-7. Port to 1.5.28 and verify the same three-cwd matrix.
-
-**Acceptance:** zero shell-based tool spawning in gtest; zero cwd-dependent tool lookup/scratch; same test set passes from all cwds; both branches; commit references T2/T3.
-
-**Parallel:** independent of W1/W2/W5. Slight overlap with W7 in `unclosed_file_test.cpp` — integrator merges W3 before W7 (or W7 worker rebases onto W3).
+**Acceptance:** full `/WX` all-target build succeeds on MSVC 19.44 and 19.52 for both branches; benchmark smoke runs validate; JSON schema/result identities unchanged; copy semantics tests pass; commit references B2.
+**Parallel:** start first (longest investigation); single worker; ~45–90 min incl. compiles; coordinate local build lock.
 
 ---
 
-### W4 — UTF-8 JSON unit coverage and Python subprocess hygiene (P1, B3, T4c)
+### W3 — Deterministic, cwd-independent test process harness (P1, T2, T3, T7 part)
 
-**Scope:** `src/shared/json_escape.h`, new `tests/json_escape_test.cpp` (+ `tests/CMakeLists.txt` TEST_SOURCES on both branches), `tests/integration/helpers.py`, `tests/integration/test_cli_tools.py`, and other Python files that decode tool/compiler output (`benchmark/compare_versions.py`, `benchmark/lib/*.py`, `python/tests`, `tests/integration/*`).
+**Scope (sole owner):** `tests/test_temp_utils.h`, `tests/unclosed_file_test.cpp` (process runner only; W7 splits parameterization later), `tests/repair_test.cpp`, `tests/test_cast.cpp`, `tests/v16/csv_cell_test.cpp` (shell `std::system` at :201-214), `tests/codec_dispatch_test.cpp` (relative `bcsv_test_files/`), `tests/CMakeLists.txt` only if `BCSV_TOOL_DIR` is missing on 1.5.28 (verify first; 1.6.0 defines it). Do **not** edit `direct_access_test.cpp`/`bcsv_comprehensive_test.cpp` scratch (W5 owns those files and fixes their relative `bcsv_test_files/` scratch); W3's acceptance audit verifies no cwd-created scratch remains after both merge.
 
 **Steps**
-1. Confirm on the merged tips: `json_escape.h` on both branches contains `isUtf8` + the `\\ufffd` sanitizer (1.6.0 has it again via `92c435e`; 1.5.28 via `e745516`). If any branch merge drops it again, restore as part of this workstream and note it.
-2. Add a table-driven gtest for `bcsv_shared::jsonEscape` (no CLI, no files, runs everywhere):
-   - ASCII, `"` and `\` escapes, `\n\r\t`, control chars `0x00`–`0x1F` (e.g. `\x01`, `\x1f` → `\u0001`, `\u001f`; NUL in `std::string` → `\u0000`).
-   - Valid UTF-8: 2-byte (`é` C3 A9), 3-byte (e.g. `€` E2 82 AC), 4-byte (`😀` F0 9F 98 80) passed through unchanged.
-   - Invalid: single `\xff`, mixed `\xff\xc3\xa9d` → `\\ufffd\xc3\xa9d` (literal backslash-u f f f d followed by raw UTF-8 for é), truncated `ab\xe2\x82` → `ab\ufffd\ufffd`, overlong lead `\xc0\xaf` (each byte U+FFFD), surrogate `\xed\xa0\x80` (per byte), >U+10FFFF `\xf4\x90\x80\x80` (per byte), stray continuation `\x80`.
-   - Assert the result is valid UTF-8 (parse with a small validator or reuse `isUtf8` if exported/testable) and exact expected content (without surrounding quotes; `jsonEscape` contract).
-   - Add file to `TEST_SOURCES` on both branches (1.5.28 list is explicit; 1.6.0 has explicit list + glob `v16/`; adding at top-level works for both).
-3. Enable `test_json_output_with_control_characters` on Windows: keep a legal Windows filename, put control chars + quotes in CSV column names (works on Windows), assert parsed JSON names/paths from `bcsvValidate --json`, `bcsv2csv --benchmark --json`, `bcsvRepair --dry-run --json`. Keep a Windows-only assertion that backslashes in paths are escaped correctly (JSON decodes to the exact Windows path). Remove/adjust the blanket `skipif(os.name == "nt", ...)` for this test only.
-4. Audit Python `subprocess.run(..., text=True)` against tool output/JSON and compiler output; pass `encoding="utf-8"` (and `errors` where appropriate). At minimum: `tests/integration/helpers.py` (already fixed upstream — confirm), `benchmark/compare_versions.py`, `benchmark/run.py`, `benchmark/lib/runner.py`, `benchmark/gates.py` (check if they parse JSON only; still set encoding). Add a grep-based CI/check note? Do not break existing behavior for ASCII.
-5. Add an integration assertion (in the existing UTF-8 test) that raw stdout bytes of `bcsvValidate --json` for invalid names decode as UTF-8 (`stdout` bytes via `subprocess.run(capture_output=True)`); ensures the Python decode cannot mask a regression again.
-6. Port to 1.5.28; run `python -m pytest tests/integration/test_cli_tools.py -k "json_output"` on Windows and Linux.
+1. Audit every `current_path()`, relative `"tmp/"`/`bcsv_test_files/`, `_popen`/`popen`, `system`/`_wsystem`/`std::system`, `executableDir` usage in `tests/`; list them in the commit message/PR (reviewed: `test_cast.cpp`, `unclosed_file_test.cpp`, `repair_test.cpp`, `v16/csv_cell_test.cpp:201-214`, `codec_dispatch_test.cpp:70`; `direct_access_test.cpp:61` & `bcsv_comprehensive_test.cpp:108` are W5).
+2. Add to `tests/test_temp_utils.h` (shared by both branches):
+   - `tool_path(const char* name)` — from `BCSV_TOOL_DIR` compile definition when defined, else directory of the test executable (`GetModuleFileNameA`/`/proc/self/exe`/`_NSGetExecutablePath`); returns empty path on failure so tests fail loudly.
+   - `run_tool(tool, args)` — **argv-based, no shell**: Windows `CreateProcessW` with correct argument quoting (inverse of `CommandLineToArgvW` rules) and stdout/stderr redirected to temp files, wait and read; POSIX `fork`+`execv`/`posix_spawn` with temp files; returns `{exit_code, stdout, stderr}`. No `_popen`, no cmd.exe quoting workaround, no `std::system`.
+   - `ScopedTempDir` (already in this header) used for all scratch; unique per process; safe for parallel CTest.
+3. Replace `runTool` in `unclosed_file_test.cpp` and `repair_test.cpp`, the cast invocation/`findCastBin()` in `test_cast.cpp` (use `tool_path("bcsvCast")`; move `tmp/<suite>_<test>` scratch to `ScopedTempDir`), `std::system` in `v16/csv_cell_test.cpp`, and the relative fixture in `codec_dispatch_test.cpp`; keep `#ifdef BCSV_TOOL_DIR` guarded tool tests failing (not skipping) when a required tool is absent in a full build.
+4. Every tool assertion prints stdout/stderr tails (`<< run.stdout << run.stderr`).
+5. Verification from three working directories (corrected commands):
+   - from `<build>`: `bin\bcsv_gtest.exe --gtest_filter="CastTest.*:PacketCodecs/*:RepairTest.*"`;
+   - from `<build>\tests`: `..\bin\bcsv_gtest.exe …` (canonical CTest cwd);
+   - from repo root: `<worktree>\build\<config>\bin\bcsv_gtest.exe …`.
+   All pass, no `tmp/`/`bcsv_test_files/` created in any cwd. Run full `bcsv_gtest` from `<build>\tests` (canonical) and once from repo root; audit no cwd-created scratch after W5 merges.
+6. Linux via HeavyHitter: build + same filters + full gtest (POSIX side of the runner).
+7. Port common commits to 1.5.28 (integrator); repeat three-cwd matrix.
 
-**Acceptance:** new gtest passes on MSVC 19.44/19.52 and Linux gcc/clang; Windows runs both JSON tests (no NT skip for control chars); no locale-decoded tool output; commit references B3/T4c.
-
-**Parallel:** independent; small.
+**Acceptance:** zero shell-based tool spawning and zero cwd-dependent tool lookup/scratch in gtest after W5 merge; same test set passes from all three cwds; tool failure output captured; both branches; commit references T2/T3/T7.
+**Parallel:** independent of W1/W2/W5; merge before W7.
 
 ---
 
-### W5 — Replace wall-clock assertions with deterministic tests (P1, T1, T5)
+### W4 — UTF-8 JSON unit coverage and Python subprocess/file encoding hygiene (P1, B3, T4c)
 
-**Scope:** `tests/direct_access_test.cpp`, `tests/layout_sync_test.cpp`, `tests/bcsv_comprehensive_test.cpp` (and any other chrono assertion found by audit). Do not add library/public API merely for tests.
+**Scope (sole owner):** `src/shared/json_escape.h` (verify; restore only if a merge dropped it), new `tests/json_escape_test.cpp` (+ `tests/CMakeLists.txt` TEST_SOURCES append-only), `tests/integration/helpers.py`, `tests/integration/test_cli_tools.py` (JSON tests only), and Python files that decode tool/compiler output or tool-written CSV (`benchmark/compare_versions.py`, `benchmark/run.py`, `benchmark/lib/*.py`, `python/tests/**`, `tests/integration/*.py`).
 
 **Steps**
-1. Audit all `high_resolution_clock`/`steady_clock` uses in tests; classify as assertion vs informational print. List in commit message.
+1. Confirm at start: `json_escape.h` byte-identical on both tips with `isUtf8` + `\ufffd` sanitizer; `helpers.py::run_tool` already uses `encoding="utf-8"` on both branches. If an upstream merge drops it again, restore and note in §9.
+2. Table-driven gtest for `bcsv_shared::jsonEscape` (`src/shared` is already on `bcsv_gtest`'s include path on both branches; no CLI/files):
+   - ASCII; `"`→`\"`, `\`→`\\`, `\n\r\t`; control chars `0x00`–`0x1F`: `\x01`→`\u0001`, `\x08`→`\u0008`, `\x0c`→`\u000c`, `\x1f`→`\u001f`, NUL in `std::string`→`\u0000`; `0x7f` passes through raw; valid UTF-8 2/3/4-byte (`é` C3 A9, `€` E2 82 AC, `😀` F0 9F 98 80) unchanged; invalid: `\xff`→`\ufffd`; mixed `\xff\xc3\xa9d` → literal `\ufffd` + raw C3 A9 `é` + `d`; truncated `ab\xe2\x82`→`ab\ufffd\ufffd`; lone truncated lead `\xc3`→`\ufffd`; overlong `\xc0\xaf`→2×`\ufffd`; surrogate `\xed\xa0\x80`→3×`\ufffd`; >U+10FFFF `\xf4\x90\x80\x80`→4×`\ufffd`; stray continuation `\x80`→`\ufffd`.
+   - Assert exact expected strings (content without quotes; contract) **and** validate the result with an **independent** UTF-8 validator in the test (do not use `bcsv_shared::isUtf8` as the sole oracle — it is the code under test).
+   - Add to `TEST_SOURCES` on both branches (1.5.28 explicit list; 1.6.0 top-level explicit list + `v16/` glob).
+3. Enable `test_json_output_with_control_characters` on Windows: keep a legal filename; put control chars + quotes in CSV column names; assert RFC-4180 CSV header quoting (`"a""b"` → cell `a"b`). **Tool-JSON field mapping (reviewed):** only `bcsvValidate --json` emits column names (`columns[i].name`); `bcsv2csv --benchmark --json` emits `input_file`/`output_file`/`columns` count; `csv2bcsv`/`bcsvRepair --dry-run --json` emit paths/counts (`"input"`). Assert control-char/quote column names via `bcsvValidate` (+ `bcsv2csv` CSV header); assert path equality and Windows backslash escaping on the other tools. Remove the blanket `skipif(os.name == "nt", ...)` for this test only; keep the POSIX filename test separate/explicit.
+4. In the existing UTF-8 test add a raw-bytes assertion: run `bcsvValidate --json` with `capture_output=True` (bytes), decode strictly as UTF-8 (`raw.decode("utf-8")`) and `json.loads`; ensures Python decode cannot mask a regression again.
+5. Encoding audit: set `encoding="utf-8"` on all `subprocess.run(..., text=True)` calls that read tool/compiler/JSON output; for compiler/build logs also pass `errors="replace"` so localized MSVC output cannot crash decoding. In `helpers.py`, set `encoding="utf-8"` on `open()` in `csv_rows`/`csv_cell`/`csv_header_col1`/`csv_normalize` (tool-written CSV). Check `python/tests` file reads/writes and `benchmark/lib/discovery.py::load_json_dict`.
+6. Run `python -m pytest tests/integration/test_cli_tools.py -k "json_output"` on Windows (both JSON tests run, none NT-skipped) and Linux; run new gtest on MSVC 19.44/19.52 and Linux. Port to 1.5.28.
+
+**Acceptance:** new gtest passes both toolsets and Linux; Windows runs the control-char JSON test; raw `bcsvValidate --json` bytes valid UTF-8; no locale-decoded tool output/CSV reads; commit references B3/T4c.
+**Parallel:** independent; ~45–60 min.
+
+---
+
+### W5 — Replace wall-clock assertions with deterministic tests (P1, T1, T5, T7 part)
+
+**Scope (sole owner):** `tests/direct_access_test.cpp`, `tests/layout_sync_test.cpp`, `tests/bcsv_comprehensive_test.cpp`, `tests/vectorized_access_test.cpp`; includes fixing their relative `bcsv_test_files/` scratch (`direct_access_test.cpp:61`, `bcsv_comprehensive_test.cpp:108`). `UnclosedFileTest.RebuildIndexesTheCompleteRows` timing change is assigned to W7 because it shares `unclosed_file_test.cpp` with W3/W7.
+
+**Steps**
+1. Audit all chrono assertions in tests; classify assertion vs informational; list in the commit. Review found: DirectAccess `Perf_*`, LayoutSync 1 s, `Performance_FlexibleVsStatic` `time > 0`, `VectorizedPerformanceTest.CompareIndividualVsBulk` (`EXPECT_LE(duration_bulk, duration_individual * 2.0)`), `UnclosedFileTest.RebuildIndexesTheCompleteRows` (`EXPECT_LT(ms, 5000)`).
 2. **DirectAccessTest**
-   - Replace `Perf_HeadVsSequential` and `Perf_TailVsSequential` with deterministic locality tests:
-     - Write a multi-packet file (e.g. `TOTAL=50000`, 64 KB packets, ~0.6 MB; footer index has ≥3 packets).
-     - Corrupt a middle packet's payload/checksum bytes (keep header/footer intact) so reading that packet would throw.
-     - Open `ReaderDirectAccess<Layout>` (footer valid) → `read(0..99)` and `read(TOTAL-100..TOTAL-1)` succeed with validated values; reading a row in the corrupted middle packet throws/fails; sequential `Reader` over the whole file fails at the damaged packet. This proves head/tail direct reads do not decode unrelated packets and is independent of CPU/disk speed.
-     - Also keep a correctness check that `rowCount()`/`fileFooter()` are intact.
-   - Rename/convert `Perf_CentralSlice_Delta`: add real row validation for every row in `[35%, 65%)` on a Delta packet file; add a locality assertion (corrupt outside slice) or drop the "Perf_" name if only correctness — name `CentralSlice_Delta_ReadsCorrectRows`.
-   - Timing measurements remain in `benchmark/src/bench_direct_access.cpp` (`BM_DirectAccess_Head/Tail`, `BM_Sequential_ReadNext`); no gate on absolute times.
-3. **LayoutSyncTest.SetColumns_DuplicatesTakeLinearTime** — keep the correctness checks for 12 000 duplicate names (all unique, valid). Replace the fixed `EXPECT_LT(build(...), 1.0)` with a self-normalising scaling check:
-   - measure best-of-3 time for N=2 000 and N=12 000 on the same machine in the same test; assert `T(12 000) <= 12 * T(2 000) * margin` where `margin` makes the cut clearly exclude the historical O(N²) behaviour (6× size ⇒ quadratic ≈36×; choose threshold 20×, i.e. `EXPECT_LE(T_large, 20 * T_small)`), with a floor to avoid timer granularity (`std::max(T_small, 50 µs)`).
-   - Keep test comment explaining the regression it guards; no absolute seconds.
-4. **BCSVTestSuite.Performance_FlexibleVsStatic** — rename to `FlexibleAndStaticFilesHaveSameLayout` (or `StaticAndFlexibleFileSizeMatches`) since the test only asserts equal file sizes and `time > 0`; move any performance claim to `benchmark/benchmark` docs. Update any references/filters.
-5. Re-run the affected tests 10× in isolation on both toolsets; full gtest green.
-6. Port to 1.5.28.
+   - Replace `Perf_HeadVsSequential`/`Perf_TailVsSequential` with deterministic locality tests. Exact semantics: `ReaderDirectAccess::read(mid)` returns **false** (catches exceptions, sets `err_msg_`); sequential `Reader::readNext()` **throws** (and may also throw from `endOfData()`).
+   - Parameterize at least over file codecs `PACKET_001` (`compression=0`), `PACKET_LZ4_001` (`compression=1, flags=NONE`), and batch (`BATCH_COMPRESS`, compiled in/out with `#ifdef BCSV_HAS_BATCH_CODEC`, not a runtime skip) and row codecs Flat/Delta. (`writeTestFile(path, TOTAL, 64, 1)` writes `PACKET_LZ4_001` + `Delta002` when flags=NONE — do not assume batch.)
+   - Get packet offsets from `fileFooter().packetIndex()` (assert `>= 3` packets). Corrupt the **last byte of the packet's 8-byte checksum** (`next.byte_offset − 1`, or `footerStart − 1` for the last packet) so failure is deterministic across packet codecs.
+   - Intact control run: every row validates (or head/tail/mid rows).
+   - Corrupt a middle packet: `open()` (valid footer) succeeds; `read(0..99)` and `read(TOTAL-100..TOTAL-1)` succeed with validated values; `EXPECT_FALSE(reader.read(mid))` and non-empty `getErrorMsg()`; sequential `Reader` loop in `try/catch` throws after delivering exactly the rows before the damaged packet (assert count), so an earlier unrelated failure cannot make the test pass.
+   - Complementary check: corrupt packet `k+1`, prove reading packet `k` still succeeds (`finishPacketRead` stops at its own packet).
+   - Convert `Perf_CentralSlice_Delta` to `CentralSlice_Delta_ReadsCorrectRows` with real assertions: validate every row in `[35%, 65%)`; add locality check (corrupt outside slice leaves slice reads valid; corrupt inside slice fails).
+   - Timing stays in `benchmark/src/bench_direct_access.cpp`; no absolute-time gate.
+3. **LayoutSyncTest.SetColumns_DuplicatesTakeLinearTime** — keep correctness checks (12 000 duplicate names, 12 000 suffixed names; all unique/valid; columns construction/uniqueness outside timed region). Replace fixed 1.0 s bound with self-normalising scaling:
+   - measure best-of-5 (one warm-up, median/min) for N=2 000 and N=12 000 for **both** `same` and `suffixed`; 6× size ⇒ linear/log-linear ≈7.4×, quadratic ≈36×; assert `T_large <= 15 * max(T_small, 50 µs)` (print both values on failure, justify the floor against measured `T(2000)`). Keep a comment explaining the regression and threshold.
+4. **BCSVTestSuite.Performance_FlexibleVsStatic** — rename to `FlexibleAndStaticFilesHaveSameSize` (it checks only equal file size and `time > 0`; it does not compare layout/rows). Either add a real comparison (open both files and verify header/layout/rows equal through readers) or keep file-size equality only; drop `EXPECT_GT(time_us, 0)` / `EXPECT_GT(flex_us, 0)` assertions; update comments/filter names.
+5. **VectorizedPerformanceTest.CompareIndividualVsBulk** (`vectorized_access_test.cpp`) — replace single-shot ratio `duration_bulk <= duration_individual * 2.0` with normalised measurement (best-of-N/median of 5 after warm-up, generous ratio e.g. ≤ 4× printed on failure) or make informational if the requirement is only functional correctness; document choice.
+6. Verify: affected tests rerun 10× isolated on both toolsets; full gtest green; port common changes to 1.5.28.
 
-**Acceptance:** no wall-clock comparison without normalisation in gtest; isolated reruns 10/10 pass; both branches; commit references T1/T5.
-
-**Parallel:** independent (tests files disjoint from W3/W4).
+**Acceptance:** no unnormalised wall-clock comparison remains in gtest (grep list in commit); isolated reruns 10/10 pass; deterministic locality/checksum tests pass on both branches; commit references T1/T5/T7.
+**Parallel:** independent; safe alongside W3 (disjoint files).
 
 ---
 
 ### W6 — Portable write-failure coverage and Windows gap decision (P2/P1, T4b, T6)
 
-**Scope:** new unit test for `CsvWriter` failing-stream behaviour; spike for `Writer`/tool full-disk coverage on Windows; documentation of remaining gap.
+**Scope (sole owner):** new `tests/csv_writer_fail_test.cpp` (+ `tests/CMakeLists.txt` append-only); optionally a new `tests/integration/test_stdout_failures.py` (new file, not `test_cli_tools.py`, which W4 owns). No `docs/RELEASE_GATE.md` editing (W7 owns); W6 supplies decision text to integrator/W7.
 
 **Steps**
-1. **CsvWriter (portable, no API change):** exploit existing `CsvWriter::open(std::ostream&, bool)` with a custom `std::streambuf` that throws/returns short writes after N bytes (override `xsputn`/`overflow` to set badbit or throw). Write enough rows to exceed N; assert the documented failure behaviour on `writeRow()`/`close()` (check `csv_writer.hpp`: `close()` throws when output is lost; `flush()`/`writeRow()` failure semantics — encode exactly what the header promises). Add as `tests/csv_writer_fail_test.cpp` (or into `csv_reader_writer_test.cpp`; new file cleaner) + `TEST_SOURCES` both branches; run Windows + Linux.
-2. **Writer/tools full-disk spike (time-boxed 1 h):**
-   - Candidate A: Windows named-pipe output path (`\\.\pipe\…`) with a reader that closes after N bytes, for `bcsv2csv`/`bcsvHead` direct file output. Verify whether the tool opens and writes it and fails cleanly on broken pipe; if works, add a Python integration test (Windows) exercising `bcsv2csv` → pipe failure exit != 0 (covers tool stream error propagation).
-   - Candidate B (if A is impractical): unit test `Writer` finalisation failure by introducing a **test-only** failure-injection seam only if maintainers approve; otherwise do not add production hooks.
-   - If neither is clean: document in `tests/README.md` (or `docs/RELEASE_GATE.md`) that full-disk simulation for `Writer`/`bcsvRepair` file output remains POSIX-only (`/dev/full` + `RLIMIT_FSIZE`), and keep the POSIX tests in the Linux gate. Record the decision + rationale in this plan (Status log).
-3. Make existing Windows skips explicit and intentional: keep `skip reason` strings precise (`POSIX rlimit`/`no /dev/full`); include them in the gate allowlist with reasons (W7).
-4. Port unit test to 1.5.28.
+1. **CsvWriter portable failure unit test** (no API change; `CsvWriter::open(std::ostream&, bool)` exists and behaves identically on both branches). Encode the exact contract (reviewed from `csv_writer.hpp`):
+   - `close()` flushes, tests `fail()`, clears state and throws `std::runtime_error`; `writeRow()`/`writeHeader()` do **not** check stream state (only `close()` promises error reporting).
+   - Assert: `open(failing_stream)` returns true (no state check); `writeRow()` does not throw; `close()` throws `std::runtime_error` with non-empty `getErrorMsg()`; `isOpen()` false; second `close()` is a no-op.
+   - Custom `std::streambuf` cases: (a) badbit set during `writeRow` (short `xsputn` or throwing `overflow`); (b) failure only at final flush (`sync()`/`overflow` at flush); (c) document that the owned-file branch (`stream_`) is not covered by this unit test.
+   - Add to `TEST_SOURCES` both branches; run Windows + Linux.
+2. **Windows tool/Writer full-disk gap (time-boxed 1 h) — re-scoped per review:**
+   - Candidate A (pipe output path) is unlikely to work: `bcsvHead`/`bcsvTail` have no output-file option (stdout only); `CsvWriter::open(path)`/`Writer::open` pre-check parent exists/permissions and open/truncate; `\\.\pipe\…` fails those checks, and binary `Writer` needs `tellp()` for the packet index. Do not spend the budget there.
+   - Instead spike **closing a stdout pipe early** for `bcsvHead`/`bcsvTail`/`bcsv2csv -o -` via a Python subprocess pipe (reader closes after N bytes) — exercises the same `CsvWriter::close()` → tool exit-1 “I/O failure” path on Windows. If it works, add a Windows integration test (new file `tests/integration/test_stdout_failures.py`) asserting nonzero exit and no success output.
+   - Candidate B (test-only failure hook in `Writer`/tools): only with maintainer/reviewer approval; do not add production hooks otherwise.
+   - Fallback: document in W7's `docs/RELEASE_GATE.md` (W6 supplies paragraph) that full-disk simulation for `Writer`/`bcsvRepair` file output remains POSIX-only (`/dev/full` + `RLIMIT_FSIZE`); keep those tests in the Linux gate; W7 converts Windows pytest skips to explicit `skipif(sys.platform == "win32", reason="needs POSIX resource.setrlimit (RLIMIT_FSIZE)")`. Record the decision in §9.
+3. Port CsvWriter unit test to 1.5.28.
 
-**Acceptance:** portable CsvWriter failure test passes on Windows and Linux; either a working Windows tool/Writer failure test exists, or the gap is documented and listed; no silent skips.
-
+**Acceptance:** portable CsvWriter failure test passes on Windows + Linux; either a working Windows stdout-pipe failure test exists or the gap is documented and listed; no silent skips; no production test hook without approval.
 **Parallel:** independent.
 
 ---
 
-### W7 — Zero-skip parameterization, old-reader strictness, release-gate + skip audit (P1/P2, T4, P1)
+### W7 — Zero-skip parameterization, old-reader strictness, release gate + skip audit (P1/P2, T4, T7, T5-part, P1)
 
-**Scope:** `tests/unclosed_file_test.cpp` (split parameterization), `tests/v16/old_reader_test.cpp` / `tests/compat` (strict mode), new `scripts/check_test_skips.py` + `docs/RELEASE_GATE.md` (or section in `tests/README.md`), optional CI workflow proposal.
+**Scope (sole owner):** `tests/unclosed_file_test.cpp` (split + `RebuildIndexesTheCompleteRows` timing rework — merge after W3), `tests/v16/old_reader_test.cpp`/compat docs, new `scripts/check_test_skips.py`, `tests/known_skips.txt` (flat text allowlist), `docs/RELEASE_GATE.md` (create; W6/W8 contribute text via integrator), `tests/README.md` (update counts — new test files make the "36 compiled .cpp sources" count stale), Python skip cleanup (explicit `skipif` reasons). Any CI workflow edit is **not** in this PR to `ci/*`: it must be a separate PR against `master` after maintainer approval.
 
 **Steps**
-1. **Split `InterruptedFileTest`:** create two parameterized suites with disjoint parameter lists:
-   - `PacketInterruptedFileTest` (packet codecs: `Footer`, `MissingOrDoubledPacket`, `ZeroBytesAtTheEnd`, `CutAnywhere`, `ChangedByteAnywhere`, `DamagedLastUnit`, `Tools`, …);
-   - `StreamInterruptedFileTest` (stream codecs: only tests that apply; no footer/packet-index tests).
-   Keep every existing test case count equivalent where meaningful, remove `if (isStream()) GTEST_SKIP()` inside packet-only tests. Result: **zero gtest skips** in a full run (on both branches; account for any other skips found: audit `GTEST_SKIP()` in `tests/`).
-   - Also check `UnclosedFileTest` (all codecs) for any skips introduced in newer commits.
-2. **Old readers:** ensure `old_reader_test` cannot silently pass without reference readers. Add CMake option `BCSV_REQUIRE_OLD_READERS` (default OFF to keep developer builds working, ON in release gate) that turns the skip into an explicit test failure (or configure error) when `bcsv_old_*` binaries are missing; document that the gate must have release tags fetched and the `tests/compat` targets built. Verify it passes on 1.6.0 (old readers 1.5.0/1.5.26/1.5.27 exist locally).
-3. **Gate script `scripts/check_test_skips.py`:**
-   - Inputs: CTest JUnit XML (`ctest --output-junit`) and gtest/xml or console logs from a gate run; CLI args for allowlist file / `--require-no-skips`.
-   - Checked-in `tests/known_skips.txt` (or inline allowlist) with entries `test-name: reason`; fail (exit 1) on any failed test or any skipped test not in the allowlist; fail on missing required suites (parquet/publishing) when `--strict` (release gate).
-   - Parse gtest `[  SKIPPED ] N tests` and CTest JUnit `<skipped>`; print a table and summary.
-   - Unit-test the script (simple pytest in `benchmark/tests` or `tests/integration`) maybe optional; at least self-test with the logs we have.
-4. **`docs/RELEASE_GATE.md`** (new) or `tests/README.md` section:
-   - Required configuration per platform: Linux (GCC/Clang, HeavyHitter), Windows MSVC 19.44 (VS 2022 17.14), Windows MSVC 19.52 (VS 2026 18.12); Release `/WX`; full `BUILD_TESTS/TOOLS/BENCHMARKS` involving benchmark target compile; Python extra deps (`pytest`, `pyarrow`, `pandas`, `numpy`, `pyyaml`, built `pybcsv`).
-   - Exact commands to configure/build/run (including `ctest --output-junit`, `python scripts/check_test_skips.py …`), the skip allowlist policy, and the requirement "zero failures, zero unexplained skips".
-   - Note that 1.5.25 is superseded for MSVC 19.52 and Windows gtest (link to W8 note).
-   - Optionally propose a CI workflow update (Windows matrix for both MSVC toolsets + skip audit) as a separate commit/PR; do not disrupt active diagnostic workflows while branches are moving — coordinate with maintainers via PR description.
-5. Port: apply the split + gate script + docs to 1.5.28 (old_reader part only exists on 1.6.0; gate script shared). Verify full gtest zero skips on both branches.
+1. **Split `InterruptedFileTest`** into two parameterized suites with disjoint lists and shared helpers (no duplicated bodies; note parameterized test names and gtest totals change):
+   - `PacketInterruptedFileTest`: all 8 methods (`CutAnywhere`, `ZeroBytesAtTheEnd`, `DamagedLastUnit`, `ChangedByteAnywhere`, `Footer`, `MissingOrDoubledPacket`, `DamageIsStillAnError`, `Tools`), over packet codec cases.
+   - `StreamInterruptedFileTest`: the same minus `Footer` and `MissingOrDoubledPacket`, over stream codec cases.
+   Coverage preserved exactly (1.6.0: `8×14+6×7=154` vs `8×21−14=154`; 1.5.28: `8×9+6×6=108` vs `8×15−12=108`). Remove `if (isStream()) GTEST_SKIP()` from packet-only tests. Audit all remaining `GTEST_SKIP()` in `tests/`: `RepairTest.CopyToAFullDiskFails` → `#ifdef __linux__` like the other disk-full tests (or allowlist with reason; prefer compile-out for consistency); `charconv_compat_test` locale skips — make locale availability explicit in gate.
+2. **Old readers:** reuse existing `BCSV_REQUIRE_OLD_READER` (singular; `tests/compat/CMakeLists.txt:7`, default OFF, FATAL_ERROR at configure on missing tags; already ON in `ci.yml` for Linux). Add `-DBCSV_REQUIRE_OLD_READER=ON` to the Windows gate; document that a fresh gate clone must fetch release tags without `--no-tags` (contradiction with active-branch sync rule: use a **separate gate clone**, not our worktree; fetch tags explicitly non-forced `git fetch origin refs/tags/v1.5.0:refs/tags/v1.5.0 …` or normal tag fetch in that gate clone). Covers 7 skipped tests when absent (6 `OldReader.*` + `v16/file_convert_test.cpp:419`). Verify compat targets incl. `bcsv_old_repair_1.5.25`/`bcsv_old_repair_1.5.27` compile and tests pass under **both** MSVC 19.44 and 19.52 (MSVC 19.52 codegen defect risk B4).
+3. **`UnclosedFileTest.RebuildIndexesTheCompleteRows`** (`unclosed_file_test.cpp:322-326`): remove the `EXPECT_LT(ms, 5000)` wall-clock assert; `rebuildWithin(…, 20s)` currently calls `_Exit(1)` on timeout and would abort a directly-run gtest binary. Rework so a hang fails the test cleanly (e.g. run the guarded rebuild in a child process; or keep the bounded wait and document `_Exit` as CTest/one-case-per-process-only, with our gate running gtest via direct XML + compatible direct runs; record decision).
+4. **Skip-audit script `scripts/check_test_skips.py`** (reviewed design — must see the skips it gates):
+   - Inputs: direct `bcsv_gtest --gtest_output=xml:<file>` XML; pytest JUnit XML per suite (`--junitxml`); optional CTest results. **Do not rely on `ctest --output-junit` for skips**: `gtest_discover_tests` makes each case a separate CTest test; `GTEST_SKIP` exits 0 → CTest reports Passed. pytest internal skips are likewise invisible in CTest JUnit; CTest `--output-junit` needs CMake ≥ 3.21 while project minimum is 3.20 — use direct gtest/pytest XML, and run CTest with `--no-tests=error` for non-gtest entries.
+   - Allowlist keyed by platform+config (`windows-release`, `linux-release`, `sanitizer`), exact node IDs/patterns and reasons; **fail on stale allowlist entries** that no longer skip; fail on any skip not in the allowlist; fail on missing **required suites** per platform/branch (manifest, not optional `--strict`); detect **deselection** (e.g. `PYTEST_ADDOPTS=-k 'not zstd'` when `BCSV_ENABLE_ZSTD=OFF` shows fewer collected tests than expected) and compare executed counts against an expected-test-count manifest per platform/config (`#ifdef __linux__`/zstd-off tests are compiled out and invisible to skip auditing).
+   - Self-test the script with synthetic gtest/pytest XML fixtures (injected skip, deselection, missing suite, stale allowlist entry, all-green case) as a pytest module.
+   - Wire into gate docs; optionally add a CTest entry invoking it on a saved log directory.
+5. **`docs/RELEASE_GATE.md`** (new; W7 owns; W6/W8 contribute paragraphs via integrator):
+   - Required configuration per platform: Linux (GCC/Clang on HeavyHitter; zstd ON; comma-decimal locale `de_DE.UTF-8`/`fr_FR.UTF-8` installed or allowed locale skips), Windows MSVC 19.44 (VS 2022 17.14) and MSVC 19.52 (VS 2026 18.12), Release `/WX`, full `BUILD_TESTS/TOOLS/BENCHMARKS` including benchmark target compile, `BCSV_ENABLE_BATCH_CODEC=ON`, `BCSV_ENABLE_ZSTD=ON`, `BCSV_REQUIRE_OLD_READER=ON`; Python extras `pytest`, `pyarrow`, `pandas`, `numpy`, `pyyaml`, built `pybcsv`; state whether `python/tests` (not registered in CTest) and sanitizer presets are in the gate.
+   - Commands (configure/build/test), direct `bcsv_gtest --gtest_output=xml`, pytest `--junitxml`, `ctest --test-dir … --output-on-failure --no-tests=error`, `python scripts/check_test_skips.py …`; skip allowlist policy (“0 failed, 0 unexpected skips”); per-platform expected test counts.
+   - Document false-positive traps reviewed: CTest JUnit misses gtest skips; `pytest_cli_tools` has no `SKIP_RETURN_CODE` while `conftest.py` skips if binaries not found (ensure `BCSV_BUILD_DIR` always set); `helpers.py` turns any tool stderr containing `BCSV_ENABLE_BATCH_CODEC=OFF` into a skip (ensure batch ON, treat as unexpected); `pytest_parquet_tools`/`pytest_publishing_guards` exit 5 on missing deps ⇒ required-suite failure in gate, never allowlisted; `ctest -j` overlaps timing tests (run timing/perf tests serially or with dedicated label); W6 gap note; W8 tag hygiene; 1.5.25 known issues link.
+   - Python skip cleanup: convert `pytest.importorskip("resource")` sites to explicit `skipif(sys.platform == "win32", reason="needs POSIX resource.setrlimit (RLIMIT_FSIZE)")`; precise reasons for `TestFileModes` (POSIX file modes), `test_versions.py` `stamped_tree` (needs Unix shell/`update_version.sh`), `benchmark/tests/test_benchmark_tools.py` 6 `@posix_only` tests; ensure every skip appears in allowlist with reason.
+6. **Counts/README:** update `tests/README.md` counts and mentions of new test files (W4/W6) and split suites (W7).
+7. Verification: full gtest zero skips on Windows both toolsets (after `#ifdef __linux__` guard/allowlist); pytest JUnit only allowlisted skips; `check_test_skips.py` returns 0 on gate logs and 1 on synthetic injected skip/deselection/missing suite/stale entry; old-reader tests run and pass with `BCSV_REQUIRE_OLD_READER=ON` on both toolsets (1.6.0); port shared pieces to 1.5.28 (old-reader tests 1.6-only; gate script/docs shared).
 
-**Acceptance:** `bcsv_gtest` full run reports `0 skipped` on MSVC 19.44 + 19.52 for 1.6.0 (and 1.5.28); `ctest` has no unexpected skips with gate dependencies installed; `check_test_skips.py` fails if a skip is injected (test with a synthetic log); docs committed; commit references T4/P1.
-
-**Dependencies:** W3 (merging order: W3 first) because both edit `unclosed_file_test.cpp`. Can start after W3 merges or work in a sibling worktree with integrator conflict resolution.
+**Acceptance:** full gtest reports 0 skipped on Windows both toolsets for 1.6.0 (and 1.5.28); CTest/pytest only allowlisted skips or none with gate deps installed; gate script self-tests pass and fail correctly on synthetic regressions; `docs/RELEASE_GATE.md` complete; old readers verified on both toolsets; commit references T4/T7/P1.
+**Dependencies:** W3 first (`unclosed_file_test.cpp`), merge after W3/W4.
 
 ---
 
-### W8 — Release/process notes: 1.5.25 known issues, tag/label hygiene (P2, B4, P2)
+### W8 — Release/process notes: 1.5.25 known issues, tag hygiene (P2, B4, P2)
 
-**Scope:** documentation only; no release tags touched.
+**Scope (sole owner):** `docs/KNOWN_ISSUES_1.5.25.md`; tag-hygiene paragraphs supplied to W7's `docs/RELEASE_GATE.md`; PR descriptions.
 
 **Steps**
-1. Add `docs/KNOWN_ISSUES_1.5.25.md` (or a "Known issues" section in the plan/PR description if reviewers prefer not to add a history doc): 1.5.25 is incompatible with MSVC 19.52 (bitset miscompile; fixed in 1.5.26+), its Windows gtest suite is red due to the `_popen` quoting bug and timing assertions (fixed tests in 1.5.28+), and users should use 1.5.27/1.5.28. Mention the 1.6.0 wire-format gate.
-2. Document tag hygiene in `docs/RELEASE_GATE.md`: tags belong to the release manager; use `git fetch origin --prune --no-tags <branch>` while branches are active; do not force-update local tags; record that local `v1.6.0-rc.0` differs from `origin/v1.6.0-rc.0` (local `9fdce0a` → `ccf705b`, origin `162b841` → `32925e0`) and notify maintainers rather than fixing it ourselves.
-3. No code changes.
+1. Add `docs/KNOWN_ISSUES_1.5.25.md`: 1.5.25 is incompatible with MSVC 19.52 (bitset miscompile; fixed in 1.5.26+); its Windows gtest suite is red because of the `_popen` quoting bug and timing assertions (test fixes in 1.5.28+); users should use 1.5.27/1.5.28; mention the 1.6.0 wire-format gate (1.5 readers refuse 1.6 files). No library/tag changes.
+2. **Report tag mismatch now** (not later): in the draft PR descriptions/maintainer comment include: local annotated `v1.6.0-rc.0` object `9fdce0a` → commit `ccf705b` vs `origin` tag object `162b841` → commit `32925e0`; `git fetch --tags` fails "would clobber existing tag"; `GetGitVersion.cmake` only fails on exact tag on HEAD; `git describe` prints misleading `v1.6.0-rc.0-28-g6316049`. Release manager resolves tags; we never touch them.
+3. Tag/ref hygiene in `docs/RELEASE_GATE.md`: no `git pull`, `git fetch --tags`/`--force`, `git tag`/`tag -d`, config changes, `git worktree prune`/`gc` in the shared clone while branches are active; fetch branches with `--no-tags`; gate clone (with tags) is separate; release tags belong to the release manager.
 
-**Acceptance:** reviewers accept wording; no tag operations performed.
+**Acceptance:** reviewers accept wording; no tag operations performed; tag evidence included in PR body.
 
 ---
 
@@ -295,61 +298,75 @@ Each workstream produces focused commits, evidence, and a verification summary. 
 
 | Wave | Content | Owner | Parallel with |
 |---|---|---|---|
-| 0 | Branch creation, plan draft, review iterations, push, draft PRs | integrator | — |
-| 1 | W1 (layout C4702), W3 (test harness), W4 (UTF-8 JSON/Python), W5 (timing tests), W2 (benchmark C1202, long pole) | worker agents in separate worktrees | all independent (W3 before W7; W2a/W2b stagger compiles) |
-| 2 | W6 (CsvWriter/gap), W7 (skip split + gate) | worker agents; W7 after W3 merges | W6 parallel with W7 |
-| 3 | Merge streams into primary, port common commits to 1.5.28, full matrix local + HeavyHitter, update docs/plan §2/§9, final PRs | integrator | — |
+| 0 | Branch creation, plan draft, review iterations (round 1 done), push, draft PRs, maintainer base-policy question, push mirror branch | integrator | — |
+| 1 | W2 (start first, long pole), W1 (layout C4702), W3 (test harness), W4 (UTF-8 JSON/Python), W5 (timing tests) | worker agents in separate worktrees | independent; W3 before W7; W5 owns direct_access/comprehensive files, W3 the rest |
+| 2 | W6 (CsvWriter/gap), W7 (skip split + gate + unclosed bound) | W7 after W3 merged/branched | W6 parallel with W7 |
+| 3 | Merge streams into primary in order W1 → W4 → W3 → W6 → W2 → W5 → W7; sync upstream again; port common commits to 1.5.28; full matrix local + HeavyHitter; update docs/plan §2/§9; final PRs | integrator | — |
 
-Estimated worker time: W1 30–45 min; W2 2–3 h (longest); W3 1.5 h; W4 45–60 min; W5 1–1.5 h; W6 45–90 min; W7 1–1.5 h. Wall-clock with 4–5 parallel workers: ~3–4 h + integration/verification.
+Estimated worker time: W1 30–45 min; W2 45–90 min; W3 1.5 h; W4 45–60 min; W5 1–1.5 h; W6 45–90 min; W7 1–1.5 h. Wall-clock with 4–5 parallel workers: ~3–4 h + integration/verification (full builds/tests both toolsets/branches + HeavyHitter ∈ ~1.5–3 h).
 
-### 5.2 Worker agent contract
+### 5.2 Worker agent contract and file ownership
 
 Each worker gets:
-- Its own git worktree under `tmp/worktrees/ws-<id>` on a branch `quality/ws-<id>-1.6.0` created from the current primary tip; write only inside its worktree; old worktrees under `tmp/wt` are off-limits.
-- The finding IDs, files, step list, and acceptance checks from its workstream above.
-- Local Windows build instructions (appendix A) and permission to build with `/W4 /WX` for focused targets; heavy full builds only through the integrator (avoid multiple simultaneous MSVC builds on the 22-thread / 31 GB laptop; at most 2 `cl` jobs, `-j 6` each).
-- Requirement: **commit locally on its branch after each green checkpoint**, report commit SHA + test evidence in its final message; do not push (integrator pushes worker branches or merges them to primary and pushes primary so only reviewed commits reach origin). (Optional: integrator pushes worker branches when useful for visibility.)
-- Do not edit `tmp/`, tags, `ci/*` branches, `master`, or files outside the workstream scope without asking.
+- Own git worktree `tmp/worktrees/ws-<id>` on branch `quality/ws-<id>-1.6.0` created from the current primary tip; writes only inside its worktree; old worktrees under `tmp/wt` and the mirror worktree are off-limits.
+- The finding IDs, files, steps and acceptance checks from its workstream; the append-only rule for shared files (`tests/CMakeLists.txt`); explicit no-edit list (other workstreams' files, mirror worktree, `docs/plans/2026-12-31-test-hardening.md`, main clone, tags, `ci/*`).
+- Local Windows build instructions (Appendix A). Focused target builds only, `--parallel 4`–`6`, one at a time under the build lock (§5.3). Heavy full builds/tests are run by the integrator.
+- Commit locally after each green checkpoint and **push only `quality/ws-<id>-1.6.0`** explicitly; report SHAs + commands + evidence + `git status` clean in the final message. Report conflicts/blockers to the integrator; do not sync upstream, do not rebase pushed commits, do not merge into primary.
 
-Integrator (me):
-- Owns upstream sync (§3.2), merges worker branches, resolves conflicts, runs the full verification matrix, pushes primary + mirror branches after every merge/sync.
-- Runs the plan's review loop and keeps §2/§9/§10 current.
-- At the end opens/updates PRs and reports the final matrix.
+**File ownership (one owner per file; shared append-only files merged by integrator):**
 
-### 5.3 Support machines
+| File(s) | Owner | Notes |
+|---|---|---|
+| `include/bcsv/layout.h`, `layout.hpp`, `tests/defects_1528_test.cpp` | W1 | W2 must not edit without approval |
+| `include/bcsv/row.h`, `row.hpp`, `include/bcsv/codec_row/*`, `benchmark/src/bench_static_layouts.hpp` (fallback only), `benchmark_codec_compare.cpp` (if needed) | W2 | headers differ per branch; verify both |
+| `tests/test_temp_utils.h`, `tests/unclosed_file_test.cpp` (runner), `tests/repair_test.cpp`, `tests/test_cast.cpp`, `tests/v16/csv_cell_test.cpp`, `tests/codec_dispatch_test.cpp` | W3 | W7 merges after W3 and owns the split |
+| `src/shared/json_escape.h`, `tests/json_escape_test.cpp` (new), `tests/integration/helpers.py`, `tests/integration/test_cli_tools.py` (JSON tests), Python subprocess/file encoding files | W4 | W6 adds a new `test_stdout_failures.py` if needed |
+| `tests/direct_access_test.cpp`, `tests/layout_sync_test.cpp`, `tests/bcsv_comprehensive_test.cpp`, `tests/vectorized_access_test.cpp` | W5 | includes their relative scratch fix |
+| `tests/csv_writer_fail_test.cpp` (new), optional `tests/integration/test_stdout_failures.py` (new) | W6 | provides gap text to integrator/W7 |
+| `tests/unclosed_file_test.cpp` (split + rebuild bound), `tests/v16/old_reader_test.cpp`/compat docs, `scripts/check_test_skips.py` (new), `tests/known_skips.txt` (new), `docs/RELEASE_GATE.md` (new), `tests/README.md` | W7 | sole owner after W3; W6/W8 supply paragraphs |
+| `docs/KNOWN_ISSUES_1.5.25.md` (new) | W8 | docs only |
+| `tests/CMakeLists.txt` | shared, append-only | W4/W6/W7 append; integrator resolves trivial merges |
+| `docs/plans/2026-12-31-test-hardening.md` | integrator | nobody else edits |
+| mirror worktree `tmp/worktrees/hardening-1.5.28` | integrator | workers never touch; integrator ports with `Port-1.5.28` trailer |
 
-- **Local laptop (Windows 11, MSVC 19.44 + 19.52):** all Windows builds/tests. Serialize heavy builds: one full build at a time; limit `-j 8`; reuse FetchContent sources from `C:\ws\bcsv\build\ninja-msvc-release\_deps\{googletest-src,googlebenchmark-src}` to avoid network.
-- **HeavyHitter (Linux x86_64, GCC 16.2.1 / Clang 23.1.7, jobgate):** Linux verification (full build + ctest for gcc and clang on both branches, `/dev/full` tests, installed package test). Procedure: push branch → on HeavyHitter clone/fetch `origin` (remote `git@github.com:webertob/bcsv.git` works), use `jobgate run --mem 8G --cpus 8 -- <cmake/ctest>`; fetch result logs back with `scp`; clean up. Must follow `workstation-jobs` skill: declare mem/cpus, no jobgate on the laptop.
-- **xavier / xavier2 (ARM/Linux nodes at 192.168.178.79 / .92):** network resolves, SSH public-key auth denied for tested users. Ask the user for the username/key; if supplied, use for ARM smoke build + gtest (secondary, non-blocking). Never block the plan on them.
-- **GitHub:** `gh` 2.104.0 authenticated as `webertob`; draft PR creation from pushed branches.
+### 5.3 Support machines, scratch and build serialization
+
+- **Local laptop (Windows 11, MSVC 19.44 + 19.52):** all Windows builds/tests. **One heavy build/test at a time** (~half of 22 threads because the user works on this machine). Build lock: `C:\ws\bcsv\tmp\build.lock` (directory) containing `owner`, `pid`, `started`; acquire by creating it (fail → wait/report), release when done; stale after 60 min may be cleared by the integrator only. Workers run focused target builds with `--parallel 4`–`6`; integrator runs full all-target builds/tests with `--parallel 8`. No two simultaneous builds. Reuse `C:\ws\bcsv\build\ninja-msvc-release\_deps\{googletest-src,googlebenchmark-src}` read-only; fall back to network fetch if absent.
+- **Scratch/logs:** worktree-local `build/` and `tmp/` per worker; shared results in `C:\ws\bcsv\tmp\results\...`; never edit the main clone's worktree/config; `C:\ws\bcsv\tmp\` carve-out allowed only.
+- **HeavyHitter (Linux x86_64, GCC 16.2.1 / Clang 23.1.7, jobgate):** Linux verification (full build + ctest for gcc and clang on both branches, `/dev/full` tests, installed package test). Use a dedicated checkout (`~/ws/bcsv-hardening` or `~/tmp/bcsv-hardening`), never disturb `~/ws/bcsv` at master. Push branch from origin, fetch with `--no-tags` for branch; for `BCSV_REQUIRE_OLD_READER=ON` fetch release tags explicitly non-forced (`git fetch origin refs/tags/v1.5.0:refs/tags/v1.5.0 refs/tags/v1.5.26:refs/tags/v1.5.26 refs/tags/v1.5.27:refs/tags/v1.5.27`) in that dedicated gate checkout. Commands as `ssh HeavyHitter 'bash -c "cd ~/ws/bcsv-hardening && ~/.local/bin/jobgate run --mem 8G --cpus 8 --max-wait 300 -- <cmd>"'`; declare `--mem/--cpus`; copy back only needed logs (`scp`); clean up. If off-LAN, stop and tell the user (WireGuard needs admin).
+- **GitHub:** `gh` 2.104.0 authenticated as `webertob`; draft PR creation from pushed branches after plan acceptance + maintainer base-policy question; ask maintainer in PR comment; do not push to base branches.
+- **xavier / xavier2 (192.168.178.79 / .92):** network resolves; SSH public-key auth denied for tested users (`xavier`, `tobias@`, `ubuntu@`, `nvidia@`). Ask the user for username/key now; optional ARM/Linux smoke build + gtest, non-blocking.
 
 ---
 
 ## 6. Verification matrix (per accepted change set)
 
+Run on **both** branches: `quality/test-hardening-1.6.0` and mirror `quality/test-hardening-1.5.28` (where tests exist; 1.5.28 lacks v16/golden suites).
+
 | Platform | Compiler / config | Build | Tests |
 |---|---|---|---|
-| Windows 11 local | MSVC 19.44.35228 (VS 2022 17.14), Release, `/W4 /WX` | all targets: library, tools, tests, benchmarks, examples, `bcsv_gtest`, `test_*` | `bcsv_gtest` full; ctest non-gtest + pytest integration (pytest, pyarrow installed); filter matrix for cwd independence; perf tests 10× |
+| Windows 11 local | MSVC 19.44.35228 (VS 2022 17.14), Release, `/W4 /WX`, batch+zstd ON, old readers ON (1.6.0) | `cmake --build <build>` (all targets: library, tools, tests, benchmarks, examples, compat, fuzz) | direct `bcsv_gtest --gtest_output=xml` full (0 failed, 0 unexpected skips); ctest `--no-tests=error` for non-gtest entries; pytest with `--junitxml` (pyarrow, pyyaml, pybcsv installed; parquet/publishing not skipped); cwd-independence filters from 3 cwds; timing tests 10× |
 | Windows 11 local | MSVC 19.52.37029 (VS 2026 18.12), Release, `/W4 /WX` | all targets | same as above |
-| Linux HeavyHitter | GCC 16.2.1 and Clang 23.1.7, Release `/Werror` (project default) | all targets incl. benchmarks | `ctest --output-junit` full (incl. `/dev/full`, installed package), skip audit |
+| Linux HeavyHitter | GCC 16.2.1 and Clang 23.1.7, Release `/Werror` (project default), zstd ON, old readers ON, locales installed | all targets incl. benchmarks | direct gtest XML + pytest JUnit + ctest full (incl. `/dev/full`, rlimit, installed package); skip audit + expected counts |
 | Linux HeavyHitter | Debug or sanitizer if time permits (optional) | `bcsv_gtest` | focused |
 
-Run on **both** branches: `quality/test-hardening-1.6.0` and mirror `quality/test-hardening-1.5.28` (where tests exist; 1.5.28 lacks v16/golden suites). Capture logs into `tmp/results/` on the laptop and summarise in §9.
-
-Skip audit requirement: after W4/W7, Windows full gtest = 0 skips; CTest skips only allowed list (ideally none when pyarrow/pyyaml/pybcsv built); release gate script must return 0 and fail on a synthetic unexpected skip.
+- Logs under `tmp/results/<platform-config>/` and summarised in §9.
+- Skip audit requirement: after W4/W7, Windows full gtest = 0 skipped (with `#ifdef __linux__` guard for the full-disk test); CTest/pytest only allowlisted skips or none with gate deps installed; `check_test_skips.py` returns 0 and fails on synthetic unexpected skip, deselection, missing suite, stale allowlist entry.
+- Per-platform expected test count manifests recorded in `docs/RELEASE_GATE.md`; CTest runs `--no-tests=error`.
 
 ---
 
 ## 7. Release-gate checklist (definition of release-ready for this work)
 
-- [ ] Probe findings re-checked on freshly merged `origin/ci/1.6.0-diag2` and `origin/ci/1.5.28`; §2 statuses updated.
-- [ ] W1–W8 complete/accepted; worker branches merged; mirror 1.5.28 branch contains common fixes.
-- [ ] MSVC 19.44 and 19.52 Release `/W4 /WX` builds of **all** targets pass on both branches (including `bench_macro_datasets` + `bench_codec_compare`).
-- [ ] `bcsv_gtest` full: 0 failed, 0 skipped on both branches/toolsets; cwd-independence matrix passes.
-- [ ] CTest (all non-gtest entries) + Python integration: 0 failed, unexpected skips 0 (with required extras installed); `/dev/full`/rlimit tests pass on Linux; gate script `check_test_skips.py` passes and rejects injected skips.
-- [ ] Linux GCC/Clang full build + ctest on HeavyHitter passes (or known pre-existing failures documented).
-- [ ] Timing tests stable (10/10), no unnormalised wall-clock assertions remain in gtest.
-- [ ] Plan §2/§9/§10 updated; PR descriptions updated; branches pushed; no tags/ci branches modified.
+- [ ] Findings re-checked on freshly merged `origin/ci/1.6.0-diag2` and `origin/ci/1.5.28`; §2 statuses updated.
+- [ ] W1–W8 complete/accepted; worker branches merged; mirror branch contains common fixes (with `Port-1.5.28` trailers); both `quality/*` branches pushed and tracking verified; base branch exists (`git ls-remote`); tag-mismatch evidence reported to maintainers now.
+- [ ] MSVC 19.44 and 19.52 Release `/W4 /WX` **all-target** builds pass on both branches (including `bench_macro_datasets`, `bench_codec_compare`, `tests/compat`/`tests/fuzz`).
+- [ ] Direct gtest XML on both branches/toolsets: 0 failed, 0 skipped or only checked-in platform/config-keyed allowlist entries; after W7: 0 skips on Windows.
+- [ ] CTest (`--no-tests=error`) + pytest JUnit: 0 failed, 0 unexpected skips; required suites (`pytest_parquet_tools`, `pytest_publishing_guards`) run and pass in gate; `/dev/full`/rlimit tests pass on Linux; old-reader tests run with `BCSV_REQUIRE_OLD_READER=ON` on both Windows toolsets; `check_test_skips.py` self-tests pass and rejects injected skip/deselection/missing suite/stale entry; expected test counts match manifest.
+- [ ] Linux GCC/Clang full build + ctest on HeavyHitter passes (or documented pre-existing failures with evidence).
+- [ ] Timing tests stable (10/10); no unnormalised wall-clock assertions remain in gtest; cwd matrix passes; no shell-based tool spawning or cwd-created scratch.
+- [ ] Plan §2/§9/§10 updated; PR descriptions updated; branches pushed; no tags/`ci/*` branches modified; no maintenance actions outside approved scope; CI-workflow change (if any) is a separate PR to `master`.
+- [ ] Maintainer confirmed PR base policy; PRs marked ready only when above gate passes; maintainers merge.
 - [ ] Reviewers accepted the final plan and the resulting diff (review log below).
 
 ---
@@ -358,17 +375,19 @@ Skip audit requirement: after W4/W7, Windows full gtest = 0 skips; CTest skips o
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Upstream `ci/1.5.28` / `ci/1.6.0-diag2` move frequently (even during this plan) | merge conflicts, stale fixes | sync cadence §3.2; re-check findings before work; merge before every push; small upstream-first resolution; drop duplicates. |
-| Another session uses the same local clone (`C:/ws/bcsv`) and local tags; `git fetch --tags` conflicts | clobbering tags, branch confusion | never switch main checkout; own worktrees; `--no-tags`; never modify tags; report tag mismatch. |
-| C1202 benchmark fix balloons (deep template refactor) | slips W2, blocks full `/WX` build | time-box investigation; split harness TUs table-driven; preserve JSON schema; if harness rewrite becomes large, isolate into its own PR/commit series and coordinate with benchmark owners; fallback: minimal per-profile TUs. |
-| C4702 fix changes empty-`LayoutStatic` semantics/messages | behavior/test regressions | compile-time branch only; match existing exception type/message; tests for `LayoutStatic<>`; full gtest. |
-| Local MSVC builds saturate laptop / time out | slow workers, flaky timing tests | serialize heavy builds with integrity lock; `-j 8`; use focused target builds in workers; HeavyHitter for Linux only; timing tests made deterministic so load does not matter. |
-| HeavyHitter unreachable (off LAN) | no cross-platform verification | test once per session; retry only via user WireGuard prompt; local clang/gcc unavailable natively — fallback document Linux verification as pending. |
-| xavier credentials unavailable | no ARM smoke | optional; ask user; not blocking. |
-| W3/W7 both edit `unclosed_file_test.cpp` | merge conflicts | integrator merges W3 first; W7 rebases its branch on merged primary; coordinate hunk ownership. |
-| Portable write-failure hook adds production test code | API/ship cleanliness | prefer existing `CsvWriter::open(std::ostream&)`; no production hooks without reviewer + maintainer approval; otherwise document gap. |
-| Release gate script changes CI unexpectedly | interference with active branches | gate script + docs first; CI workflow change separate, optional, clearly flagged in PR; coordinate before marking PR ready. |
-| Performance regression from test-only changes | benchmark claims | changes are test/build-only except a compile-time `if constexpr` in `layout.h`; run smoke benchmarks / compare_versions if library touched; rebuild perf report only if asked. |
+| Upstream `ci/1.5.28` / `ci/1.6.0-diag2` move frequently (even during this plan) | merge conflicts, stale fixes | integrator-only event-driven sync (§3.2), fetch `--no-tags` without trailing refspec, merge before every push, re-check findings before work, small upstream-first resolution, drop duplicates only after test proof, log every sync. |
+| Another session uses the same local clone (`C:/ws/bcsv`) and local tags; `git fetch --tags` conflicts | clobbering tags, branch confusion, interrupted terminal commands | own worktrees; never switch/edit main checkout; `--no-tags`; never modify tags/config; ban `worktree prune`/`gc`; build lock; report tag mismatch to maintainers now and in PR body. |
+| W2 Option A touches library headers (`RowStatic`, codec copy ctors) | copy/move semantics regression | elementwise copies verified by probes; full gtest + writer/reader/direct-access tests on both toolsets/branches; `RowCodecFlat001` already fine; fallback Option B documented for review; no bench container changes (`HARNESS_REVISION` unchanged). |
+| C4702 fix changes empty-`LayoutStatic` behavior/messages or leaves `operator==` warning | test/build regressions | keep identical exception type/message; fix `operator==`; `EXPECT_THROW` only; `/WX` build of test TU on 19.44; full build both toolsets. |
+| Local MSVC builds saturate laptop / time out / conflict with active session | slow workers, flaky timing tests | build lock `tmp/build.lock` (one heavy build at a time; workers focused `--parallel 4`–`6`; integrator full `--parallel 8`); deterministic timing tests; HeavyHitter only for Linux; no simultaneous builds across worktrees. |
+| HeavyHitter unreachable (off LAN) or tags missing | no Linux verification / old-reader tests skip | test reachability once; ask user for WireGuard if needed; dedicated gate checkout with explicit non-forced tag refspecs; `jobgate --max-wait 300`; fallback document pending Linux verification. |
+| xavier credentials unavailable | no ARM smoke | optional; ask user now; non-blocking. |
+| W3/W7 overlap in `unclosed_file_test.cpp`; W4/W5/W6 shared files | merge conflicts | ownership table §5.2; W7 branches after W3 merges; W5 owns its files; W6/W4 append-only shared files; integrator merge order W1→W4→W3→W6→W2→W5→W7. |
+| Portable write-failure tests add production hooks or unworkable pipe spike | API/ship cleanliness / wasted time | CsvWriter via existing `open(std::ostream&)`; spike re-scoped to stdout-pipe close; no production hooks without approval; fallback documented POSIX-only gap in `docs/RELEASE_GATE.md`. |
+| Skip-audit gives false confidence (CTest JUnit misses gtest skips, pytest skip/deselection invisible) | release gate green while tests skipped | gate script reads direct gtest XML + pytest JUnit XML; detects deselection and expected counts; self-tests with synthetic logs; required suites manifest; no allowlisted module skips for parquet/publishing; `ctest -j` handling for timing tests. |
+| CI workflow change destabilizes active branches | interference with release | not included in PR to `ci/*`; separate PR to `master` after maintainer approval; gate script + docs cover the local gate meanwhile. |
+| Gate script requires `ctest --output-junit` (CMake ≥ 3.21) while project min is 3.20 | gate fails on floor CMake | use direct gtest/pytest XML for skip detection; CTest only with `--no-tests=error` (available in 3.20) and parse console/return codes or gate docs note ≥3.21 for JUnit. |
+| Performance regression from test/build changes | benchmark claims | changes are test/build-only except compile-time `if constexpr` (layout.h) and elementwise copy ctors (row/codecs); run smoke benchmarks + compare_versions if library touched; no methodology change. |
 
 ---
 
@@ -376,7 +395,8 @@ Skip audit requirement: after W4/W7, Windows full gtest = 0 skips; CTest skips o
 
 | Time (local) | Event | Upstream tips merged / SHAs | Result |
 |---|---|---|---|
-| 2026-12-31 | Plan drafted; branches created from fresh tips; `git fetch origin --prune --no-tags origin` verified availability | 1.6.0 `a8a3e11`; 1.5.28 `7a71d07` | Draft commit pushed; awaiting review |
+| 2026-12-31 | Plan drafted; branches created from fresh tips; fetch availability checked (the previous entry claimed the broken fetch command was verified — **corrected**: `git fetch origin --prune --no-tags` without trailing `origin` is the verified form) | 1.6.0 `a8a3e11`; 1.5.28 `7a71d07` | Draft commit pushed `6316049` to `origin/quality/test-hardening-1.6.0`; `quality/test-hardening-1.5.28` created, not pushed |
+| 2026-12-31 | Review round 1 completed (reviewers #1 REVISE, #2 REVISE, #3 ACCEPT WITH MINOR CHANGES); plan revised (iteration 1); findings re-verified on both tips during review; B2 root cause rewritten; tag-mismatch evidence recorded for maintainers | `a8a3e11` / `7a71d07` (review session observed upstream moving) | Iteration-1 commit pending push; round 2 review launched |
 
 (Filled in during execution: every sync, merge, push, gate result with SHA.)
 
@@ -386,15 +406,20 @@ Skip audit requirement: after W4/W7, Windows full gtest = 0 skips; CTest skips o
 
 | Iteration | Reviewer(s) | Verdict | Key findings / required changes | Disposition |
 |---|---|---|---|---|
-| 0 | pending | — | — | — |
+| 1 | #1 MSVC/build/library correctness | **REVISE** | B2 root cause was wrong: only `RtlWaveformLayoutStatic` (290 cols); `RowStatic` copy/move + `RowCodecZoH001`/`RowCodecDelta002` copy ctors via dispatch clone; 41-type tuple is suffix; `std::vector<RowStatic>` in `toStaticPool`; other 14 layouts fine. Fix strategy: Option A (library elementwise copy ctors) or Option B (19.44 gate for rtl_waveform, signed off). W1 keep existing message `"LayoutStatic::Column index out of range"`, fix latent `operator==` C4702, guard test with `EXPECT_THROW`. Full all-target builds on both toolsets/branches (not just bcsv_gtest). `bench_gate_workloads` 1.6.0-only; `--iterations=1`; App A add VS 2026 vcvars; §3.2 fetch command had trailing `origin`; W7 existing option is `BCSV_REQUIRE_OLD_READER` (singular); 1.5.28 harness is same refactored harness. | Incorporated in iteration 1 (§2, W1, W2, W7, §3.2, Appendix A) |
+| 1 | #2 Test design/QA/release gate | **REVISE** | W5 direct-access test semantics: `read()` returns false, `readNext()` throws, parameterize codecs (PACKET/PACKET_LZ4/batch × Flat/Delta; default helper is PACKET_LZ4+Delta), corrupt last byte of 8-byte checksum, add control + complementary packet k+1 check; LayoutSync threshold ≤15× both inputs with median/min 5 + floor; rename `Performance_FlexibleVsStatic`; add missed timing asserts (`CompareIndividualVsBulk`, `RebuildIndexesTheCompleteRows` 5 s/`_Exit`); W4 tool JSON fields (only bcsvValidate has column names), independent UTF-8 oracle, extra cases, csv open encoding; complete skip inventory (resource sites, TestFileModes, test_versions, posix_only benchmark tests, charconv locales, `#ifdef __linux__` invisible, zstd/32-bit/etc.); W7 zero-skip contradiction (RepairTest /dev/full skip); old-reader `BCSV_REQUIRE_OLD_READER`; skip-audit must parse direct gtest XML + pytest JUnit (CTest JUnit misses gtest skips), detect deselection, stale allowlist entries, required suites manifest, self-tests; CsvWriter contract (open true, writeRow no throw, close throws runtime_error + getErrorMsg, idempotent close; timeout/dtests); W6 spike re-scope to stdout pipe; W3 includes `v16/csv_cell_test.cpp` `std::system` and relative scratch in comprehensive/codec_dispatch/direct_access; commands cwd fixes; gate false positives list. | Incorporated in iteration 1 (W3–W7, §2 T4/T5/T7, §6, §7, §8) |
+| 1 | #3 Process/git/parallel workflow | **ACCEPT WITH MINOR CHANGES** | Fix fetch command and §9 claim; ban `git pull`/`--tags`/config/worktree prune/gc; upstream rule (only own `origin/quality/*`; 1.6.0 tracks origin/quality after push, 1.5.28 not pushed yet); call out `master` as final target and get maintainer confirmation of PR base, fallback if `ci/*` deleted; port ownership (workers never touch mirror; `Port-1.5.28` trailer; SHAs differ); worker pushes own branch explicitly vs integrator owns primary/mirror pushes; pushed = never rebased; complete per-file ownership table incl. tests/CMakeLists, RELEASE_GATE, tests/README counts; unify build serialization (one heavy build at a time, lock file path/protocol); define scratch/log carve-out; HeavyHitter dedicated checkout, explicit non-forced old-reader tag refspecs, `--max-wait 300`; report tag mismatch now; CI workflow edit separate PR to `master` after approval. | Incorporated in iteration 1 (§3, §5, §8, §9, §10, Appendix B) |
+| 2 | pending | — | Round 2 review of iteration-1 plan in progress | — |
 
-(Reviewers: independent subagent reviews covering (a) build/MSVC/library correctness, (b) test design/QA/release gate, (c) process/branch/PR/parallel execution. At least two iterations until all accept.)
+Reviewer roles (subagents, read-only): #1 MSVC/build/library correctness; #2 test design/QA/release gate; #3 process/git/transparency/parallel workflow. At least two iterations until all accept; acceptance recorded here before implementation workers start.
+
+Mandatory before implementation starts: (a) this §10 records acceptance of all three reviewers; (b) corrected §3.1/§3.2 commands committed and pushed; (c) both `quality/*` branches pushed and tracking verified (mirror branch included); (d) maintainer base-policy question raised and documented (provisional base `ci/*`, final `master`).
 
 ---
 
 ## Appendix A — Local Windows build/test commands (for workers)
 
-Use VS 2022 `vcvars64.bat` for MSVC 19.44 and VS 2026 `vcvars64.bat` for MSVC 19.52; Ninja from VS 2022; reuse local FetchContent sources:
+Use VS 2022 `vcvars64.bat` for MSVC 19.44 and VS 2026 `vcvars64.bat` for MSVC 19.52 (`C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat`, verified present). Shared terminal can interleave with another session's commands while the other session is active — avoid long foreground compiles there; use own worktree terminal/jobs and the build lock.
 
 ```bat
 call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
@@ -404,24 +429,28 @@ cmake -S <worktree> -B <worktree>\build\msvc1944 -G Ninja ^
   -DFETCHCONTENT_SOURCE_DIR_GOOGLETEST="C:\ws\bcsv\build\ninja-msvc-release\_deps\googletest-src" ^
   -DFETCHCONTENT_SOURCE_DIR_GOOGLEBENCHMARK="C:\ws\bcsv\build\ninja-msvc-release\_deps\googlebenchmark-src" ^
   -DPython3_EXECUTABLE="C:\Users\weber\AppData\Local\Programs\Python\Python313\python.exe"
-cmake --build <worktree>\build\msvc1944 --target bcsv_gtest bench_macro_datasets bench_codec_compare --parallel 8
+cmake --build <worktree>\build\msvc1944 --target bcsv_gtest bench_macro_datasets bench_codec_compare --parallel 4
 ```
 
-- For MSVC 19.44 with `/WX` currently failing on B1/B2, set `-DBCSV_WERROR=OFF` only for diagnosis, never as final state.
-- Run gtest from `<build>` (canonical CTest cwd is `<build>/tests`); `ctest --test-dir <build> --output-on-failure --timeout 600`.
-- Python integration: `python -m pip install pytest pyarrow pyyaml` (already available; pybcsv optional for parquet).
-- Do not run more than 2 concurrent MSVC compile jobs across worktrees; prefer `--parallel 8`.
-- HeavyHitter: `ssh HeavyHitter 'bash -c "cd ~/ws/... && ~/.local/bin/jobgate run --mem 8G --cpus 8 -- <cmd>"'`; sync via pushed origin branch.
+- MSVC 19.52: call VS 2026 `vcvars64.bat` and use a separate build dir `build\msvc1952` (same options).
+- Final state must be default `BCSV_WERROR=ON`; `-DBCSV_WERROR=OFF` only for diagnosis.
+- Canonical CTest cwd for discovered tests is `<build>\tests`; run gtest from `<build>` (`bin\bcsv_gtest.exe`), from `<build>\tests` (`..\bin\bcsv_gtest.exe`), or from repo root (`<worktree>\build\<config>\bin\bcsv_gtest.exe`). `ctest --test-dir <build> --output-on-failure --no-tests=error --timeout 600`; for skip auditing use direct `bcsv_gtest --gtest_output=xml:<file>` + pytest `--junitxml=<file>` (CTest JUnit misses gtest skips).
+- Python: `python -m pip install pytest pyarrow pandas numpy pyyaml` already available; pybcsv build optional for parquet module tests.
+- Build lock: `C:\ws\bcsv\tmp\build.lock` directory with `owner`/`pid`/`started`; acquire by exclusive create, release when done; stale >60 min cleared by integrator only. One heavy build/test at a time on the laptop; workers `--parallel 4`–`6`; integrator full builds `--parallel 8`.
+- Fetch/Lock notes: `git fetch origin --prune --no-tags` (never `--tags`/`git pull`); do not touch `C:/ws/bcsv` worktree/config/tags/tmp/wt; scratch allowed under your worktree `tmp/`/`build/` and `C:\ws\bcsv\tmp\` only.
+- HeavyHitter: `ssh HeavyHitter 'bash -c "cd ~/ws/bcsv-hardening && ~/.local/bin/jobgate run --mem 8G --cpus 8 --max-wait 300 -- <cmake/ctest>"'`; explicit non-forced tag fetches for old readers in that dedicated checkout; `scp` results back; clean up; if off LAN, tell the user.
 
 ## Appendix B — Objects for change
 
 | File | Workstream |
 |---|---|
-| `include/bcsv/layout.h` (+ test) | W1 |
-| `benchmark/src/bench_macro_datasets.cpp`, `benchmark_codec_compare.cpp`, `bench_static_layouts.hpp`, new harness TU(s) | W2 |
-| `tests/test_temp_utils.h`, `tests/unclosed_file_test.cpp`, `tests/repair_test.cpp`, `tests/test_cast.cpp`, `tests/CMakeLists.txt` | W3, W7 |
-| `src/shared/json_escape.h`, `tests/json_escape_test.cpp`, `tests/integration/helpers.py`, `tests/integration/test_cli_tools.py`, `benchmark/**/*.py`, `python/tests/**` | W4 |
-| `tests/direct_access_test.cpp`, `tests/layout_sync_test.cpp`, `tests/bcsv_comprehensive_test.cpp` | W5 |
-| `tests/csv_writer_fail_test.cpp` (new), `tests/CMakeLists.txt`, docs | W6 |
-| new `scripts/check_test_skips.py`, `docs/RELEASE_GATE.md` (or `tests/README.md`), `tests/known_skips.txt` | W7, W8 |
-| `docs/KNOWN_ISSUES_1.5.25.md` | W8 |
+| `include/bcsv/layout.h`, `include/bcsv/layout.hpp`, `tests/defects_1528_test.cpp` | W1 |
+| `include/bcsv/row.h`, `include/bcsv/row.hpp`, `include/bcsv/codec_row/*`, `benchmark/src/bench_static_layouts.hpp` (fallback only), `benchmark_codec_compare.cpp` (if needed) | W2 |
+| `tests/test_temp_utils.h`, `tests/unclosed_file_test.cpp` (runner; split in W7), `tests/repair_test.cpp`, `tests/test_cast.cpp`, `tests/v16/csv_cell_test.cpp`, `tests/codec_dispatch_test.cpp`, `tests/CMakeLists.txt` (BCSV_TOOL_DIR if missing) | W3, W7 |
+| `src/shared/json_escape.h`, `tests/json_escape_test.cpp` (new), `tests/integration/helpers.py`, `tests/integration/test_cli_tools.py` (JSON tests), `benchmark/**/*.py`, `python/tests/**` | W4 |
+| `tests/direct_access_test.cpp`, `tests/layout_sync_test.cpp`, `tests/bcsv_comprehensive_test.cpp`, `tests/vectorized_access_test.cpp` | W5 |
+| `tests/csv_writer_fail_test.cpp` (new), optional `tests/integration/test_stdout_failures.py` (new) | W6 |
+| `scripts/check_test_skips.py` (new), `tests/known_skips.txt` (new), `docs/RELEASE_GATE.md` (new), `tests/README.md`, `tests/v16/old_reader_test.cpp`/compat docs, `tests/unclosed_file_test.cpp` (split) | W7 |
+| `docs/KNOWN_ISSUES_1.5.25.md` (new) | W8 |
+| `docs/plans/2026-12-31-test-hardening.md` | integrator |
+| mirror worktree `tmp/worktrees/hardening-1.5.28` | integrator only |
