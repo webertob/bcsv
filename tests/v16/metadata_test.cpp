@@ -25,6 +25,10 @@
 namespace {
 
 using namespace bcsv;
+using bcsv::detail::SectionHead;
+using bcsv::detail::SectionId;
+using bcsv::detail::decodeSection;
+using bcsv::detail::encodeSection;
 using bcsv_test::allocated_bytes;
 using bcsv_test::errorOf;
 using bcsv_test::hex;

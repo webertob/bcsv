@@ -97,6 +97,52 @@ A packet, row or footer that is all there but does not match its checksum is
 damaged, and an error. `codec_file/file_end.h` decides between the two, once,
 where reading stops.
 
+## Compatibility contract
+
+| # | Requirement | Tested by |
+|---|---|---|
+| K1 | A 1.5 program never reads a 1.6 file. 1.5.27 and later name the version: `Incompatible file version: 1.6 (Expected: 1.5 or earlier)` | `tests/v16/old_reader_test.cpp` |
+| K2 | 1.5.26 and older refuse it for its magic (`Invalid magic number in BCSV header`, up to 1.5.13 without a reason). Their `bcsvRepair` refuses too and leaves the file unchanged. Accepted: released programs cannot be changed | `tests/v16/old_reader_test.cpp` |
+| K3 | Every later 1.x file starts with `BCS1` and has creation time and version at the same offsets, so that K1 also holds for 1.7 and later | `tests/version_gate_test.cpp` |
+| K4 | 1.6 programs read every file that a 1.2 to 1.6 release wrote, in all bindings and tools. Files of 1.0 and 1.1 are refused by a message that says so | `tests/golden_compat_test.cpp`, `tests/matrix/` |
+| K5 | A 1.6 file becomes one that 1.5 programs read only on explicit request (`convertFile()`), and nothing is left out without an option and a line in the report | `tests/v16/file_convert_test.cpp` |
+| K6 | No writer writes a 1.5 file, and no writer API takes a version | `static_assert` next to `BCSV_MAGIC_1_6` |
+
+## Invariants
+
+1. **Gate first.** Every header is read by `FileHeader::readFromBinary()`, which
+   checks magic, version and flags before it interprets the rest.
+2. **The compatibility contract holds.** Tests run released 1.5 programs on 1.6
+   files and on downgraded files. No code writes the formats of 1.0 to 1.4.
+3. **No metadata, no cost.** Without metadata and new column types, a file of the
+   same codecs is at most the 4 bytes of the header checksum larger than with 1.5,
+   and packets, footer and per-row work are the same.
+4. **Old flags, old codecs.** A flag combination that is valid in 1.5 means the
+   same codec and the same bytes in 1.6. `convertFile()` copies packets on that
+   ground.
+5. **Check before allocating.** Every size from a file is compared with its limit
+   and with the bytes really present before memory is requested. What expands while
+   it is decoded (keys, dictionary) is counted and limited too.
+6. **A row that failed poisons the writer.** `writeRow()` marks it before the row
+   is serialized and clears the mark when the file codec has taken the row, so
+   after an exception in between no row is taken until `flush()` starts a new
+   packet.
+7. **A row that failed invalidates the reader's packet.** Every further
+   `readNext()` in it throws, until a packet starts and the codec is reset. Only
+   flat rows in a stream of level 0 stand alone.
+8. **Rows are written as they come.** No codec may need a whole packet before it
+   can write a row. Work per row is O(columns).
+9. **Packets are independent.** All row codec state, including active sets and
+   dictionaries, starts anew at a packet boundary.
+10. **Decoders do not read metadata.** A hint may only influence which valid
+    encoding an encoder picks, so no hint can make a file unreadable.
+11. **One owner.** `FileHeader` owns the header metadata and the header size,
+    `FileFooter` the footer metadata, the caller every C metadata handle.
+12. **Same bytes from every binding** for the same input, creation time and LZ4
+    version. Compressed bytes may differ between LZ4 versions.
+13. **`docs/FORMAT.md` and the code change together.** Its examples are tests; a
+    rule that is only in the code is a defect of the document.
+
 ## Row encodings FLAT001 and ZOH001
 
 Numbers are little-endian and packed without alignment. FLOAT16 is stored as

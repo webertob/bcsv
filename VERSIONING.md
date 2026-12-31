@@ -52,9 +52,8 @@ layout, not by their version bytes. Those of 1.2 are read; those of 1.0 and 1.1
 are refused by a message that says so. The exact rules are in
 [docs/FORMAT.md](docs/FORMAT.md), section 2 and appendix A.
 
-**Promise for every later 1.x version:** the magic `BCS1`, and the creation time
-and version bytes at their offsets. So every reader from 1.5.27 on can name the
-version of a file that it cannot read.
+These rules serve the
+[compatibility contract](ARCHITECTURE.md#compatibility-contract).
 
 The packets start at `FileHeader::headerSize()`, which counts what was really
 read or written. Nothing may compute that offset from the layout.
@@ -66,26 +65,9 @@ which runs released readers.
 
 The flags and the compression level select the codecs, never the version. A
 combination that a file of 1.5 can have means the same codec in every later
-version.
-
-| Row codec flag | Codec | Since |
-|---|---|---|
-| none | `FLAT001` | 1.5 or earlier |
-| `ZERO_ORDER_HOLD` | `ZOH001` | 1.5 or earlier |
-| `DELTA_ENCODING` | `DELTA002` | 1.5 or earlier |
-| `DELTA_SPARSE` | `DELTA003` | 1.6 |
-
-| File codec: flags and level | Codec | Since |
-|---|---|---|
-| `STREAM_MODE`, level 0 / above 0 | `STREAM_001` / `STREAM_LZ4_001` | 1.5 or earlier |
-| level 0 | `PACKET_001` | 1.5 or earlier |
-| level above 0 | `PACKET_LZ4_001` | 1.5 or earlier |
-| `BATCH_COMPRESS`, level above 0 | `PACKET_LZ4_BATCH_001` | 1.5 or earlier |
-| `BATCH_COMPRESS` and `ZSTD_COMPRESS`, level above 0 | `PACKET_ZSTD_BATCH_001` | 1.6 |
-
-`NO_FILE_INDEX` selects no codec: packet files still end with the minimal 28-byte
-footer, without index entries. `SCHEMA_SECTION` and `HEADER_METADATA` describe
-the header.
+version. The flag bits are in [docs/FORMAT.md](docs/FORMAT.md), section 2.2, the
+codecs in [ARCHITECTURE.md](ARCHITECTURE.md#row-codecs). `DELTA003` and zstd
+packets are new in 1.6; all other codecs are of 1.5 or earlier.
 
 A new codec gets a new flag and is added beside the old ones, at a minor version.
 Old codecs keep their bytes and are removed only at a major version. See "Adding

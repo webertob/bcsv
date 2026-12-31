@@ -134,6 +134,10 @@ A `switch` over `ColumnType` needs cases for `FLOAT16`, `FLOAT8_E4M3` and
 | `MAGIC_BYTES_FOOTER_BIDX`, `MAGIC_BYTES_FOOTER_EIDX` | `FOOTER_BIDX_MAGIC`, `FOOTER_EIDX_MAGIC` |
 | `codec_file/file_codec_packet_lz4_batch001.h` | `codec_file/file_codec_packet_batch001.h` |
 | `PacketHeader::readNext()` | removed |
+| `bcsv/bcsv.hpp`: `is_fstream`, `is_ifstream`, `is_ofstream`, `has_open_method`, `has_close_method`, `has_is_open_method` | removed |
+| `unalignedWrite()`, `MAX_COLUMN_LENGTH` | removed |
+| `LZ4BlockCompressor::isInitialized()`, `isHC()`, `FileCodecDispatch::supportsSeek()` | removed |
+| `NUMERIC_COUNT` of the static DELTA002 codec, `SCALAR_COUNT` of the static ZOH001 codec | removed |
 | `scanPackets()`, `scanStreamRows()` and their results in `codec_file/packet_scan.h` | internal, in `bcsv::detail` |
 | `parseCsvIntegerCell()` | `parseCell<T>()` in `csv_cell.h` |
 

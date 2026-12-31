@@ -30,7 +30,6 @@
 
 // C++ API for comparison benchmarks
 #include <bcsv/bcsv.h>
-#include <bcsv/bcsv.hpp>
 #include <bcsv/sampler/sampler.h>
 #include <bcsv/sampler/sampler.hpp>
 

@@ -49,7 +49,7 @@ namespace bcsv {
         FileCodecDispatch       file_codec_;             // Runtime-selected file codec
 
         // Global row tracking
-        RowCodeDisptch          row_codec_;      // Runtime codec dispatch (Item 11 Phase 7)
+        RowCodeDisptch          row_codec_;      // Runtime codec dispatch
         size_t                  row_pos_;                // postion of current row in file (0-based row counter)
         RowType                 row_;                   // current row, decoded data
         bool                    position_moved_ = false; // ReaderDirectAccess::read() took the stream elsewhere: readNext() cannot go on
@@ -142,7 +142,7 @@ namespace bcsv {
         // Row codec for direct-access deserialization (separate from sequential)
         RowCodeDisptch                  da_row_codec_;
 
-        // ── Watermark decode position (LIB-1 fix) ───────────────────────
+        // ── Watermark decode position ───────────────────────
         // For stateful codecs (ZoH/Delta), tracks the last row within the
         // cached packet that has been fed through the codec sequentially.
         // Forward reads continue from the watermark; backward reads reset.
@@ -165,8 +165,7 @@ namespace bcsv {
         const FileFooter& fileFooter()const { return file_footer_; }
 
     protected:
-        void    buildFileFooter();
-        bool    indexInterruptedFile();
+        bool    buildFileFooter();
         bool    buildMissingIndex();
         bool    loadPacket(size_t packetIdx);
         bool    deserializeCachedRow(size_t rowInPacket, size_t index);

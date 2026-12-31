@@ -219,12 +219,12 @@ namespace bcsv {
         const size_t columnCount = const_section_.column_count;
         const bool compressed = hasFlag(FileFlags::SCHEMA_SECTION);
         ByteBuffer schema = compressed
-            ? readSection(stream, SectionId::SCHEMA, detail::schemaNamesOffset(columnCount) + MAX_HEADER_NAME_BYTES,
+            ? detail::readSection(stream, detail::SectionId::SCHEMA, detail::schemaNamesOffset(columnCount) + MAX_HEADER_NAME_BYTES,
                           detail::bytesLeft(stream))
             : detail::readSchemaBlock(stream, columnCount);
         ByteBuffer metadata;
         if (hasFlag(FileFlags::HEADER_METADATA)) {
-            metadata = readSection(stream, SectionId::METADATA, MAX_METADATA_BYTES, detail::bytesLeft(stream));
+            metadata = detail::readSection(stream, detail::SectionId::METADATA, MAX_METADATA_BYTES, detail::bytesLeft(stream));
         }
         header_size_ = sizeof(const_section_) + schema.size() + metadata.size();
         if (const_section_.magic == BCSV_MAGIC_1_6) {
@@ -245,11 +245,11 @@ namespace bcsv {
             }
         }
 
-        if (compressed) schema = decodeSection(schema, SectionId::SCHEMA);
+        if (compressed) schema = detail::decodeSection(schema, detail::SectionId::SCHEMA);
         auto columns = detail::parseSchemaBlock(schema, columnCount, const_section_.magic);
         if (!metadata.empty()) {
             try {
-                metadata_ = Metadata::decode(decodeSection(metadata, SectionId::METADATA));
+                metadata_ = Metadata::decode(detail::decodeSection(metadata, detail::SectionId::METADATA));
             } catch (const std::runtime_error&) {
                 if (!ignoreDamage) throw;
             }
@@ -287,7 +287,7 @@ namespace bcsv {
     void FileHeader::writeToBinary(std::ostream& stream, const LayoutType& layout) {
         const ByteBuffer block = detail::encodeSchemaBlock(layout);
         ByteBuffer bytes(sizeof(const_section_));   // filled in last, when the flags are known
-        encodeSection(SectionId::SCHEMA, block, bytes);
+        detail::encodeSection(detail::SectionId::SCHEMA, block, bytes);
         const bool useSection = bytes.size() < sizeof(const_section_) + block.size();
         if (!useSection) {
             bytes.resize(sizeof(const_section_));

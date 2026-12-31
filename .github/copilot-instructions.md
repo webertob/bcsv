@@ -27,9 +27,10 @@ ctest --test-dir build/ninja-debug --output-on-failure
 # Filter specific test suite
 ./build/ninja-debug/bin/bcsv_gtest --gtest_filter="ComprehensiveTest.*"
 
-# C API tests (all four executables are also registered with CTest)
+# C API tests (also registered with CTest)
 ./build/ninja-debug/bin/test_c_api && ./build/ninja-debug/bin/test_row_api \
-  && ./build/ninja-debug/bin/test_c_api_full && ./build/ninja-debug/bin/test_c_api_defects_1520
+  && ./build/ninja-debug/bin/test_c_api_full && ./build/ninja-debug/bin/test_c_api_defects_1520 \
+  && ./build/ninja-debug/bin/test_c_api_matrix
 
 # Quick micro benchmark
 python3 benchmark/run.py wip --type=MICRO --no-report
@@ -73,7 +74,7 @@ include/xxHash-0.8.3/ # Bundled xxHash (XXH_INLINE_ALL)
 include/CLI11-2.6.2/  # Bundled CLI11 (tools only)
 src/tools/             # 12 CLI tools (csv2bcsv, bcsv2csv, bcsvHead/Tail/Header, bcsvSampler, bcsvGenerator, bcsvValidate, bcsvRepair, bcsvCast, bcsvCompare, bcsvConvert)
 src/shared/            # Shared test/benchmark datasets, validation/comparison helpers
-tests/                 # GTest suite (38 .cpp listed in CMakeLists.txt and every .cpp in `v16/`; optional lz4_stress_test.cpp; vle_test.cpp is orphaned/not built) + C API tests (4 .c) + Python integration tests (9 pytest modules)
+tests/                 # GTest suite (the .cpp listed in CMakeLists.txt and every .cpp in `v16/`) + C API tests (.c) + Python integration tests
 benchmark/             # Python orchestrator + benchmark executables + 1.5.26 report
 python/                # nanobind bindings + pandas/Polars/Parquet integration
 csharp/                # C# / NuGet bindings (P/Invoke)

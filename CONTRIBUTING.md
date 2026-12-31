@@ -36,7 +36,7 @@ cd csharp && dotnet test
 
 ## Coding Conventions
 
-See [SKILLS.md](SKILLS.md) for the full conventions reference. Key points:
+See [.github/copilot-instructions.md](.github/copilot-instructions.md) for the conventions. Key points:
 
 - **Naming**: `lowerCamelCase` for functions, `UpperCamelCase` for classes, `snake_case_` for private members
 - **Headers**: `.h` = declarations, `.hpp` = implementations, `#pragma once`

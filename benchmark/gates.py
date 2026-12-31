@@ -5,9 +5,6 @@ Release gates B1, B3 and B4: the working tree against the frozen 1.5.26 baseline
     python3 benchmark/gates.py --build-only    # compile first (minutes)
     python3 benchmark/gates.py                 # measure, on an otherwise idle machine
 
-On the development host both go through tmp/run-limited.sh (PLAN.md §2), `build` for the first
-line and `bench` for the second, so that the machine is only reserved while measuring.
-
 compare_versions.py builds and measures; this script only chooses its runs and judges its
 versions.json. Each gate prints PASS, FAIL or INCONCLUSIVE with the numbers.
 

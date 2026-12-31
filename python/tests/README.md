@@ -39,18 +39,21 @@ In CI, the `pybcsv` job in `.github/workflows/ci.yml` runs the suite, and
 cibuildwheel's test step runs `pytest {package}/tests/ -x -q --tb=short` per
 wheel. There is no `run_all_tests.py` runner any more; invoke pytest directly.
 
-## Test Modules (27)
+## Test Modules
 
 | Module | Covers |
 |--------|--------|
 | `test_basic_functionality.py` | Core layout/read/write, all types, context managers, compression, file operations |
 | `test_count_rows.py` | `Reader.count_rows()` with footer and footer-less/complete-packet files |
+| `test_cross_language_matrix.py` | The Python side of `tests/matrix/`: fixtures written and read, golden files, downgrade to 1.5 |
 | `test_csv_writer_reader.py` | `CsvWriter`/`CsvReader` round-trips, delimiters, decimal separator, errors |
 | `test_cycle4_python_hardening.py` | `strict=True`/NaN mode, `pathlib.Path` support, `__repr__` |
 | `test_data_types.py` | Per-type value handling and round-trips |
 | `test_default_compression_level.py` | Every writer entry point defaults to `DEFAULT_COMPRESSION_LEVEL` (6) |
 | `test_flush_async.py` | `Writer.flush(wait=False)` non-blocking flush semantics |
 | `test_interoperability.py` | Python ↔ C++ tool/file interoperability (needs built tools) |
+| `test_interrupted_files.py` | Interrupted recordings: every reader returns the complete rows without an error |
+| `test_metadata_convert.py` | Metadata, creation time, `has_footer()` and `convert_file()` |
 | `test_minimal_string.py` | Large string/row-size edge cases |
 | `test_parquet_conversion.py` | Parquet flatten/unflatten, schema mapping, null policies |
 | `test_parquet_metadata.py` | Metadata of Parquet conversions, null restore, `read_to_arrow(dictionary=True)`, `import_companion()` |
@@ -65,6 +68,7 @@ wheel. There is no `run_all_tests.py` runner any more; invoke pytest directly.
 | `test_pybcsv_performance.py` | Batch vs individual operations, DataFrame I/O timing, memory efficiency |
 | `test_pybcsv_polars.py` | `read_polars` / `write_polars` via Arrow |
 | `test_pybcsv_sampler.py` | Sampler expressions, projection, compile results, iteration, modes, passthrough |
+| `test_small_floats.py` | `FLOAT16` and both `FLOAT8` types through every way to write and read them |
 | `test_streaming_bindings.py` | Arrow streaming: `read_arrow_batch`, `write_batch`, `iter_arrow_batches` |
 | `test_tools.py` | Bundled CLI tools (`pybcsv.tools.run`/`path`); skips when tools absent |
 | `test_unclosed_files.py` | Unclosed/cut files, footer rebuild, bulk readers vs footer/packet disagreement |

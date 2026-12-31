@@ -35,7 +35,7 @@ and files readable after a crash.
   four combinations to test in five languages. Price: F4 and F6 are built one after the other, not in parallel.
 - **Order of activation.** Rejected after measuring: 2.1 % larger with LZ4 on one file; with the fixed order no recording got larger.
 - **A count byte in every row.** Rejected after measuring: up to 2.3 % larger on narrow files.
-- **A marker bit in every row.** Rejected: when all columns are active it can cost a whole byte, +14.7 % for two DOUBLE columns, +100 % for eight BOOL (architecture review).
+- **A marker bit in every row.** Rejected: when all columns are active it can cost a whole byte, +14.7 % for two DOUBLE columns, +100 % for eight BOOL.
 - **A dictionary that skips strings that do not fit and goes on.** Rejected: harder to test than closing it for good.
 - **Limits per column only.** Rejected: 65,535 string columns could hold 4 GiB, and a stream file never resets.
 - **Separate fields for "literal or entry" and the length.** Rejected: one number with the choice in its lowest bit is shorter and one field less.
@@ -46,9 +46,9 @@ and files readable after a crash.
 - Measured on six recordings and all 15 benchmark profiles: never larger without compression; with LZ4 HC at most +0.4 %. Recordings: raw 0 to −33 %,
   LZ4 HC 0 to −6.4 %. Profiles with repeated strings: raw −35 to −78 %, LZ4 HC −5 to −68 %.
 - Constant work per row, crash behaviour, `flush()` and repair are those of Delta002.
-- After a row that could not be decoded, the rest of the packet is invalid. `Reader` enforces that for all codecs with state (design document, invariant 7).
+- After a row that could not be decoded, the rest of the packet is invalid. `Reader` enforces that for all codecs with state ([invariant 7](../../ARCHITECTURE.md#invariants)).
 - A stream file never crosses a packet boundary, so the state lives as long as the file. The dictionary limits bound the
   memory. A column that was active once stays active.
 - Both parts must be complete at rc.1. A dictionary cannot be added to Delta003 after the freeze.
-- Speed against Delta002 (package 2.2, codec alone): wide recordings encode about twice as fast and decode 24–42 % faster. Some narrow rows are 1–10 ns slower,
+- Speed against Delta002 (codec alone): wide recordings encode about twice as fast and decode 24–42 % faster. Some narrow rows are 1–10 ns slower,
   and `LayoutStatic` with very many BOOL columns decodes at half the speed.

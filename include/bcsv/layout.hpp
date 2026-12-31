@@ -359,7 +359,7 @@ namespace bcsv {
             throw std::runtime_error("Column name '" + name + "' already exists or rename failed");
         }
         column_names_[index] = std::move(name);
-        // Note: Name changes don't trigger notifications (as per design doc)
+        // Note: Name changes don't trigger notifications
     }
 
     inline void Layout::Data::setColumnType(size_t index, ColumnType type) {

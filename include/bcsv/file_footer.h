@@ -252,8 +252,8 @@ namespace bcsv {
             }
             uint64_t left = size - sizeof(magic) - sizeof(ConstSection);
             if (magic == FOOTER_BID2_MAGIC) {
-                metadata_section_ = readSection(stream, SectionId::METADATA, MAX_METADATA_BYTES, left);
-                metadata_ = Metadata::decode(decodeSection(metadata_section_, SectionId::METADATA));
+                metadata_section_ = detail::readSection(stream, detail::SectionId::METADATA, MAX_METADATA_BYTES, left);
+                metadata_ = Metadata::decode(detail::decodeSection(metadata_section_, detail::SectionId::METADATA));
                 left -= metadata_section_.size();
             }
             if (left % sizeof(PacketIndexEntry) != 0) {

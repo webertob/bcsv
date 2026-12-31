@@ -256,9 +256,6 @@ public:
         return flush_packet_async_fn_(ctx_, os, rowCnt);
     }
 
-    /// True if this codec supports seekToPacket() (packet-based codecs only).
-    bool supportsSeek() const noexcept { return seek_to_packet_fn_ != nullptr; }
-
     // ── Queries ─────────────────────────────────────────────────────────
 
     bool isSetup() const noexcept { return ctx_ != nullptr; }

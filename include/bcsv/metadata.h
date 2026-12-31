@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <span>
 #include <string>
 #include <string_view>
@@ -44,6 +45,13 @@ namespace bcsv {
     /// The index of the alternative is the type code in the file. std::monostate is NULL.
     using MetadataValue = std::variant<std::monostate, bool, int64_t, uint64_t, double,
                                        std::string, Json, std::vector<std::byte>>;
+
+    namespace detail {
+        /// The names of the types, by the index of MetadataValue.
+        inline constexpr const char* METADATA_TYPE_NAMES[] = {"null", "bool", "int64", "uint64",
+                                                              "double", "string", "json", "bytes"};
+        static_assert(std::size(METADATA_TYPE_NAMES) == std::variant_size_v<MetadataValue>);
+    }
 
     /**
      * @brief Metadata of the header or of the footer, sorted by key.

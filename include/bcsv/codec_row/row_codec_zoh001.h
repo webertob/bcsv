@@ -208,7 +208,6 @@ public:
     static constexpr size_t COLUMN_COUNT = sizeof...(ColumnTypes);
     static constexpr size_t BOOL_COUNT   = LayoutType::COLUMN_COUNT_BOOL;
     static constexpr size_t STRING_COUNT = LayoutType::COLUMN_COUNT_STRINGS;
-    static constexpr size_t SCALAR_COUNT = COLUMN_COUNT - BOOL_COUNT - STRING_COUNT;
 
     // Wire header: columnCount bits = BOOL values + change flags
     static constexpr size_t ROW_HEADER_SIZE = (COLUMN_COUNT + 7) / 8;
