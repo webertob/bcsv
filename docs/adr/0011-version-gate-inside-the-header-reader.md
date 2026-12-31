@@ -1,6 +1,6 @@
 # ADR-0011: The version gate is part of reading the header
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-29
 **Features:** F1, F10. Completes the replacement of [ADR-0002](0002-no-version-compatibility-check-on-read.md)
 

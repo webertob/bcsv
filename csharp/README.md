@@ -10,11 +10,12 @@ Fast, compact time-series storage with streaming row-by-row I/O, columnar bulk a
 - **Columnar Bulk I/O** — read/write entire columns at once with pinned arrays (`BcsvColumns`)
 - **Sampler** — bytecode VM for expression-based row filtering and column projection (`BcsvSampler`)
 - **CSV Interop** — read/write plain CSV files through the same row API (`BcsvCsvReader`/`BcsvCsvWriter`)
-- **Typed Accessors** — `GetInt32()`, `GetDouble()`, `GetString()`, generic `Get<T>()`, vectorized `GetDoubles()`, etc. Wrong-typed reads throw `BcsvException` (no silent zeros since 1.5.20); `GetDouble()` widens the exactly-representable types (ADR-0006).
+- **Typed Accessors** — `GetInt32()`, `GetDouble()`, `GetString()`, generic `Get<T>()`, vectorized `GetDoubles()`, etc. Wrong-typed reads throw `BcsvException`; `GetDouble()` also reads the types that a `double` holds exactly.
 - **LZ4 Compression** — transparent compression, levels 0–9 (default 6; 6–9 use LZ4HC on the default batch codec); zstd with `FileFlags.ZstdCompress`
 - **Row codecs** — `"delta"` (default), `"delta_sparse"` for many columns that rarely change or for repeated strings, `"zoh"` (zero-order hold), `"flat"`
-- **xxHash64 Checksums** — data integrity verification
-- **Crash Recovery** — recoverable streaming format with per-packet checksums
+- **Metadata** — typed key/value pairs and column attributes in the file
+- **Checksums** — damaged data is reported
+- **Crash resilient** — an interrupted recording is read without repair
 - **Cross-platform** — Windows x64/ARM64, Linux x64/ARM64, macOS x64/ARM64
 
 ## Installation
@@ -36,7 +37,7 @@ layout.AddColumn("label", ColumnType.String);
 
 // Write rows
 using var writer = new BcsvWriter(layout);
-writer.Open("data.bcsv");
+writer.Open("data.bcsv", overwrite: true);
 writer.Row.SetDouble(0, 1.0);
 writer.Row.SetFloat(1, 23.5f);
 writer.Row.SetString(2, "sensor-A");
@@ -136,7 +137,7 @@ while (sampler.Next())
 }
 ```
 
-## Metadata and Converting Files (1.6)
+## Metadata and Converting Files
 
 A file carries typed key/value pairs in its header (set before `Open`, survives a crash)
 and in its footer (set any time before `Close`).
@@ -146,7 +147,7 @@ var header = new BcsvMetadata { ["operator"] = "anna" };
 header.SetColumn(0, "unit", "s");
 
 writer.SetMetadata(header);
-writer.Open("data.bcsv");
+writer.Open("data.bcsv", overwrite: true);
 // ... rows ...
 writer.SetFooterMetadata(new BcsvMetadata { ["passed"] = true });
 writer.Close();
@@ -174,6 +175,11 @@ foreach (var change in report.Changes) Console.WriteLine(change);
 An interrupted recording is converted like any other, and `Changes` says that data may be missing.
 A damaged file is refused unless `Salvage` is set.
 
+**Upgrading from 1.5:** programs with 1.5 cannot read what 1.6 writes, rows of
+readers are read-only, rows that cannot be read throw, and `ReadCompanion` is
+gone. See the
+[migration guide](https://github.com/webertob/bcsv/blob/master/docs/MIGRATION_1.6.md).
+
 **Read-only rows.** The rows of `BcsvReader`, `BcsvCsvReader` and `BcsvSampler` cannot be changed:
 their setters and `Clear()` throw `InvalidOperationException`. A reader reuses the cells that did not
 change, so a value set there would reappear in later rows. Set values on `writer.Row`.
@@ -200,10 +206,11 @@ reading of that file is then over: further calls throw the same error until
 the rows of intact packets. `ReadNext()` cannot continue after `Read(index)` and throws:
 use one of the two per open file.
 
-A file whose writer was killed can end anywhere. With `FileFlags.BatchCompress` (the
-default), opened with `rebuildFooter: true`, it throws after the last complete packet.
-In the other modes such a file can also just end; `bcsvValidate` tells whether a file
-is complete.
+**Interrupted or damaged.** A file whose writer never reached `Close()` is read
+without an exception: all its complete rows, and `HasFooter` is false. Damage, a
+packet, row or footer that does not match its checksum, throws. `Open` may already
+refuse a damaged file without a footer; `Open(path, rebuildFooter: true)` opens it,
+and reading throws where the damage is.
 
 `BcsvCsvReader` does not throw for a line with the wrong number of cells (it is
 skipped) or a cell that does not parse (it gets the default value).
@@ -232,7 +239,7 @@ while (csvReader.ReadNext())
 
 // Write CSV
 using var csvWriter = new BcsvCsvWriter(layout, delimiter: ',', decimalSep: '.');
-csvWriter.Open("output.csv");
+csvWriter.Open("output.csv", overwrite: true);
 var row = csvWriter.Row;
 row.SetInt32(0, 42);
 row.SetString(1, "Alice");

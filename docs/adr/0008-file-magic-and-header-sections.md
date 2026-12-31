@@ -1,6 +1,6 @@
 # ADR-0008: New file magic; schema and metadata as sections
 
-**Status:** Accepted for the magic (owner decision, 2026-12-29), proposed for the rest
+**Status:** Accepted (the magic is an owner decision, 2026-12-29)
 **Date:** 2026-12-29
 **Features:** F1 (metadata), F10 (compressed schema), compatibility contract
 
