@@ -242,7 +242,7 @@ def gate_b4(data: dict) -> tuple[str, list[str]]:
 def main_checkout() -> Path:
     """The checkout that owns .git; worktrees share its tmp/ directory."""
     common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                            cwd=ROOT, capture_output=True, text=True)
+                            cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     return Path(common.stdout.strip()).parent if common.returncode == 0 else ROOT
 
 

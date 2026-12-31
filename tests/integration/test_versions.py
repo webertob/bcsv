@@ -82,7 +82,7 @@ def test_cmake(version, tmp_path):
     # keep git from finding a repository above the temporary directory
     env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(tmp_path.parent))
     result = subprocess.run([cmake, "-P", "parse.cmake"], cwd=tmp_path, env=env,
-                            capture_output=True, text=True)
+                            capture_output=True, text=True, encoding="utf-8", errors="replace")
     if VERSION_RE.fullmatch(version):
         assert result.returncode == 0, result.stderr
         numbers = " ".join(version.split("-")[0].split("."))
@@ -104,7 +104,7 @@ def stamped_tree(tmp_path):
 
 def update_version(tree, version):
     return subprocess.run(["bash", "scripts/update_version.sh", version], cwd=tree,
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8")
 
 
 def test_update_version_there_and_back(stamped_tree):

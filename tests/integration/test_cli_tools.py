@@ -192,7 +192,7 @@ class TestBcsv2Csv:
     def test_semicolon_delimiter(self, tools, canon_csv, tmp_path):
         out = tmp_path / "semi.csv"
         run_tool(tools["bcsv2csv"], "-d", ";", canon_csv["bcsv"], "-o", out)
-        header = out.read_text().splitlines()[0]
+        header = out.read_text(encoding="utf-8").splitlines()[0]
         assert ";" in header
 
     def test_help_exits_zero(self, tools):
@@ -503,7 +503,7 @@ class TestPipeline:
         r = run_tool(tools["bcsvHeader"], canon_csv["bcsv"])
         out = tmp_path / "rt.csv"
         run_tool(tools["bcsv2csv"], canon_csv["bcsv"], "-o", out)
-        header = out.read_text().splitlines()[0]
+        header = out.read_text(encoding="utf-8").splitlines()[0]
         rt_cols = len(header.split(","))
         assert str(rt_cols) in r.stdout
 
@@ -828,7 +828,7 @@ class TestBcsv2CsvSelection:
     def test_cols_by_name_and_index(self, tools, tmp_dir, sel_bcsv):
         out = tmp_dir / "cols.csv"
         run_tool(tools["bcsv2csv"], "--cols", "a,2", sel_bcsv, out)
-        first_line = out.read_text().splitlines()[0]
+        first_line = out.read_text(encoding="utf-8").splitlines()[0]
         assert "a" in first_line and "c" in first_line and "b" not in first_line
 
     def test_rows_conflicts_with_legacy(self, tools, tmp_dir, sel_bcsv):
@@ -1222,7 +1222,7 @@ class TestRepairDiskFull:
             resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
 
         r = subprocess.run([str(a) for a in args], preexec_fn=limit_file_size,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding="utf-8")
         return r, json.loads(r.stdout)
 
     @pytest.fixture
@@ -1306,7 +1306,8 @@ class TestCsvDiskFull:
 
         cut = tmp_path / "cut.csv"
         r = subprocess.run([str(tools["bcsv2csv"]), str(path), str(cut)],
-                           preexec_fn=limit_file_size, capture_output=True, text=True)
+                           preexec_fn=limit_file_size, capture_output=True, text=True,
+                           encoding="utf-8")
         assert r.returncode == 1
         assert "I/O failure" in r.stderr
         assert "Successfully" not in r.stderr
@@ -1322,7 +1323,7 @@ class TestCsvDiskFull:
         path = self._recording(tools, tmp_path / "in.bcsv", "--file-codec", mode)
         with open("/dev/full", "w") as disk:
             r = subprocess.run([str(tools[tool]), str(path), *output], stdout=disk,
-                               stderr=subprocess.PIPE, text=True)
+                               stderr=subprocess.PIPE, text=True, encoding="utf-8")
         assert r.returncode == 1
         assert "I/O failure" in r.stderr
 
@@ -1350,7 +1351,7 @@ class TestSmallFloats:
     def test_text_output(self, tools, files):
         tmp, _, bcsv = files
         run_tool(tools["bcsv2csv"], bcsv, tmp / "out.csv")
-        assert self.rows((tmp / "out.csv").read_text()) == self.ROWS
+        assert self.rows((tmp / "out.csv").read_text(encoding="utf-8")) == self.ROWS
         assert self.rows(run_tool(tools["bcsvHead"], bcsv).stdout) == self.ROWS
         assert self.rows(run_tool(tools["bcsvTail"], bcsv).stdout) == self.ROWS
         header = run_tool(tools["bcsvHeader"], bcsv).stdout
@@ -1785,12 +1786,65 @@ def test_damage_is_an_error_in_every_reading_tool(tools, tmp_path, row_codec, fi
             assert run_tool(tools["bcsvHeader"], bad, check=False).returncode == 1
 
 
-@pytest.mark.skipif(os.name == "nt", reason="not allowed in a file name")
 def test_json_output_with_control_characters(tools, tmp_path):
-    """They have to be escaped in JSON; so do quotes."""
+    """They have to be escaped in JSON; so do quotes.
+
+    Runs on Windows too: the file name is legal there, the control characters and
+    the quote are column names (POSIX file names with them are tested separately)."""
+    csv_path, path, out = (tmp_path / "control_chars.csv", tmp_path / "control_chars.bcsv",
+                           tmp_path / "out.csv")
+    names = ("x\x02y", 'a"b')
+    csv_path.write_text(f'"{names[0]}","a""b"\n1,2\n', encoding="utf-8")
+
+    def json_line(text):
+        line = next(line for line in text.splitlines() if line.startswith("{"))
+        return line, json.loads(line)
+
+    r = run_tool(tools["csv2bcsv"], "--benchmark", "--json", csv_path, path)
+    line, blob = json_line(r.stderr)
+    assert (blob["input_file"], blob["output_file"], blob["columns"]) == (
+        str(csv_path), str(path), 2)
+    assert json.dumps(str(csv_path), ensure_ascii=False) in line   # backslashes escaped on Windows
+    assert json.dumps(str(path), ensure_ascii=False) in line
+
+    r = run_tool(tools["bcsv2csv"], "--benchmark", "--json", path, out)
+    line, blob = json_line(r.stderr)
+    assert (blob["input_file"], blob["output_file"], blob["columns"]) == (str(path), str(out), 2)
+    assert json.dumps(str(path), ensure_ascii=False) in line
+    assert json.dumps(str(out), ensure_ascii=False) in line
+
+    first_line = out.read_text(encoding="utf-8").splitlines()[0]
+    assert first_line == '"x\x02y","a""b"'   # RFC 4180: a"b becomes "a""b"
+    with open(out, newline="", encoding="utf-8") as f:
+        assert next(csv.reader(f)) == list(names)
+
+    raw = run_tool(tools["bcsvValidate"], "-i", path, "--json").stdout
+    info = json.loads(raw)
+    assert info["file"] == str(path)
+    assert [c["name"] for c in info["columns"]] == list(names)
+    assert json.dumps(str(path), ensure_ascii=False) in raw
+    for name in names:
+        assert json.dumps(name, ensure_ascii=False) in raw
+
+    raw = run_tool(tools["bcsvCast"], "--scan", "--json", path).stdout
+    plan = json.loads(raw)
+    assert plan["input"] == str(path)
+    assert [c["name"] for c in plan["columns"]] == list(names)
+    assert json.dumps(str(path), ensure_ascii=False) in raw
+    for name in names:
+        assert json.dumps(name, ensure_ascii=False) in raw
+
+    raw = run_tool(tools["bcsvRepair"], "-i", path, "--dry-run", "--json").stdout
+    assert json.loads(raw)["input"] == str(path)
+    assert json.dumps(str(path), ensure_ascii=False) in raw
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows file names may not hold control characters or quotes")
+def test_posix_file_name_with_control_characters(tools, tmp_path):
+    """A POSIX path with control characters and quotes is escaped as well."""
     name = 'a\x01\x1f"b'
     csv_path, path = tmp_path / f"{name}.csv", tmp_path / f"{name}.bcsv"
-    csv_path.write_text("x\x02y\n1\n2\n")
+    csv_path.write_text("x\x02y\n1\n2\n", encoding="utf-8")
 
     def blob(r):
         return json.loads(next(line for line in r.stderr.splitlines() if line.startswith("{")))
@@ -1841,5 +1895,11 @@ def test_json_output_of_a_name_that_is_not_utf8(tools, tmp_path):
     for name, shown in ((b"\xff\xc3\xa9d", "\ufffd\u00e9d"), (b"ab\xe2\x82", "ab\ufffd\ufffd"),
                         (b"\xed\xa0\x80d", "\ufffd\ufffd\ufffdd"), (b"\xf0\x9f\x98\x80", "\U0001f600")):
         path.write_bytes(VOID_FILE.replace(b"void", name, 1))
-        info = json.loads(run_tool(tools["bcsvValidate"], "-i", path, "--json").stdout)
+        # Raw bytes first: strict UTF-8 decoding must fail on a raw 0xff/0xed, not
+        # be hidden behind the locale's replacement characters.
+        raw = subprocess.run([str(tools["bcsvValidate"]), "-i", str(path), "--json"],
+                             capture_output=True, timeout=30)
+        assert raw.returncode == 0, raw.stderr
+        info = json.loads(raw.stdout.decode("utf-8"))
         assert info["columns"][1]["name"] == shown
+        assert json.loads(run_tool(tools["bcsvValidate"], "-i", path, "--json").stdout)["columns"][1]["name"] == shown
