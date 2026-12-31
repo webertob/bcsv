@@ -283,7 +283,8 @@ int main(int argc, char* argv[]) {
             for (size_t i = 0; i < n_cols; ++i)
                 out_idx[i] = i;
         }
-        const bcsv::Layout& csv_layout = col_subset ? out_layout : layout;
+        const bcsv::Layout csv_layout = bcsv_cli::csvLayout(col_subset ? out_layout : layout);
+        const auto columns = bcsv_cli::columnsWithValue(layout);
 
         // ── --rows: index-range selection (preferred over legacy flags) ──
         bcsv_cli::IndexRangeSet row_set;
@@ -448,17 +449,17 @@ int main(int argc, char* argv[]) {
             }
 
             if (should_output) {
-                // Copy row data from BCSV reader to CSV writer via visitConst.
+                // Copy row data from BCSV reader to CSV writer.
                 // The subset mapping is kept out of the common path — the
                 // per-cell indirection costs ~10% on wide layouts.
                 if (col_subset) {
-                    reader.row().visitConst([&](size_t col, const auto& val) {
+                    bcsv_cli::visitValues(reader.row(), columns, [&](size_t col, const auto& val) {
                         const size_t k = out_idx[col];
                         if (k != DROPPED)
                             csv_writer.row().set(k, val);
                     });
                 } else {
-                    reader.row().visitConst([&](size_t col, const auto& val) {
+                    bcsv_cli::visitValues(reader.row(), columns, [&](size_t col, const auto& val) {
                         csv_writer.row().set(col, val);
                     });
                 }
