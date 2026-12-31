@@ -70,7 +70,7 @@ namespace bcsv {
         // Shut down codecs BEFORE closing the stream.  The batch file codec
         // owns a background thread that may still be reading from stream_;
         // closing the stream first would cause a use-after-close SIGSEGV.
-        // (Writer::close() already has the correct ordering.)   [LIB-4 fix]
+        // (Writer::close() already has the correct ordering.)
         file_codec_.destroy();
         row_codec_.destroy();  // Deletes inner codec; inner codec's destructor releases the structural lock
         stream_.close();
@@ -157,9 +157,10 @@ namespace bcsv {
             // setupRead also opens the first packet for packet-based codecs.
             file_codec_.select(compressionLevel(), file_header_.getFlags());
             row_pos_ = 0;
-            row_failed_ = false;
+            missing_rows_ = 0;
             position_moved_ = false;
             file_codec_.setupRead(stream_, file_header_);
+            row_failed_ = file_codec_.packetFirstRow() != 0;   // the packets before it are missing
 
         } catch (const std::exception& ex) {
             err_msg_ = ex.what();
@@ -235,7 +236,7 @@ namespace bcsv {
         // directly: the batch codec's background thread may be touching the
         // stream concurrently, so its state is not ours to inspect here.
         if (!file_codec_.readGood(stream_)) {
-            setEndMessage();
+            endOfData();
             return false;
         }
 
@@ -244,7 +245,7 @@ namespace bcsv {
 
         // Check for EOF sentinel
         if (rowRawData.data() == EOF_SENTINEL.data()) {
-            setEndMessage();
+            endOfData();
             return false;
         }
 
@@ -269,18 +270,17 @@ namespace bcsv {
                     if (endsInZeros()) return false;
                     throw std::runtime_error("Error: Cannot repeat previous row on the first row of a packet");
                 }
-                row_codec_.reset();
+                startPacket();
             }
             row_pos_++;
             return true;
         }
 
-        // Reset RowCodec state if a packet boundary was crossed
         if (file_codec_.packetBoundaryCrossed()) {
-            row_codec_.reset();
+            startPacket();
         }
 
-        // Deserialize row via row codec (Item 11)
+        // Deserialize row via row codec
         row_codec_.deserialize(rowRawData, row_);
         row_pos_++;
         return true;
@@ -314,9 +314,33 @@ namespace bcsv {
     void Reader<LayoutType>::resumeAfterFailedRow() {
         const bool standsAlone = row_codec_.isFlat() && file_codec_.codecId() == FileCodecId::STREAM_001;
         if (!standsAlone && !file_codec_.packetBoundaryCrossed()) {
-            throw std::runtime_error("Error: Row skipped, it cannot be decoded after a damaged row");
+            throw std::runtime_error("Error: Row skipped, it cannot be decoded after a damaged row or a missing packet");
         }
         row_failed_ = false;    // a known state again: the codecs start anew with a packet
+        missing_rows_ = file_codec_.packetFirstRow() - row_pos_;
+    }
+
+    /// The row codec starts anew with each packet. A packet says which row it starts with: one that is
+    /// gone, or there twice, shows here.
+    template<LayoutConcept LayoutType>
+    void Reader<LayoutType>::startPacket() {
+        const uint64_t expected = row_pos_ + missing_rows_;
+        if (file_codec_.packetFirstRow() != expected) {
+            throw std::runtime_error("Error: A packet starts with row " + std::to_string(file_codec_.packetFirstRow())
+                + " instead of row " + std::to_string(expected) + ": packets are missing or doubled");
+        }
+        row_codec_.reset();
+    }
+
+    /// No more rows. Throws if the footer says that there are more. (It may say less: bcsvRepair
+    /// up to 1.5.24 wrote such footers.)
+    template<LayoutConcept LayoutType>
+    void Reader<LayoutType>::endOfData() {
+        if (!row_failed_ && has_footer_ && file_footer_.rowCount() > row_pos_ + missing_rows_) {
+            throw std::runtime_error("Error: The data end after row " + std::to_string(row_pos_ + missing_rows_)
+                + ", the file footer says " + std::to_string(file_footer_.rowCount()) + " rows: packets are missing");
+        }
+        setEndMessage();
     }
 
     /// The end of the file is not an error, and none from before remains - unless
@@ -368,12 +392,7 @@ namespace bcsv {
         const std::streampos originalPos = Base::stream_.tellg();
         try {
             // No footer at all is normal: an interrupted file, or stream mode.
-            bool ok = !Base::hasFooter() && indexInterruptedFile();
-            if (!ok && rebuildFooter) {
-                buildFileFooter();
-                ok = true;
-            }
-            if (ok) {
+            if (buildFileFooter() || rebuildFooter) {
                 // Back to where readNext() expects the stream; the scan may have left eof/fail set.
                 Base::stream_.clear();
                 Base::stream_.seekg(originalPos);
@@ -484,6 +503,11 @@ namespace bcsv {
                 static_cast<std::streamoff>(pktEntry.byte_offset))) {
             Base::err_msg_ = "Error: Failed to seek to packet at offset " +
                              std::to_string(pktEntry.byte_offset);
+            return false;
+        }
+        if (Base::file_codec_.packetFirstRow() != pktEntry.first_row) {
+            Base::err_msg_ = "Error: packet " + std::to_string(packetIdx) + " starts with another row than the file index says"
+                             " (footer inconsistent with the packets; repair with bcsvRepair)";
             return false;
         }
 
@@ -678,25 +702,28 @@ namespace bcsv {
     }
 
     /**
-     * @brief Index a file that has no footer: rowCount() and read() then know the
-     *        rows that readNext() delivers.
+     * @brief Index a file without a footer or without an index, by walking it once:
+     *        rowCount() and read() then know the rows that readNext() delivers.
      *
-     * That is the complete packets, and the complete rows of a packet that the
-     * end of the file cuts (none in a cut batch packet, which is one block).
+     * That is the complete packets (see codec_file/packet_scan.h), and the complete
+     * rows of a packet that the end of the file cuts (none in a cut batch packet,
+     * which is one block). In a stream-mode file, which never has a footer, the
+     * rows are counted; it has no packets to index, so read(index) cannot work.
      * @return false if the file is damaged rather than interrupted (see
      *         codec_file/file_end.h). The index then ends before the damage.
      */
     template<LayoutConcept LayoutType>
-    bool ReaderDirectAccess<LayoutType>::indexInterruptedFile() {
+    bool ReaderDirectAccess<LayoutType>::buildFileFooter() {
+        // The failed footer read may have left eof/fail set, which both scans clear.
         const uint64_t dataStart = Base::file_header_.headerSize();
         if (Base::file_header_.hasFlag(FileFlags::STREAM_MODE)) {
-            const StreamScan scan = scanStreamRows(Base::stream_, Base::file_header_, dataStart,
-                                                   detail::dataColumnCount(Base::layout()));
+            const auto scan = detail::scanStreamRows(Base::stream_, Base::file_header_, dataStart,
+                                                     detail::dataColumnCount(Base::layout()));
             file_footer_.setIndex({}, scan.rows);
             return !scan.damaged;
         }
-        PacketScanReport report = scanPackets(Base::stream_, Base::file_header_, dataStart,
-                                              /*verifyAll=*/false);
+        auto report = detail::scanPackets(Base::stream_, Base::file_header_, dataStart,
+                                          /*verifyAll=*/false);
         if (!report.error.empty()) {
             throw std::runtime_error(report.error);
         }
@@ -704,7 +731,7 @@ namespace bcsv {
         bool intact = true;
         uint64_t cutRows = 0;
         if (report.has_tail) {
-            const RowWalk walk = walkCutPacket(Base::stream_, Base::file_header_, Base::layout(), report);
+            const auto walk = detail::walkCutPacket(Base::stream_, Base::file_header_, Base::layout(), report);
             intact  = walk.intact;
             cutRows = walk.rows;
         } else {
@@ -717,37 +744,6 @@ namespace bcsv {
         }
         file_footer_.setIndex(std::move(report.index), report.rows);
         return intact;
-    }
-
-    /**
-     * @brief Rebuild the file index of a file without a (valid) footer.
-     *
-     * Indexes the complete packets scanPackets() finds by walking the packet
-     * framing (see codec_file/packet_scan.h): a packet cut by a crash or
-     * damaged is not indexed, nor is anything after it, so rowCount() is the
-     * number of rows in complete packets. In a stream-mode file, which never has
-     * a footer, the rows are counted. Bounded by the file: every step
-     * moves forward and nothing is allocated beyond what the file holds.
-     */
-    template<LayoutConcept LayoutType>
-    void ReaderDirectAccess<LayoutType>::buildFileFooter() {
-        // open() restores the read position afterwards; the failed footer
-        // read may have left eof/fail set, which both scans clear.
-        if (Base::file_header_.hasFlag(FileFlags::STREAM_MODE)) {
-            // No packets, so no index: rowCount() and readNext() work, read(index) cannot.
-            const StreamScan scan = scanStreamRows(Base::stream_, Base::file_header_,
-                                                   Base::file_header_.headerSize(),
-                                                   detail::dataColumnCount(Base::layout()));
-            file_footer_.setIndex({}, scan.rows);
-            return;
-        }
-        PacketScanReport report = scanPackets(Base::stream_, Base::file_header_,
-                                              Base::file_header_.headerSize(),
-                                              /*verifyAll=*/false);
-        if (!report.error.empty()) {
-            throw std::runtime_error(report.error);
-        }
-        file_footer_.setIndex(std::move(report.index), report.rows);
     }
 
     /// Build the packet index of a file written with NO_FILE_INDEX, by walking its

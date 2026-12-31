@@ -28,7 +28,6 @@
 
 #include "bench_temp_dir.hpp"
 #include <bcsv/bcsv.h>
-#include <bcsv/bcsv.hpp>
 
 #include <cstddef>
 #include <cstdint>

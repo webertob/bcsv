@@ -25,6 +25,8 @@ namespace {
 
 namespace fs = std::filesystem;
 using namespace bcsv;
+using bcsv::detail::SectionId;
+using bcsv::detail::encodeSection;
 using namespace bcsv_test;
 using namespace bcsv_test::corrupt;
 

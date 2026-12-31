@@ -114,6 +114,9 @@ public:
         }
 
         if (rowLen == 0) {
+            if (lengthSize != 1) [[unlikely]] {   // never written so: a damaged repeat and the next row
+                throw std::runtime_error("FileCodecStream001::readRow: malformed row length");
+            }
             // ZoH repeat — caller reuses previous row.
             return ZOH_REPEAT_SENTINEL;
         }

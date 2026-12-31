@@ -353,12 +353,6 @@ namespace bcsv {
             std::memcpy(&bc_.code[pos], &v, 8);
         }
 
-        void emitU64(uint64_t v) {
-            size_t pos = bc_.code.size();
-            bc_.code.resize(pos + 8);
-            std::memcpy(&bc_.code[pos], &v, 8);
-        }
-
         void emitF64(double v) {
             size_t pos = bc_.code.size();
             bc_.code.resize(pos + 8);

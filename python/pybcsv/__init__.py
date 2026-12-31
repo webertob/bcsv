@@ -23,7 +23,7 @@ except ImportError:
         raise ImportError(
             "pybcsv native extension (_bcsv) is not available. "
             "Install a pre-built wheel (pip install pybcsv) or build from source. "
-            "See https://github.com/webertob/bcsv/tree/main/python"
+            "See https://github.com/webertob/bcsv/tree/master/python"
         ) from _exc
 
 # Bundled CLI tools (csv2bcsv, bcsv2csv, ...) — see pybcsv.tools.run()/path()

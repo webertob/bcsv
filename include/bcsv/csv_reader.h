@@ -23,7 +23,7 @@
  *     is stored as 0/false and counted by parseErrorCount()
  *   - Configurable delimiter (default ',') and decimal separator (default '.')
  *   - Auto-reads the header line on open() and validates against the Layout
- *   - Preserves leading/trailing whitespace in string fields (Item 12.b)
+ *   - Preserves leading/trailing whitespace in string fields
  *   - Header-only implementation (csv_reader.hpp)
  *
  * Usage:

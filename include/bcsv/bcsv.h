@@ -18,13 +18,8 @@
  * API is header-only; CMake (or the release include archive) generates the
  * version header, and the bundled LZ4, xxHash and zstd sources are compiled/linked.
  * 
- * This header includes all BCSV component declarations:
- * - FileHeader: Binary file header management
- * - ColumnLayout: Column definitions and metadata
- * - Row: Individual data rows
- * - Packet: Data packet abstraction
- * - Reader: Template-based file reading
- * - Writer: Template-based file writing
+ * Including this header gives the whole C++ API but the sampler
+ * (sampler/sampler.h).
  */
 
 #include <string>
@@ -64,7 +59,6 @@
 #include "csv_reader.h"              // CsvReader
 
 // Include implementations
-#include "bcsv.hpp"
 #include "column_name_index.hpp"
 #include "file_header.hpp"
 #include "layout.hpp"

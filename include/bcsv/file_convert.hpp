@@ -35,7 +35,8 @@ namespace bcsv {
 
     namespace detail {
 
-        /// A file next to `target`; removed at the end unless it was renamed.
+        /// An empty file next to `target`, with the permissions of `target` if that exists; removed at the end
+        /// unless it was renamed.
         struct TemporaryFile {
             std::filesystem::path path;
 
@@ -44,6 +45,12 @@ namespace bcsv {
                 char suffix[32];
                 std::snprintf(suffix, sizeof(suffix), ".%08x%08x.tmp", random(), random());
                 path += suffix;
+                if (!std::ofstream(path)) throw std::runtime_error("Cannot create a file next to " + target.string());
+                std::error_code ignored;
+                const auto old = std::filesystem::status(target, ignored);
+                if (std::filesystem::exists(old)) {
+                    std::filesystem::permissions(path, old.permissions() | std::filesystem::perms::owner_write, ignored);
+                }
             }
             ~TemporaryFile() {
                 std::error_code ignored;
@@ -90,6 +97,20 @@ namespace bcsv {
                 use(buffer.data(), size);
                 count -= size;
             }
+        }
+
+        /// The end marker and checksum that close a packet whose rows are the bytes [rows, end), as its writer
+        /// appends them. Throws if the rows cannot be read.
+        inline std::string packetEnd(std::istream& is, uint64_t rows, uint64_t end) {
+            Checksum::Streaming hash;
+            forEachPiece(is, rows, end - rows, [&](const char* data, size_t count) { hash.update(data, count); });
+            char marker[sizeof(uint64_t)];
+            const size_t markerSize = vleEncode<uint64_t, true>(PCKT_TERMINATOR, marker, sizeof(marker));
+            hash.update(marker, markerSize);
+            const uint64_t checksum = hash.finalize();
+            std::string bytes(marker, markerSize);
+            bytes.append(reinterpret_cast<const char*>(&checksum), sizeof(checksum));
+            return bytes;
         }
 
         /**
@@ -166,16 +187,8 @@ namespace bcsv {
             const uint64_t oldStart = source.header.headerSize();
             const uint64_t shift = size - oldStart;   // may wrap around
             forEachPiece(source.stream, oldStart, source.end - oldStart, put);
-            if (source.open_packet != 0) {   // finish it: end marker and checksum
-                Checksum::Streaming packet;
-                char marker[sizeof(uint64_t)];
-                const size_t markerSize = vleEncode<uint64_t, true>(PCKT_TERMINATOR, marker, sizeof(marker));
-                forEachPiece(source.stream, source.open_packet, source.end - source.open_packet,
-                             [&](const char* data, size_t count) { packet.update(data, count); });
-                packet.update(marker, markerSize);
-                const uint64_t checksum = packet.finalize();
-                put(marker, markerSize);
-                put(reinterpret_cast<const char*>(&checksum), sizeof(checksum));
+            if (source.open_packet != 0) {   // finish it
+                putText(packetEnd(source.stream, source.open_packet, source.end));
             }
             if (!isStream(source.fileCodec())) {
                 PacketIndex index = source.footer.packetIndex();

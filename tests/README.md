@@ -4,29 +4,22 @@
 
 Tests for the BCSV C++20 library, C API and CLI tools.
 
-- **Framework:** Google Test (GTest) for C++ tests; four standalone C programs for
+- **Framework:** Google Test (GTest) for C++ tests; standalone C programs for
   the C API; pytest for CLI integration.
-- **What CTest registers:** every GTest case (over 1,050, compiled from **37
-  `.cpp` sources** and those in `v16/`, plus the optional `lz4_stress_test.cpp` behind
-  `BCSV_ENABLE_STRESS_TESTS=ON`), 4 C API executables, 1 ELF export-surface
-  script test, 11 self-validating examples, and on Linux/macOS 7 Python
-  integration entries (6 on Windows). `ctest -N` prints the exact list. See
-  [docs/REVIEW_1.5.26.md](../docs/REVIEW_1.5.26.md)
-  for the recorded verification runs.
+- **What CTest registers:** every GTest case (the sources listed in
+  `tests/CMakeLists.txt` and those in `v16/`, plus `lz4_stress_test.cpp` with
+  `BCSV_ENABLE_STRESS_TESTS=ON`), the C API programs, an ELF export-surface
+  script test, the self-validating examples and the Python integration tests.
+  `ctest -N` prints the exact list.
 - **Test executables:** `bcsv_gtest`, `test_c_api`, `test_row_api`,
-  `test_c_api_full`, `test_c_api_defects_1520` (built into `build/<preset>/bin/`
-  or `build/bin/` for a plain `-B build`).
-
-> **Orphan note:** `tests/vle_test.cpp` exists in the source tree but is **not
-> listed in `tests/CMakeLists.txt`** and is not compiled or run. VLE coverage
-> lives in `vle_template_test.cpp` and the codec/row tests. Treat `vle_test.cpp`
-> as orphaned; do not count it among the 37 compiled sources.
+  `test_c_api_full`, `test_c_api_defects_1520`, `test_c_api_matrix` (built into
+  `build/<preset>/bin/` or `build/bin/` for a plain `-B build`).
 
 ---
 
 ## Test Files
 
-### Compiled GTest sources (37)
+### GTest sources
 
 | Area | Sources |
 |------|---------|
@@ -66,7 +59,8 @@ Notable contracts pinned by these files:
   `batch_codec_recovery_test.cpp`): complete-packet recovery, footer rebuild,
   `bcsvRepair`, and footer/packet disagreement handling.
 - **C API** (`bcsv_c_api_test.c`, `bcsv_c_api_row_test.c`,
-  `bcsv_c_api_full_test.c`, `bcsv_c_api_defects_1520_test.c`): layout/row/writer/
+  `bcsv_c_api_full_test.c`, `bcsv_c_api_defects_1520_test.c`,
+  `bcsv_c_api_matrix_test.c`): layout/row/writer/
   reader/CSV/sampler APIs, error channel, idempotent destroy/`bcsv_shutdown()`,
   checked getters and the full getter × type matrix (ADR-0006), plus
   `bcsv_c_api_export_test.cmake` checking the ELF export surface is `bcsv_*` only
@@ -75,7 +69,7 @@ Notable contracts pinned by these files:
   `visitor_examples`, `example_sampler`) are registered as self-validating CTest
   entries when `BUILD_EXAMPLES=ON`.
 
-### Python integration tests (`tests/integration/`, 7 modules)
+### Python integration tests (`tests/integration/`)
 
 Registered with CTest when Python3 and pytest are available; CLI tools are read
 from `BCSV_BUILD_DIR` (`build/<preset>/bin/`):
@@ -88,6 +82,8 @@ from `BCSV_BUILD_DIR` (`build/<preset>/bin/`):
 | `test_cast.py` | `bcsvCast` type conversion/narrowing |
 | `test_compare.py` | `bcsvCompare` tolerance/compare modes |
 | `test_parquet_tools.py` | Parquet transcoders (skips with exit code 5 when pyarrow/pybcsv absent) |
+| `test_versions.py` | One version number in every manifest, and the rule for release candidates |
+| `test_publishing_guards.py` | No workflow publishes a release candidate or a `ci/**` branch |
 | `test_installed_package.py` | Installs the build to a temporary prefix, then builds and runs a separate project against it (`bcsv`, `bcsv::bcsv`, `bcsv_c_api`, `$<TARGET_FILE:bcsv_c_api>`), checks the same names for `add_subdirectory()` and that the parent project keeps its own `CMAKE_CXX_SCAN_FOR_MODULES`, and runs `install.sh --uninstall` on the result. Offline, a few seconds. Not registered on Windows or for cross builds |
 
 Run them directly from the repository root after building:
@@ -97,15 +93,22 @@ python3 -m pytest tests/integration/ -v
 ```
 
 Python binding tests live separately in [`python/tests/`](../python/tests/README.md)
-(26 modules, not registered with CTest; CI has a dedicated `pybcsv` job).
+(not registered with CTest; CI has a dedicated `pybcsv` job).
+
+### Fuzzers and the cross-language matrix
+
+- `fuzz/`: libFuzzer targets for the file header, the footer and the sections
+  (clang presets).
+- [`matrix/`](matrix/README.md): committed fixtures that the C, Python, C# and
+  Unity suites write and read.
 
 ---
 
 ## 1.6 tests (`v16/`, `compat/`)
 
 `tests/CMakeLists.txt` compiles every `v16/*.cpp` into `bcsv_gtest`: add a test
-by adding a file there, without editing the list. (The counts above do not
-include them.) Shared helpers are headers in `v16/support/`:
+by adding a file there, without editing the list. Shared helpers are headers in
+`v16/support/`:
 
 - `allocations.hpp`: counts the memory requested with `new`, and lets a request
   fail to test what follows a `std::bad_alloc`.

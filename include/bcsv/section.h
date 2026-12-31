@@ -34,16 +34,14 @@
 #include "definitions.h"
 #include "lz4_block.hpp"
 
-namespace bcsv {
+namespace bcsv::detail {
 
     enum class SectionId : uint8_t { SCHEMA = 1, METADATA = 2 };
 
-    namespace detail {
-        [[noreturn]] inline void throwInvalidSection(SectionId id, const char* reason) {
-            throw std::runtime_error(std::string("Invalid ") + (id == SectionId::SCHEMA ? "SCHEMA" : "METADATA") +
-                                     " section: " + reason);
-        }
-    } // namespace detail
+    [[noreturn]] inline void throwInvalidSection(SectionId id, const char* reason) {
+        throw std::runtime_error(std::string("Invalid ") + (id == SectionId::SCHEMA ? "SCHEMA" : "METADATA") +
+                                 " section: " + reason);
+    }
 
     /// The first 12 bytes of a section, checked.
     struct SectionHead {
@@ -65,7 +63,7 @@ namespace bcsv {
             std::memcpy(&head.stored_size, &bytes[8], sizeof(head.stored_size));
 
             const auto require = [expected](bool ok, const char* reason) {
-                if (!ok) detail::throwInvalidSection(expected, reason);
+                if (!ok) throwInvalidSection(expected, reason);
             };
             require(bytes[0] == static_cast<std::byte>(expected), "unexpected id");
             require(bytes[1] <= std::byte{1}, "unknown encoding");
@@ -121,7 +119,7 @@ namespace bcsv {
         Checksum::hash64_t checksum;
         std::memcpy(&checksum, section.data() + hashed, sizeof(checksum));
         if (checksum != Checksum::compute(section.data(), hashed)) {
-            detail::throwInvalidSection(head.id, "checksum mismatch");
+            throwInvalidSection(head.id, "checksum mismatch");
         }
 
         const auto stored = section.subspan(SectionHead::SIZE, head.stored_size);
@@ -134,7 +132,7 @@ namespace bcsv {
                                              reinterpret_cast<char*>(raw.data()),
                                              static_cast<int>(head.stored_size), static_cast<int>(head.raw_size));
         if (size < 0 || static_cast<uint32_t>(size) != head.raw_size) {
-            detail::throwInvalidSection(head.id, "LZ4 data is damaged");
+            throwInvalidSection(head.id, "LZ4 data is damaged");
         }
     }
 
@@ -147,10 +145,10 @@ namespace bcsv {
             const size_t start = section.size();
             section.resize(start + count);
             if (!stream.read(reinterpret_cast<char*>(&section[start]), static_cast<std::streamsize>(count))) {
-                detail::throwInvalidSection(id, "truncated");
+                throwInvalidSection(id, "truncated");
             }
         };
-        if (available < SectionHead::SIZE) detail::throwInvalidSection(id, "truncated");
+        if (available < SectionHead::SIZE) throwInvalidSection(id, "truncated");
         append(SectionHead::SIZE);
         const auto head = SectionHead::parse(std::span<const std::byte, SectionHead::SIZE>(section), id,
                                              max_raw_size, available - SectionHead::SIZE);
@@ -167,4 +165,4 @@ namespace bcsv {
         return raw;
     }
 
-} // namespace bcsv
+} // namespace bcsv::detail

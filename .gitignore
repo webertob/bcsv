@@ -139,3 +139,5 @@ python/VERSION.txt
 
 # ...except the golden corpus of released versions (tests/golden_compat_test.cpp)
 !tests/golden/data/*/*.bcsv
+# the fixtures of the cross-language matrix (tests/matrix)
+!tests/matrix/files/*.bcsv

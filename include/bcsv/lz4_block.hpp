@@ -129,9 +129,6 @@ public:
         }
     }
 
-    bool isInitialized() const noexcept { return state_ != nullptr; }
-    bool isHC() const noexcept { return use_hc_; }
-
     /**
      * @brief Compress src into dst (appending).
      * @param src  Uncompressed input data.

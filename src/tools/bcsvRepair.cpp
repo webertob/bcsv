@@ -15,7 +15,7 @@
  * completing the write. Supports all file codecs:
  *
  *   Packet-based (packet, packet_lz4, packet_lz4_batch, packet_zstd_batch):
- *     Keeps the complete packets bcsv::scanPackets() finds (the walk
+ *     Keeps the complete packets bcsv::detail::scanPackets() finds (the walk
  *     ReaderDirectAccess uses to rebuild a footer), salvages the complete
  *     rows of a row-framed packet cut by the end of the file, and writes a
  *     footer whose row count is what the sequential reader then delivers.
@@ -70,7 +70,7 @@ struct Config {
 
     bool in_place   = false;
     bool backup     = false;
-    bool deep       = false;                  // also checksum batch packets that have a successor
+    bool deep       = false;                  // no effect: all packets are always checked
     bool ignore_header_checksum = false;      // save the rows behind a damaged header
     bool dry_run    = false;
     bool json       = false;
@@ -140,72 +140,23 @@ static bool firstRowIsFlat(const std::string& path, const bcsv::FileHeader& head
     }
 }
 
-/**
- * @brief Compute the packet xxHash64 for the given byte range.
- *
- * Reads from startOffset to endOffset, feeding all bytes into a
- * streaming xxHash64. Used to produce a correct checksum when writing
- * a partial packet terminator.
- *
- * @param filepath      Path to the BCSV file
- * @param startOffset   First byte (right after PacketHeader)
- * @param endOffset     One past the last byte to hash
- * @param[out] vleTermBytes  VLE-encoded PCKT_TERMINATOR bytes (to append after hash)
- * @param[out] vleTermLen    Number of bytes in vleTermBytes
- * @param[out] outHash       The finalized xxHash64 covering [startOffset..endOffset) + PCKT_TERMINATOR VLE
- * @return true if exactly endOffset-startOffset bytes were read; false on I/O error/short read
- */
-static bool computePartialPacketHash(const std::string& filepath,
-                                     uint64_t startOffset, uint64_t endOffset,
-                                     uint8_t* vleTermBytes, size_t& vleTermLen,
-                                     uint64_t& outHash) {
-    bcsv::Checksum::Streaming hash;
-
-    if (endOffset < startOffset) return false;
-
-    // Feed all row data (VLE lengths + payloads) to the hash
-    std::ifstream is(filepath, std::ios::binary);
-    if (!is) return false;
-    is.seekg(static_cast<std::streamoff>(startOffset));
-    if (!is) return false;
-
-    constexpr size_t BUF_SIZE = 64 * 1024;
-    char buf[BUF_SIZE];
-    uint64_t remaining = endOffset - startOffset;
-    while (remaining > 0) {
-        size_t to_read = std::min(static_cast<size_t>(remaining), BUF_SIZE);
-        is.read(buf, static_cast<std::streamsize>(to_read));
-        auto got = is.gcount();
-        if (got <= 0) break;
-        hash.update(buf, static_cast<size_t>(got));
-        remaining -= static_cast<uint64_t>(got);
-    }
-    if (remaining != 0) return false;
-
-    // Encode PCKT_TERMINATOR as VLE and feed to hash
-    uint64_t vle_buf;
-    vleTermLen = bcsv::vleEncode<uint64_t, true>(bcsv::PCKT_TERMINATOR, &vle_buf, sizeof(vle_buf));
-    std::memcpy(vleTermBytes, &vle_buf, vleTermLen);
-    hash.update(vleTermBytes, vleTermLen);
-
-    outHash = hash.finalize();
-    return true;
-}
-
 /// Whether the checksum behind the rows in [start, end) and the end marker is right as
 /// far as it was written: up to `content_end`, zero bytes follow. True if none of it was.
 static bool checksumMatchesUpTo(const std::string& path, uint64_t start, uint64_t end, uint64_t content_end) {
-    uint8_t marker[8];
-    size_t marker_size = 0;
-    uint64_t checksum = 0;
-    if (!computePartialPacketHash(path, start, end, marker, marker_size, checksum)) return false;
+    std::ifstream is(path, std::ios::binary);
+    std::string expected;
+    try {
+        expected = bcsv::detail::packetEnd(is, start, end);
+    } catch (const std::runtime_error&) {
+        return false;
+    }
+    const size_t marker_size = expected.size() - sizeof(uint64_t);
     if (content_end <= end + marker_size) return true;
     const uint64_t written = content_end - end - marker_size;
     uint64_t stored = 0;
-    std::ifstream is(path, std::ios::binary);
     is.seekg(static_cast<std::streamoff>(end + marker_size));
     return written <= sizeof(stored) && is.read(reinterpret_cast<char*>(&stored), static_cast<std::streamsize>(written))
-        && std::memcmp(&stored, &checksum, static_cast<size_t>(written)) == 0;
+        && std::memcmp(&stored, expected.data() + marker_size, static_cast<size_t>(written)) == 0;
 }
 
 // ── Output helpers ──────────────────────────────────────────────────
@@ -218,28 +169,6 @@ static bool closeChecked(Stream& os) {
     const bool ok = os.good();
     os.close();
     return ok && !os.fail();
-}
-
-/// Copy exactly `count` bytes from src to dst using 1 MB chunks.
-/// Returns empty string on success, error message on failure.
-static std::string copyFileRange(std::ifstream& src, std::ostream& dst, uint64_t count) {
-    constexpr size_t BUF_SIZE = 1024 * 1024;
-    std::vector<char> buf(BUF_SIZE);
-    uint64_t remaining = count;
-    while (remaining > 0 && src && dst) {
-        size_t to_read = std::min(static_cast<size_t>(remaining), BUF_SIZE);
-        src.read(buf.data(), static_cast<std::streamsize>(to_read));
-        auto got = src.gcount();
-        if (got <= 0) break;
-        dst.write(buf.data(), got);
-        remaining -= static_cast<uint64_t>(got);
-    }
-    if (!dst) return "Write error during copy.";
-    if (remaining != 0) {
-        return "Read error during copy: input ended " + std::to_string(remaining) +
-               " bytes before the expected truncation point.";
-    }
-    return {};
 }
 
 /// True if two path strings resolve to the same file (lexically, via
@@ -369,9 +298,9 @@ static bcsv::ByteBuffer metadataOfDamagedFooter(const std::string& path, uint64_
     is.seekg(static_cast<std::streamoff>(offset));
     if (!is.read(reinterpret_cast<char*>(&magic), sizeof(magic)) || magic != bcsv::FOOTER_BID2_MAGIC) return {};
     try {
-        const auto section = bcsv::readSection(is, bcsv::SectionId::METADATA, bcsv::MAX_METADATA_BYTES,
+        const auto section = bcsv::detail::readSection(is, bcsv::detail::SectionId::METADATA, bcsv::MAX_METADATA_BYTES,
                                                file_size - offset - sizeof(magic));
-        bcsv::Metadata::decode(bcsv::decodeSection(section, bcsv::SectionId::METADATA));
+        bcsv::Metadata::decode(bcsv::detail::decodeSection(section, bcsv::detail::SectionId::METADATA));
         return section;
     } catch (const std::runtime_error&) {
         return {};
@@ -403,7 +332,7 @@ static std::string headerContradiction(const std::string& path, const bcsv::File
  * @brief Analyze a BCSV file and optionally repair it.
  *
  * Walks the file packet-by-packet from the start, validates packet
- * headers (and optionally payloads), builds a new packet index,
+ * headers and payloads, builds a new packet index,
  * and reports the results.
  *
  * @param cfg     Parsed CLI configuration
@@ -514,7 +443,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
     };
 
     if (isStreamMode) {
-        const bcsv::StreamScan walk = bcsv::scanStreamRows(is, file_header, header_size, bcsv::detail::dataColumnCount(layout));
+        const bcsv::detail::StreamScan walk = bcsv::detail::scanStreamRows(is, file_header, header_size, bcsv::detail::dataColumnCount(layout));
         is.close();
 
         cut_offset = walk.end;
@@ -554,12 +483,10 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
     // The complete packets are what scanPackets() finds — the same walk
     // ReaderDirectAccess uses to rebuild a footer, so the footer written here
     // holds exactly the rows the sequential reader delivers from the result.
-    // --deep only adds decompressing + checksumming batch packets that have a
-    // successor (the last complete packet is always verified; packet and
-    // packet_lz4 packets are always checksummed).
+    // All of them are verified: a new footer must not hide a damaged packet.
 
-    const bcsv::PacketScanReport scan =
-        bcsv::scanPackets(is, file_header, header_size, cfg.deep);
+    const bcsv::detail::PacketScanReport scan =
+        bcsv::detail::scanPackets(is, file_header, header_size, /*verifyAll=*/true);
     is.close();
 
     if (!scan.error.empty()) {
@@ -583,7 +510,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
 
     const uint64_t content_end = contentEnd(cut_offset);
     bool only_a_cut_row_is_left = false;
-    bcsv::RowWalk salvage;
+    bcsv::detail::RowWalk salvage;
     bool tail_damaged = false;
     if (scan.has_tail) {
         const size_t tail_idx = scan.index.size();
@@ -592,11 +519,14 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
         // Zero bytes at the end can also have replaced the end marker or the checksum of the packet.
         if (tail.truncated || (!result.had_footer && isZeroFilled(content_end) && !tail.only_size_wrong)) {
             std::ifstream rows(cfg.input_file, std::ios::binary);
-            salvage = bcsv::walkCutPacket(rows, file_header, layout, scan, content_end, /*decode=*/!cfg.ignore_header_checksum);
-            if (!tail.truncated && tail.rows > 0 && !checksumMatchesUpTo(cfg.input_file, scan.tail_offset + sizeof(bcsv::PacketHeader),
-                                                        salvage.end, content_end)) {
+            salvage = bcsv::detail::walkCutPacket(rows, file_header, layout, scan, content_end, /*decode=*/!cfg.ignore_header_checksum);
+            // Kept only if the file simply ends in the packet, or in zero bytes. Otherwise a row length can be
+            // damaged, and the rows behind it wrong.
+            if (tail.truncated ? !salvage.intact && !salvage.zero_filled
+                    : tail.rows > 0 && !checksumMatchesUpTo(cfg.input_file, scan.tail_offset + sizeof(bcsv::PacketHeader),
+                                                            salvage.end, content_end)) {
                 salvage = {};
-                tail_damaged = true;    // not only zero-filled
+                tail_damaged = true;
             }
         }
         if (salvage.rows > 0) {
@@ -650,6 +580,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
         // The footer says what the file held. Its packets that the walk did not
         // reach are dropped, whether or not there is anything wrong with them.
         const uint64_t expected = existing_footer.rowCount();
+        if (effective_cut + existing_footer.encodedSize() != result.file_size_original) result.had_damage = true;
         result.rows_discarded = expected > total_rows ? expected - total_rows : 0;
         const size_t indexed = existing_footer.packetIndex().size();
         if (indexed > result.packets_found) {
@@ -746,16 +677,13 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
     {
         std::ostringstream tail(std::ios::binary);
         if (need_partial_write) {
-            uint8_t vle_term[8];
-            size_t vle_len = 0;
-            uint64_t checksum = 0;
-            if (!computePartialPacketHash(cfg.input_file, partial_data_start, partial_cut,
-                                          vle_term, vle_len, checksum)) {
+            std::ifstream rows(cfg.input_file, std::ios::binary);
+            try {
+                tail << bcsv::detail::packetEnd(rows, partial_data_start, partial_cut);
+            } catch (const std::runtime_error&) {
                 result.error = "Cannot read the rows of the cut packet.";
                 return result;
             }
-            tail.write(reinterpret_cast<const char*>(vle_term), static_cast<std::streamsize>(vle_len));
-            tail.write(reinterpret_cast<const char*>(&checksum), sizeof(checksum));
         }
         if (!isStreamMode && !new_footer.write(tail)) {
             result.error = "Failed to build the footer.";
@@ -773,8 +701,13 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
 
         const uint64_t copy_from = new_header.empty() ? 0 : header_size;
         dst.write(new_header.data(), static_cast<std::streamsize>(new_header.size()));
-        src.seekg(static_cast<std::streamoff>(copy_from));
-        result.error = copyFileRange(src, dst, trunc_point - copy_from);
+        try {
+            bcsv::detail::forEachPiece(src, copy_from, trunc_point - copy_from, [&](const char* data, size_t count) {
+                dst.write(data, static_cast<std::streamsize>(count));
+            });
+        } catch (const std::runtime_error& ex) {
+            result.error = ex.what();
+        }
         dst.write(tail_bytes.data(), static_cast<std::streamsize>(tail_bytes.size()));
         if (!closeChecked(dst) && result.error.empty()) {
             result.error = "Cannot write the output file completely (disk full?).";
@@ -942,7 +875,7 @@ int main(int argc, char* argv[]) {
     app.add_option("-o,--output", cfg.output_file, "Write repaired file to OUTPUT (copy mode)");
     app.add_flag("--in-place", cfg.in_place, "Modify input file directly (replace its damaged end)");
     app.add_flag("--backup", cfg.backup, "With --in-place: copy original to FILE.bak first (FILE.bak.1, ... if that exists)");
-    app.add_flag("--deep", cfg.deep, "Also decompress and checksum every batch packet, not only the last (slower)");
+    app.add_flag("--deep", cfg.deep, "No effect: every packet is always checked (kept for compatibility)");
     app.add_flag("--ignore-header-checksum", cfg.ignore_header_checksum,
                  "With -o or --dry-run: save the rows of a file whose header is damaged. Names, types and so all values can be wrong");
     app.add_flag("--dry-run", cfg.dry_run, "Analyze only - report what the repair would write, modify nothing");
@@ -959,7 +892,7 @@ int main(int argc, char* argv[]) {
         "  bcsvRepair -i broken.bcsv --dry-run\n"
         "  bcsvRepair -i broken.bcsv -o repaired.bcsv\n"
         "  bcsvRepair -i broken.bcsv --in-place --backup\n"
-        "  bcsvRepair -i broken.bcsv -o repaired.bcsv --deep --verbose");
+        "  bcsvRepair -i broken.bcsv -o repaired.bcsv --verbose");
 
     if (auto rc = bcsv_cli::parseHandled(app, argc, argv, 2)) return *rc;
 
@@ -981,7 +914,6 @@ int main(int argc, char* argv[]) {
 
         if (cfg.verbose) {
             std::cerr << "bcsvRepair: analyzing " << cfg.input_file << " ...\n";
-            if (cfg.deep) std::cerr << "  Deep validation enabled\n";
         }
 
         RepairResult result = analyzeAndRepair(cfg);

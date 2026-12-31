@@ -639,6 +639,14 @@ TEST_F(FileConvert, OutputPath) {
     convertFile(in_, out_, {.overwrite = true});
     EXPECT_TRUE(readFile(out_) == good);
     EXPECT_EQ(filesInDirectory(), 2u);
+#ifndef _WIN32
+    for (const char* codec : {"", "flat"}) {   // a replaced file keeps its permissions
+        const fs::perms mine = fs::perms::owner_read | fs::perms::owner_write;
+        fs::permissions(out_, mine);
+        convertFile(in_, out_, {.row_codec = codec, .overwrite = true});
+        EXPECT_EQ(fs::status(out_).permissions(), mine);
+    }
+#endif
 }
 
 /// Where each row of a file with 70 rows is complete: behind the row, or in batch files behind its packet.
@@ -810,6 +818,7 @@ TEST_F(FileConvert, DamageAtTheEndOfAFileWithoutFooter) {
             }
             const Bytes good = truncate(readFile(in_), end);
             const size_t before = isStream(file) ? 69 : 64;
+            size_t like_a_cut = 0;
             for (const size_t zeros : {0, 1, 9, 700}) {
                 for (size_t offset = begin; offset < end; ++offset) {
                     for (const size_t bit : {(offset + zeros) % 8}) {
@@ -819,6 +828,15 @@ TEST_F(FileConvert, DamageAtTheEndOfAFileWithoutFooter) {
                         writeFile(in_, bytes);
                         fs::remove(out_);
                         const std::string error = errorOf([&] { convertFile(in_, out_, {.row_codec = "flat"}); });
+                        if (error.empty() && (file == FileCodecId::PACKET_001 || file == FileCodecId::PACKET_LZ4_001)) {
+                            // A wrong row length cannot be told from a row that the end of the file cuts.
+                            ++like_a_cut;
+                            const auto kept = rowsOf(out_);
+                            ASSERT_GE(kept.size(), before);
+                            ASSERT_TRUE(kept.size() < rows.size() || row == RowCodecId::ZOH001);   // zero bytes are repeats
+                            ASSERT_TRUE(std::ranges::equal(std::span(kept).first(before), std::span(rows).first(before)));
+                            continue;
+                        }
                         if (error.empty()) {   // some bits of a block do not change what it decompresses to
                             ASSERT_TRUE(file == FileCodecId::PACKET_LZ4_BATCH_001 || file == FileCodecId::PACKET_ZSTD_BATCH_001);
                             ASSERT_EQ(rowsOf(out_), rows);
@@ -831,6 +849,7 @@ TEST_F(FileConvert, DamageAtTheEndOfAFileWithoutFooter) {
                     }
                 }
             }
+            EXPECT_LT(like_a_cut, (end - begin) / 2);
         }
     }
 }

@@ -138,8 +138,9 @@ public:
         // BG thread is started lazily on first packet boundary (decodeNextRow).
         // This avoids races when the caller reads from the stream between
         // open() and the first decodeNextRow() (e.g. ReaderDirectAccess
-        // reading the file footer).  [LIB-4]
+        // reading the file footer).
         packet_open_ = readAndDecompressPacket(*is_ptr_, *read_current_);
+        packet_first_row_ = next_first_row_;
     }
 
     // ── Write lifecycle ─────────────────────────────────────────────────
@@ -344,6 +345,9 @@ public:
         return packet_boundary_crossed_;
     }
 
+    /// First row of the current packet, by its header (0 if there is none).
+    uint64_t packetFirstRow() const noexcept { return packet_first_row_; }
+
     /// Wait until the BG thread has finished reading ahead. Then the stream belongs
     /// to the main thread until the next packet boundary; it must be put back to
     /// where it was.
@@ -381,6 +385,7 @@ public:
         packet_boundary_crossed_ = true;
 
         packet_open_ = readAndDecompressPacket(is, *read_current_);
+        packet_first_row_ = next_first_row_;
         return packet_open_;
     }
 
@@ -572,7 +577,7 @@ private:
         // SHUTDOWN state, it cannot be overwritten by the BG thread's
         // post-task "bg_task_ = IDLE".  The stop_callback registered in
         // bgLoop() automatically calls cv_.notify_all() to wake the BG
-        // thread from its idle wait.  [LIB-3 prevention by design]
+        // thread from its idle wait.
         bg_thread_.request_stop();
         bg_thread_.join();
     }
@@ -840,6 +845,7 @@ private:
                 "FileCodecPacketBatch001: packet checksum mismatch");
         }
 
+        next_first_row_ = header.first_row_index;
         return true;
     }
 
@@ -878,7 +884,7 @@ private:
                 rethrowBgException();
             } else {
                 // Lazy start: BG thread not yet running (first boundary).
-                // Decompress next packet synchronously.  [LIB-4]
+                // Decompress next packet synchronously.
                 bg_has_next_packet_ = readAndDecompressPacket(*is_ptr_, *read_next_);
             }
 
@@ -889,6 +895,7 @@ private:
 
             // Swap buffers.
             std::swap(read_current_, read_next_);
+            packet_first_row_ = next_first_row_;
             read_cursor_ = 0;
             packet_boundary_crossed_ = true;
 
@@ -948,9 +955,9 @@ private:
     //
     // Shutdown: std::jthread owns a stop_source; shutdownBgThread() calls
     // request_stop() which sets the stop_token monotonically (cannot be
-    // overwritten by BG's post-task bg_task_=IDLE write — this eliminates
-    // the LIB-3 race by design).  A stop_callback registered in bgLoop()
-    // auto-notifies the CV, waking the BG thread from idle wait.
+    // overwritten by BG's post-task bg_task_=IDLE write).  A stop_callback
+    // registered in bgLoop() auto-notifies the CV, waking the BG thread from
+    // idle wait.
     //
     // Variables written by main thread BEFORE signaling BG (via bg_task_
     // store + cv_.notify under mutex) and read by BG AFTER waking
@@ -963,6 +970,7 @@ private:
     // Variables written by BG thread BEFORE setting bg_task_=IDLE (under
     // mutex + cv_.notify) and read by main AFTER waitForBgIdle():
     //   bg_has_next_packet_ — whether read_next_ contains valid data
+    //   next_first_row_     — first row of the packet in read_next_
     //   packet_index_       — BG appends entries; main reads after join()
     //   compressed_buf_     — BG writes here; main never reads it directly
     //
@@ -1001,6 +1009,8 @@ private:
     size_t read_cursor_{0};               ///< Main-thread only: decode position.
     ByteBuffer compressed_read_buf_;      ///< Used by BG thread (and once synchronously in setupRead).
     bool bg_has_next_packet_{false};       ///< BG→main via sync protocol: true if read_next_ is valid.
+    uint64_t next_first_row_{0};           ///< BG→main via sync protocol.
+    uint64_t packet_first_row_{0};         ///< Main-thread only.
 
     // Stream pointers — set by main in setup*(), used by BG during tasks.
     // Safe: setup completes before BG is signaled; no concurrent access.

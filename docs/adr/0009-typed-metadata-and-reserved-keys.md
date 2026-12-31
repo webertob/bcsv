@@ -1,6 +1,6 @@
 # ADR-0009: Typed metadata, reserved keys and column attributes
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-29
 **Features:** F1, F2, F3
 
@@ -30,7 +30,7 @@ companion had two levels with the same key names (`source_sha256`), and a consum
 - **A separate section for column attributes.** Rejected: a second grammar and API for the same kind of data. Front coding
   and LZ4 remove the repeated key prefix.
 - **CBOR or MessagePack.** Rejected: a new dependency, better only for large nested documents.
-- **A cap on the stored or uncompressed size only.** Rejected: 78,705 bytes with front-coded keys expand to 1478 MiB (architecture review).
+- **A cap on the stored or uncompressed size only.** Rejected: 78,705 bytes with front-coded keys expand to 1478 MiB.
 - **A cap on key and value bytes without a charge per entry.** Rejected: 93,489 bytes with 1.7 million tiny entries need 167 MiB in memory but
   hold only 6.4 MiB of keys.
 - **A 1 MiB cap.** Rejected: 65,535 columns with one attribute need 5.4 MiB by this count, with five 29.6 MiB. Raising the limit in a patch release would
@@ -38,7 +38,7 @@ companion had two levels with the same key names (`source_sha256`), and a consum
 
 ## Consequences
 
-- The list of registered keys is in the [design document](../design/1.6.0/ARCHITECTURE.md), section 4.2.
+- The list of registered keys is in [FORMAT.md](../FORMAT.md), section 5.
 - F2 and F3 need no format of their own.
 - Tools that reorder or drop columns must renumber `bcsv.col.<index>` keys.
 - Restoring Parquet nulls is a check (`nulls_filled` equals the NaN count), not a guess.

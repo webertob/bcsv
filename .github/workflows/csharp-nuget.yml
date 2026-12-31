@@ -23,6 +23,7 @@ on:
       - 'include/**'
       - 'src/bcsv_c_api.cpp'
       - 'CMakeLists.txt'
+      - 'tests/matrix/**'
       - '.github/workflows/csharp-nuget.yml'
   workflow_dispatch:
 

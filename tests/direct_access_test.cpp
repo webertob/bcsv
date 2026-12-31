@@ -30,7 +30,6 @@
 #include <gtest/gtest.h>
 #include <bcsv/bcsv.h>
 #include "test_temp_utils.h"
-#include <bcsv/bcsv.hpp>
 
 #include <cstddef>
 #include <cstdint>

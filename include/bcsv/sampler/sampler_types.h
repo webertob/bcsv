@@ -324,7 +324,7 @@ namespace bcsv {
 
         // ── Type promotion ──────────────────────────────────────────
         //
-        //  Rules (matching §5.3 of the plan):
+        //  Rules:
         //    INT  op FLOAT → FLOAT
         //    UINT op INT   → INT
         //    UINT op FLOAT → FLOAT

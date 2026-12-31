@@ -21,7 +21,6 @@
  *   - resolveCodecFlags()       — file codec string → FileFlags + compression level
  *   - printMetadata(), copyMetadata(), addMetadata() — header and footer metadata
  *   - writeViaTemp()            — write beside the target, then rename
- *   - VALID_FILE_CODECS / VALID_ROW_CODECS — canonical string lists
  *
  * Tools opt-in to specific helpers via ordinary #include.
  */
@@ -34,7 +33,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>   // mkstemp (POSIX), std::stod
+#include <cstdlib>   // std::stod
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -52,30 +51,11 @@
 #include <variant>
 #include <vector>
 #include <bcsv/bcsv.h>
-
-#ifdef __has_include
-#  if __has_include(<unistd.h>)
-#    include <sys/stat.h>  // stat, fchmod, umask
-#    include <unistd.h>
-#    define BCSV_CLI_HAS_MKSTEMP 1
-#  endif
-#endif
-
-#ifndef BCSV_CLI_HAS_MKSTEMP
-#  include <io.h>  // Windows/MSVC: _mktemp_s
-#endif
+#include "../shared/json_escape.h"
 
 namespace bcsv_cli {
 
-// ── Canonical codec string constants ───────────────────────────────
-
-inline constexpr const char* VALID_FILE_CODECS[] = {
-    "packet_lz4_batch", "packet_zstd_batch", "packet_lz4", "packet", "stream_lz4", "stream"
-};
-
-inline constexpr const char* VALID_ROW_CODECS[] = {
-    "delta", "delta_sparse", "zoh", "flat"
-};
+// ── Default codecs (names: bcsv/codec_names.h) ──────────────────────
 
 #ifdef BCSV_HAS_BATCH_CODEC
 inline constexpr const char* DEFAULT_FILE_CODEC = "packet_lz4_batch";
@@ -460,29 +440,9 @@ inline void noteIfInterrupted(const std::string& path, const bcsv::Reader<bcsv::
 
 // ── JSON string escaping ──────────────────────────────────────────
 
-/// Escape a string as a JSON string literal (including the surrounding quotes).
+/// A string as a JSON string literal, including the surrounding quotes.
 inline std::string jsonStr(const std::string& s) {
-    std::string out = "\"";
-    for (char c : s) {
-        switch (c) {
-            case '"':  out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n";  break;
-            case '\r': out += "\\r";  break;
-            case '\t': out += "\\t";  break;
-            default:
-                if (static_cast<unsigned char>(c) < 0x20) {   // not allowed as it is
-                    out += "\\u00";
-                    out += "01"[c >> 4];
-                    out += "0123456789abcdef"[c & 15];
-                } else {
-                    out += c;
-                }
-                break;
-        }
-    }
-    out += '"';
-    return out;
+    return '"' + bcsv_shared::jsonEscape(s) + '"';
 }
 
 // ── Header and footer ─────────────────────────────────────────────
@@ -521,7 +481,7 @@ inline std::string sectionSummary(const std::string& path, const bcsv::Reader<bc
             std::ifstream is(path, std::ios::binary);
             is.seekg(bcsv::FileHeader::FIXED_HEADER_SIZE + 8);
             is.read(reinterpret_cast<char*>(&stored), sizeof(stored));
-            schema = bcsv::SectionHead::SIZE + stored + bcsv::SectionHead::CHECKSUM_SIZE;
+            schema = bcsv::detail::SectionHead::SIZE + stored + bcsv::detail::SectionHead::CHECKSUM_SIZE;
         } else {
             for (size_t i = 0; i < reader.layout().columnCount(); ++i)
                 schema += 3 + reader.layout().columnName(i).size();
@@ -565,9 +525,7 @@ inline std::string metadataValue(const bcsv::MetadataValue& value) {
 
 /// The type of a metadata value, by the index of the variant.
 inline const char* metadataType(const bcsv::MetadataValue& value) {
-    static constexpr const char* NAMES[] = {"null", "bool", "int64", "uint64",
-                                            "double", "string", "json", "bytes"};
-    return NAMES[value.index()];
+    return bcsv::detail::METADATA_TYPE_NAMES[value.index()];
 }
 
 /// One line per pair: "  key (type) = value". Nothing is printed for no pairs.
@@ -698,48 +656,13 @@ inline bcsv::ColumnType parseColumnType(std::string s, bool allow_void = false) 
 
 // ── Crash-safe output: temp sibling for atomic rename ─────────────
 
-/// Create an empty temp file next to `target` (same directory, so the final
-/// rename stays on one filesystem) and return its path. Callers write into the
-/// temp file, then fs::rename() it over `target`; on failure they remove it.
-inline std::filesystem::path makeTempSibling(const std::filesystem::path& target,
-                                             const std::string&           prefix) {
-    const std::filesystem::path dir  = target.parent_path();
-    std::string                 tmpl = (dir / (prefix + "_XXXXXX")).string();
-#ifdef BCSV_CLI_HAS_MKSTEMP
-    int fd = mkstemp(tmpl.data());   // POSIX: creates + opens atomically
-    if (fd == -1)
-        throw std::runtime_error("Cannot create temp file in " +
-                                 (dir.empty() ? std::string(".") : dir.string()));
-    // mkstemp() makes a private file. Give it the mode of the file that it will
-    // replace, else that of any new file.
-    const mode_t mask = ::umask(0);
-    ::umask(mask);
-    struct stat old {};
-    (void)::fchmod(fd, ::stat(target.c_str(), &old) == 0 ? (old.st_mode & 0777) | S_IWUSR
-                                                         : 0666 & ~mask);
-    ::close(fd);  // writers overwrite via writer.open(..., true)
-#else
-    if (_mktemp_s(tmpl.data(), tmpl.size() + 1) != 0)  // Windows: name only (minor TOCTOU)
-        throw std::runtime_error("Cannot create temp file name in " +
-                                 (dir.empty() ? std::string(".") : dir.string()));
-#endif
-    return std::filesystem::path(tmpl);
-}
-
 /// Let write(temp_path) create a file beside `target`, then rename it over
 /// `target`. If it throws, the temp file is removed and `target` stays as it was.
 template<typename Write>
-void writeViaTemp(const std::filesystem::path& target, const std::string& prefix,
-                  Write&& write) {
-    const std::filesystem::path tmp = makeTempSibling(target, prefix);
-    try {
-        write(tmp);
-        std::filesystem::rename(tmp, target);
-    } catch (...) {
-        std::error_code ec;
-        std::filesystem::remove(tmp, ec);
-        throw;
-    }
+void writeViaTemp(const std::filesystem::path& target, Write&& write) {
+    const bcsv::detail::TemporaryFile tmp(target);
+    write(tmp.path);
+    std::filesystem::rename(tmp.path, target);
 }
 
 } // namespace bcsv_cli

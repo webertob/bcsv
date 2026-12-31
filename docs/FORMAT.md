@@ -1,7 +1,6 @@
 # BCSV 1.6 file format
 
-This is the reference for writing a decoder. It covers everything 1.6 adds, the parts of 1.5 around it, and in the appendix the older files that a 1.6 program must read. The row
-encodings `FLAT001` and `ZOH001` are described in [ARCHITECTURE.md](../ARCHITECTURE.md). Reasons are in the [ADRs](adr/README.md), not here.
+This is the reference for writing a decoder, complete in itself: what 1.6 writes, and every older file that a 1.6 program must read. Reasons are in the [ADRs](adr/README.md), not here.
 
 **Status:** draft for 1.6.0; final when rc.1 is tagged. The hex examples are test vectors.
 
@@ -11,7 +10,8 @@ encodings `FLAT001` and `ZOH001` are described in [ARCHITECTURE.md](../ARCHITECT
 - `a | b` means b follows a. `n × x` means x repeated n times. Sizes are in bytes.
 - `vle(x)`: the low 2 bits hold the byte count − 1, the remaining bits hold x. 1 byte for x < 2^6, 2 for x < 2^14, 3 for
   x < 2^22, 4 for x < 2^30. A writer uses the shortest form. In code: `vleEncode<uint32_t, true>`.
-- `vlen(x)`: the same with 3 length bits, 1–8 bytes, for row lengths. In code: `vleEncode<uint64_t, true>`.
+- `vlen(x)`: the same with 3 length bits, 1–8 bytes, for row lengths. In code: `vleEncode<uint64_t, true>`. A decoder
+  accepts longer forms than the shortest, except for `vle` in metadata (5) and for length 0 in a stream (6).
 - `xxh64`, `xxh32`: xxHash with seed 0.
 - "Reject" means: report an error. A decoder checks every size against its limit **and** against the bytes that are really
   present before it allocates memory.
@@ -31,10 +31,10 @@ file := header rows [ footer ]
 | 0 | 4 | file magic: `BCS1` = 42 43 53 31 for 1.6 and later 1.x; `BCSV` = 42 43 53 56 up to 1.5 |
 | 4 | 8 | creation time, seconds since 1970, 0 = unknown |
 | 12 | 3 | version: major, minor, patch |
-| 15 | 1 | compression level 0–9, 0 = not compressed |
+| 15 | 1 | compression level 0–9; a decoder only distinguishes 0 = not compressed from the others |
 | 16 | 2 | flags |
 | 18 | 2 | column count N |
-| 20 | 4 | packet size limit |
+| 20 | 4 | packet size limit, at most 2^30: a packet gets no more rows when its rows with their lengths (batch: before compression) have this size, or earlier |
 
 > **Promise for every later 1.x version:** a file starts with `BCS1`, and the creation time and the three version bytes stay at offsets 4 and 12. So every program from 1.5.27 on can name the
 > version of a file that it cannot read. `BCS2` is reserved for 2.0.
@@ -45,7 +45,7 @@ Check in this order, and interpret nothing else before the last check:
 2. **`BCSV` only:** the file may have one of the headers of the releases 1.0 to 1.2 (appendix A).
 3. **Version.** A magic that does not fit the version is damage: `BCS1` stands for 1.6 and later, `BCSV` for 1.0 to 1.5. Then refuse a file
    whose major is not 1 or whose minor is newer than the reader's, and name its version.
-4. **Flags** (2.2).
+4. **Flags** (2.2), then the packet size limit.
 
 ### 2.2 Flags
 
@@ -89,7 +89,8 @@ schema_block(N) := N × u8 type | N × u16 name_length | names (UTF-8)
 - `SCHEMA_SECTION` says which form the schema has. The payload of the section is `schema_block(N)`; reject it if its size does not match N and the name lengths exactly. A writer uses the section only if it is
   smaller than the plain block.
 - `HEADER_METADATA` says whether the metadata section is there.
-- An empty name means `Column_<index>`. The names of a file are at most 16 MiB together.
+- An empty name means `Column_<index>`. The names of a file are at most 16 MiB together. A decoder does not check that they are valid UTF-8 or differ.
+- Types 12–14 are only in `BCS1` files. Reject them in `BCSV` files, and 15–254 in both.
 - **Header checksum.** It protects the flags, the types and the names, without which every value would be wrong. Read the parts by their
   sizes, then check it, and interpret their content only after that. Reject the file if it does not match.
 - The first packet, or the first row of a stream, starts right after the checksum.
@@ -143,8 +144,17 @@ decoding and stops as soon as it is exceeded. Without this rule a small file cou
 byte of the previous key at that position, if there is one (this covers the order, duplicates and a `shared` that is too short); keys above 1024 bytes; NUL or invalid UTF-8 in keys;
 invalid UTF-8 in STRING and JSON; an integer or `vle` with unneeded bytes; a value length that does not fit; an unknown type; bytes left over. Empty metadata is not written at all.
 
-Keys that start with `bcsv.` are reserved. A decoder accepts all of them. Known ones: `bcsv.col.<i>.<attribute>` with
-`<i>` = column index in decimal without leading zeros, and `bcsv.provenance.<name>`. The list is in the [design document](design/1.6.0/ARCHITECTURE.md), section 4.2.
+A writer does not store a key in both header and footer. If a file has it in both, the footer's value counts.
+
+Keys that start with `bcsv.` are reserved. A decoder accepts all of them, with any type and column index. Known ones: `bcsv.col.<i>.<attribute>` with
+`<i>` = column index in decimal without leading zeros, and `bcsv.provenance.<name>`. The keys that writers set today:
+
+| Key | Type |
+|---|---|
+| `bcsv.col.<i>.unit`, `.description` | STRING |
+| `bcsv.col.<i>.index`, `.volatile`, `.monotonic`, `.ordered`, `.source_nullable` | BOOL |
+| `bcsv.col.<i>.nulls_filled` | UINT64 |
+| `bcsv.provenance.source_path`, `.source_sha256`, `.converter`, `.null_policy` | STRING |
 
 ## 6. Rows, packets, blocks
 
@@ -155,14 +165,49 @@ packet_header      := "PKCT" | u64 first_row | u32 xxh32(the 12 bytes before)
 stream row         := vlen(length) | row | u32 xxh32(the stored bytes of the row)
 ```
 
-- Row-framed: the checksum covers everything after the packet header up to and including the end marker. With level > 0, in packets and in streams, each row is one LZ4 block that may
-  refer to earlier rows of the packet or stream.
-- Batch: the block decompresses to `n × ( vlen(length) | row ) | vlen(0x3FFFFFFF)`. The checksum covers the decompressed bytes.
-- Length 0, without anything after it, means "same row as before" in ZOH001 files, and an empty row in files without columns. Otherwise reject it.
-- **zstd block:** exactly one zstd frame whose content size is stored in the frame and equals `raw_size`. Reject before allocating if
-  `raw_size` > (`stored_size` / 4 + 1) · 128 KiB, or above packet size limit + 16777230 (one row more). Decompress in one call into a buffer of `raw_size`.
+- `first_row` is the number of rows in all packets before. Reject a packet with another one: packets are missing or doubled. A packet can be empty (n = 0).
+- Row-framed: the checksum covers everything after the packet header up to and including the end marker. With level > 0, in packets and in streams, each row is one LZ4 block, and `length` is the
+  size of the block. It may refer to the last 64 KiB of the decompressed rows before it in the packet or stream, one behind the other without their lengths. The size of the decompressed row is not stored.
+- Batch: the block decompresses to `n × ( vlen(length) | row ) | vlen(0x3FFFFFFF)` and nothing more. The checksum covers the decompressed bytes. The rows in it are not compressed one by one.
+- **Limits.** A row has at most 2^24 − 2 bytes, and as an LZ4 block at most 16843023. Reject a longer one.
+- Length 0, without anything after it (in a stream no checksum either), means "same row as before" in ZOH001 files, but not for the first row of a packet or stream. In a file without columns, or
+  with only VOID columns, it is an empty row. Otherwise reject it. In a stream it must be the one byte 00.
+- **Batch sizes.** Reject before allocating: `raw_size` = 0 or above packet size limit + 16777230 (one row more); `raw_size` > 255 · `stored_size` + 16 for LZ4, or
+  > (`stored_size` / 4 + 1) · 128 KiB for zstd. The block must give exactly `raw_size` bytes.
+- **zstd block:** exactly one zstd frame whose content size is stored in the frame and equals `raw_size`. Decompress in one call into a buffer of `raw_size`; then the window size in the frame
+  needs no memory.
 
 A packet starts with fresh codec state. A stream file is one packet in this sense.
+
+### 6.1 Row encodings FLAT001 and ZOH001
+
+Numbers have no padding. A VOID column takes no bytes in any row encoding, and no bits except in the head of ZOH001. Strings have at most 65535 bytes of any content.
+
+```
+FLAT001 row := bits | scalars | n_strings × u16 length | string bytes
+ZOH001 row  := head | cells
+```
+
+- **FLAT001.** `bits`: the values of the BOOL columns, one bit each, filled up to whole bytes. `scalars`: the values of all other columns that are not STRING. Everything is in **column order**.
+- **ZOH001.** `head` has first the values of the BOOL columns, one bit each in column order, then one bit per slot, 1 = changed, in **slot order** (7.1), then one bit
+  per VOID column, which means nothing (writers set it); it is filled up to whole bytes.
+  `cells`: the new values of the changed slots, in the same order; a string is `u16 length | bytes`. In the first row of a packet all slots count as changed. A row that equals the one before
+  has length 0. A row in which only a BOOL column changes has a head without changed slots.
+
+A row ends with its last cell. The fill bits are 0.
+
+### 6.2 Where the data end
+
+**A file that simply ends is normal**, not damage: its writer was interrupted. Deliver all complete rows and report no error. This is the case if the file ends
+
+- behind a packet or a row of a stream,
+- inside a packet header, packet, row or footer, if everything before is valid. The complete rows of a cut row-framed packet are delivered without its checksum. A cut batch packet has none,
+- with zero bytes behind the last complete packet, footer or row of a stream, which a power loss can leave.
+
+A zero byte is a row of length 0. So in a ZOH001 stream, and behind the rows of a cut row-framed ZOH001 packet, such zero bytes cannot be told from repeated rows, and are read as such.
+
+Everything else is damage and must be reported: what is all there but does not match its checksum; a packet that is cut although another packet or a footer follows; zero bytes where a row or the end
+marker of a packet should be; other bytes where a packet or footer should start.
 
 ## 7. Row encoding DELTA003
 
@@ -243,10 +288,18 @@ dictionary; it becomes a further entry (within the limits of 7.4).
 
 After a rejected row the state is unknown. All further rows of the packet are invalid.
 
-### 7.7 DELTA002, for comparison
+### 7.7 Row encoding DELTA002
 
-One `head` with the bits of all BOOL columns, the codes of all numeric slots and one bit per STRING column; then the numeric cells; then `u16 length | bytes` for each changed string. No activation, no dictionary.
-Code 1 is used from the third row of a packet on.
+Slots, codes, cells and gradients are those of DELTA003, but every row codes all slots, as a key row does. There is no activation and no dictionary.
+
+```
+row := head | cells of the numeric slots | ( u16 length | bytes ) of each changed string
+```
+
+`head`: one bit per BOOL column, one code per numeric slot, one bit per STRING column (1 = changed), all in slot order and filled up with 0 bits to whole bytes. State at the start of a packet: previous
+values 0, gradients 0. In the first row all strings count as changed.
+
+The gradient of the first row is not used: code 1 occurs only from the third row of a packet on.
 
 ## 8. Footer
 
@@ -257,8 +310,10 @@ entry   := u64 packet_offset | u64 first_row
 trailer := "EIDX" | u32 footer_size | u64 row_count | u64 xxh64(footer without the last 8 bytes)
 ```
 
-The trailer is the last 24 bytes of the file. `footer_size` is the size of the whole footer, which is therefore smaller than 4 GiB. P follows from the space left. Reject a remainder that is not a multiple of 16, a first
+The trailer is the last 24 bytes of the file. A file without `EIDX` there has no complete footer (6.2). `footer_size` is the size of the whole footer, which is therefore smaller than 4 GiB. P follows from the space left. Reject a remainder that is not a multiple of 16, a first
 entry whose row is not 0 or whose offset is not the end of the header, rows that decrease or exceed `row_count`, offsets that do not increase, and packets that reach into the footer.
+Several entries with the same row are empty packets. A `row_count` above the rows in the packets is an error, too: packets are missing. A smaller one is not: `bcsvRepair` up to 1.5.24 wrote such footers,
+and the packets count. A reader needs the footer only for its metadata and to find a packet by row; the rows before a damaged footer are good.
 
 A writer writes no entries, P = 0, with `NO_FILE_INDEX`. A reader uses entries in such a file like any others: `bcsvRepair` up to 1.5.27 wrote them.
 

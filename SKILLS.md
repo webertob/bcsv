@@ -6,7 +6,8 @@ and it is the canonical copy of all of them. This file adds four things it delib
 leaves out: the public API surface, the header-by-header source inventory, the CMake
 option/preset matrix, and the procedure for adding a codec.
 
-For humans: `README.md` (overview), `ARCHITECTURE.md` (design rationale and wire format).
+For humans: `README.md` (overview), `ARCHITECTURE.md` (design), `docs/FORMAT.md` (wire
+format), `docs/MIGRATION_1.6.md` (upgrading from 1.5).
 
 ## Public API Classes
 
@@ -33,11 +34,13 @@ Declared in `include/bcsv/`:
 | `FileCodecDispatch` | codec_file/file_codec_dispatch.h | Runtime file-codec selection for Reader/Writer. |
 | `FileHeader` / `FileFooter` | file_header.h, file_footer.h | Fixed header, schema, header metadata; footer metadata, index and row count. |
 | `Sampler<Layout>` | sampler/sampler.h | Bytecode VM for row filtering and column projection. |
+| `Metadata` | metadata.h | Typed key/value pairs of a file header or footer, column attributes. |
+| `convertFile()` | file_convert.h | Writes a file again: other codecs or metadata, format 1.6 or 1.5. |
 
 > Change tracking is internal to the row codecs. There is no public tracking API.
-> `Writer<Layout>` (and `Writer::open`'s default flags
-> `BATCH_COMPRESS | DELTA_ENCODING`) selects Delta002; the writer strips the
-> row-codec bits from caller flags and sets them from its compile-time codec.
+> `Writer<Layout>` selects Delta002. `Writer::open`'s default flags are
+> `BATCH_COMPRESS` (none in a build without the batch codec); the writer strips
+> the row-codec bits from caller flags and sets them from its compile-time codec.
 
 ```cpp
 bcsv::Layout layout;
@@ -76,7 +79,6 @@ manual builds must supply both (see `README.md` § Installation).
 | File | Purpose |
 |------|---------|
 | `bcsv.h` | Main umbrella include — aggregates headers and implementations |
-| `bcsv.hpp` | Stream type traits (`is_fstream`, `has_open_method`, …) |
 | `definitions.h` | `ColumnType`, `visitColumnType()`, `FileFlags`, `ValueType`, magic bytes, limits, codec registry + `resolve*CodecId()`, `version` / `getVersion()` accessors |
 | `small_float.h` | `SmallFloat`: `float16`, `float8_e4m3`, `float8_e5m2` — storage and explicit conversion |
 | `layout.h` / `layout.hpp` | `Layout`, `LayoutStatic<>`, `ColumnDefinition`, observer pattern |
@@ -103,7 +105,7 @@ manual builds must supply both (see `README.md` § Installation).
 | `vle.hpp` | Variable-Length / Block-Length Encoding — zigzag for signed ints |
 | `checksum.hpp` | `Checksum` / `Checksum::Streaming` — xxHash64/32 wrapper |
 | `lz4_stream.hpp` | Streaming LZ4 compressor/decompressor with ring-buffer dictionary |
-| `lz4_block.hpp` | Stateless LZ4 block compressor (`BlockCodec`, `section.h`) |
+| `lz4_block.hpp` | Stateless LZ4 block compressor (used by `BlockCodec` and `section.h`) |
 | `block_codec.hpp` | `BlockCodec` — one block with LZ4 or zstd, chosen at run time |
 | `std_charconv_compat.h` | `std::to_chars`/`from_chars` compatibility helpers |
 | `bcsv_c_api.h` | C API surface — opaque handles, `extern "C"` functions (C99 header) |
@@ -139,7 +141,7 @@ manual builds must supply both (see `README.md` § Installation).
 | File | Purpose |
 |------|---------|
 | `src/bcsv_c_api.cpp` | C API implementation wrapping the C++ classes |
-| `src/tools/*.cpp` | 11 CLI tools + shared `cli_app.h`, `cli_common.h`, `spec_parse.h`, `type_probe.h` |
+| `src/tools/*.cpp` | 12 CLI tools + shared `cli_app.h`, `cli_common.h`, `spec_parse.h`, `type_probe.h` |
 | `src/shared/` | Benchmark/test shared `test_datasets.hpp`, `validation.h`, `comparison.h` |
 
 `include/bcsv/version_generated.h` is generated (gitignored in the source tree)
@@ -162,6 +164,7 @@ Root options (see root `CMakeLists.txt`, `cmake/GetGitVersion.cmake`,
 | `BCSV_STRICT_VERSION` | OFF | Fail configure if `VERSION.txt` cannot be verified against git tags |
 | `BCSV_ENABLE_STRESS_TESTS` | OFF | Add the optional `lz4_stress_test.cpp` GTest source |
 | `BCSV_BUILD_FUZZERS` | OFF | Build the libFuzzer targets in `tests/fuzz/` (Clang only) |
+| `BCSV_REQUIRE_OLD_READER` | OFF | Fail configure if the released readers of `tests/compat/` cannot be built (needs the release tags) |
 
 Benchmark options (defined in `benchmark/CMakeLists.txt`, active when `BUILD_BENCHMARKS=ON`):
 
@@ -175,12 +178,11 @@ Benchmark options (defined in `benchmark/CMakeLists.txt`, active when `BUILD_BEN
 Python bindings add `PYBCSV_BUILD_TOOLS` (default ON) in `python/CMakeLists.txt`.
 
 Presets in `CMakePresets.json`: `gcc-debug`, `gcc-release`, `clang-debug`, `clang-release`,
-`clang-tsan`, `clang-ubsan`, `msvc-debug`, `msvc-release`, `ninja-debug`, `ninja-release`,
+`clang-asan`, `clang-tsan`, `clang-ubsan`, `msvc-debug`, `msvc-release`, `ninja-debug`, `ninja-release`,
 `ninja-msvc-debug`, `ninja-msvc-release`, `ninja-release-min` (minimal: examples only;
 tests/benchmarks/tools off). Each has a matching `*-build` build preset.
 
-Run `clang-tsan` and `clang-ubsan` before releases — both have caught shipped bugs.
-There is no ASan preset yet; use manual flags (see `tests/README.md`).
+Run `clang-asan`, `clang-tsan` and `clang-ubsan` before releases.
 
 Dependencies are bundled (xxHash 0.8.3, LZ4 1.10.0, zstd 1.6.0) — no external installs
 for the library. CMake links the bundled xxHash, zstd and LZ4 (or a system `liblz4 >= 1.9.4`
@@ -191,10 +193,10 @@ is written from `VERSION.txt` at configure time.
 
 | Group | Targets |
 |---|---|
-| Tests | `bcsv_gtest`, `test_c_api`, `test_row_api`, `test_c_api_full`, `test_c_api_defects_1520` |
-| CLI tools (11) | `csv2bcsv`, `bcsv2csv`, `bcsvHead`, `bcsvTail`, `bcsvHeader`, `bcsvSampler`, `bcsvGenerator`, `bcsvValidate`, `bcsvRepair`, `bcsvCompare`, `bcsvCast` |
+| Tests | `bcsv_gtest`, `test_c_api`, `test_row_api`, `test_c_api_full`, `test_c_api_defects_1520`, `test_c_api_matrix` |
+| CLI tools (12) | `csv2bcsv`, `bcsv2csv`, `bcsvHead`, `bcsvTail`, `bcsvHeader`, `bcsvSampler`, `bcsvGenerator`, `bcsvValidate`, `bcsvRepair`, `bcsvCompare`, `bcsvCast`, `bcsvConvert` |
 | Examples (11) | `quickstart`, `example`, `example_static`, `example_zoh`, `example_zoh_static`, `example_delta`, `example_direct_access`, `example_error_handling`, `c_api_vectorized_example`, `visitor_examples`, `example_sampler` |
-| Benchmarks | `bench_macro_datasets`, `bench_generate_csv`, `bench_codec_compare`, `bench_micro_types`, `bench_micro_bitset`, `bench_direct_access`, `bench_c_api`, `bench_sampler` (micro group behind `BCSV_BUILD_MICRO_BENCHMARKS`), `bench_external_csv` (optional), `bench_external_parquet` (optional) |
+| Benchmarks | `bench_macro_datasets`, `bench_generate_csv`, `bench_codec_compare`, `bench_micro_types`, `bench_micro_bitset`, `bench_direct_access`, `bench_c_api`, `bench_gate_workloads`, `bench_sampler` (micro group behind `BCSV_BUILD_MICRO_BENCHMARKS`), `bench_external_csv` (optional), `bench_external_parquet` (optional) |
 | Shared library | `bcsv_c_api` → `libbcsv_c_api.so`/`.dylib` (Unix build dir) or `bin/bcsv_c_api.dll` (Windows) |
 
 Executables land in `build/<preset>/bin/` (or `build/bin/` for a plain
@@ -236,11 +238,10 @@ needs a new minor version, which older programs refuse as a whole.
 4. **Row codec**: `RowCodecFileFlags` and the writer alias in `writer.h`. The writer sets the flag.
 5. **The same flag in the bindings**: `bcsv_c_api.h`, `FileFlags.cs`, `BcsvNative.cs`,
    `bindings.cpp`, `_bcsv.pyi`. `CApiEnums.MatchTheLibrary` and `scripts/check_csharp_parity.py` compare them.
-6. **Documents**: `docs/FORMAT.md` 2.2, the table in `VERSIONING.md` § Codec Registry.
+6. **Documents**: `docs/FORMAT.md` 2.2 and the codec tables in `ARCHITECTURE.md`.
 7. **Tests**: `tests/v16/registry_test.cpp` for the flag, and a test that finds the flag in the
    written file. A codec that is silently not used returns correct values too.
 
 ### Removing old codecs
 
-Only on a major version bump (e.g. v2.0.0): reset the version→codec thresholds and remove
-the deprecated codec files.
+Only on a major version bump (e.g. v2.0.0).

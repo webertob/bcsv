@@ -84,7 +84,7 @@ TEST(OldReader, RejectsAHigherMinorVersionWithItsMessage) {
     EXPECT_EQ(old.direct_message, expected);
 }
 
-// K1 and K2 of docs/design/1.6.0/ARCHITECTURE.md: no released reader opens a file of today.
+// K1 and K2 of ARCHITECTURE.md: no released reader opens a file of today.
 TEST(OldReader, RefusesFilesOfThisVersion) {
     SKIP_WITHOUT_OLD_READER();
     const bcsv_test::ScopedTempDir dir("old_reader_1_6");

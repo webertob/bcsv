@@ -735,7 +735,7 @@ metadata as a string).
 
 Recover data from BCSV files where the writer was interrupted before completing the write (crash, power loss, killed process). Supports all file codecs and all row codecs.
 
-**Packet-mode** files (packet, packet_lz4, packet_lz4_batch, packet_zstd_batch): walks the packet chain at the exact offsets its framing gives, keeps every complete packet, salvages the complete rows of a cut `packet`/`packet_lz4` packet, and writes a footer. It is the same walk `ReaderDirectAccess` uses to index a file without a footer (Python `Reader.count_rows()`), so after a repair the footer's row count, the rows the sequential reader delivers and the `--dry-run` count are the same number. The last complete packet is always decompressed and checksummed; `--deep` does the same for every batch packet (`packet`/`packet_lz4` packets are always checksummed). A file without any complete packet gets an empty footer, as if its writer had closed with zero rows.
+**Packet-mode** files (packet, packet_lz4, packet_lz4_batch, packet_zstd_batch): walks the packet chain at the exact offsets its framing gives, keeps every complete packet, salvages the complete rows of a cut `packet`/`packet_lz4` packet, and writes a footer. It is the same walk `ReaderDirectAccess` uses to index a file without a footer (Python `Reader.count_rows()`), so after a repair the footer's row count, the rows the sequential reader delivers and the `--dry-run` count are the same number. Every packet is checksummed. A file without any complete packet gets an empty footer, as if its writer had closed with zero rows.
 
 **Stream-mode** files (stream, stream_lz4): walks row-by-row using per-row XXH32 checksums, truncates at the last valid row.
 
@@ -745,7 +745,7 @@ Recover data from BCSV files where the writer was interrupted before completing 
 bcsvRepair -i broken.bcsv --dry-run                      # Analyze — report damage without modifying
 bcsvRepair -i broken.bcsv --dry-run --json               # Machine-readable damage report
 bcsvRepair -i broken.bcsv -o repaired.bcsv               # Copy repaired data to new file
-bcsvRepair -i broken.bcsv -o repaired.bcsv --deep -v     # Checksum every packet + progress
+bcsvRepair -i broken.bcsv -o repaired.bcsv -v            # Show progress
 bcsvRepair -i broken.bcsv --in-place --backup            # Replace the damaged end of the file itself
 bcsvRepair -i broken.bcsv -o rows.bcsv --ignore-header-checksum   # Save the rows behind a damaged header
 ```
@@ -758,7 +758,7 @@ bcsvRepair -i broken.bcsv -o rows.bcsv --ignore-header-checksum   # Save the row
 | `-o, --output FILE` | Write repaired file to new location (copy mode) | |
 | `--in-place` | Modify input file directly (replace its damaged end); see the notes | |
 | `--backup` | With `--in-place`: copy original to `FILE.bak` first, or to `FILE.bak.1`, `.2`, ... if that exists | |
-| `--deep` | Also decompress and checksum every batch packet, not only the last (slower) | |
+| `--deep` | No effect: every packet is always checked. Kept for compatibility | |
 | `--ignore-header-checksum` | With `-o` or `--dry-run`: accept a damaged file header and write a new one; see the notes | |
 | `--dry-run` | Analyze only — report what the same command would write, modify nothing | |
 | `--json` | Machine-readable JSON output to stdout | |
@@ -775,7 +775,7 @@ bcsvRepair -i broken.bcsv -o rows.bcsv --ignore-header-checksum   # Save the row
 
 ### Notes
 
-- The batch codecs (`packet_lz4_batch`, the default, and `packet_zstd_batch`) compress an entire packet as one block; if the block is cut, zero rows can be recovered from that packet. `packet`/`packet_lz4` recover the complete rows of a cut packet. A packet whose checksum fails is discarded together with everything after it.
+- The batch codecs (`packet_lz4_batch`, the default, and `packet_zstd_batch`) compress an entire packet as one block; if the block is cut, zero rows can be recovered from that packet. `packet`/`packet_lz4` recover the complete rows of a packet in which the file simply ends. A packet whose checksum fails, or with a damaged row length, is discarded together with everything after it.
 - A writer ended by a crash or `SIGKILL` leaves no footer and a cut last packet. No repair is needed to read it: every reader and tool delivers its complete rows without an error (the tools print one line on stderr). A repair gives it a footer: it then opens without a walk through the file, and `bcsvValidate` accepts it.
 - Files repaired by bcsvRepair 1.5.24 or older can carry a footer one batch packet short; repair them again. Direct access refuses a packet that disagrees with the footer (`footer inconsistent with the packets`) instead of serving wrong rows.
 - Use `--dry-run --json` in CI pipelines to detect interrupted writes.
@@ -784,7 +784,7 @@ bcsvRepair -i broken.bcsv -o rows.bcsv --ignore-header-checksum   # Save the row
 - `rows_discarded` and `recovery_pct` in JSON output say how many rows the repair drops and what share it keeps. With a valid footer they are measured against the footer's row count. Without one they are `null` ("unknown" in the text output) when data follows that cannot be read, for example a cut batch packet, because nobody can tell how many rows it held. A row cut by the end of the file never was complete and does not count.
 - `--in-place` writes the new end of the file first and changes the length last. If a write fails, for example because the disk is full, the file is put back as it was and the exit code is 1.
 - **Damage in front of readable data.** The sequential reader stops at the first damaged packet, and a repair keeps what it can read. But as long as the footer is valid, `ReaderDirectAccess` still reads the packets behind the damage by index. A repair lists such rows as a warning.
-- **Interrupted recordings are a normal case.** A file that just ends early (no footer, a cut last packet or row, zero bytes at the end) is repaired with `--in-place` alone. Exception: zero bytes at the end of a compressed flat file of 1.5, whose header has no checksum. If that header had lost its zero-order-hold flag, they would be rows. (In an uncompressed file the first row shows whether it is flat.)
+- **Interrupted recordings are a normal case.** A file that just ends early (no footer, a cut last packet or row, zero bytes at the end) is repaired with `--in-place` alone. Exception: zero bytes at the end of a compressed flat file of 1.5, whose header has no checksum. If that header had lost its zero-order-hold flag, they would be rows. (In an uncompressed file the first row shows whether it is flat.) The other exception: a file of 1.5 that ends in its first packet, inside a row more than twice as long as the longest row before it. The length of that row may be damaged.
 - **`--in-place` without `--backup` refuses** to cut off what may still be rows: behind damage that more packets, rows or a footer follow, all of the file (then the header may be damaged), or rows that a valid footer counts. Use `-o`, or `--backup`, and keep the original.
 - **Zero bytes behind the data.** After a power loss the end of a file can be filled with zero bytes. They are never counted as rows, and a row that ends in them is dropped as incomplete, except in a zero-order-hold file, where a zero byte means "same as the row before": there the rows are kept, and a warning gives their number if there are 512 or more.
 - `backup` in JSON output is the path of the copy `--backup` made.

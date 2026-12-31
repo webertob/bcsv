@@ -122,7 +122,7 @@ namespace bcsv {
     }
 
     // Since v1.5.0, library version and wire-format version are unified.
-    // The library version (from git tags) IS the file format version.
+    // The library version (VERSION.txt) IS the file format version.
     // See VERSIONING.md for compatibility rules (A/B/C).
 
     // Constants for the binary file format
@@ -144,7 +144,6 @@ namespace bcsv {
     }
     constexpr uint32_t PCKT_TERMINATOR = 0x3FFFFFFF ;    // Marker value to indicate end of packet data (no more rows to come)
     constexpr size_t MAX_COLUMN_COUNT  = std::numeric_limits<uint16_t>::max();  // Maximum number of columns
-    constexpr size_t MAX_COLUMN_LENGTH = std::numeric_limits<uint16_t>::max();  // Maximum width of column content
     constexpr size_t MAX_STRING_LENGTH = std::numeric_limits<uint16_t>::max(); // Maximum length of string data (wire format uses uint16_t lengths)
     constexpr size_t MAX_ROW_LENGTH    = (1ULL << 24) - 2 ;                     // ~16 MB maximum row size, 4b BLE encoding (2 bits for length); safely below PCKT_TERMINATOR (0x3FFFFFFF) so a row length can never collide with the terminator marker.
     constexpr size_t MAX_HEADER_NAME_BYTES = 16 * 1024 * 1024;              // Cumulative cap on column-name bytes in a file header (hostile-input guard)
@@ -475,13 +474,6 @@ namespace bcsv {
         std::array<std::byte, sizeof(T)> raw{};
         std::memcpy(raw.data(), src, sizeof(T));
         return std::bit_cast<T>(raw);
-    }
-
-    template<typename T>
-    inline void unalignedWrite(void *dst, const T& value) {
-        static_assert(std::is_trivially_copyable_v<T>, "unalignedWrite requires trivially copyable type");
-        const auto raw = std::bit_cast<std::array<std::byte, sizeof(T)>>(value);
-        std::memcpy(dst, raw.data(), sizeof(T));
     }
 
     namespace detail {

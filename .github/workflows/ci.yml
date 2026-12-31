@@ -69,11 +69,9 @@ jobs:
   # ────────────────────────────────────────────────────────────────
   # pybcsv — every CI run
   #
-  # python/tests/ is NOT registered with ctest (only tests/integration/*.py
-  # is), so without this job the entire Python suite -- including the Parquet
-  # transcoders -- ran only in the tag-driven publish workflow. A regression
-  # then landed on master and surfaced mid-release. See VERSIONING.md on
-  # lock step: the channel that changes most often needs a per-PR gate.
+  # python/tests/ is not registered with ctest (only tests/integration/*.py
+  # is), so without this job CI would not run the Python suite, including the
+  # Parquet transcoders.
   # ────────────────────────────────────────────────────────────────
   pybcsv:
     name: pybcsv (Python bindings + tests)

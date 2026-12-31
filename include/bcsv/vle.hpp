@@ -349,9 +349,14 @@ namespace bcsv {
         // Align buffer for 64-bit register access optimization
         alignas(8) uint8_t buffer[MAX_BYTES];
         
-        if (!is.read(reinterpret_cast<char*>(buffer), 1)) {
-            throw std::runtime_error("VLE decode: unexpected end of stream");
-        }
+        // get(), not read(): most lengths have one or two bytes, and this runs for every row.
+        const auto readByte = [&](size_t i) {
+            buffer[i] = static_cast<uint8_t>(is.get());
+            if (!is) {
+                throw std::runtime_error("VLE decode: unexpected end of stream");
+            }
+        };
+        readByte(0);
         
         constexpr size_t LEN_BITS = VLETraits<T, Truncated>::LENGTH_BITS;
         constexpr size_t LEN_MASK = (1 << LEN_BITS) - 1;
@@ -364,17 +369,11 @@ namespace bcsv {
              }
         }
         
-        if (checksum) {
-            checksum->update(reinterpret_cast<char*>(buffer), 1);
+        for (size_t i = 1; i < numBytes; ++i) {
+            readByte(i);
         }
-        
-        if (numBytes > 1) {
-            if (!is.read(reinterpret_cast<char*>(buffer) + 1, numBytes - 1)) {
-                throw std::runtime_error("VLE decode: unexpected end of stream");
-            }
-            if(checksum) {
-                checksum->update(reinterpret_cast<char*>(buffer) + 1, numBytes - 1); // Checksum only the bytes after the header
-            }
+        if (checksum) {
+            checksum->update(reinterpret_cast<char*>(buffer), numBytes);   // once: this runs for every row of a packet
         }
         
         // Delegate to pointer-based decode

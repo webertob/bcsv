@@ -10,6 +10,107 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.6.0] - unreleased
+
+A new file format, typed metadata, a row codec for wide files, zstd, small
+floats, and conversion between 1.6 and 1.5. How to upgrade, and which program
+reads which file: [docs/MIGRATION_1.6.md](docs/MIGRATION_1.6.md). The format:
+[docs/FORMAT.md](docs/FORMAT.md).
+
+### Breaking changes
+
+- **Files.** Everything that 1.6 writes starts with `BCS1`, with or without new
+  features, and no 1.5 program reads it. 1.5.27 and later 1.5 releases name the
+  version of such a file; older ones say "Invalid magic number". 1.6 reads the
+  files of release 1.2 and later. For 1.5 readers convert with
+  `bcsvConvert --to 1.5`; writers cannot write 1.5.
+- **C#/Unity: a row that cannot be read throws.** `ReadNext()`, `ReadBatch()` and
+  `foreach` on `BcsvReader`, `BcsvSampler` and `BcsvCsvReader` throw
+  `BcsvException`, where they ended like the end of the file. Sequential reading
+  of that file is then over. Calls on a disposed reader or sampler throw too.
+- **C#/Unity: rows of readers are read-only.** Setters and `Clear()` on
+  `reader.Row` throw `InvalidOperationException`. A value set there reappeared in
+  later rows.
+- **`.meta.json` companions are gone.** Metadata lives in the BCSV file.
+  `pybcsv.read_metadata_json`, `metadata_json_path`, the arguments
+  `metadata2json`, `bcsv_hash` and `json2metadata`, and C#/Unity
+  `BcsvMetadata.ReadCompanion`, `CompanionSuffix` and `CompanionPath` are
+  removed. Import old companions with `bcsv-import-companion`.
+- **`Writer::open()` refuses flags that no file can have**, before it touches an
+  existing file (1.5 ignored unknown bits).
+- **Layouts accept only known column types.** `ColumnType` has three new values:
+  a `switch` over it, or a C++ row visitor that names each type, needs cases for
+  them.
+- **C++ API:** removed and renamed symbols, listed with their replacements in the
+  [migration guide](docs/MIGRATION_1.6.md#c).
+
+### Added
+
+- **Metadata** in the header and footer of a file: typed key/value pairs, column
+  attributes such as `unit` and `description`, and provenance. In C++, C, Python,
+  C#, Unity and the tools ([overview](docs/API_OVERVIEW.md#metadata)).
+- **`delta_sparse` row codec** (flag `DELTA_SPARSE`): a column that does not
+  change costs nothing in a row, and a string that comes again in a packet is a
+  short reference. For files with many columns of which most rarely change.
+  `delta` stays the default.
+- **zstd packets** (`BATCH_COMPRESS | ZSTD_COMPRESS`, `packet_zstd_batch`): at
+  level 6, files about 17 % smaller than with the default and faster to write, but
+  slower to read ([levels](docs/INTEROPERABILITY.md#compression)). LZ4 stays the
+  default. zstd is bundled; `BCSV_ENABLE_ZSTD=OFF` leaves it out. The C library,
+  the Python extension and each tool grow by about 0.8 MB.
+- **Column types `FLOAT16`, `FLOAT8_E4M3`, `FLOAT8_E5M2`**
+  ([how each language handles them](docs/API_OVERVIEW.md#small-floats)).
+- **Converting files:** `convertFile()`, `bcsv_convert_file()`,
+  `pybcsv.convert_file()`, `BcsvFile.Convert` and the tool `bcsvConvert` write a
+  file again with other codecs or metadata, as 1.6 or as a file that every 1.5
+  program reads. A file that is replaced keeps its permissions.
+- **Header checksum** and **compressed column names and types**. A damaged header
+  is now an error; up to 1.5 a flipped bit in a column type gave wrong values.
+  A file grows by 4 bytes unless the compressed names save more.
+  `bcsvRepair --ignore-header-checksum` recovers the rows.
+- **Release 1.2 files** are read.
+- **C API:** `bcsv_writer_create_ex()` (row codec by name), metadata, creation
+  time, `bcsv_reader_has_footer()`, `bcsv_convert_file()`,
+  `bcsv_csv_reader_parse_error_count()`, getters and setters for small floats.
+- **pybcsv:** `metadata=` and `column_metadata=`, `has_footer()`,
+  `set_footer_metadata()`, `write_from_arrow(null_policy=)`,
+  `bcsv_to_parquet(restore_nulls=True)`, `read_to_arrow(dictionary=True)`,
+  `CsvReader.parse_error_count()`, `import_companion()`.
+- **C#/Unity:** `BcsvMetadata`, `HasFooter`, `CreationTime`, `ParseErrorCount`,
+  `BcsvRecorder.Metadata`; NuGet `BcsvLayout` has `RowDataSize`,
+  `ColumnCountByType()` and the `GetColumn…` aliases of Unity.
+- **Tools:** `bcsvHeader -v` and `-m`, `csv2bcsv --metadata`,
+  `bcsvCompare --metadata`; `bcsvValidate` shows metadata; `bcsvCast`,
+  `bcsvSampler` and `bcsvRepair` keep it.
+
+### Changed
+
+- **`parquet_to_bcsv()` and `bcsv_to_parquet()`** keep the key/value metadata of
+  the Parquet file in the BCSV file and write it back byte for byte. A source
+  with a key that starts with `bcsv.` or is not UTF-8 is refused.
+- **`write_from_arrow(table, filename)`**: the table comes first. The old order
+  works and raises a `DeprecationWarning`.
+- **`float16` stays `FLOAT16`** from Parquet, pandas and Arrow (was `FLOAT` or
+  `DOUBLE`).
+- **One CSV cell parser** for `CsvReader` and `csv2bcsv`. Some cells now give
+  another value, column type or error
+  ([table](docs/MIGRATION_1.6.md#csv-input)). `parseErrorCount()` also counts
+  skipped lines.
+- **`bcsvCast`** without a SPEC leaves a `FLOAT` column `FLOAT` where the integer
+  type would be larger.
+- **`Reader::open()`** reads and checks the footer; `hasFooter()` tells the result.
+- **Faster:** `CsvWriter` writes text columns faster (same output), and reading
+  the rows of packet files is faster.
+- `FileCodecPacketLZ4Batch001` is now `FileCodecPacketBatch001`; the old name is
+  an alias.
+
+### Fixed
+
+- Everything under [1.5.28](#1528---unreleased) is fixed in 1.6.0 too.
+- A footer of more than 4 GiB made an unreadable file; `close()` fails now.
+
+---
+
 ## [1.5.28] - unreleased
 
 Fixes for defects found while 1.6.0 was developed. No change of the file format;
@@ -23,7 +124,9 @@ the API stays compatible.
   and ends normally. Before, a row loop raised at the cut packet,
   `read_columns()`, `read_dataframe()` and the other bulk readers returned nothing,
   a file cut in its first packet did not open, and `ReaderDirectAccess::open()`,
-  `bcsv_reader_open()` and C#'s `Open()` refused a file without a footer.
+  `bcsv_reader_open()` and C#'s `Open()` refused a file without a footer;
+  `bcsv_reader_open_ex(..., false)` and `TryOpen(path, rebuildFooter: false)`
+  refused a stream-mode file that `Open()` read.
   `rowCount()` and `read(index)` include the complete rows of a cut
   `packet`/`packet_lz4` packet. This applies to a file that simply ends, or has zero
   bytes behind its last complete packet or row.
@@ -35,6 +138,11 @@ the API stays compatible.
   Also zero bytes where the end marker of a packet should be (`packet` and
   `packet_lz4` without zero-order hold): the row in front of them can hold wrong
   values, and the checksum behind the marker is never reached.
+  Also a missing or doubled packet, and a footer that says more rows than the packets
+  hold: `readNext()` delivered the other rows without an error, and `read(index)`
+  could return a row of the wrong packet. (A footer that says
+  fewer, as `bcsvRepair` up to 1.5.24 could write it, is still read.) And a damaged
+  repeat in a zero-order-hold stream file: a changed byte could drop rows.
 - **Tools:** the reading tools print one line on stderr for an interrupted file;
   `bcsvValidate` reports it as before.
 - **`bcsvRepair --in-place`** without `--backup` refuses a repair that drops rows,
@@ -70,6 +178,23 @@ the API stays compatible.
   `ErrorMessage` of the sampler's `Reader` says why; it is empty at the end of the
   data. A `BcsvRow` that is kept while an expression is set throws
   `ObjectDisposedException` (it could read freed memory).
+- **pybcsv, Parquet to BCSV:** a null struct became 0 without an error, with every
+  `null_policy`, if its field was declared not nullable, and a null fixed-size list
+  ended with `ArrowIndexError`. Both are now nulls of each of their columns and follow
+  `null_policy`.
+- **pybcsv `read_arrow_batch()`,** and so `iter_arrow_batches()` and
+  `bcsv_to_parquet()`, reserved memory for a whole batch (512,000 rows by default)
+  also if the file had fewer: more than 12 GB for 20,000 columns and 2 rows.
+- **C#/Unity `BcsvLayout`:** on the layout of an open reader, `RemoveColumn()` and
+  `Clear()` did nothing without an error. They now throw `BcsvException`, as
+  `AddColumn()` and `SetColumnType()` do; to change the columns, change a `Clone()`.
+- **C#/Unity strings:** a string with a NUL inside moved the values of all following
+  rows of its column, without an error, in `BcsvColumns.ReadColumns()` and
+  `BcsvReader.ReadBatch()`; every row now has its own value, cut at its first NUL as
+  `GetString()` gives it. In Unity, `GetString()` of a string that is not UTF-8 ended
+  with `ExecutionEngineException`; it reads with U+FFFD, as in the NuGet package.
+- **`csv2bcsv --benchmark --json`:** `compression_ratio` was a huge number if the
+  output was larger than the input.
 - **Writer:** an `open()` that is refused (column names too long, a codec this
   build lacks) leaves an existing file as it is, creates neither file nor
   directory, and can be repeated.
@@ -80,6 +205,12 @@ the API stays compatible.
 - **Rows without data:** files whose columns are all VOID can be read, and
   `ReaderDirectAccess::read()` works on files without columns. No undefined
   behaviour for layouts without columns.
+- **`bcsvRepair`** checks every packet. Without `--deep` it reported "no damage" for a
+  damaged batch packet in the middle of a file, and wrote a wrong row count if one was
+  missing or doubled. `--deep` has no effect any more.
+- **`bcsvRepair`** drops a `packet`/`packet_lz4` packet with a damaged row length. It
+  took the packet for one cut by the end of the file and kept rows with wrong values,
+  with a new, valid checksum.
 - **`bcsvRepair`** writes no packet index into a file with `NO_FILE_INDEX`.
 - **`bcsvCompare`** opens stream-mode files.
 - **`bcsvValidate --compare`, `bcsvCompare`:** NaN equals NaN, and an infinity

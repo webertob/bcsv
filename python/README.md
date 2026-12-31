@@ -5,6 +5,7 @@ High-performance Python bindings for the [BCSV](https://github.com/webertob/bcsv
 ## Features
 
 - **High Performance**: Binary format with optional LZ4 or zstd compression and delta encoding
+- **Metadata**: typed key/value pairs and column attributes in the file
 - **Pandas Integration**: Columnar DataFrame read/write via numpy zero-copy
 - **Type Safety**: Preserves column types and data integrity (bool, integers, floats from 8 to 64 bit, strings)
 - **Cross-platform**: Linux (x86_64, ARM64), macOS (x86_64, ARM64), Windows (AMD64, ARM64)
@@ -13,6 +14,11 @@ High-performance Python bindings for the [BCSV](https://github.com/webertob/bcsv
 - **Direct Access**: Random-access reads by row index via `ReaderDirectAccess`
 - **Sampler**: Bytecode VM for server-side row filtering and column projection
 - **CSV Interop**: Convert between CSV and BCSV via `from_csv()` / `to_csv()`
+- **Parquet**: streaming conversion in both directions
+
+**Upgrading from 1.5:** programs with pybcsv 1.5 cannot read what 1.6 writes, and
+`.meta.json` files are replaced by metadata in the file. See the
+[migration guide](https://github.com/webertob/bcsv/blob/master/docs/MIGRATION_1.6.md).
 
 ## Installation
 
@@ -32,27 +38,10 @@ python -m venv .venv
 .venv/bin/python -m pip install -e python
 ```
 
-Two things to know about the editable install:
-
-- After a release bump, **reinstall it**. The compiled extension auto-rebuilds on
-  import, but its version string does not, so it keeps reporting the previous
-  release while carrying the current code — which then labels benchmark results
-  with the wrong version:
-
-  ```bash
-  .venv/bin/python -m pip install -e python --no-deps --force-reinstall
-  ```
-
-- A stray editable install in `~/.local` shadows the venv for every interpreter
-  outside it and puts broken `bcsv2parquet` / `parquet2bcsv` scripts on `PATH`.
-  The symptom is an import error naming `DEFAULT_COMPRESSION_LEVEL`.
-
-Verify what is actually installed, and see [VERSIONING.md](../VERSIONING.md) for
-the details of both failure modes:
-
-```bash
-scripts/check_versions.py --skip-manifests --python .venv/bin/python
-```
+After a version bump, reinstall with `--no-deps --force-reinstall`: the extension
+rebuilds on import, but its version string does not. A stray editable install in
+`~/.local` shadows the venv for other interpreters. Details in
+[VERSIONING.md](../VERSIONING.md#checking-every-stamp).
 
 ## Quick Start
 
@@ -69,7 +58,7 @@ layout.add_column("value", pybcsv.DOUBLE)
 
 # Write rows (context manager auto-closes)
 with pybcsv.Writer(layout) as writer:
-    writer.open("data.bcsv")
+    writer.open("data.bcsv", overwrite=True)
     writer.write_row([1, "Alice", 123.45])
     writer.write_row([2, "Bob", 678.90])
 
@@ -317,7 +306,8 @@ writer.open(filename: str, overwrite: bool = False,
 writer.set_footer_metadata(metadata: dict)  # any time before close()
 writer.write_row(values: list)
 writer.write_rows(rows: list[list])     # batch write
-writer.flush(wait: bool = True)  # wait=False (1.5.23): return without waiting for the compression
+writer.write_batch(batch)               # pa.RecordBatch with the columns of the layout
+writer.flush(wait: bool = True)  # wait=False: return without waiting for the compression
 writer.close()
 writer.is_open() -> bool
 writer.row_count() -> int
@@ -332,7 +322,7 @@ with pybcsv.Writer(layout) as w:
     w.write_row([...])
 ```
 
-Row codec options: `"delta"` (default), `"delta_sparse"` (1.6; as delta, but columns that rarely change
+Row codec options: `"delta"` (default), `"delta_sparse"` (as delta, but columns that rarely change
 cost nothing and repeated strings become short references), `"zoh"` (zero-order hold), `"flat"`.
 
 ### Reader
@@ -355,6 +345,7 @@ reader.compression_level() -> int
 reader.version_string() -> str
 reader.creation_time() -> int           # Unix epoch seconds from file header (0 = unknown)
 reader.has_footer() -> bool             # False: stream mode, no close(), or a damaged footer
+reader.read_batch(batch_size=10000)     # dict of numpy arrays / lists, None at the end
 reader.metadata() -> dict               # see "Metadata"; also header_metadata(), footer_metadata(), column_metadata()
 reader.count_rows() -> int              # row count from the footer; without one, the rows of the complete packets (stream mode: rows counted)
 
@@ -387,18 +378,20 @@ da.compression_level() -> int
 da.version_string() -> str
 da.creation_time() -> int               # Unix epoch seconds from file header (0 = unknown)
 da.has_footer() -> bool                 # and metadata(), header_metadata(), footer_metadata(), column_metadata()
+da.read_arrow_batch(start_row=0, batch_size=512000, columns=None)  # pa.RecordBatch or None
+pybcsv.iter_arrow_batches(da, batch_size=512000, columns=None, start_row=0)
 
 len(da)               # row count
 da[i]                 # read row at index i
 ```
 
-### Metadata (1.6)
+### Metadata
 
 Files can hold typed key/value pairs, in the header and in the footer:
 
 ```python
 with pybcsv.Writer(layout) as writer:
-    writer.open("data.bcsv",
+    writer.open("data.bcsv", overwrite=True,
                 metadata={"test_bench": "B7", "run": 42, "setup": {"gain": [1, 2]}},
                 column_metadata={"speed": {"unit": "m/s"}, 0: {"monotonic": True}})
     writer.write_row([...])
@@ -425,7 +418,7 @@ with pybcsv.Reader() as reader:
 - `write_columns()`, `write_dataframe()`, `write_polars()` and `write_from_arrow()` take `metadata=` for the header.
   Column attributes go in there as `"bcsv.col.<index>.<attribute>"`.
 
-### Converting files (1.6)
+### Converting files
 
 ```python
 pybcsv.convert_file("old.bcsv", "new.bcsv")                      # any version to 1.6
@@ -496,8 +489,8 @@ damaged footer is reported when a reader gets to it, at the end of the data.
 the error can come after wrong values. A file without a footer has no checksum over the
 whole file; to know whether a file is complete, run `bcsvValidate`
 (`pybcsv.tools.run("bcsvValidate", path)`), which reports a missing footer.
-`ReaderDirectAccess.open(path, rebuild_footer=True)` opens a damaged file with the rows
-before the damage.
+`ReaderDirectAccess.open(path, rebuild_footer=True)` also opens a damaged file that a
+plain open refuses; reading raises where the damage is.
 
 `bcsvRepair -o repaired.bcsv broken.bcsv` (or `--in-place --backup`) keeps the complete
 packets and writes a footer; afterwards the footer, the sequential reader and
@@ -508,11 +501,11 @@ file. Run it with `pybcsv.tools.run("bcsvRepair", ...)`.
 `read_dataframe`) follow the packets: the footer's row count only sizes their
 first allocation, so a footer that disagrees with the packets (or a stream-mode
 file, which has none) never decides how many rows they return or how far they
-write. `ReaderDirectAccess` and `iter_arrow_batches` address rows through the
+write; if it says more rows than there are, they raise: packets are missing.
+`ReaderDirectAccess` and `iter_arrow_batches` address rows through the
 footer's index; a packet that holds other rows than the index assigns to it
 raises `RuntimeError` (`footer inconsistent with the packets`) rather than
-returning wrong rows. Files repaired by bcsvRepair 1.5.24 or older can carry a
-footer one batch packet short: repair them again.
+returning wrong rows.
 
 ### CsvWriter / CsvReader
 
@@ -578,37 +571,13 @@ pybcsv.FileFlags(10)                       # reconstructs the same combination
 pybcsv.FileFlags.NO_FILE_INDEX in flags    # True
 ```
 
-> Combining flags did not work before **1.5.17** — the binding produced a bare
-> `int`, which every write function then rejected as the wrong type. Any single
-> flag worked; nothing else did. Upgrade if you need more than one.
-
-**Some are settings; the others are outputs.**
-
-| flag | value | settable at `open()`? |
-|---|---:|---|
-| `NO_FILE_INDEX` | 2 | yes |
-| `STREAM_MODE` | 4 | yes |
-| `BATCH_COMPRESS` | 8 | yes |
-| `ZERO_ORDER_HOLD` | 1 | **no — comes from `row_codec`** |
-| `DELTA_ENCODING` | 16 | **no — comes from `row_codec`** |
-
-The flags that 1.6 adds are in [docs/API_OVERVIEW.md](../docs/API_OVERVIEW.md). For zstd pass
-`FileFlags.BATCH_COMPRESS | FileFlags.ZSTD_COMPRESS`.
-
-The row-codec bits describe how the rows were actually encoded, so they are not
-a request: a writer replaces whatever you pass for them with its own codec's
-value, because a header claiming one codec while the rows use another is a file
-no reader can trust. Choose the codec where it is actually chosen:
-
-```python
-writer = pybcsv.Writer(layout, "zoh")      # here — not in open()'s flags
-writer.open(path, flags=pybcsv.FileFlags.BATCH_COMPRESS)
-writer.file_flags()                        # what actually reached the header
-```
-
-`Writer.file_flags()` is new in 1.5.17; `Reader.file_flags()` has always
-reported the same thing for a file it has open. See
-[docs/API_OVERVIEW.md](../docs/API_OVERVIEW.md) for the full account.
+**Some are settings; the others are outputs.** `NO_FILE_INDEX`, `STREAM_MODE`,
+`BATCH_COMPRESS` and `ZSTD_COMPRESS` can be given to `open()`. The bits of the row
+codec follow from `row_codec`, and a writer replaces whatever is passed for them;
+`SCHEMA_SECTION` and `HEADER_METADATA` describe the header. For zstd pass
+`FileFlags.BATCH_COMPRESS | FileFlags.ZSTD_COMPRESS`. What reached the file is
+`writer.file_flags()`. The full table:
+[API overview](../docs/API_OVERVIEW.md#codecs-and-file-flags).
 
 ### Utility Functions
 
@@ -656,35 +625,6 @@ python -m pytest python/tests/ -v
 See [python/tests/README.md](tests/README.md) for the test module list and
 optional-dependency notes.
 
-## File Structure
-
-```text
-python/
-├── pybcsv/
-│   ├── __init__.py           # Public API and exports
-│   ├── __init__.pyi          # Public typing stubs
-│   ├── _bcsv.pyi             # Native extension stubs
-│   ├── py.typed              # PEP 561 marker
-│   ├── __version__.py        # Version shim; _version.py is setuptools-scm generated
-│   ├── bindings.cpp          # C++ nanobind bindings
-│   ├── pandas_utils.py       # Pandas/CSV integration (write_dataframe/read_dataframe, from_csv/to_csv)
-│   ├── polars_utils.py       # Polars integration (read_polars/write_polars)
-│   ├── parquet_utils.py      # Parquet ↔ BCSV converters
-│   ├── companion.py          # Import of .meta.json files of 1.5
-│   └── tools.py              # Bundled CLI tool discovery/run helpers
-├── examples/
-│   ├── basic_usage.py        # Core BCSV operations
-│   ├── pandas_integration.py # DataFrame examples
-│   ├── advanced_usage.py     # DirectAccess, Sampler, CSV, columnar I/O
-│   └── performance_benchmark.py
-├── tests/                    # 29 test modules + conftest.py (pytest)
-├── benchmarks/               # Python benchmark runner
-├── CMakeLists.txt            # scikit-build-core CMake build + optional CLI tools
-├── sync_headers.py           # Syncs ../include and CLI sources for sdist builds
-├── pyproject.toml
-└── README.md
-```
-
 ## Known Limitations
 
 - **Arrow string columns: 2 GB per batch.** The Arrow C Data Interface uses
@@ -730,7 +670,8 @@ python/
 - **C++ Standard**: C++20
 - **Dependencies**:
   - numpy >= 1.19.0 (required)
-  - pandas >= 1.0.0 (optional — `pip install pybcsv[pandas]`)
+  - optional: pandas >= 2.0 (`pybcsv[pandas]`), pyarrow >= 12 (`pybcsv[arrow]`),
+    polars >= 0.20 (`pybcsv[polars]`)
 
 ## License
 
@@ -738,20 +679,7 @@ MIT — see [LICENSE](LICENSE) for details.
 
 ## Publishing
 
-Releases are tag-driven and use
-[Trusted Publishing (OIDC)](https://docs.pypi.org/trusted-publishers/) — no API tokens.
-A `vX.Y.Z` tag builds and tests the sdist and all wheels (cibuildwheel,
-`build-and-publish.yml`) and uploads them to TestPyPI; the Release Ship workflow
-(`release-publish.yml`) uploads the same files to PyPI once the Python, C# and Unity
-package builds for that tag are all green.
-
-To check a TestPyPI build by hand:
-
-```bash
-# in a fresh virtualenv
-python -m venv venv && source venv/bin/activate
-pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple pybcsv
-python -c "import pybcsv; print(pybcsv.__version__)"
-```
-
-If the import and version check succeed the wheel is good for release.
+Releases are tag-driven, see [VERSIONING.md](../VERSIONING.md#releasing): a
+`vX.Y.Z` tag builds and tests the sdist and all wheels and uploads them to
+TestPyPI; the release workflow uploads the same files to PyPI once the Python, C#
+and Unity builds of the tag are all green.
