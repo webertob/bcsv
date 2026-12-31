@@ -1,6 +1,6 @@
 # ADR-0012: One new row codec for idle columns and repeated strings
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-29
 **Features:** F4 (E1), F6 (E4)
 
@@ -51,4 +51,4 @@ and files readable after a crash.
   memory. A column that was active once stays active.
 - Both parts must be complete at rc.1. A dictionary cannot be added to Delta003 after the freeze.
 - Speed against Delta002 (package 2.2, codec alone): wide recordings encode about twice as fast and decode 24–42 % faster. Some narrow rows are 1–10 ns slower,
-  and `LayoutStatic` with very many BOOL columns decodes at half the speed. Numbers: `docs/design/1.6.0/changes/2.2.md`.
+  and `LayoutStatic` with very many BOOL columns decodes at half the speed.

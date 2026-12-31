@@ -21,8 +21,6 @@
  *
  * Template parameters:
  *   LayoutType     — bcsv::Layout (dynamic) or bcsv::LayoutStatic<Ts...>
- *
- * @see ITEM_11_PLAN.md for architecture and design rationale.
  */
 
 #include "../definitions.h"

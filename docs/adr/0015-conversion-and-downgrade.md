@@ -1,6 +1,6 @@
 # ADR-0015: Conversion copies packets; downgrade is explicit; the JSON companion is retired
 
-**Status:** Proposed. The downgrade itself is an owner decision (2026-12-29)
+**Status:** Accepted (the downgrade is an owner decision, 2026-12-29)
 **Date:** 2026-12-29
 **Features:** F9, retirement part of F1
 

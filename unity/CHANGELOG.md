@@ -6,6 +6,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
+## [1.6.0] - unreleased
+
+How to upgrade: the
+[migration guide](https://github.com/webertob/bcsv/blob/master/docs/MIGRATION_1.6.md).
+The files that 1.6 writes cannot be read by 1.5.
+
+### Changed
+
+- **Breaking:** `ReadNext()`, `ReadBatch()` and `foreach` on `BcsvReader`,
+  `BcsvSampler` and `BcsvCsvReader` throw `BcsvException` when a row or packet
+  cannot be read, where they ended like the end of the file. Calls on a disposed
+  reader or sampler throw.
+- **Breaking:** the rows of readers are read-only; their setters and `Clear()`
+  throw `InvalidOperationException`.
+
+### Added
+
+- Metadata: `BcsvMetadata`, `BcsvJson`, `BcsvReader.Metadata` / `HeaderMetadata` /
+  `FooterMetadata`, `BcsvWriter.SetMetadata()`, `SetFooterMetadata()`,
+  `CopyMetadata()`, `BcsvRecorder.Metadata` / `FooterMetadata`.
+- `BcsvReader.HasFooter` and `CreationTime`, `BcsvWriter.SetCreationTime()`.
+- `BcsvFile.Convert()`: other codecs or metadata, downgrade to 1.5.
+- Row codec `"delta_sparse"`, `FileFlags.ZstdCompress`, column types `Float16`,
+  `Float8E4M3`, `Float8E5M2`.
+- `BcsvCsvReader.ParseErrorCount`.
+
+### Removed
+
+- `BcsvMetadata.ReadCompanion`, `CompanionSuffix` and `CompanionPath`. Import
+  `.meta.json` files once with pybcsv (`bcsv-import-companion`).
+
+### Fixed
+
+- The fixes of 1.5.28 below.
+
 ## [1.5.28] - unreleased
 
 ### Fixed
@@ -17,6 +52,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ObjectDisposedException` (it could read freed memory).
 - `BcsvLayout.AddColumn()` and `SetColumnType()` throw `BcsvException` when the
   library refuses the column; they ignored it.
+- `BcsvLayout.RemoveColumn()` and `Clear()` throw `BcsvException` on the layout of
+  an open reader: they did nothing without an error. Change a `Clone()` instead.
+- `BcsvReader.TryOpen(path, rebuildFooter: false)` opens a stream-mode file, as
+  `Open(path)` does.
 - `BcsvPlayer` no longer blames a setter for a row that could not be read.
 - Native library: a refused `BcsvWriter.Open()` leaves an existing file as it is.
 

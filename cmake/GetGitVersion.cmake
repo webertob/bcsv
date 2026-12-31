@@ -12,7 +12,7 @@
 #
 # VERSION.txt is the single source of truth. Git is used only to *verify* it,
 # never to supply it. This ordering matters: the version is stamped into every
-# file header and version::MINOR selects the file codec (see writer.hpp), so a
+# file header, which readers use to accept or refuse a file, so a
 # build that guesses its own version writes mislabelled - or wrongly encoded -
 # data. Deriving the version from `git describe` made that guess silently
 # whenever git was unavailable, which is how the 1.5.12 release shipped Linux

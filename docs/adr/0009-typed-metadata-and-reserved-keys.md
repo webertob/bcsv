@@ -1,6 +1,6 @@
 # ADR-0009: Typed metadata, reserved keys and column attributes
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-29
 **Features:** F1, F2, F3
 

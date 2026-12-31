@@ -1,14 +1,6 @@
-# BCSV Error Handling - Complete Implementation Summary
-
-**Status:** ✅ Production Ready  
-**Last Updated:** December 28, 2026  
-**Test Coverage:** Covered by the active automated test suite (see `tests/` and CI).
-
----
+# BCSV Error Handling
 
 ## Quick Reference
-
-### API Overview
 
 | Component | Method | Returns | Error Access |
 |-----------|--------|---------|--------------|
@@ -24,16 +16,12 @@
 - **Writing**: `writeRow()`, `write()`, `flush()` and `close()` throw. Call `close()`
   yourself: it writes the last packet and the footer, so a full disk often shows
   only there, and the destructor cannot report it
-- **Programming Errors**: Throw exceptions (`std::out_of_range`, `std::runtime_error`)
-- **Production**: Set `DEBUG_OUTPUTS = false` for zero-overhead builds
+- **Programming Errors**: Throw exceptions (`std::out_of_range`, `std::runtime_error`,
+  `std::logic_error`)
 
 ---
 
-## Implementation Details
-
-### 1. Reader Error Handling ✅
-
-**All error conditions properly handled:**
+### 1. Reader
 
 ```cpp
 // File access errors
@@ -48,14 +36,15 @@ if (!reader.open("data.bcsv")) {
 
 // Format/layout errors
 if (!reader.open("data.bcsv")) {
-    // Possible errors:
-    // - "Invalid magic number in BCSV header: this is not a BCSV file"
-    // - "Error: Incompatible file version: X.Y (Expected: A.B or earlier). The file was written by ..."
+    // Version problems start with "Error: Incompatible file version: ...":
+    // - "... X.Y (Expected: A.B or earlier). The file was written by ..."
+    // - "... the file was written by bcsv 1.0 or 1.1, ..."
     //   (checked first: nothing else of such a file is looked at)
-    // - "Error: Incompatible file version: the file was written by bcsv 1.0 or 1.1, ..."
-    // - "Column type mismatch at index N..."
-    // - "Header checksum failed: ...", "Invalid SCHEMA section: ..." or "Invalid METADATA section: ..." (damaged header)
-    // - "Error: Failed to read file header"
+    // Everything else starts with "Error: Failed to read file header: ...":
+    // - "Invalid magic number in BCSV header: this is not a BCSV file"
+    // - "Column type mismatch at index N. ..." or "Column count mismatch. ..." (static layout)
+    // - "Header checksum failed: ...", "Invalid SCHEMA section: ..." or
+    //   "Invalid METADATA section: ..." (damaged header)
     std::cerr << reader.getErrorMsg() << "\n";
 }
 
@@ -66,6 +55,8 @@ while (reader.readNext()) {
 // readNext() returned false: the end of the file if getErrorMsg() is empty,
 // otherwise rows are missing
 ```
+
+#### Interrupted and damaged files
 
 **Interrupted files are not an error.** If the writer never reached `close()`, the file
 has no footer and may end inside a packet or row. It opens like any other file, and
@@ -78,7 +69,18 @@ behind it, and zero bytes where the end marker of a packet should be. (Zero-orde
 files cannot tell the last from repeated rows.) So are missing or doubled packets: each
 packet says which row it starts with, and `readNext()` throws at the end of the data if
 the footer says that there are more rows.
-Whether a file is complete is a separate question: `bcsvValidate` answers it.
+Whether a file is complete is a separate question: `bcsvValidate` answers it. Only a
+complete file has a checksum over the whole of it, so whoever relies on BCSV for
+integrity has to validate.
+
+In a file **without a footer** some changes cannot be detected, by any reader:
+
+- the rows of a cut `packet` or `packet_lz4` packet have no checksum yet, so changed
+  values in them are delivered; and in the last packet, a wrong row length that points
+  behind the end of the file looks like a cut row;
+- in a zero-order-hold file, zero bytes behind a row are repeats of that row;
+- a changed byte in a footer that is itself cut, unless its structure or the checksum
+  of its metadata is wrong.
 
 `readNext()` throws on damaged data. Rows are coded against the rows before them, so
 a program that goes on after the exception gets an exception for every further row
@@ -90,9 +92,9 @@ where each row stands alone. `ReaderDirectAccess::read(index)` recovers by itsel
 `readNext()` cannot continue after `read(index)` has loaded a packet (both use one
 stream): it returns false with an error message. Open the file again, or read on by index.
 
-### 2. Writer Error Handling ✅
+A damaged file *header* is refused at `open()`; files of 1.6 have a header checksum.
 
-**All error conditions properly handled:**
+### 2. Writer
 
 ```cpp
 // File creation errors
@@ -101,6 +103,7 @@ if (!writer.open("output.bcsv", /*overwrite=*/false)) {
     // - "Warning: File already exists: <path>. Use overwrite=true to replace it."
     // - "Error: No write permission for directory: <path>"
     // - "Error: Cannot open file for writing: <path>"
+    // - "Error opening file: Invalid file flags 0x....: ..." and other settings that no file can have
     std::cerr << writer.getErrorMsg() << "\n";
 }
 // Nothing is open now. Metadata that was set for the file is kept for the next open(); close() forgets it.
@@ -125,9 +128,11 @@ try {
 After `writeRow()` failed on a row, `isPoisoned()` is true and further rows are refused
 until `flush()` starts a new packet. Stream-mode files have no packets: close the writer.
 
-> **Error message storage (both Reader & Writer):** `std::string errMsg_` accessed via `getErrorMsg()`. Populated on all error paths. Stderr output controlled by `DEBUG_OUTPUTS`.
+`setMetadata()`, `setFooterMetadata()` and `setCreationTime()` throw: `std::logic_error`
+if it is too late or the file has no footer, `std::invalid_argument` for metadata that
+a file cannot hold. `convertFile()` throws for every failure and leaves no output.
 
-### 3. Static Interface Validation ✅
+### 3. Static Interface Validation
 
 **Layout mismatches detected at open():**
 
@@ -140,19 +145,15 @@ using ReadLayout = bcsv::LayoutStatic<int32_t, std::string>;  // ❌ Type mismat
 
 bcsv::Reader<ReadLayout> reader;
 if (!reader.open("data.bcsv")) {
-    // Error: "Column type mismatch at index 1. 
+    // Error: "Error: Failed to read file header: Column type mismatch at index 1.
     //         Static layout expects string, but binary has float"
     std::cerr << reader.getErrorMsg() << "\n";
 }
 ```
 
-**Static validation benefits:**
-- Compile-time safety for known schemas
-- Runtime validation at `open()` for file compatibility
-- Clear error messages identifying mismatched columns
-- Prevents silent data corruption
+A reader with a flexible `Layout` takes the layout of the file.
 
-### 4. Exception Handling for Logic Errors ✅
+### 4. Exceptions for Logic Errors
 
 **Row access throws exceptions for programming errors:**
 
@@ -173,12 +174,6 @@ try {
 }
 ```
 
-**Why exceptions for these cases:**
-- These are programming errors, not I/O failures
-- Should be caught during development/testing
-- Follow C++ standard library patterns (vector::at(), etc.)
-- Allow clean separation of I/O vs logic error handling
-
 **Layout mutation while codec is active:**
 
 Structural mutations (`addColumn`, `removeColumn`, `setColumnType`,
@@ -186,7 +181,7 @@ Structural mutations (`addColumn`, `removeColumn`, `setColumnType`,
 (via `LayoutGuard`) throw `std::logic_error`.  Close the Writer/Reader first,
 or destroy the codec, before modifying the layout.
 
-### 5. C API Error Channel ✅
+### 5. C API Error Channel
 
 No exception ever escapes the `extern "C"` surface — every call is wrapped,
 and errors travel through a thread-local channel:
@@ -215,132 +210,18 @@ and errors travel through a thread-local channel:
   complete), before any other call. The C# and Unity `BcsvWriter.Close()` do that
   and throw `BcsvException`; their `Dispose()` stays silent.
 
----
+### 6. Python, C# and Unity
 
-## Test Coverage
-
-### Dedicated Error Handling Tests (12 tests)
-
-All tests in [tests/error_handling_test.cpp](../tests/error_handling_test.cpp):
-
-1. ✅ **Reader_NonExistentFile** - File not found handling
-2. ✅ **Reader_IncompatibleLayout_ColumnCount** - Column count mismatch
-3. ✅ **Reader_IncompatibleLayout_ColumnType** - Column type mismatch
-4. ✅ **Writer_FileExists_NoOverwrite** - File exists without overwrite flag
-5. ✅ **Writer_NoWritePermission** - Permission denied handling
-6. ✅ **Reader_CorruptedFile** - Invalid magic number detection
-7. ✅ **StaticReader_IncompatibleLayout** - Static layout validation at open()
-8. ✅ **Reader_OperationOnClosedFile** - Closed file graceful handling
-9. ✅ **Writer_DoubleOpen** - Prevents opening already-open file
-10. ✅ **ErrorReporting_Consistency** - API consistency validation
-11. ✅ **GetErrorMsg_AllCases** - Reader error message coverage
-12. ✅ **Writer_GetErrorMsg_AllCases** - Writer error message coverage
+pybcsv raises `RuntimeError` when a file cannot be opened or read, and `ValueError` or
+`TypeError` for a value that a column cannot hold. C# and Unity throw `BcsvException`;
+`TryOpen()` and `Read(index)` return `false` and set `ErrorMessage`.
 
 ---
 
-## Production Deployment
+## Diagnostic output
 
-### DEBUG_OUTPUTS Control
+The C++ library writes diagnostics to stderr when `DEBUG_OUTPUTS` in
+`include/bcsv/definitions.h` is true, which it is in builds without `NDEBUG`.
+`getErrorMsg()` works either way.
 
-For production builds, disable library diagnostic stderr output:
-
-**File:** `include/bcsv/definitions.h`
-
-```cpp
-// Development builds
-constexpr bool DEBUG_OUTPUTS = true;   // Enable stderr diagnostics
-
-// Production builds
-constexpr bool DEBUG_OUTPUTS = false;  // Disable stderr, zero overhead
-```
-
-**Impact of `DEBUG_OUTPUTS = false`:**
-- ✅ No stderr output from library internals
-- ✅ Smaller binary size (dead code elimination via `if constexpr`)
-- ✅ Zero runtime overhead
-- ✅ `getErrorMsg()` remains fully functional
-- ✅ Application can still log/display errors as needed
-
-**Implementation details:**
-- Uses `if constexpr (DEBUG_OUTPUTS)` for compile-time branching
-- All diagnostic output in reader.hpp and writer.hpp wrapped
-- Complete code elimination when false (verified with compiler output)
-
-### Key Source Files
-
-- [tests/error_handling_test.cpp](../tests/error_handling_test.cpp) — dedicated error handling test suite
-- [include/bcsv/reader.hpp](../include/bcsv/reader.hpp) / [writer.hpp](../include/bcsv/writer.hpp) — implementation
-- [include/bcsv/definitions.h](../include/bcsv/definitions.h) — `DEBUG_OUTPUTS` constant
-
----
-
-## API Stability
-
-### Stable API (v1.3.0+; current v1.5.x)
-
-The following error handling interfaces are **stable** within the v1.x line
-(see [VERSIONING.md](../VERSIONING.md) for the file-format/version gate):
-
-```cpp
-// Reader
-class Reader {
-    bool open(const FilePath& filepath);
-    const std::string& getErrorMsg() const;
-    bool readNext();
-};
-
-// Writer  
-class Writer {
-    bool open(const FilePath& filepath, bool overwrite = false, 
-              size_t compressionLevel = 6);
-    const std::string& getErrorMsg() const;
-    void writeRow();   // throws std::runtime_error
-    void close();      // throws std::runtime_error
-};
-
-// Row (exceptions for logic errors)
-class Row {
-    template<typename T>
-    T get(size_t index) const;  // Throws std::out_of_range, std::runtime_error
-};
-```
-
-### Error Message Formats
-
-Error messages follow consistent patterns:
-
-- **File errors**: `"Error: <description>: <path>"`
-- **Format errors**: `"<description>. Expected: <X>, Got: <Y>"`
-- **Warnings**: `"Warning: <description>"`
-- **Layout errors**: `"Column <property> mismatch at index N..."`
-
-These formats are stable and can be parsed programmatically if needed.
-
----
-
-## Performance Impact
-
-### Error Handling Overhead
-
-- **open() failure**: ~0.1-1ms (file system dependent)
-- **getErrorMsg()**: Zero overhead (returns reference)
-- **Exceptions**: Only thrown for programming errors (should not occur in production)
-- **DEBUG_OUTPUTS=false**: Absolute zero overhead (dead code eliminated)
-
-### Benchmarks
-
-```
-Test: 10,000 successful open() calls
-- With DEBUG_OUTPUTS=true:  285ms
-- With DEBUG_OUTPUTS=false: 285ms (no difference - not on error path)
-
-Test: 10,000 failed open() calls  
-- With DEBUG_OUTPUTS=true:  310ms (includes stderr output)
-- With DEBUG_OUTPUTS=false: 285ms (stderr eliminated)
-
-Difference: ~25µs per error with DEBUG_OUTPUTS=false (80% reduction)
-```
-
----
-
-
+Tests: [tests/error_handling_test.cpp](../tests/error_handling_test.cpp).

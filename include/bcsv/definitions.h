@@ -122,7 +122,7 @@ namespace bcsv {
     }
 
     // Since v1.5.0, library version and wire-format version are unified.
-    // The library version (from git tags) IS the file format version.
+    // The library version (VERSION.txt) IS the file format version.
     // See VERSIONING.md for compatibility rules (A/B/C).
 
     // Constants for the binary file format
