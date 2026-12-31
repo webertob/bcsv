@@ -25,25 +25,12 @@
 #include <fstream>
 #include <cstdio>
 #include <array>
+#include <sstream>
 #include <string>
+#include <vector>
 #include <bcsv/bcsv.h>
 #include <bcsv/vle.hpp>
 #include "test_temp_utils.h"
-
-#ifdef _WIN32
-#  include <windows.h>
-#  define REPAIR_POPEN  _popen
-#  define REPAIR_PCLOSE _pclose
-#elif defined(__APPLE__)
-#  include <mach-o/dyld.h>
-#  define REPAIR_POPEN  popen
-#  define REPAIR_PCLOSE pclose
-#  include <sys/wait.h>
-#else
-#  define REPAIR_POPEN  popen
-#  define REPAIR_PCLOSE pclose
-#  include <sys/wait.h>
-#endif
 
 using namespace bcsv;
 namespace fs = std::filesystem;
@@ -60,37 +47,15 @@ enum class RowCodec { Flat, ZoH, Delta, DeltaSparse };
 
 class RepairTest : public ::testing::Test {
 protected:
-    static fs::path getExecutableDir() {
-#ifdef _WIN32
-        char buf[MAX_PATH];
-        DWORD len = GetModuleFileNameA(nullptr, buf, MAX_PATH);
-        if (len == 0 || len >= MAX_PATH)
-            throw std::runtime_error("GetModuleFileNameA failed");
-        return fs::path(buf).parent_path();
-#elif defined(__APPLE__)
-        uint32_t size = 0;
-        _NSGetExecutablePath(nullptr, &size);
-        std::string buf(size, '\0');
-        if (_NSGetExecutablePath(buf.data(), &size) != 0)
-            throw std::runtime_error("_NSGetExecutablePath failed");
-        return fs::canonical(buf).parent_path();
-#else
-        return fs::canonical("/proc/self/exe").parent_path();
-#endif
-    }
-
     void SetUp() override {
         const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
         test_dir_ = bcsv_test::unique_temp_dir(
             std::string("repair_test_") + info->test_suite_name() + "_" +
             info->name()).string();
 
-        auto exe_path = getExecutableDir();
-#ifdef _WIN32
-        repair_binary_ = (exe_path / "bcsvRepair.exe").string();
-#else
-        repair_binary_ = (exe_path / "bcsvRepair").string();
-#endif
+        repair_binary_ = bcsv_test::tool_path("bcsvRepair");
+        ASSERT_FALSE(repair_binary_.empty())
+            << "bcsvRepair path not found (BCSV_TOOL_DIR / test executable dir)";
         ASSERT_TRUE(fs::exists(repair_binary_))
             << "bcsvRepair binary not found at: " << repair_binary_;
     }
@@ -223,38 +188,25 @@ protected:
     // -- Tool execution helpers -----------------------------------------------
 
     struct RepairOutput {
-        int exit_code;
+        int exit_code = -1;
         std::string stdout_text;
         std::string stderr_text;
+
+        /// Exit code, stdout tail and stderr tail for assertion messages.
+        std::string message() const {
+            std::string msg = "\nexit code: " + std::to_string(exit_code);
+            if (!stdout_text.empty()) msg += "\nstdout:\n" + bcsv_test::output_tail(stdout_text);
+            if (!stderr_text.empty()) msg += "\nstderr:\n" + bcsv_test::output_tail(stderr_text);
+            return msg;
+        }
     };
 
     RepairOutput runRepair(const std::vector<std::string>& args) {
-        std::string stderr_path = test_dir_ + "/repair_stderr.txt";
-        std::string cmd = repair_binary_;
-        for (const auto& a : args) cmd += " " + a;
-        cmd += " 2>" + stderr_path;
-
+        const bcsv_test::ToolResult run = bcsv_test::run_tool(repair_binary_, args);
         RepairOutput out;
-        FILE* pipe = REPAIR_POPEN(cmd.c_str(), "r");
-        EXPECT_NE(pipe, nullptr);
-        if (!pipe) { out.exit_code = -1; return out; }
-
-        std::array<char, 4096> buf;
-        while (fgets(buf.data(), static_cast<int>(buf.size()), pipe))
-            out.stdout_text += buf.data();
-        int status = REPAIR_PCLOSE(pipe);
-#ifdef _WIN32
-        out.exit_code = status;  // _pclose returns the process exit code directly
-#else
-        out.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-#endif
-
-        std::ifstream err_file(stderr_path);
-        if (err_file) {
-            std::ostringstream ss;
-            ss << err_file.rdbuf();
-            out.stderr_text = ss.str();
-        }
+        out.exit_code = run.exit_code;
+        out.stdout_text = run.out;
+        out.stderr_text = run.err;
         return out;
     }
 
@@ -322,7 +274,7 @@ protected:
         const std::string before = readBytes(path);
         options.insert(options.begin(), {"-i", path, "--in-place"});
         auto out = runRepair(options);
-        EXPECT_EQ(out.exit_code, 1);
+        EXPECT_EQ(out.exit_code, 1) << out.message();
         EXPECT_NE(out.stderr_text.find("--backup"), std::string::npos) << out.stderr_text;
         EXPECT_TRUE(readBytes(path) == before) << "the file was modified";
     }
@@ -366,14 +318,17 @@ TEST_P(PacketRepairTest, MissingFooter) {
     stripFooter(path);
 
     auto out = dryRunJson(path);
-    EXPECT_EQ(out.exit_code, 0);
-    EXPECT_TRUE(jsonContains(out.stdout_text, "had_damage", "true"));
-    EXPECT_TRUE(jsonContains(out.stdout_text, "had_footer", "false"));
-    EXPECT_TRUE(jsonContains(out.stdout_text, "is_stream_mode", "false"));
+    EXPECT_EQ(out.exit_code, 0) << out.message();
+    EXPECT_TRUE(jsonContains(out.stdout_text, "had_damage", "true"))
+        << bcsv_test::output_tail(out.stdout_text);
+    EXPECT_TRUE(jsonContains(out.stdout_text, "had_footer", "false"))
+        << bcsv_test::output_tail(out.stdout_text);
+    EXPECT_TRUE(jsonContains(out.stdout_text, "is_stream_mode", "false"))
+        << bcsv_test::output_tail(out.stdout_text);
 
     auto repaired = testFile("missing_footer_repaired.bcsv");
     auto rep = repairCopy(path, repaired);
-    EXPECT_EQ(rep.exit_code, 0);
+    EXPECT_EQ(rep.exit_code, 0) << rep.message();
     verifyRepairedFile(repaired, PACKET_ROWS);
 }
 
@@ -388,12 +343,13 @@ TEST_P(PacketRepairTest, TruncatedLastPacket) {
     truncateFile(path, no_footer_size - 200 * 1024);
 
     auto out = dryRunJson(path);
-    EXPECT_EQ(out.exit_code, 0);
-    EXPECT_TRUE(jsonContains(out.stdout_text, "had_damage", "true"));
+    EXPECT_EQ(out.exit_code, 0) << out.message();
+    EXPECT_TRUE(jsonContains(out.stdout_text, "had_damage", "true"))
+        << bcsv_test::output_tail(out.stdout_text);
 
     auto repaired = testFile("trunc_repaired.bcsv");
     auto rep = repairCopy(path, repaired);
-    EXPECT_EQ(rep.exit_code, 0);
+    EXPECT_EQ(rep.exit_code, 0) << rep.message();
 
     size_t recovered = countRows(repaired);
     EXPECT_GT(recovered, PACKET_ROWS / 2);  // most packets should survive
@@ -406,9 +362,11 @@ TEST_P(PacketRepairTest, ValidFileNoDamage) {
     writeFile(path, PACKET_ROWS, p.row_codec, p.compression, p.flags);
 
     auto out = dryRunJson(path);
-    EXPECT_EQ(out.exit_code, 0);
-    EXPECT_TRUE(jsonContains(out.stdout_text, "had_damage", "false"));
-    EXPECT_TRUE(jsonContains(out.stdout_text, "success", "true"));
+    EXPECT_EQ(out.exit_code, 0) << out.message();
+    EXPECT_TRUE(jsonContains(out.stdout_text, "had_damage", "false"))
+        << bcsv_test::output_tail(out.stdout_text);
+    EXPECT_TRUE(jsonContains(out.stdout_text, "success", "true"))
+        << bcsv_test::output_tail(out.stdout_text);
 }
 
 INSTANTIATE_TEST_SUITE_P(Codecs, PacketRepairTest, ::testing::Values(
@@ -447,13 +405,15 @@ TEST_P(StreamRepairTest, Truncated) {
     truncateFile(path, orig_size - 10 * 1024);
 
     auto out = dryRunJson(path);
-    EXPECT_EQ(out.exit_code, 0);
-    EXPECT_TRUE(jsonContains(out.stdout_text, "is_stream_mode", "true"));
-    EXPECT_TRUE(jsonContains(out.stdout_text, "had_damage", "true"));
+    EXPECT_EQ(out.exit_code, 0) << out.message();
+    EXPECT_TRUE(jsonContains(out.stdout_text, "is_stream_mode", "true"))
+        << bcsv_test::output_tail(out.stdout_text);
+    EXPECT_TRUE(jsonContains(out.stdout_text, "had_damage", "true"))
+        << bcsv_test::output_tail(out.stdout_text);
 
     auto repaired = testFile("stream_trunc_repaired.bcsv");
     auto rep = repairCopy(path, repaired);
-    EXPECT_EQ(rep.exit_code, 0);
+    EXPECT_EQ(rep.exit_code, 0) << rep.message();
     EXPECT_TRUE(fs::exists(repaired));
     EXPECT_LT(fs::file_size(repaired), orig_size);
 
@@ -471,9 +431,11 @@ TEST_P(StreamRepairTest, ValidFileNoDamage) {
     writeFile(path, STREAM_ROWS, p.row_codec, p.compression, FileFlags::STREAM_MODE);
 
     auto out = dryRunJson(path);
-    EXPECT_EQ(out.exit_code, 0);
-    EXPECT_TRUE(jsonContains(out.stdout_text, "is_stream_mode", "true"));
-    EXPECT_TRUE(jsonContains(out.stdout_text, "had_damage", "false"));
+    EXPECT_EQ(out.exit_code, 0) << out.message();
+    EXPECT_TRUE(jsonContains(out.stdout_text, "is_stream_mode", "true"))
+        << bcsv_test::output_tail(out.stdout_text);
+    EXPECT_TRUE(jsonContains(out.stdout_text, "had_damage", "false"))
+        << bcsv_test::output_tail(out.stdout_text);
 }
 
 INSTANTIATE_TEST_SUITE_P(Codecs, StreamRepairTest, ::testing::Values(
@@ -497,11 +459,11 @@ TEST_F(RepairTest, PacketLZ4Batch_MissingFooter) {
     stripFooter(path);
 
     auto out = dryRunJson(path);
-    EXPECT_EQ(out.exit_code, 0);
+    EXPECT_EQ(out.exit_code, 0) << out.message();
 
     auto repaired = testFile("batch_repaired.bcsv");
     auto rep = repairCopy(path, repaired);
-    EXPECT_EQ(rep.exit_code, 0);
+    EXPECT_EQ(rep.exit_code, 0) << rep.message();
     verifyRepairedFile(repaired, PACKET_ROWS);
 }
 
@@ -513,13 +475,15 @@ TEST_F(RepairTest, PacketLZ4Batch_Truncated) {
     truncateFile(path, no_footer_size - 500 * 1024);
 
     auto out = dryRunJson(path);
-    EXPECT_EQ(out.exit_code, 0);
-    EXPECT_TRUE(jsonContains(out.stdout_text, "had_damage", "true"));
-    EXPECT_TRUE(jsonContains(out.stdout_text, "rows_recovered_partial", "0"));
+    EXPECT_EQ(out.exit_code, 0) << out.message();
+    EXPECT_TRUE(jsonContains(out.stdout_text, "had_damage", "true"))
+        << bcsv_test::output_tail(out.stdout_text);
+    EXPECT_TRUE(jsonContains(out.stdout_text, "rows_recovered_partial", "0"))
+        << bcsv_test::output_tail(out.stdout_text);
 
     auto repaired = testFile("batch_trunc_repaired.bcsv");
     auto rep = repairCopy(path, repaired);
-    EXPECT_EQ(rep.exit_code, 0);
+    EXPECT_EQ(rep.exit_code, 0) << rep.message();
     size_t recovered = countRows(repaired);
     EXPECT_LE(recovered, PACKET_ROWS);
 }
@@ -568,13 +532,14 @@ TEST_F(RepairTest, Packet_Flat_CorruptMiddlePacket) {
     corruptByte(path, pkt2_offset + 1);
 
     auto out = dryRunJson(path);
-    EXPECT_EQ(out.exit_code, 0);
+    EXPECT_EQ(out.exit_code, 0) << out.message();
     // Tool should find packets 0 and 1 only; packet 2+ lost
-    EXPECT_TRUE(jsonContains(out.stdout_text, "had_damage", "true"));
+    EXPECT_TRUE(jsonContains(out.stdout_text, "had_damage", "true"))
+        << bcsv_test::output_tail(out.stdout_text);
 
     auto repaired = testFile("middle_corrupt_repaired.bcsv");
     auto rep = repairCopy(path, repaired);
-    EXPECT_EQ(rep.exit_code, 0);
+    EXPECT_EQ(rep.exit_code, 0) << rep.message();
     size_t recovered = countRows(repaired);
     // Should have rows from packets 0+1 but not 2+
     EXPECT_GT(recovered, PACKET_ROWS / 4);
@@ -593,7 +558,7 @@ TEST_F(RepairTest, Stream_Flat_CorruptChecksum) {
 
     auto repaired = testFile("stream_corrupt_repaired.bcsv");
     auto rep = repairCopy(path, repaired);
-    EXPECT_EQ(rep.exit_code, 0);
+    EXPECT_EQ(rep.exit_code, 0) << rep.message();
     EXPECT_EQ(countRows(repaired), 499u);
 }
 
@@ -608,7 +573,7 @@ TEST_F(RepairTest, Packet_Flat_InPlaceBackup) {
     auto stripped_size = fs::file_size(path);
 
     auto out = runRepair({"-i", path, "--in-place", "--backup"});
-    EXPECT_EQ(out.exit_code, 0);
+    EXPECT_EQ(out.exit_code, 0) << out.message();
     EXPECT_TRUE(fs::exists(path + ".bak"));
     EXPECT_EQ(fs::file_size(path + ".bak"), stripped_size);
     verifyRepairedFile(path, PACKET_ROWS);
@@ -621,7 +586,7 @@ TEST_F(RepairTest, Stream_Flat_InPlace) {
     truncateFile(path, orig_size - 500);
 
     auto out = runRepair({"-i", path, "--in-place", "--backup"});
-    EXPECT_EQ(out.exit_code, 0);
+    EXPECT_EQ(out.exit_code, 0) << out.message();
     EXPECT_TRUE(fs::exists(path + ".bak"));
     size_t recovered = countRows(path);
     EXPECT_GT(recovered, 0u);
@@ -638,9 +603,11 @@ TEST_F(RepairTest, Packet_Flat_DeepValid) {
     stripFooter(path);
 
     auto out = runRepair({"-i", path, "--dry-run", "--json", "--deep"});
-    EXPECT_EQ(out.exit_code, 0);
-    EXPECT_TRUE(jsonContains(out.stdout_text, "deep", "true"));
-    EXPECT_TRUE(jsonContains(out.stdout_text, "success", "true"));
+    EXPECT_EQ(out.exit_code, 0) << out.message();
+    EXPECT_TRUE(jsonContains(out.stdout_text, "deep", "true"))
+        << bcsv_test::output_tail(out.stdout_text);
+    EXPECT_TRUE(jsonContains(out.stdout_text, "success", "true"))
+        << bcsv_test::output_tail(out.stdout_text);
 }
 
 // ============================================================================
@@ -651,17 +618,20 @@ TEST_F(RepairTest, EmptyPacketFile) {
     auto path = testFile("empty.bcsv");
     writeFile(path, 0, RowCodec::Flat, 0, FileFlags::NONE);
     auto out = dryRunJson(path);
-    EXPECT_EQ(out.exit_code, 0);
-    EXPECT_TRUE(jsonContains(out.stdout_text, "rows_recovered", "0"));
+    EXPECT_EQ(out.exit_code, 0) << out.message();
+    EXPECT_TRUE(jsonContains(out.stdout_text, "rows_recovered", "0"))
+        << bcsv_test::output_tail(out.stdout_text);
 }
 
 TEST_F(RepairTest, EmptyStreamFile) {
     auto path = testFile("empty_stream.bcsv");
     writeFile(path, 0, RowCodec::Flat, 0, FileFlags::STREAM_MODE);
     auto out = dryRunJson(path);
-    EXPECT_EQ(out.exit_code, 0);
-    EXPECT_TRUE(jsonContains(out.stdout_text, "rows_recovered", "0"));
-    EXPECT_TRUE(jsonContains(out.stdout_text, "had_damage", "false"));
+    EXPECT_EQ(out.exit_code, 0) << out.message();
+    EXPECT_TRUE(jsonContains(out.stdout_text, "rows_recovered", "0"))
+        << bcsv_test::output_tail(out.stdout_text);
+    EXPECT_TRUE(jsonContains(out.stdout_text, "had_damage", "false"))
+        << bcsv_test::output_tail(out.stdout_text);
 }
 
 TEST_F(RepairTest, HeaderOnlyTruncated) {
@@ -675,13 +645,14 @@ TEST_F(RepairTest, HeaderOnlyTruncated) {
     }
     truncateFile(path, fh.headerSize());
     auto out = dryRunJson(path);
-    EXPECT_EQ(out.exit_code, 0);
-    EXPECT_TRUE(jsonContains(out.stdout_text, "rows_recovered", "0"));
+    EXPECT_EQ(out.exit_code, 0) << out.message();
+    EXPECT_TRUE(jsonContains(out.stdout_text, "rows_recovered", "0"))
+        << bcsv_test::output_tail(out.stdout_text);
 }
 
 TEST_F(RepairTest, NonExistentFile) {
     auto out = runRepair({"-i", testFile("nonexistent_42.bcsv"), "--dry-run", "--json"});
-    EXPECT_EQ(out.exit_code, 1);
+    EXPECT_EQ(out.exit_code, 1) << out.message();
     EXPECT_TRUE(out.stdout_text.find("\"success\": false") != std::string::npos);
 }
 
@@ -690,19 +661,22 @@ TEST_F(RepairTest, NonExistentFile) {
 // ============================================================================
 
 TEST_F(RepairTest, ArgError_MissingInput) {
-    EXPECT_EQ(runRepair({"--dry-run"}).exit_code, 2);
+    const auto out = runRepair({"--dry-run"});
+    EXPECT_EQ(out.exit_code, 2) << out.message();
 }
 
 TEST_F(RepairTest, ArgError_ConflictingModes) {
     auto path = testFile("dummy.bcsv");
     writeFile(path, 10, RowCodec::Flat, 0, FileFlags::NONE, 64);
-    EXPECT_EQ(runRepair({"-i", path, "-o", "out.bcsv", "--in-place"}).exit_code, 2);
+    const auto out = runRepair({"-i", path, "-o", "out.bcsv", "--in-place"});
+    EXPECT_EQ(out.exit_code, 2) << out.message();
 }
 
 TEST_F(RepairTest, ArgError_NoOutputMode) {
     auto path = testFile("dummy2.bcsv");
     writeFile(path, 10, RowCodec::Flat, 0, FileFlags::NONE, 64);
-    EXPECT_EQ(runRepair({"-i", path}).exit_code, 2);
+    const auto out = runRepair({"-i", path});
+    EXPECT_EQ(out.exit_code, 2) << out.message();
 }
 
 // ============================================================================
@@ -715,7 +689,7 @@ TEST_F(RepairTest, JsonOutputCompleteness) {
     stripFooter(path);
 
     auto out = dryRunJson(path);
-    EXPECT_EQ(out.exit_code, 0);
+    EXPECT_EQ(out.exit_code, 0) << out.message();
     for (const auto& key : {"input", "file_size", "is_stream_mode", "had_footer",
                              "packets_found", "packets_discarded", "rows_recovered",
                              "rows_recovered_partial", "rows_discarded", "recovery_pct",
@@ -738,7 +712,7 @@ TEST_F(RepairTest, Packet_Flat_DataIntegrity) {
 
     auto repaired = testFile("data_verify_repaired.bcsv");
     auto rep = repairCopy(path, repaired);
-    EXPECT_EQ(rep.exit_code, 0);
+    EXPECT_EQ(rep.exit_code, 0) << rep.message();
 
     Reader<Layout> reader;
     ASSERT_TRUE(reader.open(repaired)) << reader.getErrorMsg();
@@ -803,14 +777,16 @@ TEST_F(RepairTest, StreamLargeRowsAcrossBufferBoundaries) {
 
     // dry-run must see every valid row and no damage.
     auto dry = dryRunJson(path);
-    EXPECT_EQ(dry.exit_code, 0);
-    EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_recovered", std::to_string(kRows)));
-    EXPECT_TRUE(jsonContains(dry.stdout_text, "had_damage", "false"));
+    EXPECT_EQ(dry.exit_code, 0) << dry.message();
+    EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_recovered", std::to_string(kRows)))
+        << bcsv_test::output_tail(dry.stdout_text);
+    EXPECT_TRUE(jsonContains(dry.stdout_text, "had_damage", "false"))
+        << bcsv_test::output_tail(dry.stdout_text);
 
     // copy repair keeps every row.
     auto repaired = testFile("stream_large_rows_repaired.bcsv");
     auto rep = repairCopy(path, repaired);
-    EXPECT_EQ(rep.exit_code, 0);
+    EXPECT_EQ(rep.exit_code, 0) << rep.message();
     verifyLarge(repaired, kRows);
 
     // in-place repair on a copy truncated inside the last row: all earlier
@@ -820,12 +796,14 @@ TEST_F(RepairTest, StreamLargeRowsAcrossBufferBoundaries) {
     const auto origSize = fs::file_size(inplace);
     truncateFile(inplace, origSize - 100 * 1024);
     auto dryCut = dryRunJson(inplace);
-    EXPECT_EQ(dryCut.exit_code, 0);
-    EXPECT_TRUE(jsonContains(dryCut.stdout_text, "rows_recovered", std::to_string(kRows - 1)));
-    EXPECT_TRUE(jsonContains(dryCut.stdout_text, "had_damage", "true"));
+    EXPECT_EQ(dryCut.exit_code, 0) << dryCut.message();
+    EXPECT_TRUE(jsonContains(dryCut.stdout_text, "rows_recovered", std::to_string(kRows - 1)))
+        << bcsv_test::output_tail(dryCut.stdout_text);
+    EXPECT_TRUE(jsonContains(dryCut.stdout_text, "had_damage", "true"))
+        << bcsv_test::output_tail(dryCut.stdout_text);
 
     auto ip = runRepair({"-i", inplace, "--in-place", "--backup"});
-    EXPECT_EQ(ip.exit_code, 0);
+    EXPECT_EQ(ip.exit_code, 0) << ip.message();
     EXPECT_TRUE(fs::exists(inplace + ".bak"));
     verifyLarge(inplace, kRows - 1);
 }
@@ -840,7 +818,7 @@ TEST_F(RepairTest, SamePathOutputRejected) {
     const auto before = fs::file_size(path);
 
     auto out = runRepair({"-i", path, "-o", path});
-    EXPECT_EQ(out.exit_code, 2);
+    EXPECT_EQ(out.exit_code, 2) << out.message();
     EXPECT_NE(out.stderr_text.find("must differ"), std::string::npos)
         << out.stderr_text;
     EXPECT_EQ(fs::file_size(path), before);
@@ -850,7 +828,7 @@ TEST_F(RepairTest, SamePathOutputRejected) {
     std::string variant = (fs::path(path).parent_path() / "." /
                            fs::path(path).filename()).string();
     auto out2 = runRepair({"-i", path, "-o", variant});
-    EXPECT_EQ(out2.exit_code, 2);
+    EXPECT_EQ(out2.exit_code, 2) << out2.message();
     EXPECT_EQ(fs::file_size(path), before);
 }
 
@@ -872,14 +850,15 @@ TEST_F(RepairTest, FutureVersionRejected) {
     }
 
     auto dry = dryRunJson(path);
-    EXPECT_EQ(dry.exit_code, 1);
-    EXPECT_TRUE(jsonContains(dry.stdout_text, "success", "false"));
+    EXPECT_EQ(dry.exit_code, 1) << dry.message();
+    EXPECT_TRUE(jsonContains(dry.stdout_text, "success", "false"))
+        << bcsv_test::output_tail(dry.stdout_text);
     EXPECT_NE(dry.stdout_text.find("Incompatible file version"), std::string::npos)
         << dry.stdout_text;
 
     auto repaired = testFile("future_version_repaired.bcsv");
     auto cp = repairCopy(path, repaired);
-    EXPECT_EQ(cp.exit_code, 1);
+    EXPECT_EQ(cp.exit_code, 1) << cp.message();
     EXPECT_FALSE(fs::exists(repaired));
 }
 
@@ -890,6 +869,7 @@ TEST_F(RepairTest, FutureVersionRejected) {
 // Regression: the footer went into a stream nobody flushed or checked, so a full
 // disk gave exit code 0 and a file without a footer. In-place repair on a full
 // disk: tests/integration/test_cli_tools.py.
+#ifdef __linux__
 TEST_F(RepairTest, CopyToAFullDiskFails) {
     if (!fs::exists("/dev/full")) GTEST_SKIP() << "no /dev/full";
     for (auto flags : {FileFlags::NONE, FileFlags::STREAM_MODE}) {
@@ -897,10 +877,12 @@ TEST_F(RepairTest, CopyToAFullDiskFails) {
         writeFile(path, 5, RowCodec::Flat, 0, flags, 64);
         ASSERT_LT(fs::file_size(path), 8000u);   // stays in the stream buffer until the close
         auto out = runRepair({"-i", path, "-o", "/dev/full", "--json"});
-        EXPECT_EQ(out.exit_code, 1);
-        EXPECT_TRUE(jsonContains(out.stdout_text, "success", "false")) << out.stdout_text;
+        EXPECT_EQ(out.exit_code, 1) << out.message();
+        EXPECT_TRUE(jsonContains(out.stdout_text, "success", "false"))
+            << bcsv_test::output_tail(out.stdout_text);
     }
 }
+#endif  // __linux__
 
 // ============================================================================
 // What is lost, and rows an index still reaches
@@ -936,8 +918,9 @@ TEST_F(RepairTest, DamageBeforeReadablePackets) {
 
         // The footer says how much is lost.
         auto dry = runRepair({"-i", path, "--dry-run", "--json"});
-        EXPECT_EQ(dry.exit_code, 0);
-        EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_recovered", std::to_string(kept) + ","));
+        EXPECT_EQ(dry.exit_code, 0) << dry.message();
+        EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_recovered", std::to_string(kept) + ","))
+            << bcsv_test::output_tail(dry.stdout_text);
         EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_discarded",
                                  std::to_string(kIndexedRows - kept) + ",")) << dry.stdout_text;
         EXPECT_FALSE(jsonContains(dry.stdout_text, "recovery_pct", "100")) << dry.stdout_text;
@@ -957,12 +940,12 @@ TEST_F(RepairTest, DamageBeforeReadablePackets) {
             ASSERT_TRUE(reader.read(kIndexedRows - 1)) << reader.getErrorMsg();
         }
         auto refused = runRepair({"-i", path, "--in-place"});
-        EXPECT_EQ(refused.exit_code, 1);
+        EXPECT_EQ(refused.exit_code, 1) << refused.message();
         EXPECT_NE(refused.stderr_text.find("--backup"), std::string::npos) << refused.stderr_text;
         EXPECT_EQ(readBytes(path), damaged);
 
         auto done = runRepair({"-i", path, "--in-place", "--backup"});
-        EXPECT_EQ(done.exit_code, 0) << done.stderr_text;
+        EXPECT_EQ(done.exit_code, 0) << done.message();
         EXPECT_EQ(readBytes(path + ".bak"), damaged);
         verifyRepairedFile(path, kept);
         EXPECT_EQ(readFooter(path).rowCount(), kept);
@@ -975,10 +958,11 @@ TEST_F(RepairTest, DamageBeforeReadablePackets) {
         EXPECT_TRUE(jsonContains(unknown.stdout_text, "recovery_pct", "null")) << unknown.stdout_text;
         const std::string stripped = readBytes(path);
         auto again = runRepair({"-i", path, "--in-place"});
-        EXPECT_EQ(again.exit_code, 1);
+        EXPECT_EQ(again.exit_code, 1) << again.message();
         EXPECT_NE(again.stderr_text.find("an unknown number of rows"), std::string::npos) << again.stderr_text;
         EXPECT_EQ(readBytes(path), stripped);
-        EXPECT_EQ(runRepair({"-i", path, "--in-place", "--backup"}).exit_code, 0);
+        const auto backed = runRepair({"-i", path, "--in-place", "--backup"});
+        EXPECT_EQ(backed.exit_code, 0) << backed.message();
         verifyRepairedFile(path, kept);
     }
 }
@@ -1012,10 +996,13 @@ TEST_F(RepairTest, MissingOrDoubledPacket) {
             std::ofstream(path, std::ios::binary) << whole.substr(0, end) << whole.substr(resume);
             const std::string rows = std::to_string(resume == to ? index[1].first_row : index[2].first_row);
             const auto dry = dryRunJson(path);
-            EXPECT_TRUE(jsonContains(dry.stdout_text, "had_damage", "true"));
-            EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_recovered", rows + ",")) << dry.stdout_text;
+            EXPECT_TRUE(jsonContains(dry.stdout_text, "had_damage", "true"))
+                << bcsv_test::output_tail(dry.stdout_text);
+            EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_recovered", rows + ","))
+                << bcsv_test::output_tail(dry.stdout_text);
             expectRefusedInPlace(path);
-            ASSERT_EQ(repairCopy(path, repaired).exit_code, 0);
+            const auto rep = repairCopy(path, repaired);
+            ASSERT_EQ(rep.exit_code, 0) << rep.message();
             verifyRepairedFile(repaired, std::stoul(rows));
         }
     }
@@ -1056,7 +1043,8 @@ TEST_F(RepairTest, DamagedRowLengthIsNotACutPacket) {
                     std::string damaged = whole;
                     damaged[at] = static_cast<char>(value);
                     std::ofstream(path, std::ios::binary) << damaged;
-                    ASSERT_EQ(repairCopy(path, repaired).exit_code, 0);
+                    const auto rep = repairCopy(path, repaired);
+                    ASSERT_EQ(rep.exit_code, 0) << rep.message();
                     Reader<Layout> reader;
                     ASSERT_TRUE(reader.open(repaired)) << reader.getErrorMsg();
                     int n = 0;
@@ -1080,7 +1068,8 @@ TEST_F(RepairTest, NothingLostIsReportedAsSuch) {
         if (cut) truncateFile(path, fs::file_size(path) - 10);
         else     stripFooter(path);
         auto out = dryRunJson(path);
-        EXPECT_TRUE(jsonContains(out.stdout_text, "had_footer", "false"));
+        EXPECT_TRUE(jsonContains(out.stdout_text, "had_footer", "false"))
+            << bcsv_test::output_tail(out.stdout_text);
         EXPECT_TRUE(jsonContains(out.stdout_text, "rows_discarded", "0,")) << out.stdout_text;
         EXPECT_TRUE(jsonContains(out.stdout_text, "recovery_pct", "100.0")) << out.stdout_text;
     }
@@ -1101,7 +1090,8 @@ TEST_F(RepairTest, StreamDamageInTheMiddleLosesAnUnknownNumberOfRows) {
     writeFile(path, 500, RowCodec::Flat, 0, FileFlags::STREAM_MODE);
     corruptByte(path, fs::file_size(path) / 2);
     auto out = dryRunJson(path);
-    EXPECT_TRUE(jsonContains(out.stdout_text, "had_damage", "true"));
+    EXPECT_TRUE(jsonContains(out.stdout_text, "had_damage", "true"))
+        << bcsv_test::output_tail(out.stdout_text);
     EXPECT_TRUE(jsonContains(out.stdout_text, "rows_discarded", "null")) << out.stdout_text;
     EXPECT_TRUE(jsonContains(out.stdout_text, "recovery_pct", "null")) << out.stdout_text;
 }
@@ -1131,10 +1121,11 @@ TEST_F(RepairTest, BackupDoesNotOverwriteAnOlderBackup) {
     stripFooter(path);
     const std::string original = readBytes(path);
 
-    ASSERT_EQ(runRepair({"-i", path, "--in-place", "--backup"}).exit_code, 0);
+    const auto backed = runRepair({"-i", path, "--in-place", "--backup"});
+    ASSERT_EQ(backed.exit_code, 0) << backed.message();
     const std::string repaired = readBytes(path);
     auto again = runRepair({"-i", path, "--in-place", "--backup", "--json"});
-    ASSERT_EQ(again.exit_code, 0);
+    ASSERT_EQ(again.exit_code, 0) << again.message();
     EXPECT_EQ(readBytes(path + ".bak"), original);
     EXPECT_EQ(readBytes(path + ".bak.1"), repaired);
     EXPECT_NE(again.stdout_text.find("twice.bcsv.bak.1"), std::string::npos) << again.stdout_text;
@@ -1146,7 +1137,8 @@ TEST_F(RepairTest, InPlaceLeavesAValidFileAsItIs) {
         writeFile(path, kIndexedRows, RowCodec::Flat, 0, flags, 64);
         const std::string before = readBytes(path);
         const auto written = fs::last_write_time(path);
-        EXPECT_EQ(runRepair({"-i", path, "--in-place"}).exit_code, 0);
+        const auto out = runRepair({"-i", path, "--in-place"});
+        EXPECT_EQ(out.exit_code, 0) << out.message();
         EXPECT_EQ(readBytes(path), before);
         EXPECT_EQ(fs::last_write_time(path), written);
     }
@@ -1173,11 +1165,13 @@ TEST_F(RepairTest, ZeroFillIsNotRows) {
 
                 auto dry = dryRunJson(path);
                 EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_recovered", std::to_string(kRows) + ","))
-                    << dry.stdout_text;
-                EXPECT_TRUE(jsonContains(dry.stdout_text, "had_damage", "true"));
+                    << bcsv_test::output_tail(dry.stdout_text);
+                EXPECT_TRUE(jsonContains(dry.stdout_text, "had_damage", "true"))
+                    << bcsv_test::output_tail(dry.stdout_text);
 
                 auto repaired = testFile("zeros_repaired.bcsv");
-                EXPECT_EQ(repairCopy(path, repaired).exit_code, 0);
+                const auto rep = repairCopy(path, repaired);
+                EXPECT_EQ(rep.exit_code, 0) << rep.message();
                 verifyRepairedFile(repaired, kRows);
             }
         }
@@ -1200,7 +1194,8 @@ TEST_F(RepairTest, ZeroFillInAZeroOrderHoldFileIsReported) {
         EXPECT_NE(dry.stdout_text.find("only repeat the row before"), std::string::npos)
             << dry.stdout_text;
         auto repaired = testFile("zoh_zeros_repaired.bcsv");
-        EXPECT_EQ(repairCopy(path, repaired).exit_code, 0);
+        const auto rep = repairCopy(path, repaired);
+        EXPECT_EQ(rep.exit_code, 0) << rep.message();
         verifyRepairedFile(repaired, kRows + 4096);
     }
 }
@@ -1260,7 +1255,8 @@ TEST_F(RepairTest, RepairKeepsTheRowsThatTheReaderDelivers) {
                     if (missing <= kPacketEnd) {
                         ASSERT_GE(expected.first.size(), static_cast<size_t>(kRows));
                     }
-                    ASSERT_EQ(repairCopy(cut, repaired).exit_code, 0);
+                    const auto rep = repairCopy(cut, repaired);
+                    ASSERT_EQ(rep.exit_code, 0) << rep.message();
                     const auto kept = read(repaired);
                     EXPECT_FALSE(kept.second) << "the repaired file cannot be read";
                     // A row whose last bytes are among the zeros may have lost its end: the repair drops it.
@@ -1287,10 +1283,13 @@ TEST_F(RepairTest, DamagedPacketInFrontOfZeroFillIsNotKept) {
         std::ofstream(path, std::ios::binary) << crashed;
         corruptByte(path, packet.byte_offset + sizeof(PacketHeader) + 100);
         expectRefusedInPlace(path);
-        EXPECT_TRUE(jsonContains(dryRunJson(path).stdout_text, "rows_recovered", std::to_string(packet.first_row) + ","));
+        const auto dry = dryRunJson(path);
+        EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_recovered", std::to_string(packet.first_row) + ","))
+            << bcsv_test::output_tail(dry.stdout_text);
     }
     std::ofstream(path, std::ios::binary) << crashed;
-    EXPECT_EQ(runRepair({"-i", path, "--in-place"}).exit_code, 0);
+    const auto out = runRepair({"-i", path, "--in-place"});
+    EXPECT_EQ(out.exit_code, 0) << out.message();
     verifyRepairedFile(path, kIndexedRows);
 }
 
@@ -1308,7 +1307,8 @@ TEST_F(RepairTest, ZeroFillBehindAPacketHeaderIsNotRows) {
     EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_recovered", std::to_string(last.first_row) + ","))
         << dry.stdout_text;
     auto repaired = testFile("zoh_header_repaired.bcsv");
-    EXPECT_EQ(repairCopy(path, repaired).exit_code, 0);
+    const auto rep = repairCopy(path, repaired);
+    EXPECT_EQ(rep.exit_code, 0) << rep.message();
     verifyRepairedFile(repaired, static_cast<size_t>(last.first_row));
 }
 
@@ -1332,8 +1332,9 @@ TEST_F(RepairTest, StreamZoHLongConstantRunAcrossBufferBoundaries) {
 
     auto dry = dryRunJson(path);
     EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_recovered", std::to_string(kRepeats + 1) + ","))
-        << dry.stdout_text;
-    EXPECT_TRUE(jsonContains(dry.stdout_text, "had_damage", "false"));
+        << bcsv_test::output_tail(dry.stdout_text);
+    EXPECT_TRUE(jsonContains(dry.stdout_text, "had_damage", "false"))
+        << bcsv_test::output_tail(dry.stdout_text);
 }
 
 // ============================================================================
@@ -1357,7 +1358,8 @@ TEST_F(RepairTest, HeaderDamageInPlaceLosesNothing) {
                 }
                 const std::string original = readBytes(path);
                 // Without the flipped bit the repair works in place.
-                ASSERT_EQ(runRepair({"-i", path, "--in-place"}).exit_code, 0);
+                const auto clean = runRepair({"-i", path, "--in-place"});
+                ASSERT_EQ(clean.exit_code, 0) << clean.message();
                 const size_t rows = countRows(path);
                 ASSERT_GE(rows, 599u);
 
@@ -1412,7 +1414,9 @@ TEST_F(RepairTest, DamagedStreamRowLengthIsNotACutRow) {
         f.seekp(static_cast<std::streamoff>(second));
         f.write(reinterpret_cast<const char*>(&length), static_cast<std::streamsize>(prefix));
     }
-    EXPECT_TRUE(jsonContains(dryRunJson(path).stdout_text, "rows_discarded", "null"));
+    const auto dry = dryRunJson(path);
+    EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_discarded", "null"))
+        << bcsv_test::output_tail(dry.stdout_text);
     expectRefusedInPlace(path);
 }
 
@@ -1426,10 +1430,12 @@ TEST_F(RepairTest, NoFileIndexStaysWithoutAnIndex) {
         const std::string original = readBytes(path);
         ASSERT_TRUE(readFooter(path).packetIndex().empty());
 
-        EXPECT_EQ(runRepair({"-i", path, "--in-place"}).exit_code, 0);
+        const auto kept = runRepair({"-i", path, "--in-place"});
+        EXPECT_EQ(kept.exit_code, 0) << kept.message();
         EXPECT_TRUE(readBytes(path) == original) << "a valid file was modified";
         stripFooter(path);
-        EXPECT_EQ(runRepair({"-i", path, "--in-place"}).exit_code, 0);
+        const auto rebuilt = runRepair({"-i", path, "--in-place"});
+        EXPECT_EQ(rebuilt.exit_code, 0) << rebuilt.message();
         EXPECT_TRUE(readBytes(path) == original);
     }
 }
@@ -1452,7 +1458,7 @@ TEST_F(RepairTest, CrashedFilesAreRepairedInPlace) {
             if (what.starts_with("zeros")) appendZeros(path, 4096);
 
             auto out = runRepair({"-i", path, "--in-place"});
-            EXPECT_EQ(out.exit_code, 0) << out.stderr_text;
+            EXPECT_EQ(out.exit_code, 0) << out.message();
             verifyRepairedFile(path, static_cast<size_t>(last.first_row));
         }
     }
@@ -1470,9 +1476,11 @@ TEST_F(RepairTest, ZeroFillBehindARowIsRepairedInPlace) {
             writeFile(path, 300, codec, kind.level, kind.flags);
             if (kind.flags == FileFlags::NONE) openLastPacket(path);
             appendZeros(path, 4096);
-            EXPECT_TRUE(jsonContains(dryRunJson(path).stdout_text, "rows_discarded", "0,"));
+            const auto dry = dryRunJson(path);
+            EXPECT_TRUE(jsonContains(dry.stdout_text, "rows_discarded", "0,"))
+                << bcsv_test::output_tail(dry.stdout_text);
             auto out = runRepair({"-i", path, "--in-place"});
-            EXPECT_EQ(out.exit_code, 0) << out.stderr_text;
+            EXPECT_EQ(out.exit_code, 0) << out.message();
             verifyRepairedFile(path, 300);
         }
     }
@@ -1495,8 +1503,9 @@ TEST_F(RepairTest, BatchPacketCutByACrashIsRepairedInPlace) {
         SCOPED_TRACE(std::to_string(bytes - last) + " of " + std::to_string(end - last) + " bytes");
         restore(bytes);
         auto out = runRepair({"-i", path, "--in-place", "--json"});
-        EXPECT_EQ(out.exit_code, 0) << out.stdout_text;
-        EXPECT_TRUE(jsonContains(out.stdout_text, "rows_discarded", "null"));
+        EXPECT_EQ(out.exit_code, 0) << out.message();
+        EXPECT_TRUE(jsonContains(out.stdout_text, "rows_discarded", "null"))
+            << bcsv_test::output_tail(out.stdout_text);
         verifyRepairedFile(path, static_cast<size_t>(index.back().first_row));
     }
 
@@ -1537,7 +1546,8 @@ TEST_F(RepairTest, UnknownOrTotalLossInPlaceNeedsABackup) {
                                  : headerSizeOf(path) + 60);
         expectRefusedInPlace(path);
         const std::string before = readBytes(path);
-        EXPECT_EQ(runRepair({"-i", path, "--in-place", "--backup"}).exit_code, 0);
+        const auto out = runRepair({"-i", path, "--in-place", "--backup"});
+        EXPECT_EQ(out.exit_code, 0) << out.message();
         EXPECT_TRUE(readBytes(path + ".bak") == before);
         fs::remove(path + ".bak");
         verifyRepairedFile(path, 0);
@@ -1555,7 +1565,8 @@ TEST_F(RepairTest, UnknownOrTotalLossInPlaceNeedsABackup) {
         if (flags == FileFlags::NONE) openLastPacket(path);
         flipBit(path, 16, 0);   // the header checksum of 1.6 finds this
         const std::string before = readBytes(path);
-        EXPECT_EQ(runRepair({"-i", path, "--in-place"}).exit_code, 1);
+        const auto out = runRepair({"-i", path, "--in-place"});
+        EXPECT_EQ(out.exit_code, 1) << out.message();
         EXPECT_TRUE(readBytes(path) == before);
     }
     // A damaged last packet of a closed file: the footer says how many rows it has.
