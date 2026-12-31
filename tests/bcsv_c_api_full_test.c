@@ -2612,7 +2612,7 @@ static void test_convert_file(void) {
     FAILS(bcsv_convert_file(in, out, &newer.known, NULL), "does not have", "but not an unknown option that is set");
 }
 
-/* PLAN.md, "Interrupted and damaged files" */
+/* docs/ERROR_HANDLING.md, "Interrupted and damaged files" */
 static void test_convert_interrupted_and_damaged(void) {
     TEST_START("bcsv_convert_file: interrupted and damaged files");
 

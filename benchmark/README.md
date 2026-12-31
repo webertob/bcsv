@@ -127,9 +127,7 @@ python3 benchmark/gates.py                # B1, B3, B4 on an otherwise idle mach
 python3 benchmark/gates.py --gates=B3     # sizes only, no timing
 ```
 
-`--build-only` fills the build cache, so that the second call only measures. On the development
-host the calls go through `tmp/run-limited.sh` (`docs/design/1.6.0/PLAN.md` §2): `build` for the
-first, `bench` for the measurement.
+`--build-only` fills the build cache, so that the second call only measures.
 
 It runs `compare_versions.py` with a frozen 1.5.26 tree as baseline (`--baseline`, default
 `tmp/wt/baseline` of the main checkout, only read) and judges the result:

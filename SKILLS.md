@@ -239,7 +239,7 @@ needs a new minor version, which older programs refuse as a whole.
 4. **Row codec**: `RowCodecFileFlags` and the writer alias in `writer.h`. The writer sets the flag.
 5. **The same flag in the bindings**: `bcsv_c_api.h`, `FileFlags.cs`, `BcsvNative.cs`,
    `bindings.cpp`, `_bcsv.pyi`. `CApiEnums.MatchTheLibrary` and `scripts/check_csharp_parity.py` compare them.
-6. **Documents**: `docs/FORMAT.md` 2.2, the table in `VERSIONING.md` § Codec Registry.
+6. **Documents**: `docs/FORMAT.md` 2.2 and the codec tables in `ARCHITECTURE.md`.
 7. **Tests**: `tests/v16/registry_test.cpp` for the flag, and a test that finds the flag in the
    written file. A codec that is silently not used returns correct values too.
 

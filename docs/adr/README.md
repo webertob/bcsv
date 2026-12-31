@@ -27,5 +27,5 @@ sequentially and captures the context, options considered, and rationale.
 | [015](0015-conversion-and-downgrade.md) | Conversion copies packets; downgrade is explicit; the JSON companion is retired | Accepted | 2026-12-29 |
 | [016](0016-reading-files-of-1-0-to-1-2.md) | Files of release 1.2 are read through a small header adapter; 1.0 and 1.1 are refused | Accepted | 2026-12-29 |
 
-ADRs 008–016 belong to 1.6.0; the complete design is in
-[docs/design/1.6.0/ARCHITECTURE.md](../design/1.6.0/ARCHITECTURE.md).
+ADRs 008–016 belong to 1.6.0. How the parts fit together is in
+[ARCHITECTURE.md](../../ARCHITECTURE.md), the file format in [FORMAT.md](../FORMAT.md).
