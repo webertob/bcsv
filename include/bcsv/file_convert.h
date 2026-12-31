@@ -63,7 +63,8 @@ namespace bcsv {
      * An interrupted recording simply ends: it has no footer, may end in the middle of a packet or row, and
      * zero bytes may follow. It is converted without an error: all complete rows, and `changes` has the
      * information. Damage is an error without `salvage`: every packet and row of the input is compared
-     * with its checksum first, also if it is only copied.
+     * with its checksum, also if it is only copied. A copy of a file that has a footer is written while a
+     * second thread checks the input; a file without one is checked before it is copied.
      *
      * @param in   stays unchanged
      * @param out  another path, in an existing directory

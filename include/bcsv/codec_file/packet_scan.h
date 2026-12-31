@@ -110,19 +110,20 @@ inline PacketScanReport scanPackets(std::istream& is, const FileHeader& header,
     is.seekg(0, std::ios::end);
     const uint64_t fileSize = static_cast<uint64_t>(is.tellg());
 
+    [[maybe_unused]] ByteBuffer block, payload;
     auto scanAt = [&](uint64_t offset, [[maybe_unused]] bool verify) -> PacketScan {
-        const uint64_t payload = offset + sizeof(PacketHeader);
+        const uint64_t start = offset + sizeof(PacketHeader);
         is.clear();
-        is.seekg(static_cast<std::streamoff>(payload));
+        is.seekg(static_cast<std::streamoff>(start));
 #ifdef BCSV_HAS_BATCH_CODEC
         if (codec == FileCodecId::PACKET_LZ4_BATCH_001 || codec == FileCodecId::PACKET_ZSTD_BATCH_001) {
-            return FileCodecPacketBatch001::scanPacket(is, payload, fileSize, header, verify);
+            return FileCodecPacketBatch001::scanPacket(is, start, fileSize, header, verify, block, payload);
         }
 #endif
         const size_t maxRowLength = (codec == FileCodecId::PACKET_LZ4_001)
             ? MAX_COMPRESSED_ROW_LENGTH
             : MAX_ROW_LENGTH;
-        return FileCodecPacket001::scanPacket(is, payload, maxRowLength);
+        return FileCodecPacket001::scanPacket(is, start, maxRowLength);
     };
     auto commit = [&](uint64_t offset, uint64_t rows, uint64_t end) {
         report.index.emplace_back(offset, report.rows);

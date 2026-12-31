@@ -160,7 +160,7 @@ class TestPerformanceEdgeCases(unittest.TestCase):
         writer = pybcsv.Writer(layout)
         writer.open(filepath)
 
-        start_time = time.time()
+        start_time = time.perf_counter()
 
         for chunk_start in range(0, n_rows, chunk_size):
             chunk_end = min(chunk_start + chunk_size, n_rows)
@@ -172,15 +172,15 @@ class TestPerformanceEdgeCases(unittest.TestCase):
             writer.write_rows(chunk_data)
 
         writer.close()
-        write_time = time.time() - start_time
+        write_time = time.perf_counter() - start_time
 
         # Read back data
-        start_time = time.time()
+        start_time = time.perf_counter()
         reader = pybcsv.Reader()
         reader.open(filepath)
         read_data = reader.read_all()
         reader.close()
-        read_time = time.time() - start_time
+        read_time = time.perf_counter() - start_time
 
         # Verify data
         self.assertEqual(len(read_data), n_rows)

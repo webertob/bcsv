@@ -443,6 +443,39 @@ TEST(CsvCellTool, RoundedIntegerBehindTheSampleKeepsItsText) {
     EXPECT_EQ(reader.row().get<std::string>(0), "9007199254740993");
 }
 
+/// The shortcut of parseCell() for integers gives what the complete rules give.
+template<typename T>
+void expectSameAsAllRules(const std::string& cell) {
+    T shortcut{}, complete{};
+    std::string scratch;
+    const CellStatus status = bcsv::parseCell<T>(cell, '.', shortcut, scratch);
+    EXPECT_EQ(status, bcsv::detail::parseAnyCell<T>(cell, '.', complete, scratch)) << cell;
+    EXPECT_EQ(shortcut, complete) << cell;
+}
+
+TEST(CsvCellInteger, ShortcutMatchesAllRules) {
+    std::vector<std::string> cells = {"", "-", "/", ":", "1/", "1:", "-0", "007", "1\xB2", "99999999999999999999",
+                                      "0000000000000000001", "00000000000000000001"};
+    for (int bits = 0; bits <= 64; ++bits) {
+        const uint64_t edge = bits == 64 ? 0 : uint64_t{1} << bits;
+        for (const uint64_t v : {edge - 2, edge - 1, edge, edge + 1}) cells.push_back(std::to_string(v));
+    }
+    for (uint64_t v = 1; v < 1'000'000'000'000'000'000u; v *= 10) {
+        for (const uint64_t w : {v * 10 - 1, v * 10}) cells.push_back(std::to_string(w));
+    }
+    for (size_t i = cells.size(); i-- > 0;) cells.push_back("-" + cells[i]);
+    for (const std::string& cell : cells) {
+        expectSameAsAllRules<int8_t>(cell);
+        expectSameAsAllRules<int16_t>(cell);
+        expectSameAsAllRules<int32_t>(cell);
+        expectSameAsAllRules<int64_t>(cell);
+        expectSameAsAllRules<uint8_t>(cell);
+        expectSameAsAllRules<uint16_t>(cell);
+        expectSameAsAllRules<uint32_t>(cell);
+        expectSameAsAllRules<uint64_t>(cell);
+    }
+}
+
 // FLOAT cells are parsed as double and then rounded; the result must be the one
 // of the direct conversion, also half way between two floats and at the limits.
 TEST(CsvCellFloat, MatchesTheDirectConversion) {
