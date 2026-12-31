@@ -122,18 +122,18 @@ require pytest_check_test_skips
 require pytest_installed_package
 require pytest_stdout_failures
 
-# gtest 1268 DERIVED, not yet observed on this tree: Windows 1261 + the 6
-# Linux-only tests compiled only where __linux__ or !_WIN32 in 1.5.28:
+# gtest 1267 DERIVED, not yet observed on this tree: Windows 1261 + the 6
+# tests compiled on Linux but not on Windows in 1.5.28:
 #   BatchCodecRecoveryTest.DiskFullIsReported,
 #   FlushAsyncTest.BackgroundWriteFailureIsReported,
 #   FormatHardeningTest.DiskFullSmallFileIsReported,
-#   RepairTest.CopyToAFullDiskFails,
+#   RepairTest.CopyToAFullDiskFails (W3 #ifdef __linux__),
 #   DirectAccessTest.NoFileIndex_IndexIsBuiltWhileReadingAhead,
 #   DirectAccessTest.NoFileIndex_FileRemovedOrReplacedAfterOpen.
 # (1.6.0 additionally has ConvertTool.KillingItLeavesTheSourceWhole and
 # FileConvert.FullDisk in tests/v16, which 1.5.28 does not have.)
 # TODO(integrator): re-observe on the Linux gate and record the exact count.
-expect gtest 1268
+expect gtest 1267
 expect pytest_cli_tools 440
 expect pytest_sampler 38
 expect pytest_validate 64
@@ -161,6 +161,6 @@ expect pytest_stdout_failures 4
 # ---------------------------------------------------------------------------
 [sanitizer]
 require gtest
-expect gtest 1268
+expect gtest 1267
 
 skip gtest BatchCodecRecoveryTest.FailedAllocationLeavesNoHalfRow | the sanitizer's malloc() ends the process instead

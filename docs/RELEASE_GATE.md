@@ -256,7 +256,7 @@ Current 1.5.28 port tree (W1–W7 common subset; Release, batch codec ON):
 
 | Suite | `windows-release` | `linux-release` |
 |---|---|---|
-| gtest (`bcsv_gtest`) | 1261 (derived, TODO observe) | 1268 (derived, TODO observe) |
+| gtest (`bcsv_gtest`) | 1261 (derived, TODO observe) | 1267 (derived, TODO observe) |
 | `pytest_cli_tools` | 440 | 440 |
 | `pytest_sampler` | 38 | 38 |
 | `pytest_validate` | 64 | 64 |
@@ -285,14 +285,14 @@ Notes on the counts:
   (`CsvWriterFailTest`), W3 Windows guard −1 (`RepairTest.CopyToAFullDiskFails`
   compiled out on Windows), W7 split −12 (the 12 stream `Footer` /
   `MissingOrDoubledPacket` skip instances no longer exist as tests) ⇒ 1261 on
-  Windows. Linux adds the 6 tests compiled only under `__linux__` / `!_WIN32`:
+  Windows. Linux adds the 6 tests compiled on Linux but not on Windows:
   `BatchCodecRecoveryTest.DiskFullIsReported`,
   `FlushAsyncTest.BackgroundWriteFailureIsReported`,
   `FormatHardeningTest.DiskFullSmallFileIsReported`,
-  `RepairTest.CopyToAFullDiskFails`,
+  `RepairTest.CopyToAFullDiskFails` (W3 `#ifdef __linux__`),
   `DirectAccessTest.NoFileIndex_IndexIsBuiltWhileReadingAhead`,
   `DirectAccessTest.NoFileIndex_FileRemovedOrReplacedAfterOpen`
-  ⇒ 1268. **TODO(integrator):** confirm both numbers with
+  ⇒ 1261 + 6 = 1267. **TODO(integrator):** confirm both numbers with
   `bcsv_gtest --gtest_list_tests` / the gtest XML on the built gate trees and
   correct the manifest if the baseline differs.
 
@@ -316,7 +316,7 @@ them:
 | `ctest -j` overlap | Parallel CTest workers contend for CPU and can make timing-sensitive tests flaky. | Run CTest serially (or isolate timing tests); the only sanctioned timing assertion is the LayoutSync scaling ratio in gtest, and it is a ratio, not a wall-clock bound. |
 | pytest JUnit classnames depend on rootdir | Running pytest by absolute path from another cwd yields `worktrees.<dir>.tests.integration...` classnames; allowlist node IDs would not match. | Run the gate pytest commands from the repository root with relative paths (§2.3). |
 | In-process `_Exit` / thread timeouts | Aborting gtest from inside a test truncates the XML before it is written, hiding skips/failures. | `UnclosedFileTest.RebuildIndexesTheCompleteRows` runs the rebuild in the `bcsv_rebuild_child` child process and terminates it on timeout; no `_Exit` in tests. |
-| `#ifdef`-compiled-out tests | Disk-full/allocation tests compiled out are invisible to skip auditing. | `expect gtest` counts are per profile (Windows 1261 / Linux 1268 derived); the Linux-only tests are compiled in on the Linux gate, and the Windows-skipped POSIX Python tests are explicitly allowlisted. |
+| `#ifdef`-compiled-out tests | Disk-full/allocation tests compiled out are invisible to skip auditing. | `expect gtest` counts are per profile (Windows 1261 / Linux 1267 derived); the Linux-only tests are compiled in on the Linux gate, and the Windows-skipped POSIX Python tests are explicitly allowlisted. |
 
 ### 4.1 Windows write-failure coverage gap (W6)
 
