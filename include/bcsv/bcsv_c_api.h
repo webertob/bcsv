@@ -42,8 +42,16 @@ typedef const void* const_bcsv_metadata_t;
 // Enums
 // ============================================================================
 
+// C passes any int as an enum. In C++ only an enum with a stated type can hold every int; for
+// the others an invalid argument would be undefined behaviour before the library can refuse it.
+#ifdef __cplusplus
+#define BCSV_ENUM_INT : int
+#else
+#define BCSV_ENUM_INT
+#endif
+
 // Column type enum — must match bcsv::ColumnType!
-typedef enum {
+typedef enum BCSV_ENUM_INT {
     BCSV_TYPE_BOOL   = 0,
     BCSV_TYPE_UINT8  = 1,
     BCSV_TYPE_UINT16 = 2,
@@ -63,7 +71,7 @@ typedef enum {
 } bcsv_type_t;
 
 // File flags — must match bcsv::FileFlags!
-typedef enum {
+typedef enum BCSV_ENUM_INT {
     BCSV_FLAG_NONE            = 0,
     BCSV_FLAG_ZOH             = 1 << 0,  // Zero-order hold row codec
     BCSV_FLAG_NO_FILE_INDEX   = 1 << 1,  // No file index (sequential scan only)
@@ -78,13 +86,13 @@ typedef enum {
 } bcsv_file_flags_t;
 
 // Sampler mode — must match bcsv::SamplerMode!
-typedef enum {
+typedef enum BCSV_ENUM_INT {
     BCSV_SAMPLER_TRUNCATE = 0,  // Skip rows where window is incomplete at boundaries
     BCSV_SAMPLER_EXPAND   = 1,  // Clamp out-of-bounds references to edge row
 } bcsv_sampler_mode_t;
 
 // Type of a metadata value: the type code in the file. Since 1.6.
-typedef enum {
+typedef enum BCSV_ENUM_INT {
     BCSV_META_NULL   = 0,
     BCSV_META_BOOL   = 1,
     BCSV_META_INT64  = 2,
@@ -96,7 +104,7 @@ typedef enum {
 } bcsv_meta_type_t;
 
 // Which programs can read the output of bcsv_convert_file. Since 1.6.
-typedef enum {
+typedef enum BCSV_ENUM_INT {
     BCSV_FORMAT_1_6 = 0,  // bcsv 1.6 and later
     BCSV_FORMAT_1_5 = 1   // every program of bcsv 1.5, too
 } bcsv_format_t;
