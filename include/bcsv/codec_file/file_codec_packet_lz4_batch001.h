@@ -848,7 +848,8 @@ private:
     std::span<const std::byte> decodeNextRow() {
         size_t remaining = read_current_->size() - read_cursor_;
         if (remaining == 0) {
-            return EOF_SENTINEL;
+            packet_open_ = false;
+            throw std::runtime_error("FileCodecPacketBatch001::readRow: packet without terminator");
         }
 
         // VLE decode row length.
@@ -866,8 +867,8 @@ private:
                 throw std::runtime_error(
                     "FileCodecPacketLZ4Batch001::readRow: trailing bytes after packet terminator");
             }
+            packet_open_ = false;          // stays so if the next packet is damaged
             if (single_packet_) {          // direct access: this packet only
-                packet_open_ = false;
                 return EOF_SENTINEL;
             }
             if (bg_thread_.joinable()) {
@@ -881,11 +882,11 @@ private:
             }
 
             if (!bg_has_next_packet_) {
-                packet_open_ = false;
                 return EOF_SENTINEL;
             }
 
             // Swap buffers.
+            packet_open_ = true;
             std::swap(read_current_, read_next_);
             packet_first_row_ = next_first_row_;
             read_cursor_ = 0;
