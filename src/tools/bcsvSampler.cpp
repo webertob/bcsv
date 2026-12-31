@@ -229,9 +229,10 @@ int main(int argc, char* argv[]) {
             }
 
             try {
+                const auto columns = bcsv_cli::columnsWithValue(out_layout);
                 while (sampler.next()) {
                     const auto& src_row = sampler.row();
-                    src_row.visitConst([&](size_t col, const auto& val) {
+                    bcsv_cli::visitValues(src_row, columns, [&](size_t col, const auto& val) {
                         writer.row().set(col, val);
                     });
                     writer.writeRow();

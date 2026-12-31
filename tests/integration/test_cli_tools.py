@@ -1416,3 +1416,44 @@ def test_json_output_with_control_characters(tools, tmp_path):
     info = json.loads(run_tool(tools["bcsvValidate"], "-i", path, "--json").stdout)
     assert (info["file"], info["columns"][0]["name"]) == (str(path), "x\x02y")
     assert json.loads(run_tool(tools["bcsvRepair"], "-i", path, "--dry-run", "--json").stdout)["input"] == str(path)
+
+
+# Columns a INT32, void VOID, s STRING; rows (7, x0), (8, x1), (9, x2); flat, not compressed.
+# No tool writes a VOID column.
+VOID_FILE = bytes.fromhex(
+    "42435356f8e2356b0000000001051c00000003000000010007ff0b01000400010061766f696473504b435400000000000000"
+    "00a428bfb8400700000002007830400800000002007831400900000002007832fcffffff01fe4841da98019a3b4249445827"
+    "000000000000000000000000000000454944582c0000000300000000000000413dcea53bf46719"
+)
+
+
+def test_void_column(tools, tmp_path):
+    """The tools stopped with "a VOID column has no value"."""
+    path = tmp_path / "void.bcsv"
+    path.write_bytes(VOID_FILE)
+    header, rows = '"a","void","s"', ['7,"","x0"', '8,"","x1"', '9,"","x2"']
+    assert run_tool(tools["bcsvHead"], "-n", "2", path).stdout.splitlines() == [header, *rows[:2]]
+    assert run_tool(tools["bcsvTail"], "-n", "2", path).stdout.splitlines() == [header, *rows[1:]]
+    assert run_tool(tools["bcsv2csv"], path, "-").stdout.splitlines() == [header, *rows]
+    assert run_tool(tools["bcsv2csv"], "--cols", "1,2", path, "-").stdout.splitlines() == [
+        '"void","s"', '"","x0"', '"","x1"', '"","x2"']
+
+    cut = tmp_path / "cut.bcsv"   # without a footer
+    cut.write_bytes(VOID_FILE[:VOID_FILE.rindex(b"BIDX")])
+    assert run_tool(tools["bcsvTail"], "-n", "1", cut).stdout.splitlines() == [header, rows[2]]
+
+    cast, sampled = tmp_path / "cast.bcsv", tmp_path / "sampled.bcsv"
+    run_tool(tools["bcsvCast"], "--static", "0=int64", path, cast)
+    run_tool(tools["bcsvSampler"], "-c", "X[0][0] >= 8", path, sampled)
+    assert run_tool(tools["bcsv2csv"], cast, "-").stdout.splitlines() == [header, *rows]
+    assert run_tool(tools["bcsv2csv"], sampled, "-").stdout.splitlines() == [header, *rows[1:]]
+
+
+def test_json_output_of_a_name_that_is_not_utf8(tools, tmp_path):
+    """JSON is UTF-8: each byte that belongs to no character becomes U+FFFD."""
+    path = tmp_path / "names.bcsv"
+    for name, shown in ((b"\xff\xc3\xa9d", "\ufffd\u00e9d"), (b"ab\xe2\x82", "ab\ufffd\ufffd"),
+                        (b"\xed\xa0\x80d", "\ufffd\ufffd\ufffdd"), (b"\xf0\x9f\x98\x80", "\U0001f600")):
+        path.write_bytes(VOID_FILE.replace(b"void", name, 1))
+        info = json.loads(run_tool(tools["bcsvValidate"], "-i", path, "--json").stdout)
+        assert info["columns"][1]["name"] == shown

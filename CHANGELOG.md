@@ -73,7 +73,10 @@ the API stays compatible.
 - **`bcsvSampler -f`, `bcsv2csv`** refuse to write over their input; they destroyed it.
 - **`csv2bcsv`, `bcsvCast`:** files get the usual permissions, and a file that is
   replaced keeps its own. They were readable by their owner only (mode 0600).
-- **`--json`** output is valid JSON also for names with control characters.
+- **`--json`** output is valid JSON also for names with control characters, and for
+  text that is not UTF-8 (U+FFFD in place of each wrong byte).
+- **Files with a VOID column:** `bcsvHead`, `bcsvTail` and `bcsv2csv` print an empty
+  string for it, and `bcsvCast` and `bcsvSampler` copy it. They stopped with an error.
 - **Sampler (C++, C, Python, C#, Unity):** setting an expression on a `Sampler`
   that has delivered rows discards the current row. It could go on returning the
   row, or the columns, of the previous selection. `sourceRowPos()` is 0 and

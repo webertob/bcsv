@@ -84,13 +84,14 @@ int main(int argc, char* argv[]) {
         }
 
         // Use CsvWriter writing to stdout for consistent RFC 4180 output
-        bcsv::CsvWriter<bcsv::Layout> csv_writer(layout, config.delimiter);
+        bcsv::CsvWriter<bcsv::Layout> csv_writer(bcsv_cli::csvLayout(layout), config.delimiter);
+        const auto columns = bcsv_cli::columnsWithValue(layout);
         csv_writer.open(std::cout, config.include_header);
 
         // Stream first N rows
         size_t rows_printed = 0;
         while (reader.readNext() && rows_printed < config.num_rows) {
-            reader.row().visitConst([&](size_t col, const auto& val) {
+            bcsv_cli::visitValues(reader.row(), columns, [&](size_t col, const auto& val) {
                 csv_writer.row().set(col, val);
             });
             csv_writer.writeRow();

@@ -43,6 +43,7 @@
 #include <utility>
 #include <vector>
 #include <bcsv/bcsv.h>
+#include "../shared/json_escape.h"
 
 #ifdef __has_include
 #  if __has_include(<unistd.h>)
@@ -543,31 +544,41 @@ inline void noteIfInterrupted(const std::string& path, bcsv::FileFlags flags) {
     }
 }
 
+// ── VOID columns ──────────────────────────────────────────────────
+
+/// The columns that have a value, as runs of (first, count). A VOID column has none, and
+/// Row::visitConst() throws for it.
+using ColumnRuns = std::vector<std::pair<size_t, size_t>>;
+
+inline ColumnRuns columnsWithValue(const bcsv::Layout& layout) {
+    ColumnRuns runs;
+    for (size_t i = 0; i < layout.columnCount(); ++i) {
+        if (layout.columnType(i) == bcsv::ColumnType::VOID) continue;
+        if (runs.empty() || runs.back().first + runs.back().second != i) runs.emplace_back(i, 0);
+        ++runs.back().second;
+    }
+    return runs;
+}
+
+template<typename Visitor>
+void visitValues(const bcsv::Row& row, const ColumnRuns& runs, Visitor&& visitor) {
+    for (const auto& [first, count] : runs) row.visitConst(first, visitor, count);
+}
+
+/// The layout of the CSV output for `layout`: a VOID column becomes one of empty strings.
+inline bcsv::Layout csvLayout(const bcsv::Layout& layout) {
+    bcsv::Layout csv = layout.clone();
+    for (size_t i = 0; i < csv.columnCount(); ++i) {
+        if (csv.columnType(i) == bcsv::ColumnType::VOID) csv.setColumnType(i, bcsv::ColumnType::STRING);
+    }
+    return csv;
+}
+
 // ── JSON string escaping ──────────────────────────────────────────
 
-/// Escape a string as a JSON string literal (including the surrounding quotes).
+/// A string as a JSON string literal, including the surrounding quotes.
 inline std::string jsonStr(const std::string& s) {
-    std::string out = "\"";
-    for (char c : s) {
-        switch (c) {
-            case '"':  out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n";  break;
-            case '\r': out += "\\r";  break;
-            case '\t': out += "\\t";  break;
-            default:
-                if (static_cast<unsigned char>(c) < 0x20) {   // not allowed as it is
-                    out += "\\u00";
-                    out += "01"[c >> 4];
-                    out += "0123456789abcdef"[c & 15];
-                } else {
-                    out += c;
-                }
-                break;
-        }
-    }
-    out += '"';
-    return out;
+    return '"' + bcsv_shared::jsonEscape(s) + '"';
 }
 
 // ── Column type classification ────────────────────────────────────
