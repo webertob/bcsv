@@ -20,6 +20,9 @@
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
+#ifdef BCSV_HAS_BATCH_CODEC
+#include <future>
+#endif
 
 #include "checksum.hpp"
 #include "codec_file/packet_scan.h"
@@ -168,7 +171,8 @@ namespace bcsv {
         /// Writes `file` with the packets of `source` between a new header and a new footer, and reads it back.
         inline void copyPackets(StoredFile& source, FileHeader header, const ByteBuffer& footerSection,
                                 FormatTarget target, const std::filesystem::path& file) {
-            std::ofstream os(file, std::ios::binary | std::ios::trunc);
+            // `file` is empty. ext4 writes a file to the disk in close() if it was opened to be truncated.
+            std::ofstream os(file, std::ios::binary | std::ios::app);
             Checksum::Streaming written, stored;
             uint64_t size = 0;
             const auto put = [&](const char* data, size_t count) {
@@ -360,8 +364,29 @@ namespace bcsv {
         const bool recode = rowCodec != oldRowCodec || fileCodec != oldFileCodec || level != oldLevel ||
                             packetSize != oldPacketSize || widen;
         report.packets_copied = !recode;
+        const TemporaryFile result(out);
+        const auto copyFrom = [&](StoredFile& file) {
+            FileHeader header = file.header;
+            header.setMetadata(headerMetadata);
+            if (rowCodec == RowCodecId::DELTA002) header.clearFlag(FileFlags::ZERO_ORDER_HOLD);   // 1.5 allows both
+            copyPackets(file, std::move(header), footerSection, options.target, result.path);
+        };
         const uint64_t dataEnd = source.end;
-        const bool damaged = !findData(source);
+        bool damaged = false, copied = false;
+#ifdef BCSV_HAS_BATCH_CODEC   // the build has threads
+        if (!recode && source.has_footer) {
+            // To check a file takes longer than to copy it. One with a footer should be complete: copy it meanwhile
+            // as the footer describes it, and discard that copy if the check finds something else.
+            StoredFile described(in);
+            std::future<bool> intact = std::async([&source] { return findData(source); });   // in get() if no thread can start
+            copyFrom(described);
+            damaged = !intact.get();
+            copied = !damaged && std::ranges::equal(source.footer.packetIndex(), described.footer.packetIndex(),
+                [](const PacketIndexEntry& a, const PacketIndexEntry& b) { return a.byte_offset == b.byte_offset && a.first_row == b.first_row; });
+            if (!copied) fs::resize_file(result.path, 0);
+        } else
+#endif
+        damaged = !findData(source);
         report.rows = source.footer.rowCount();
         const std::string rows = std::to_string(report.rows);
         if (damaged && !options.salvage) {
@@ -380,7 +405,6 @@ namespace bcsv {
         }
 
         // ── Write ──
-        const TemporaryFile result(out);
         if (recode) {
             const TemporaryFile recoded(out);   // for 1.5: a file of 1.6 with the codecs of 1.5, of which the packets are copied
             const fs::path& target = to1_5 ? recoded.path : result.path;
@@ -407,11 +431,8 @@ namespace bcsv {
             }
             forEachRow(result.path, report.rows, [&](const Row& row) { stored.add(row); });
             if (stored.value() != written.value()) throw std::runtime_error("The values read back differ from those of " + in.string());
-        } else {
-            FileHeader header = source.header;
-            header.setMetadata(std::move(headerMetadata));
-            if (rowCodec == RowCodecId::DELTA002) header.clearFlag(FileFlags::ZERO_ORDER_HOLD);   // 1.5 allows both
-            copyPackets(source, std::move(header), footerSection, options.target, result.path);
+        } else if (!copied) {
+            copyFrom(source);
         }
 
         // ── Report ──

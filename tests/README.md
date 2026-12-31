@@ -169,8 +169,8 @@ on Windows.
 
 ### Sanitizers
 
-Dedicated presets exist for ASan (memory errors and leaks), TSan (batch codec
-background thread) and UBSan (hostile decode paths). Run all three before a
+Dedicated presets exist for ASan (memory errors and leaks), TSan (background
+threads of the batch codec and of `convertFile()`) and UBSan (hostile decode paths). Run all three before a
 release:
 
 ```bash
@@ -182,7 +182,7 @@ ctest --test-dir build/clang-asan --output-on-failure
 # ThreadSanitizer (clang, RelWithDebInfo)
 cmake --preset clang-tsan
 cmake --build --preset clang-tsan-build --target bcsv_gtest bcsvRepair -j$(nproc)
-./build/clang-tsan/bin/bcsv_gtest --gtest_filter='*Batch*:*LZ4*:FileCodec*'
+./build/clang-tsan/bin/bcsv_gtest --gtest_filter='*Batch*:*LZ4*:FileCodec*:*Convert*'
 
 # UndefinedBehaviorSanitizer (clang, RelWithDebInfo, halt on first error)
 cmake --preset clang-ubsan
