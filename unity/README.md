@@ -393,7 +393,7 @@ writer.Open(filePath, overwrite: true, compression: 6);  // default
 ## Building the Native Library
 
 The CI workflow ([`.github/workflows/unity-package.yml`](../.github/workflows/unity-package.yml))
-builds `bcsv_c_api` for all 5 platforms and packs the UPM `.tgz` for every release tag and
+builds `bcsv_c_api` for Linux (x64, ARM64), Windows x64 and macOS ARM64 and packs the UPM `.tgz` for every release tag and
 for pull requests that touch the package.
 
 To build locally for your current platform:

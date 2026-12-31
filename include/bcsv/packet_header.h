@@ -22,10 +22,9 @@
 namespace bcsv {
 
     /**
-     * @brief Packet header for BCSV v1.3.0 streaming compression format
+     * @brief Header of a data packet
      * 
-     * This structure represents the 16-byte header at the start of each data packet
-     * in v1.3.0 files using streaming LZ4 compression. The header provides:
+     * The 16 bytes at the start of each packet of a packet file. They provide:
      * - Packet identification via magic number
      * - Row indexing for random access
      * - Compact header checksum for header-only validation

@@ -138,7 +138,7 @@ public:
         // BG thread is started lazily on first packet boundary (decodeNextRow).
         // This avoids races when the caller reads from the stream between
         // open() and the first decodeNextRow() (e.g. ReaderDirectAccess
-        // reading the file footer).  [LIB-4]
+        // reading the file footer).
         packet_open_ = readAndDecompressPacket(*is_ptr_, *read_current_);
         packet_first_row_ = next_first_row_;
     }
@@ -577,7 +577,7 @@ private:
         // SHUTDOWN state, it cannot be overwritten by the BG thread's
         // post-task "bg_task_ = IDLE".  The stop_callback registered in
         // bgLoop() automatically calls cv_.notify_all() to wake the BG
-        // thread from its idle wait.  [LIB-3 prevention by design]
+        // thread from its idle wait.
         bg_thread_.request_stop();
         bg_thread_.join();
     }
@@ -842,7 +842,7 @@ private:
         uint64_t actual_checksum = hash.finalize();
         if (actual_checksum != expected_checksum) {
             throw std::runtime_error(
-                "FileCodecPacketLZ4Batch001: packet checksum mismatch");
+                "FileCodecPacketBatch001: packet checksum mismatch");
         }
 
         next_first_row_ = header.first_row_index;
@@ -884,7 +884,7 @@ private:
                 rethrowBgException();
             } else {
                 // Lazy start: BG thread not yet running (first boundary).
-                // Decompress next packet synchronously.  [LIB-4]
+                // Decompress next packet synchronously.
                 bg_has_next_packet_ = readAndDecompressPacket(*is_ptr_, *read_next_);
             }
 
@@ -955,9 +955,9 @@ private:
     //
     // Shutdown: std::jthread owns a stop_source; shutdownBgThread() calls
     // request_stop() which sets the stop_token monotonically (cannot be
-    // overwritten by BG's post-task bg_task_=IDLE write — this eliminates
-    // the LIB-3 race by design).  A stop_callback registered in bgLoop()
-    // auto-notifies the CV, waking the BG thread from idle wait.
+    // overwritten by BG's post-task bg_task_=IDLE write).  A stop_callback
+    // registered in bgLoop() auto-notifies the CV, waking the BG thread from
+    // idle wait.
     //
     // Variables written by main thread BEFORE signaling BG (via bg_task_
     // store + cv_.notify under mutex) and read by BG AFTER waking

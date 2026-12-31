@@ -38,9 +38,9 @@ Declared in `include/bcsv/`:
 | `convertFile()` | file_convert.h | Writes a file again: other codecs or metadata, format 1.6 or 1.5. |
 
 > Change tracking is internal to the row codecs. There is no public tracking API.
-> `Writer<Layout>` (and `Writer::open`'s default flags
-> `BATCH_COMPRESS | DELTA_ENCODING`) selects Delta002; the writer strips the
-> row-codec bits from caller flags and sets them from its compile-time codec.
+> `Writer<Layout>` selects Delta002. `Writer::open`'s default flags are
+> `BATCH_COMPRESS` (none in a build without the batch codec); the writer strips
+> the row-codec bits from caller flags and sets them from its compile-time codec.
 
 ```cpp
 bcsv::Layout layout;
@@ -194,10 +194,10 @@ is written from `VERSION.txt` at configure time.
 
 | Group | Targets |
 |---|---|
-| Tests | `bcsv_gtest`, `test_c_api`, `test_row_api`, `test_c_api_full`, `test_c_api_defects_1520` |
+| Tests | `bcsv_gtest`, `test_c_api`, `test_row_api`, `test_c_api_full`, `test_c_api_defects_1520`, `test_c_api_matrix` |
 | CLI tools (12) | `csv2bcsv`, `bcsv2csv`, `bcsvHead`, `bcsvTail`, `bcsvHeader`, `bcsvSampler`, `bcsvGenerator`, `bcsvValidate`, `bcsvRepair`, `bcsvCompare`, `bcsvCast`, `bcsvConvert` |
 | Examples (11) | `quickstart`, `example`, `example_static`, `example_zoh`, `example_zoh_static`, `example_delta`, `example_direct_access`, `example_error_handling`, `c_api_vectorized_example`, `visitor_examples`, `example_sampler` |
-| Benchmarks | `bench_macro_datasets`, `bench_generate_csv`, `bench_codec_compare`, `bench_micro_types`, `bench_micro_bitset`, `bench_direct_access`, `bench_c_api`, `bench_sampler` (micro group behind `BCSV_BUILD_MICRO_BENCHMARKS`), `bench_external_csv` (optional), `bench_external_parquet` (optional) |
+| Benchmarks | `bench_macro_datasets`, `bench_generate_csv`, `bench_codec_compare`, `bench_micro_types`, `bench_micro_bitset`, `bench_direct_access`, `bench_c_api`, `bench_gate_workloads`, `bench_sampler` (micro group behind `BCSV_BUILD_MICRO_BENCHMARKS`), `bench_external_csv` (optional), `bench_external_parquet` (optional) |
 | Shared library | `bcsv_c_api` → `libbcsv_c_api.so`/`.dylib` (Unix build dir) or `bin/bcsv_c_api.dll` (Windows) |
 
 Executables land in `build/<preset>/bin/` (or `build/bin/` for a plain

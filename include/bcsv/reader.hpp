@@ -70,7 +70,7 @@ namespace bcsv {
         // Shut down codecs BEFORE closing the stream.  The batch file codec
         // owns a background thread that may still be reading from stream_;
         // closing the stream first would cause a use-after-close SIGSEGV.
-        // (Writer::close() already has the correct ordering.)   [LIB-4 fix]
+        // (Writer::close() already has the correct ordering.)
         file_codec_.destroy();
         row_codec_.destroy();  // Deletes inner codec; inner codec's destructor releases the structural lock
         stream_.close();
@@ -280,7 +280,7 @@ namespace bcsv {
             startPacket();
         }
 
-        // Deserialize row via row codec (Item 11)
+        // Deserialize row via row codec
         row_codec_.deserialize(rowRawData, row_);
         row_pos_++;
         return true;
