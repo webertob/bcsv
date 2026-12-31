@@ -228,6 +228,35 @@ TEST_F(ZstdPacketsTest, HostileFrames) {
     EXPECT_NE(readRows(path).error.find("packet size limit"), std::string::npos) << readRows(path).error;
 }
 
+// The checksum is right, so only the missing end marker tells. It was taken for the end of the file, and the packets behind it were lost.
+TEST_F(ZstdPacketsTest, APacketWithoutEndMarkerIsDamage) {
+    constexpr size_t MARKER = 5;
+    const fs::path path = file("marker.bcsv");
+    write<WriterFlat<Layout>>(path, ZSTD_BATCH, 1, 2);
+    const Bytes good = readFile(path);
+    const auto sizes = static_cast<size_t>(footerOf(path).packetIndex()[0].byte_offset) + sizeof(PacketHeader);
+    ByteBuffer payload(loadLE(good, sizes, 4));
+    BlockCodec::decompress(BlockAlgorithm::ZSTD,
+                           std::as_bytes(std::span(good)).subspan(sizes + 8, loadLE(good, sizes + 4, 4)), payload);
+    payload.resize(payload.size() - MARKER);
+    const ByteBuffer block = frame("20" + bcsv_test::toHex(std::vector{static_cast<std::byte>(payload.size())}), payload);
+
+    Bytes bytes = truncate(good, sizes);
+    const auto append = [&](const auto& value) {
+        const auto* p = reinterpret_cast<const uint8_t*>(&value);
+        bytes.insert(bytes.end(), p, p + sizeof(value));
+    };
+    append(static_cast<uint32_t>(payload.size()));
+    append(static_cast<uint32_t>(block.size()));
+    for (const std::byte b : block) append(b);
+    append(uint64_t{Checksum::compute(payload.data(), payload.size())});
+    writeFile(path, bytes);
+
+    const ReadResult read = readRows(path);
+    EXPECT_EQ(read.rows, 2u);
+    EXPECT_NE(read.error.find("without terminator"), std::string::npos) << read.error;
+}
+
 TEST_F(ZstdPacketsTest, TheFlagDecidesHowABlockIsRead) {
     const fs::path path = file("flag.bcsv");
     for (const FileFlags flags : {LZ4_BATCH, ZSTD_BATCH}) {
