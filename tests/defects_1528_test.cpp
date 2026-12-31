@@ -18,9 +18,11 @@
 #include <iterator>
 #include <limits>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "test_temp_utils.h"
 
@@ -37,11 +39,22 @@ struct EmptySecondRow {
         return {buffer.data(), 0};
     }
 };
+
+/// Zero-order-hold or delta rows, but only the first packet starts anew.
+template<typename Codec>
+struct OnlyOnePacket {
+    Codec codec;
+    bool started = false;
+    template<typename LayoutType> void setup(const LayoutType& layout) { codec.setup(layout); }
+    void reset() noexcept { if (!std::exchange(started, true)) codec.reset(); }
+    template<typename RowType> std::span<std::byte> serialize(const RowType& row, bcsv::ByteBuffer& buffer) { return codec.serialize(row, buffer); }
+};
 } // namespace
 
 template<> struct bcsv::RowCodecFileFlags<EmptySecondRow> {
     static constexpr FileFlags value = FileFlags::DELTA_ENCODING;
 };
+template<typename Codec> struct bcsv::RowCodecFileFlags<OnlyOnePacket<Codec>> : bcsv::RowCodecFileFlags<Codec> {};
 
 namespace {
 
@@ -278,5 +291,178 @@ TEST_F(Defects1528Test, LayoutsWithoutColumnsAreCompatible) {
     EXPECT_TRUE(none.isCompatible(a));
     EXPECT_TRUE(a.isCompatible(none));
 }
+
+// Rows for the tests of the row decoders, with a dynamic and with a static layout.
+using MixedStatic = LayoutStatic<int32_t, std::string, bool, double, std::string>;
+
+Layout mixedLayout() {
+    return Layout({{"i", ColumnType::INT32}, {"s", ColumnType::STRING}, {"b", ColumnType::BOOL},
+                   {"d", ColumnType::DOUBLE}, {"t", ColumnType::STRING}});
+}
+
+template<typename RowType>
+void fillMixed(RowType& row, int32_t i, const std::string& text) {
+    row.set(0, i);
+    row.set(1, text);
+    row.set(2, true);
+    row.set(3, 1.5);
+    row.set(4, std::string("end"));
+}
+
+/// The row as a copy of what the codec writes.
+template<typename Codec, typename RowType>
+std::vector<std::byte> encoded(Codec& codec, const RowType& row) {
+    ByteBuffer buffer;
+    const auto bytes = codec.serialize(row, buffer);
+    return {bytes.begin(), bytes.end()};
+}
+
+template<typename Codec, typename LayoutType>
+void expectBytesLeftOverRefused(const LayoutType& layout) {
+    typename LayoutType::RowType row(layout), out(layout);
+    Codec encoder, decoder;
+    encoder.setup(layout);
+    decoder.setup(layout);
+    for (int i = 0; i < 4; ++i) {   // not only the first row of a packet
+        fillMixed(row, i * 1000, "text " + std::to_string(i));
+        const auto bytes = encoded(encoder, row);
+        auto longer = bytes;
+        longer.push_back(std::byte{0});
+        Codec other = decoder;
+        EXPECT_THROW(other.deserialize(longer, out), std::runtime_error) << "row " << i;
+        ASSERT_NO_THROW(decoder.deserialize(bytes, out)) << "row " << i;
+        EXPECT_EQ(out.template get<int32_t>(0), i * 1000);
+        EXPECT_EQ(out.template get<std::string>(1), "text " + std::to_string(i));
+        EXPECT_EQ(out.template get<std::string>(4), "end");
+    }
+}
+
+// They were ignored, so that a damaged column type gave wrong values without an error.
+TEST_F(Defects1528Test, RowWithBytesLeftOver) {
+    const Layout layout = mixedLayout();
+    const MixedStatic fixed({"i", "s", "b", "d", "t"});
+    { SCOPED_TRACE("flat");         expectBytesLeftOverRefused<RowCodecFlat001<Layout>>(layout); }
+    { SCOPED_TRACE("zoh");          expectBytesLeftOverRefused<RowCodecZoH001<Layout>>(layout); }
+    { SCOPED_TRACE("delta");        expectBytesLeftOverRefused<RowCodecDelta002<Layout>>(layout); }
+    { SCOPED_TRACE("static flat");  expectBytesLeftOverRefused<RowCodecFlat001<MixedStatic>>(fixed); }
+    { SCOPED_TRACE("static zoh");   expectBytesLeftOverRefused<RowCodecZoH001<MixedStatic>>(fixed); }
+    { SCOPED_TRACE("static delta"); expectBytesLeftOverRefused<RowCodecDelta002<MixedStatic>>(fixed); }
+}
+
+// Up to 1.5.9 a flat row with a string above 65535 bytes had the length and the bytes of the cut
+// string, but the size of the whole one. Such files are good.
+template<typename LayoutType>
+void readsOldRowWithLongString(const LayoutType& layout) {
+    typename LayoutType::RowType row(layout), out(layout);
+    RowCodecFlat001<LayoutType> codec;
+    codec.setup(layout);
+    fillMixed(row, 7, std::string(MAX_STRING_LENGTH, 'x'));
+    auto bytes = encoded(codec, row);
+    bytes.resize(bytes.size() + 5000);
+    ASSERT_NO_THROW(codec.deserialize(bytes, out));
+    EXPECT_EQ(out.template get<std::string>(1), std::string(MAX_STRING_LENGTH, 'x'));
+    EXPECT_EQ(out.template get<std::string>(4), "end");
+}
+
+TEST_F(Defects1528Test, OldFlatRowWithALongString) {
+    { SCOPED_TRACE("dynamic"); readsOldRowWithLongString(mixedLayout()); }
+    { SCOPED_TRACE("static");  readsOldRowWithLongString(MixedStatic({"i", "s", "b", "d", "t"})); }
+}
+
+// The cell kept its value from the packet before, or whatever read(index) had read last.
+template<typename Codec, typename LayoutType>
+void expectPartialFirstRowRefused(const std::string& path, const LayoutType& layout) {
+    Writer<LayoutType, OnlyOnePacket<Codec>> writer(layout);
+    ASSERT_TRUE(writer.open(path, true, 0, 64, FileFlags::NONE)) << writer.getErrorMsg();
+    for (int i = 0; i < 6; ++i) {
+        fillMixed(writer.row(), i, "constant");
+        writer.writeRow();
+        if (i == 2) writer.flush();
+    }
+    writer.close();
+
+    Reader<LayoutType> reader;
+    ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+    for (int i = 0; i < 3; ++i) ASSERT_TRUE(reader.readNext());
+    for (int i = 3; i < 6; ++i) EXPECT_THROW(reader.readNext(), std::runtime_error) << i;
+    EXPECT_FALSE(reader.readNext());
+    EXPECT_FALSE(reader.getErrorMsg().empty());
+
+    ReaderDirectAccess<LayoutType> direct;
+    ASSERT_TRUE(direct.open(path)) << direct.getErrorMsg();
+    ASSERT_TRUE(direct.read(2)) << direct.getErrorMsg();
+    EXPECT_FALSE(direct.read(3));
+    EXPECT_FALSE(direct.read(5));
+    EXPECT_TRUE(direct.read(1)) << direct.getErrorMsg();
+}
+
+TEST_F(Defects1528Test, FirstRowOfAPacketWithoutAllCells) {
+    const Layout layout = mixedLayout();
+    const MixedStatic fixed({"i", "s", "b", "d", "t"});
+    { SCOPED_TRACE("zoh");          expectPartialFirstRowRefused<RowCodecZoH001<Layout>>(file("z.bcsv"), layout); }
+    { SCOPED_TRACE("delta");        expectPartialFirstRowRefused<RowCodecDelta002<Layout>>(file("d.bcsv"), layout); }
+    { SCOPED_TRACE("static zoh");   expectPartialFirstRowRefused<RowCodecZoH001<MixedStatic>>(file("zs.bcsv"), fixed); }
+    { SCOPED_TRACE("static delta"); expectPartialFirstRowRefused<RowCodecDelta002<MixedStatic>>(file("ds.bcsv"), fixed); }
+}
+
+#ifdef BCSV_HAS_BATCH_CODEC
+/// A batch packet with this payload, all checksums right.
+std::string batchPacket(uint64_t firstRow, const std::string& payload) {
+    std::string block(static_cast<size_t>(LZ4_compressBound(static_cast<int>(payload.size()))), '\0');
+    block.resize(static_cast<size_t>(LZ4_compress_default(payload.data(), block.data(), static_cast<int>(payload.size()),
+                                                          static_cast<int>(block.size()))));
+    std::ostringstream os;
+    PacketHeader::write(os, firstRow);
+    for (const uint32_t size : {static_cast<uint32_t>(payload.size()), static_cast<uint32_t>(block.size())}) {
+        os.write(reinterpret_cast<const char*>(&size), sizeof(size));
+    }
+    os << block;
+    const uint64_t checksum = Checksum::compute(payload.data(), payload.size());
+    os.write(reinterpret_cast<const char*>(&checksum), sizeof(checksum));
+    return os.str();
+}
+
+// It counted as the end of the file, and the packets behind it were dropped without an error.
+// If it ended inside a row length, readNext() threw the same exception forever.
+TEST_F(Defects1528Test, BatchPacketWithoutEndMarker) {
+    Layout layout;
+    layout.addColumn({"a", ColumnType::INT32});
+    WriterFlat<Layout> writer(layout);
+    ASSERT_TRUE(writer.open(file("head.bcsv"), true, 1, 64, FileFlags::BATCH_COMPRESS)) << writer.getErrorMsg();
+    writer.close();
+    std::string head = bytes(file("head.bcsv"));
+    head.resize(head.rfind("BIDX"));
+
+    auto lengthOf = [](uint64_t value) {
+        ByteBuffer buffer;
+        vleEncode<uint64_t, true>(value, buffer);
+        return std::string(reinterpret_cast<const char*>(buffer.data()), buffer.size());
+    };
+    const std::string rows = lengthOf(4) + "abcd" + lengthOf(4) + "efgh";
+    const std::string end = lengthOf(PCKT_TERMINATOR);
+    ASSERT_GT(end.size(), 1u);
+
+    struct Case { const char* name; std::string broken; bool last; };
+    for (const Case& c : {Case{"no marker", rows, false}, Case{"cut length", rows + end.substr(0, 1), false},
+                          Case{"last, no marker", rows, true}, Case{"last, cut length", rows + end.substr(0, 1), true}}) {
+        SCOPED_TRACE(c.name);
+        std::ofstream(file("p.bcsv"), std::ios::binary)
+            << head << batchPacket(0, c.last ? rows + end : c.broken) << batchPacket(2, c.last ? c.broken : rows + end);
+        Reader<Layout> reader;
+        ASSERT_TRUE(reader.open(file("p.bcsv"))) << reader.getErrorMsg();
+        for (int i = 0; i < (c.last ? 4 : 2); ++i) ASSERT_TRUE(reader.readNext()) << i;
+        EXPECT_THROW(reader.readNext(), std::runtime_error);
+        EXPECT_FALSE(reader.readNext());   // the packet is over: nothing more to throw for
+        EXPECT_FALSE(reader.getErrorMsg().empty());
+    }
+
+    std::ofstream(file("good.bcsv"), std::ios::binary) << head << batchPacket(0, rows + end) << batchPacket(2, rows + end);
+    Reader<Layout> reader;
+    ASSERT_TRUE(reader.open(file("good.bcsv"))) << reader.getErrorMsg();
+    for (int i = 0; i < 4; ++i) ASSERT_TRUE(reader.readNext()) << i;
+    EXPECT_FALSE(reader.readNext());
+    EXPECT_TRUE(reader.getErrorMsg().empty()) << reader.getErrorMsg();
+}
+#endif
 
 } // namespace

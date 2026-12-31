@@ -438,6 +438,36 @@ inline void noteIfInterrupted(const std::string& path, const bcsv::Reader<bcsv::
     }
 }
 
+// ── VOID columns ──────────────────────────────────────────────────
+
+/// The columns that have a value, as runs of (first, count). A VOID column has none, and
+/// Row::visitConst() throws for it.
+using ColumnRuns = std::vector<std::pair<size_t, size_t>>;
+
+inline ColumnRuns columnsWithValue(const bcsv::Layout& layout) {
+    ColumnRuns runs;
+    for (size_t i = 0; i < layout.columnCount(); ++i) {
+        if (layout.columnType(i) == bcsv::ColumnType::VOID) continue;
+        if (runs.empty() || runs.back().first + runs.back().second != i) runs.emplace_back(i, 0);
+        ++runs.back().second;
+    }
+    return runs;
+}
+
+template<typename Visitor>
+void visitValues(const bcsv::Row& row, const ColumnRuns& runs, Visitor&& visitor) {
+    for (const auto& [first, count] : runs) row.visitConst(first, visitor, count);
+}
+
+/// The layout of the CSV output for `layout`: a VOID column becomes one of empty strings.
+inline bcsv::Layout csvLayout(const bcsv::Layout& layout) {
+    bcsv::Layout csv = layout.clone();
+    for (size_t i = 0; i < csv.columnCount(); ++i) {
+        if (csv.columnType(i) == bcsv::ColumnType::VOID) csv.setColumnType(i, bcsv::ColumnType::STRING);
+    }
+    return csv;
+}
+
 // ── JSON string escaping ──────────────────────────────────────────
 
 /// A string as a JSON string literal, including the surrounding quotes.

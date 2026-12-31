@@ -84,6 +84,7 @@ public:
         , off_double_(other.off_double_)
         , off_string_(other.off_string_)
         , first_row_in_packet_(other.first_row_in_packet_)
+        , first_row_to_decode_(other.first_row_to_decode_)
     {}
 
     RowCodecZoH001& operator=(const RowCodecZoH001& other) {
@@ -108,6 +109,7 @@ public:
             off_double_ = other.off_double_;
             off_string_ = other.off_string_;
             first_row_in_packet_ = other.first_row_in_packet_;
+            first_row_to_decode_ = other.first_row_to_decode_;
             guard_ = std::move(newGuard);
         }
         return *this;
@@ -166,7 +168,8 @@ private:
     std::vector<uint32_t> off_double_;
     std::vector<uint32_t> off_string_;
 
-    bool first_row_in_packet_{true};
+    bool first_row_in_packet_{true};            // serialize()
+    mutable bool first_row_to_decode_{true};    // deserialize()
 
     // ── Helpers ─────────────────────────────────────────────────────────
 
@@ -267,7 +270,8 @@ public:
 private:
     const LayoutType* layout_{nullptr};
     mutable Bitset<COLUMN_COUNT> row_header_;   // Row header (bool values + change flags)
-    bool first_row_in_packet_{true};
+    bool first_row_in_packet_{true};            // serialize()
+    mutable bool first_row_to_decode_{true};    // deserialize()
 
     // Local prev-row copy for change detection (tuple-based storage)
     std::tuple<ColumnTypes...> prev_data_;

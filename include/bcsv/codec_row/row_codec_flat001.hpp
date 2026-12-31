@@ -18,6 +18,7 @@
 
 #include "row_codec_flat001.h"
 #include "../row.h"
+#include "row_checks.h"
 
 #include <algorithm>
 #include <cassert>
@@ -179,6 +180,7 @@ inline void RowCodecFlat001<LayoutType>::deserialize(
             wire_off += cell.size;
         }
     }
+    if (pay_off != buffer.size()) [[unlikely]] detail::checkFlatRest(*this, buffer);
 }
 
 
@@ -281,6 +283,7 @@ inline void RowCodecFlat001<LayoutStatic<ColumnTypes...>>::deserialize(
     size_t lenOff  = ROW_HEADER_SIZE + WIRE_DATA_SIZE;
     size_t payOff  = WIRE_FIXED_SIZE;
     deserializeElements<0>(buffer, row, boolIdx, dataOff, lenOff, payOff);
+    if (payOff != buffer.size()) [[unlikely]] detail::checkFlatRest(*this, buffer);
 }
 
 template<typename... ColumnTypes>
