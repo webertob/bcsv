@@ -411,3 +411,29 @@ jobs:
             ${{ matrix.build-dir }}/bin/bcsv_c_api.dll
           if-no-files-found: warn
           retention-days: 3
+
+  # Temporary: the wheel tests of Windows ARM64, with the failures as annotations.
+  winarm-python:
+    name: Windows ARM64 python tests (diagnostic)
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: |
+          pip install pytest pandas numpy
+          pip install ./python
+      - name: Test
+        shell: bash
+        run: |
+          python -m pytest python/tests -q --tb=short -p no:cacheprovider > test.log 2>&1 && exit 0
+          rc=$?
+          join() { cut -c1-110 | awk '{printf "%s%%0A", $0}'; }
+          echo "::error title=failed::$(grep -E '^FAILED|^ERROR| passed| failed' test.log | head -30 | join)"
+          echo "::error title=why::$(grep -E '^E |^___|Fatal|fault' test.log | head -40 | join)"
+          echo "::error title=tail::$(tail -30 test.log | join)"
+          exit $rc
