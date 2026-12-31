@@ -99,6 +99,8 @@ reads which file: [docs/MIGRATION_1.6.md](docs/MIGRATION_1.6.md). The format:
 - **`bcsvCast`** without a SPEC leaves a `FLOAT` column `FLOAT` where the integer
   type would be larger.
 - **`Reader::open()`** reads and checks the footer; `hasFooter()` tells the result.
+- **Faster:** `CsvWriter` writes text columns faster (same output), and reading
+  the rows of packet files is faster.
 - `FileCodecPacketLZ4Batch001` is now `FileCodecPacketBatch001`; the old name is
   an alias.
 
