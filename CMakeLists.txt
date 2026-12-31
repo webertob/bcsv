@@ -417,6 +417,19 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME AND BUILD_TESTS)
     target_include_directories(test_c_api_defects_1520 PRIVATE ${PROJECT_SOURCE_DIR})
     add_test(NAME test_c_api_defects_1520 COMMAND test_c_api_defects_1520)
 
+    # The C side of the cross-language matrix (tests/matrix/README.md).
+    add_executable(test_c_api_matrix tests/bcsv_c_api_matrix_test.c)
+    target_link_libraries(test_c_api_matrix bcsv_c_api $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:m>)
+    target_include_directories(test_c_api_matrix PRIVATE ${PROJECT_SOURCE_DIR})
+    target_compile_definitions(test_c_api_matrix PRIVATE
+        BCSV_MATRIX_DIR="${PROJECT_SOURCE_DIR}/tests/matrix"
+        BCSV_GOLDEN_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/golden/data"
+        $<$<BOOL:${BCSV_ENABLE_ZSTD}>:BCSV_HAS_ZSTD=1>)
+    set_target_properties(test_c_api_matrix PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+    if(BCSV_ENABLE_BATCH_CODEC AND BCSV_ENABLE_ZSTD)   # reads files of every codec
+        add_test(NAME test_c_api_matrix COMMAND test_c_api_matrix)
+    endif()
+
     # Export-surface tripwire (docs/adr/0007). Script mode; ELF hosts only.
     if(NOT MSVC AND NOT APPLE)
         add_test(NAME bcsv_c_api_export_surface
