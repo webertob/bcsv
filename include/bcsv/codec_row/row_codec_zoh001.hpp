@@ -17,6 +17,7 @@
 
 #include "row_codec_zoh001.h"
 #include "../row.h"
+#include "row_checks.h"
 
 #include <algorithm>
 #include <cstring>
@@ -78,6 +79,7 @@ void RowCodecZoH001<LayoutType>::setup(const LayoutType& layout) {
 template<typename LayoutType>
 void RowCodecZoH001<LayoutType>::reset() noexcept {
     first_row_in_packet_ = true;
+    first_row_to_decode_ = true;
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -334,6 +336,12 @@ void RowCodecZoH001<LayoutType>::deserialize(
         }
         ++head_idx;
     }
+
+    if (first_row_to_decode_) [[unlikely]] {
+        detail::requireAllCells(row_header_, bool_count_, head_idx);
+        first_row_to_decode_ = false;
+    }
+    if (data_offset != buffer.size()) [[unlikely]] detail::throwBytesLeftOver();
 }
 
 
@@ -351,6 +359,7 @@ void RowCodecZoH001<LayoutStatic<ColumnTypes...>>::setup(const LayoutType& layou
 template<typename... ColumnTypes>
 void RowCodecZoH001<LayoutStatic<ColumnTypes...>>::reset() noexcept {
     first_row_in_packet_ = true;
+    first_row_to_decode_ = true;
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -565,6 +574,12 @@ void RowCodecZoH001<LayoutStatic<ColumnTypes...>>::deserialize(
 
     auto dataBuffer = buffer.subspan(row_header_.sizeBytes());
     deserializeInOrder<0>(row, dataBuffer, row_header_);
+
+    if (first_row_to_decode_) [[unlikely]] {
+        detail::requireAllCells(row_header_, BOOL_COUNT, COLUMN_COUNT);
+        first_row_to_decode_ = false;
+    }
+    if (!dataBuffer.empty()) [[unlikely]] detail::throwBytesLeftOver();
 }
 
 // ────────────────────────────────────────────────────────────────────────────

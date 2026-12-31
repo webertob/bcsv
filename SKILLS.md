@@ -119,6 +119,7 @@ manual builds must supply both (see `README.md` § Installation).
 | `codec_row/row_codec_delta002.h` / `.hpp` | `RowCodecDelta002<>` — delta + VLE codec (default) |
 | `codec_row/row_codec_delta003.h` / `.hpp` | `RowCodecDelta003<>` — like Delta002, but idle columns cost nothing |
 | `codec_row/delta_primitives.h` | Arithmetic and bit access of the delta codecs (internal) |
+| `codec_row/row_checks.h` | Checks of the row decoders for malformed rows (internal) |
 | `codec_row/row_codec_dispatch.h` | `RowCodecDispatch<>` — runtime codec selection for Reader (type-erased heap context + function pointers) |
 | `codec_file/file_codec_concept.h` | FileCodec concept + sentinels |
 | `codec_file/file_codec_dispatch.h` | `FileCodecDispatch` — runtime selection for Reader/Writer |

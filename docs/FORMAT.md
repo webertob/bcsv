@@ -191,10 +191,11 @@ ZOH001 row  := head | cells
 - **FLAT001.** `bits`: the values of the BOOL columns, one bit each, filled up to whole bytes. `scalars`: the values of all other columns that are not STRING. Everything is in **column order**.
 - **ZOH001.** `head` has first the values of the BOOL columns, one bit each in column order, then one bit per slot, 1 = changed, in **slot order** (7.1), then one bit
   per VOID column, which means nothing (writers set it); it is filled up to whole bytes.
-  `cells`: the new values of the changed slots, in the same order; a string is `u16 length | bytes`. In the first row of a packet all slots count as changed. A row that equals the one before
+  `cells`: the new values of the changed slots, in the same order; a string is `u16 length | bytes`. In the first row of a packet all slots are changed; reject it otherwise. A row that equals the one before
   has length 0. A row in which only a BOOL column changes has a head without changed slots.
 
-A row ends with its last cell. The fill bits are 0.
+A row ends with its last cell. Reject bytes left over, except in a FLAT001 row in which a string has the length 65535: up to 1.5.9, a row with a longer string held the first 65535 bytes of it, but was
+as long as with the whole string. The fill bits are 0; readers do not check them.
 
 ### 6.2 Where the data end
 
@@ -206,7 +207,7 @@ A row ends with its last cell. The fill bits are 0.
 
 A zero byte is a row of length 0. So in a ZOH001 stream, and behind the rows of a cut row-framed ZOH001 packet, such zero bytes cannot be told from repeated rows, and are read as such.
 
-Everything else is damage and must be reported: what is all there but does not match its checksum; a packet that is cut although another packet or a footer follows; zero bytes where a row or the end
+Everything else is damage and must be reported: what is all there but does not match its checksum or this description, such as a batch packet without its end marker; a packet that is cut although another packet or a footer follows; zero bytes where a row or the end
 marker of a packet should be; other bytes where a packet or footer should start.
 
 ## 7. Row encoding DELTA003
@@ -297,7 +298,7 @@ row := head | cells of the numeric slots | ( u16 length | bytes ) of each change
 ```
 
 `head`: one bit per BOOL column, one code per numeric slot, one bit per STRING column (1 = changed), all in slot order and filled up with 0 bits to whole bytes. State at the start of a packet: previous
-values 0, gradients 0. In the first row all strings count as changed.
+values 0, gradients 0. In the first row all strings are changed; reject it otherwise, and any row with bytes left over.
 
 The gradient of the first row is not used: code 1 occurs only from the third row of a packet on.
 

@@ -87,7 +87,9 @@ a program that goes on after the exception gets an exception for every further r
 until the next packet starts, never a wrong value; if the data ends first, `readNext()`
 returns false with an error message. In stream mode there are no packets:
 the rest of the file is lost, except with the flat row codec at compression level 0,
-where each row stands alone. `ReaderDirectAccess::read(index)` recovers by itself.
+where each row stands alone. A batch packet that does not match its checksum or has no
+end marker also ends the reading: one exception, then false with an error message.
+`ReaderDirectAccess::read(index)` recovers by itself.
 
 `readNext()` cannot continue after `read(index)` has loaded a packet (both use one
 stream): it returns false with an error message. Open the file again, or read on by index.
