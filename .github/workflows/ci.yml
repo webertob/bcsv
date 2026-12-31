@@ -279,6 +279,7 @@ jobs:
           join() { cut -c1-300 | awk '{printf "%s%%0A", $0}'; }
           echo "::error title=failed-tests::$(sed -n '/tests passed,/,$p' test.log | head -60 | join)"
           ctest --test-dir ${{ matrix.build-dir }} --rerun-failed --output-on-failure --timeout 300 > rerun.log 2>&1 || true
+          echo "::error title=pytest::$(grep -E '^FAILED|^E ' rerun.log | head -40 | cut -c1-90 | join)"
           echo "::error title=details::$(grep -v '^ *Start' rerun.log | head -150 | join)"
           exit $rc
 
@@ -394,6 +395,7 @@ jobs:
           join() { cut -c1-300 | awk '{printf "%s%%0A", $0}'; }
           echo "::error title=failed-tests::$(sed -n '/tests passed,/,$p' test.log | head -60 | join)"
           ctest --test-dir ${{ matrix.build-dir }} --rerun-failed --output-on-failure --timeout 300 > rerun.log 2>&1 || true
+          echo "::error title=pytest::$(grep -E '^FAILED|^E ' rerun.log | head -40 | cut -c1-90 | join)"
           echo "::error title=details::$(grep -v '^ *Start' rerun.log | head -150 | join)"
           exit $rc
 
