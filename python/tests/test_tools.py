@@ -55,7 +55,7 @@ def test_reports_bcsv_version():
 @needs_tools
 def test_csv_roundtrip_via_tools(tmp_path):
     csv_in = tmp_path / "in.csv"
-    csv_in.write_text("id,value\n1,1.5\n2,2.5\n3,3.5\n")
+    csv_in.write_text("id,value\n1,1.5\n2,2.5\n3,3.5\n", encoding="utf-8")
     bcsv_path = tmp_path / "data.bcsv"
     csv_out = tmp_path / "out.csv"
 
@@ -63,7 +63,7 @@ def test_csv_roundtrip_via_tools(tmp_path):
     header = tools.run("bcsvHeader", bcsv_path).stdout
     assert "Columns: 2" in header
     tools.run("bcsv2csv", bcsv_path, csv_out)
-    assert csv_out.read_text().count("\n") == 4  # header + 3 rows
+    assert csv_out.read_text(encoding="utf-8").count("\n") == 4  # header + 3 rows
 
     # And the library reads what the tool wrote.
     reader = pybcsv.ReaderDirectAccess()

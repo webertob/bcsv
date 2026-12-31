@@ -24,13 +24,13 @@ def run_tool(tool_path: Path, *args: str, check: bool = True,
 
 def csv_rows(path: Path) -> int:
     """Count data rows (excluding header) in a CSV file."""
-    lines = path.read_text().strip().splitlines()
+    lines = path.read_text(encoding="utf-8").strip().splitlines()
     return max(0, len(lines) - 1)
 
 
 def csv_cell(path: Path, row: int, col: int) -> str:
     """Extract a cell value. row and col are 1-based; row 1 = first data row."""
-    with open(path, newline='') as f:
+    with open(path, newline='', encoding="utf-8") as f:
         reader = csv.reader(f)
         for i, fields in enumerate(reader):
             if i == row:  # row 1 data = line index 1 (header is index 0)
@@ -40,7 +40,7 @@ def csv_cell(path: Path, row: int, col: int) -> str:
 
 def csv_header_col1(path: Path) -> str:
     """Return the first column name from the header."""
-    with open(path, newline='') as f:
+    with open(path, newline='', encoding="utf-8") as f:
         reader = csv.reader(f)
         header = next(reader)
         return header[0].strip()
@@ -53,7 +53,7 @@ def csv_normalize(path: Path) -> str:
     (e.g. 31.0 → 31), which is valid BCSV round-trip behaviour.
     """
     lines = []
-    with open(path, newline='') as f:
+    with open(path, newline='', encoding="utf-8") as f:
         reader = csv.reader(f)
         for row in reader:
             normalized = []
@@ -94,4 +94,4 @@ def expect_fail(tool_path: Path, *args: str, timeout: float = 30) -> bool:
 
 def line_count(path: Path) -> int:
     """Count total lines in a file."""
-    return len(path.read_text().strip().splitlines())
+    return len(path.read_text(encoding="utf-8").strip().splitlines())

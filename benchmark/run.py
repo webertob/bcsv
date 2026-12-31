@@ -73,7 +73,7 @@ from operator_summary import print_operator_summary
 def _run_report(out_dir: Path) -> bool:
     """Invoke ``report.py``; it finds the baseline and the lane results itself."""
     cmd = [sys.executable, str(Path(__file__).resolve().parent / "report.py"), str(out_dir), "--summary-only"]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
     if result.returncode != 0:
         print(f"ERROR: report generation failed: {(result.stderr or result.stdout).strip()}", file=sys.stderr)
     return result.returncode == 0
@@ -81,7 +81,7 @@ def _run_report(out_dir: Path) -> bool:
 
 def _run_shell(cmd, cwd=None):
     """Run a command, raise on failure, return stdout."""
-    result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8")
     if result.returncode != 0:
         raise RuntimeError(
             f"Command failed ({result.returncode}): {' '.join(str(c) for c in cmd)}\n"
@@ -106,7 +106,7 @@ def _run_python_lane(root: Path, out_dir: Path, size_token: str) -> Path:
     interpreter = str(python_exe) if python_exe.exists() else sys.executable
     target = out_dir / "py_macro_results.json"
     cmd = [interpreter, str(script), f"--size={size_token}", f"--output={target}"]
-    result = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True)
+    result = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, encoding="utf-8")
     (out_dir / "python_bench_stdout.log").write_text(result.stdout or "", encoding="utf-8")
     (out_dir / "python_bench_stderr.log").write_text(result.stderr or "", encoding="utf-8")
     if result.returncode != 0:
@@ -126,7 +126,8 @@ def _run_csharp_lane(root: Path, out_dir: Path, size_token: str) -> Path:
 
     framework = None
     try:
-        info = subprocess.run(["dotnet", "--list-runtimes"], capture_output=True, text=True, check=False)
+        info = subprocess.run(["dotnet", "--list-runtimes"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", check=False)
         text = info.stdout or ""
         if "Microsoft.NETCore.App 8." in text:
             framework = "net8.0"
@@ -147,7 +148,8 @@ def _run_csharp_lane(root: Path, out_dir: Path, size_token: str) -> Path:
         existing = env.get("LD_LIBRARY_PATH", "")
         env["LD_LIBRARY_PATH"] = f"{lib_dir}:{existing}" if existing else str(lib_dir)
 
-    result = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, env=env)
+    result = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", env=env)
     (out_dir / "csharp_bench_stdout.log").write_text(result.stdout or "", encoding="utf-8")
     (out_dir / "csharp_bench_stderr.log").write_text(result.stderr or "", encoding="utf-8")
     if result.returncode != 0:
@@ -245,7 +247,7 @@ def _run_parquet_lane(executables: dict[str, Path], out_dir: Path, size_token: s
 
     try:
         result = subprocess.run(
-            cmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
+            cmd, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", timeout=timeout,
         )
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"Parquet benchmark lane timed out after {timeout}s")
@@ -396,7 +398,8 @@ def cmd_baseline(args) -> int:
 
     sha = _run_shell(["git", "rev-parse", "--short", args.git_ref + "^{commit}"], cwd=str(repo_root)).lower()
     harness = subprocess.run(["git", "show", f"{sha}:benchmark/src/bench_common.hpp"],
-                             cwd=str(repo_root), capture_output=True, text=True).stdout
+                             cwd=str(repo_root), capture_output=True, text=True,
+                             encoding="utf-8").stdout
     if "HARNESS_REVISION" not in harness:
         raise UsageError(f"{args.git_ref} has an older benchmark harness whose results cannot be compared. "
                          f"Use: python3 benchmark/compare_versions.py {args.git_ref} WIP")

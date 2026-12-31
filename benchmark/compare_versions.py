@@ -76,7 +76,7 @@ def resolve(spec: str, cache: Path) -> Version:
             raise ValueError(f"{tree} contains no include/bcsv")
         return Version(name, tree, {"path": str(tree)})
     result = subprocess.run(["git", "rev-parse", "--verify", "--quiet", spec + "^{commit}"],
-                            cwd=ROOT, capture_output=True, text=True)
+                            cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     if result.returncode != 0:
         raise ValueError(f"unknown git ref: {spec}")
     sha = result.stdout.strip()
@@ -102,7 +102,8 @@ def content_hash(paths: list[Path], extra: str) -> str:
 
 
 def compile_checked(cmd: list, log: Path) -> None:
-    result = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
+    result = subprocess.run([str(c) for c in cmd], capture_output=True, text=True,
+                            encoding="utf-8", errors="replace")
     log.write_text(" ".join(map(str, cmd)) + "\n" + result.stdout + result.stderr, encoding="utf-8")
     if result.returncode != 0:
         raise RuntimeError(f"compilation failed, see {log}:\n{result.stderr[:2000]}")
@@ -177,7 +178,8 @@ def measure(versions: list[Version], profiles: list[str], args, cpus: list[int])
                            f"--codec={args.codec}", f"--data={args.data}", "--quiet", f"--output={output}"]
                     if rep:
                         cmd.append("--no-validate")   # the files are the same in every repetition
-                    result = subprocess.run(pin_cmd(cmd, cpus), capture_output=True, text=True)
+                    result = subprocess.run(pin_cmd(cmd, cpus), capture_output=True, text=True,
+                                            encoding="utf-8")
                     payload = strip_non_ok_rows(load_json_dict(output))
                     if result.returncode != 0 or not payload.get("results"):
                         failures.append(f"{version.name}, {profile}, repetition {rep + 1}: "
@@ -269,7 +271,8 @@ def main() -> int:
     except ValueError as exc:
         parser.error(str(exc))
 
-    compiler = subprocess.run([CXX, "--version"], capture_output=True, text=True, check=True).stdout.splitlines()[0]
+    compiler = subprocess.run([CXX, "--version"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", check=True).stdout.splitlines()[0]
     print(f"Build with {compiler} (cache: {cache})", flush=True)
     # The control shares its binary with the baseline.
     unique = versions if args.no_control else versions[:-1]
@@ -283,7 +286,8 @@ def main() -> int:
     if not args.no_control:
         versions[-1].binary = versions[0].binary
 
-    known = subprocess.run([str(versions[0].binary), "--list"], capture_output=True, text=True, check=True).stdout.split()
+    known = subprocess.run([str(versions[0].binary), "--list"], capture_output=True, text=True,
+                           encoding="utf-8", check=True).stdout.split()
     profiles = [p.strip() for p in args.profiles.split(",") if p.strip()] or known
     if set(profiles) - set(known):
         parser.error(f"unknown profile(s): {', '.join(sorted(set(profiles) - set(known)))}")

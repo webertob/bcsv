@@ -62,6 +62,7 @@ set(TEST_SOURCES
     charconv_compat_test.cpp
     test_cast.cpp
     type_probe_test.cpp
+    json_escape_test.cpp
 )
 
 if(BCSV_ENABLE_STRESS_TESTS)
