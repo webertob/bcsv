@@ -342,13 +342,13 @@ def read_dataframe(filename: str,
             
             # Use astype with dictionary for vectorized conversion
             try:
-                df = df.astype(dtype_conversions, copy=False)  # copy=False avoids unnecessary copying
+                df = df.astype(dtype_conversions)
             except (ValueError, TypeError) as e:
                 warnings.warn(f"Could not convert dtypes in batch: {e}. Falling back to individual column conversion.", UserWarning)
                 # Fallback to individual column conversion
                 for col_name, target_dtype in dtype_conversions.items():
                     try:
-                        df[col_name] = df[col_name].astype(target_dtype, copy=False)
+                        df[col_name] = df[col_name].astype(target_dtype)
                     except (ValueError, TypeError) as e:
                         warnings.warn(f"Could not convert column '{col_name}' to {target_dtype}: {e}", UserWarning)
         else:
