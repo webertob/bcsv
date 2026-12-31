@@ -79,7 +79,10 @@ print(df["temperature"].min(), df["temperature"].max())
 All numbers are little-endian; floating-point numbers are IEEE 754. The three
 small floats need 1.6 ([details](API_OVERVIEW.md#small-floats)).
 
-In C, strings are NUL-terminated UTF-8.
+In C, strings are NUL-terminated UTF-8, and in C, C# and Unity a string cell ends at its
+first NUL, on reading and on writing. C++ and Python keep the NUL. A string that is not
+UTF-8 (C++ and C can store one) raises `UnicodeDecodeError` in pybcsv and reads with
+U+FFFD in C# and Unity.
 
 ## Special floating-point values
 

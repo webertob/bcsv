@@ -186,6 +186,11 @@ the API stays compatible.
 - **C#/Unity `BcsvLayout`:** on the layout of an open reader, `RemoveColumn()` and
   `Clear()` did nothing without an error. They now throw `BcsvException`, as
   `AddColumn()` and `SetColumnType()` do; to change the columns, change a `Clone()`.
+- **C#/Unity strings:** a string with a NUL inside moved the values of all following
+  rows of its column, without an error, in `BcsvColumns.ReadColumns()` and
+  `BcsvReader.ReadBatch()`; every row now has its own value, cut at its first NUL as
+  `GetString()` gives it. In Unity, `GetString()` of a string that is not UTF-8 ended
+  with `ExecutionEngineException`; it reads with U+FFFD, as in the NuGet package.
 - **Writer:** an `open()` that is refused (column names too long, a codec this
   build lacks) leaves an existing file as it is, creates neither file nor
   directory, and can be repeated.
