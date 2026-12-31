@@ -448,8 +448,8 @@ const bcsv::Metadata::Entry& metadata_entry(const_bcsv_metadata_t metadata, size
 }
 
 [[noreturn]] void metadata_type_error(const bcsv::Metadata::Entry& entry) {
-    static constexpr const char* NAMES[] = {"null", "bool", "int64", "uint64", "double", "string", "json", "bytes"};
-    throw std::runtime_error("the value of '" + entry.first + "' has the type " + NAMES[entry.second.index()]);
+    throw std::runtime_error("the value of '" + entry.first + "' has the type " +
+                             bcsv::detail::METADATA_TYPE_NAMES[entry.second.index()]);
 }
 
 /// The value as T, which must be its exact type.

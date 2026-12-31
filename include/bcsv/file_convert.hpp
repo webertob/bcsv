@@ -99,6 +99,20 @@ namespace bcsv {
             }
         }
 
+        /// The end marker and checksum that close a packet whose rows are the bytes [rows, end), as its writer
+        /// appends them. Throws if the rows cannot be read.
+        inline std::string packetEnd(std::istream& is, uint64_t rows, uint64_t end) {
+            Checksum::Streaming hash;
+            forEachPiece(is, rows, end - rows, [&](const char* data, size_t count) { hash.update(data, count); });
+            char marker[sizeof(uint64_t)];
+            const size_t markerSize = vleEncode<uint64_t, true>(PCKT_TERMINATOR, marker, sizeof(marker));
+            hash.update(marker, markerSize);
+            const uint64_t checksum = hash.finalize();
+            std::string bytes(marker, markerSize);
+            bytes.append(reinterpret_cast<const char*>(&checksum), sizeof(checksum));
+            return bytes;
+        }
+
         /**
          * Checks all packets or rows with their checksums, and sets footer and end to the complete data.
          *
@@ -173,16 +187,8 @@ namespace bcsv {
             const uint64_t oldStart = source.header.headerSize();
             const uint64_t shift = size - oldStart;   // may wrap around
             forEachPiece(source.stream, oldStart, source.end - oldStart, put);
-            if (source.open_packet != 0) {   // finish it: end marker and checksum
-                Checksum::Streaming packet;
-                char marker[sizeof(uint64_t)];
-                const size_t markerSize = vleEncode<uint64_t, true>(PCKT_TERMINATOR, marker, sizeof(marker));
-                forEachPiece(source.stream, source.open_packet, source.end - source.open_packet,
-                             [&](const char* data, size_t count) { packet.update(data, count); });
-                packet.update(marker, markerSize);
-                const uint64_t checksum = packet.finalize();
-                put(marker, markerSize);
-                put(reinterpret_cast<const char*>(&checksum), sizeof(checksum));
+            if (source.open_packet != 0) {   // finish it
+                putText(packetEnd(source.stream, source.open_packet, source.end));
             }
             if (!isStream(source.fileCodec())) {
                 PacketIndex index = source.footer.packetIndex();

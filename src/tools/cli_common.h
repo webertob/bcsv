@@ -21,7 +21,6 @@
  *   - resolveCodecFlags()       — file codec string → FileFlags + compression level
  *   - printMetadata(), copyMetadata(), addMetadata() — header and footer metadata
  *   - writeViaTemp()            — write beside the target, then rename
- *   - VALID_FILE_CODECS / VALID_ROW_CODECS — canonical string lists
  *
  * Tools opt-in to specific helpers via ordinary #include.
  */
@@ -52,18 +51,11 @@
 #include <variant>
 #include <vector>
 #include <bcsv/bcsv.h>
+#include "../shared/json_escape.h"
 
 namespace bcsv_cli {
 
-// ── Canonical codec string constants ───────────────────────────────
-
-inline constexpr const char* VALID_FILE_CODECS[] = {
-    "packet_lz4_batch", "packet_zstd_batch", "packet_lz4", "packet", "stream_lz4", "stream"
-};
-
-inline constexpr const char* VALID_ROW_CODECS[] = {
-    "delta", "delta_sparse", "zoh", "flat"
-};
+// ── Default codecs (names: bcsv/codec_names.h) ──────────────────────
 
 #ifdef BCSV_HAS_BATCH_CODEC
 inline constexpr const char* DEFAULT_FILE_CODEC = "packet_lz4_batch";
@@ -448,29 +440,9 @@ inline void noteIfInterrupted(const std::string& path, const bcsv::Reader<bcsv::
 
 // ── JSON string escaping ──────────────────────────────────────────
 
-/// Escape a string as a JSON string literal (including the surrounding quotes).
+/// A string as a JSON string literal, including the surrounding quotes.
 inline std::string jsonStr(const std::string& s) {
-    std::string out = "\"";
-    for (char c : s) {
-        switch (c) {
-            case '"':  out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n";  break;
-            case '\r': out += "\\r";  break;
-            case '\t': out += "\\t";  break;
-            default:
-                if (static_cast<unsigned char>(c) < 0x20) {   // not allowed as it is
-                    out += "\\u00";
-                    out += "01"[c >> 4];
-                    out += "0123456789abcdef"[c & 15];
-                } else {
-                    out += c;
-                }
-                break;
-        }
-    }
-    out += '"';
-    return out;
+    return '"' + bcsv_shared::jsonEscape(s) + '"';
 }
 
 // ── Header and footer ─────────────────────────────────────────────
@@ -553,9 +525,7 @@ inline std::string metadataValue(const bcsv::MetadataValue& value) {
 
 /// The type of a metadata value, by the index of the variant.
 inline const char* metadataType(const bcsv::MetadataValue& value) {
-    static constexpr const char* NAMES[] = {"null", "bool", "int64", "uint64",
-                                            "double", "string", "json", "bytes"};
-    return NAMES[value.index()];
+    return bcsv::detail::METADATA_TYPE_NAMES[value.index()];
 }
 
 /// One line per pair: "  key (type) = value". Nothing is printed for no pairs.

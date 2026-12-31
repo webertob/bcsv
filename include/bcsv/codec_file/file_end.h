@@ -195,16 +195,7 @@ namespace bcsv::detail {
     }
 
     /// Whether only zero bytes, or nothing, follow from offset `from` on.
-    inline bool onlyZerosFollow(std::istream& is, uint64_t from) {
-        std::vector<char> buf(64 * 1024);
-        is.clear();
-        is.seekg(static_cast<std::streamoff>(from));
-        while (is.good()) {
-            is.read(buf.data(), static_cast<std::streamsize>(buf.size()));
-            if (std::any_of(buf.begin(), buf.begin() + is.gcount(), [](char c) { return c != 0; })) return false;
-        }
-        return !is.bad();
-    }
+    inline bool onlyZerosFollow(std::istream& is, uint64_t from) { return contentEnd(is, from) == from; }
 
     /// Where a packet could start but none does: whether the packets properly end at
     /// offset `at`; the first one starts at `firstPacketOffset`. That is the case for nothing, zero bytes, a cut packet header, and

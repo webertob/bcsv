@@ -392,12 +392,7 @@ namespace bcsv {
         const std::streampos originalPos = Base::stream_.tellg();
         try {
             // No footer at all is normal: an interrupted file, or stream mode.
-            bool ok = !Base::hasFooter() && indexInterruptedFile();
-            if (!ok && rebuildFooter) {
-                buildFileFooter();
-                ok = true;
-            }
-            if (ok) {
+            if (buildFileFooter() || rebuildFooter) {
                 // Back to where readNext() expects the stream; the scan may have left eof/fail set.
                 Base::stream_.clear();
                 Base::stream_.seekg(originalPos);
@@ -707,16 +702,19 @@ namespace bcsv {
     }
 
     /**
-     * @brief Index a file that has no footer: rowCount() and read() then know the
-     *        rows that readNext() delivers.
+     * @brief Index a file without a footer or without an index, by walking it once:
+     *        rowCount() and read() then know the rows that readNext() delivers.
      *
-     * That is the complete packets, and the complete rows of a packet that the
-     * end of the file cuts (none in a cut batch packet, which is one block).
+     * That is the complete packets (see codec_file/packet_scan.h), and the complete
+     * rows of a packet that the end of the file cuts (none in a cut batch packet,
+     * which is one block). In a stream-mode file, which never has a footer, the
+     * rows are counted; it has no packets to index, so read(index) cannot work.
      * @return false if the file is damaged rather than interrupted (see
      *         codec_file/file_end.h). The index then ends before the damage.
      */
     template<LayoutConcept LayoutType>
-    bool ReaderDirectAccess<LayoutType>::indexInterruptedFile() {
+    bool ReaderDirectAccess<LayoutType>::buildFileFooter() {
+        // The failed footer read may have left eof/fail set, which both scans clear.
         const uint64_t dataStart = Base::file_header_.headerSize();
         if (Base::file_header_.hasFlag(FileFlags::STREAM_MODE)) {
             const auto scan = detail::scanStreamRows(Base::stream_, Base::file_header_, dataStart,
@@ -746,37 +744,6 @@ namespace bcsv {
         }
         file_footer_.setIndex(std::move(report.index), report.rows);
         return intact;
-    }
-
-    /**
-     * @brief Rebuild the file index of a file without a (valid) footer.
-     *
-     * Indexes the complete packets scanPackets() finds by walking the packet
-     * framing (see codec_file/packet_scan.h): a packet cut by a crash or
-     * damaged is not indexed, nor is anything after it, so rowCount() is the
-     * number of rows in complete packets. In a stream-mode file, which never has
-     * a footer, the rows are counted. Bounded by the file: every step
-     * moves forward and nothing is allocated beyond what the file holds.
-     */
-    template<LayoutConcept LayoutType>
-    void ReaderDirectAccess<LayoutType>::buildFileFooter() {
-        // open() restores the read position afterwards; the failed footer
-        // read may have left eof/fail set, which both scans clear.
-        if (Base::file_header_.hasFlag(FileFlags::STREAM_MODE)) {
-            // No packets, so no index: rowCount() and readNext() work, read(index) cannot.
-            const auto scan = detail::scanStreamRows(Base::stream_, Base::file_header_,
-                                                     Base::file_header_.headerSize(),
-                                                     detail::dataColumnCount(Base::layout()));
-            file_footer_.setIndex({}, scan.rows);
-            return;
-        }
-        auto report = detail::scanPackets(Base::stream_, Base::file_header_,
-                                          Base::file_header_.headerSize(),
-                                          /*verifyAll=*/false);
-        if (!report.error.empty()) {
-            throw std::runtime_error(report.error);
-        }
-        file_footer_.setIndex(std::move(report.index), report.rows);
     }
 
     /// Build the packet index of a file written with NO_FILE_INDEX, by walking its

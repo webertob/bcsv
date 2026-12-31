@@ -107,12 +107,12 @@ inline std::optional<int> parseHandled(CLI::App& app, int argc, char** argv,
 
 /// The valid --row-codec values as a vector (for CLI::IsMember).
 inline std::vector<std::string> rowCodecChoices() {
-    return {std::begin(VALID_ROW_CODECS), std::end(VALID_ROW_CODECS)};
+    return {std::begin(bcsv::detail::ROW_CODEC_NAMES), std::end(bcsv::detail::ROW_CODEC_NAMES)};
 }
 
 /// The valid --file-codec values as a vector (for CLI::IsMember).
 inline std::vector<std::string> fileCodecChoices() {
-    return {std::begin(VALID_FILE_CODECS), std::end(VALID_FILE_CODECS)};
+    return {std::begin(bcsv::detail::FILE_CODEC_NAMES), std::end(bcsv::detail::FILE_CODEC_NAMES)};
 }
 
 /// Install the standard encoding options shared by the writer tools

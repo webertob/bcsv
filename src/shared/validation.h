@@ -21,6 +21,7 @@
  */
 
 #include <bcsv/bcsv.h>
+#include "json_escape.h"
 
 #include <cmath>
 #include <cstddef>
@@ -131,8 +132,8 @@ public:
             ss << "{\"row\":" << m.row
                << ",\"col\":" << m.col
                << ",\"type\":\"" << m.type << "\""
-               << ",\"expected\":\"" << jsonEscape(m.expected) << "\""
-               << ",\"actual\":\"" << jsonEscape(m.actual) << "\"}";
+               << ",\"expected\":\"" << bcsv_shared::jsonEscape(m.expected) << "\""
+               << ",\"actual\":\"" << bcsv_shared::jsonEscape(m.actual) << "\"}";
         }
         ss << "]";
         return ss.str();
@@ -155,30 +156,6 @@ private:
         m.expected = stringifyCell(expected, colIdx);
         m.actual   = stringifyCell(actual, colIdx);
         mismatches_.push_back(std::move(m));
-    }
-
-    static std::string jsonEscape(const std::string& s) {
-        std::string out;
-        out.reserve(s.size());
-        for (char c : s) {
-            switch (c) {
-                case '"':  out += "\\\""; break;
-                case '\\': out += "\\\\"; break;
-                case '\n': out += "\\n";  break;
-                case '\r': out += "\\r";  break;
-                case '\t': out += "\\t";  break;
-                default:
-                    if (static_cast<unsigned char>(c) < 0x20) {   // not allowed as it is
-                        out += "\\u00";
-                        out += "01"[c >> 4];
-                        out += "0123456789abcdef"[c & 15];
-                    } else {
-                        out += c;
-                    }
-                    break;
-            }
-        }
-        return out;
     }
 };
 

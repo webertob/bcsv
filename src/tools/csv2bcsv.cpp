@@ -73,7 +73,7 @@ struct Config {
     bool   pad_partial_rows  = false; // --pad-partial-rows: pad short rows with empty cells
 
     // Codec selection (standardised with bcsvGenerator / bcsvSampler)
-    std::string row_codec  = bcsv_cli::DEFAULT_ROW_CODEC;   // one of VALID_ROW_CODECS
+    std::string row_codec  = bcsv_cli::DEFAULT_ROW_CODEC;   // a name of bcsv/codec_names.h
     std::string file_codec = bcsv_cli::DEFAULT_FILE_CODEC;  // packet_lz4_batch | ...
     size_t compression_level = bcsv::DEFAULT_COMPRESSION_LEVEL;
     size_t block_size_kb     = bcsv::DEFAULT_PACKET_SIZE_KB;
