@@ -54,17 +54,20 @@ public:
         , wire_data_size_(other.wire_data_size_)
         , packed_offsets_(other.packed_offsets_)
         , offsets_ptr_(other.offsets_ptr_)
+        , cells_(other.cells_)
     {}
 
     RowCodecFlat001& operator=(const RowCodecFlat001& other) {
         if (this != &other) {
             // Acquire new guard before releasing old — strong exception safety.
             LayoutGuard newGuard = other.layout_ ? LayoutGuard(other.layout_->data()) : LayoutGuard();
+            std::vector<Cell> newCells = other.cells_;
             guard_.release();
             layout_ = other.layout_;
             wire_data_size_ = other.wire_data_size_;
             packed_offsets_ = other.packed_offsets_;
             offsets_ptr_ = other.offsets_ptr_;
+            cells_ = std::move(newCells);
             guard_ = std::move(newGuard);
         }
         return *this;
@@ -107,6 +110,13 @@ private:
     uint32_t wire_data_size_{0};
     const std::vector<uint32_t>* packed_offsets_{nullptr};
     const uint32_t* offsets_ptr_{nullptr};
+
+    /// What deserialize() copies one by one: all columns but BOOL (bulk-copied) and VOID (no data).
+    struct Cell {
+        uint32_t offset;   ///< in the row: into data_, or into strg_ for a string
+        uint32_t size;     ///< in bytes, 0 for a string
+    };
+    std::vector<Cell> cells_;
 };
 
 
