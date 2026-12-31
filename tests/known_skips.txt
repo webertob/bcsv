@@ -1,0 +1,152 @@
+# BCSV known test skips — release-gate allowlist for scripts/check_test_skips.py
+#
+# Policy: the release gate requires 0 failed tests and 0 skips that are not in
+# this file. Every entry names its profile (platform + config), the exact test
+# node ID or a glob, and why the test cannot run there. An entry that matches no
+# observed skip is stale and fails the gate; so does any skip without an entry,
+# any missing required suite and any test count that differs from `expect`
+# (deselection, e.g. PYTEST_ADDOPTS=-k or --gtest_filter).
+#
+# Syntax (flat text, one directive per line):
+#   [<profile>]
+#   require <suite>                       required input (gtest or a pytest suite)
+#   expect <suite> <count>                exact number of selected tests
+#   skip gtest  <node-id-or-glob> | <reason>
+#   skip pytest <node-id-or-glob> | <reason>
+#
+# Profiles: windows-release, linux-release, sanitizer
+#
+# Node IDs:
+#   gtest  - "<classname>.<name>" from bcsv_gtest's --gtest_output=xml report,
+#            e.g. "S.T" or "PacketCodecs/PacketInterruptedFileTest.Footer/Packet_Flat"
+#   pytest - "<classname>::<name>" from pytest's --junitxml report, e.g.
+#            "tests.integration.test_cli_tools.TestFileModes::test_new_and_replaced_files"
+# Patterns use fnmatch ("*", "?"); prefer exact node IDs.
+#
+# Run the gate pytest commands from the repository root with paths relative to
+# it (tests/integration/... and benchmark/tests), because pytest's JUnit
+# classnames are relative to the detected rootdir. See docs/RELEASE_GATE.md.
+#
+# Gate configuration assumed here: Release, /WX (/Werror), BUILD_TESTS=ON,
+# BUILD_TOOLS=ON, BUILD_BENCHMARKS=ON, BUILD_EXAMPLES=ON,
+# BCSV_ENABLE_BATCH_CODEC=ON, BCSV_ENABLE_ZSTD=ON, BCSV_REQUIRE_OLD_READER=ON,
+# and the Python gate dependencies installed (pytest, pyarrow, pandas, numpy,
+# pyyaml, built pybcsv). With that configuration no gtest skips are expected on
+# either release profile; the entries below are the Windows-only Python skips.
+
+# ---------------------------------------------------------------------------
+# Windows: MSVC 19.44 (VS 2022 17.14) and MSVC 19.52 (VS 2026 18.12)
+# ---------------------------------------------------------------------------
+[windows-release]
+require gtest
+require pytest_cli_tools
+require pytest_sampler
+require pytest_validate
+require pytest_cast
+require pytest_compare
+require pytest_benchmark_tools
+require pytest_versions
+require pytest_publishing_guards
+require pytest_parquet_tools
+require pytest_check_test_skips
+
+# Counts are for the hardened 1.6.0 tree at W7 with W1-W5 merged.
+# TODO(integrator): after W6 (tests/csv_writer_fail_test.cpp) merges, add its
+# gtest cases to `expect gtest`; if W6 adds tests/integration/test_stdout_failures.py,
+# add `require pytest_stdout_failures` and `expect pytest_stdout_failures <N>`.
+expect gtest 3020
+expect pytest_cli_tools 483
+expect pytest_sampler 40
+expect pytest_validate 68
+expect pytest_cast 34
+expect pytest_compare 45
+expect pytest_benchmark_tools 65
+expect pytest_versions 58
+expect pytest_publishing_guards 13
+expect pytest_parquet_tools 42
+expect pytest_check_test_skips 10
+
+# No gtest skips are expected: RepairTest.CopyToAFullDiskFails and the /dev/full
+# tests are compiled out on Windows (#ifdef __linux__), the InterruptedFileTest
+# Footer/MissingOrDoubledPacket cases exist only in the packet suite, the
+# comma-decimal locales are built into Windows, and the old readers are
+# mandatory (BCSV_REQUIRE_OLD_READER=ON).
+
+# POSIX file-size limits and /dev/full disk-full simulation (resource.setrlimit).
+skip pytest tests.integration.test_cli_tools.TestRepairDiskFull::* | needs POSIX resource.setrlimit (RLIMIT_FSIZE)
+skip pytest tests.integration.test_cli_tools.TestCsvDiskFull::test_bcsv2csv_to_a_file | needs POSIX resource.setrlimit (RLIMIT_FSIZE)
+skip pytest tests.integration.test_cli_tools.TestCsvDiskFull::test_to_stdout* | needs POSIX /dev/full device for disk-full simulation
+# POSIX permission bits and POSIX-only file names.
+skip pytest tests.integration.test_cli_tools.TestFileModes::* | needs POSIX file mode bits (umask, chmod)
+skip pytest tests.integration.test_cli_tools::test_posix_file_name_with_control_characters | Windows file names may not hold control characters or quotes
+
+# Fake tools launched through a shebang interpreter / /bin/sh cannot execute on Windows.
+skip pytest benchmark.tests.test_benchmark_tools::test_run_macro_counts_error_rows_and_rejects_unexplained_failures | needs a POSIX executable script (fake tool run through its shebang interpreter)
+skip pytest benchmark.tests.test_benchmark_tools::test_campaign_exit_code_and_report | needs a POSIX executable script (fake tool run through its shebang interpreter)
+skip pytest benchmark.tests.test_benchmark_tools::test_campaign_with_error_rows_fails_but_keeps_the_report | needs a POSIX executable script (fake tool run through its shebang interpreter)
+skip pytest benchmark.tests.test_benchmark_tools::test_failed_parquet_lane_keeps_the_report | needs a POSIX executable script (fake tool run through its shebang interpreter)
+skip pytest benchmark.tests.test_benchmark_tools::test_failed_pair_fails_the_campaign | needs a POSIX executable script (fake tool run through its shebang interpreter)
+skip pytest benchmark.tests.test_benchmark_tools::test_compare_versions_reports_bad_arguments_and_failed_builds* | needs a POSIX /bin/sh executable script (fake compiler)
+
+# scripts/update_version.sh stamps files with bash.
+skip pytest tests.integration.test_versions::test_update_version_there_and_back | needs a Unix shell (scripts/update_version.sh)
+skip pytest tests.integration.test_versions::test_update_version_rejects* | needs a Unix shell (scripts/update_version.sh)
+
+# ---------------------------------------------------------------------------
+# Linux: GCC and Clang on HeavyHitter (Release /Werror, locales installed)
+# ---------------------------------------------------------------------------
+[linux-release]
+require gtest
+require pytest_cli_tools
+require pytest_sampler
+require pytest_validate
+require pytest_cast
+require pytest_compare
+require pytest_benchmark_tools
+require pytest_versions
+require pytest_publishing_guards
+require pytest_parquet_tools
+require pytest_check_test_skips
+require pytest_installed_package
+
+# Counts for the hardened 1.6.0 tree at W7 with W1-W5 merged.
+# TODO(integrator): add W6's gtest cases to `expect gtest` after W6 merges.
+# 3028 = 3020 Windows + 8 tests compiled only where __linux__ or !_WIN32:
+#   BatchCodecRecoveryTest.DiskFullIsReported, FlushAsyncTest.BackgroundWriteFailureIsReported,
+#   FormatHardeningTest.DiskFullSmallFileIsReported, RepairTest.CopyToAFullDiskFails,
+#   DirectAccessTest.NoFileIndex_IndexIsBuiltWhileReadingAhead,
+#   DirectAccessTest.NoFileIndex_FileRemovedOrReplacedAfterOpen,
+#   ConvertTool.KillingItLeavesTheSourceWhole, FileConvert.FullDisk.
+expect gtest 3028
+expect pytest_cli_tools 483
+expect pytest_sampler 40
+expect pytest_validate 68
+expect pytest_cast 34
+expect pytest_compare 45
+expect pytest_benchmark_tools 65
+expect pytest_versions 58
+expect pytest_publishing_guards 13
+expect pytest_parquet_tools 42
+expect pytest_check_test_skips 10
+expect pytest_installed_package 5
+
+# No skips are allowed on the Linux release gate: the gate requires
+# /dev/full, POSIX resource limits, bash, a comma-decimal locale
+# (de_DE.UTF-8 or fr_FR.UTF-8), and the Python extras pyarrow/pyyaml/pybcsv.
+# Missing dependency => the required suite fails (importorskip collection skip
+# or exit 5), never an allowlist entry.
+
+# ---------------------------------------------------------------------------
+# Optional sanitizer lane (ASan/TSan/UBSan presets; not part of the release gate)
+# Configure with the same gate options and tags (old readers, tools, zstd, batch)
+# and run the complete bcsv_gtest; the allocation-counting tests skip because
+# the sanitizer replaces operator new / malloc.
+# ---------------------------------------------------------------------------
+[sanitizer]
+require gtest
+expect gtest 3028
+
+skip gtest BatchCodecRecoveryTest.FailedAllocationLeavesNoHalfRow | the sanitizer's malloc() ends the process instead
+skip gtest FileConvert.MemoryDoesNotGrowWithTheFile | sanitizers have their own operator new
+skip gtest CodecDelta003.EncoderAfterAnException | sanitizers have their own operator new
+skip gtest CodecDelta003.DictionaryAfterAnException | sanitizers have their own operator new

@@ -9,11 +9,22 @@ Tests for the BCSV C++20 library, C API and CLI tools.
 - **What CTest registers:** every GTest case (the sources listed in
   `tests/CMakeLists.txt` and those in `v16/`, plus `lz4_stress_test.cpp` with
   `BCSV_ENABLE_STRESS_TESTS=ON`), the C API programs, an ELF export-surface
-  script test, the self-validating examples and the Python integration tests.
-  `ctest -N` prints the exact list.
-- **Test executables:** `bcsv_gtest`, `test_c_api`, `test_row_api`,
-  `test_c_api_full`, `test_c_api_defects_1520`, `test_c_api_matrix` (built into
-  `build/<preset>/bin/` or `build/bin/` for a plain `-B build`).
+  script test, the self-validating examples and the Python integration tests
+  (plus the skip-audit self-tests `pytest_check_test_skips`). `ctest -N` prints
+  the exact list.
+- **Sources compiled into `bcsv_gtest`:** 61 `.cpp` files — 40 listed in
+  `TEST_SOURCES`, plus 21 globbed from `v16/` (including the `allocations.cpp`
+  support TU), and optional `lz4_stress_test.cpp` with
+  `BCSV_ENABLE_STRESS_TESTS=ON`. W6 adds `csv_writer_fail_test.cpp` (+1) when
+  merged. `tests/rebuild_child.cpp` builds the separate `bcsv_rebuild_child`
+  helper executable used by the footer-rebuild timeout test.
+- **Test executables:** `bcsv_gtest`, `bcsv_rebuild_child`, `write_reference_files`,
+  `test_c_api`, `test_row_api`, `test_c_api_full`, `test_c_api_defects_1520`,
+  `test_c_api_matrix` (built into `build/<preset>/bin/` or `build/bin/` for a
+  plain `-B build`).
+- **Release gate and skip policy:** see [docs/RELEASE_GATE.md](../docs/RELEASE_GATE.md)
+  and the skip allowlist [tests/known_skips.txt](known_skips.txt), checked by
+  `scripts/check_test_skips.py` against direct gtest XML and pytest JUnit XML.
 
 ---
 
@@ -27,8 +38,14 @@ Tests for the BCSV C++20 library, C API and CLI tools.
 | Integration/format | `bcsv_comprehensive_test.cpp`, `writer_reader_test.cpp`, `csv_reader_writer_test.cpp`, `file_header_byte_buffer_test.cpp`, `file_footer_test.cpp`, `format_hardening_test.cpp`, `version_gate_test.cpp`, `golden_compat_test.cpp`, `golden_legacy_test.cpp` |
 | Codecs | `row_codec_flat001_test.cpp`, `row_codec_zoh001_test.cpp`, `row_codec_delta002_test.cpp`, `codec_dispatch_test.cpp`, `file_codec_test.cpp`, `lz4_stream_test.cpp`, `batch_codec_recovery_test.cpp`, `vle_template_test.cpp` |
 | Random access/recovery | `direct_access_test.cpp`, `repair_test.cpp`, `unclosed_file_test.cpp`, `flush_async_test.cpp`, `failed_row_test.cpp`, `defects_1528_test.cpp` |
-| Features/validation | `sampler_test.cpp`, `stream_operator_test.cpp`, `error_handling_test.cpp`, `review_fixes_test.cpp`, `bcsv_coverage_gaps_test.cpp`, `test_cast.cpp`, `bench_dataset_profiles_test.cpp` |
+| Features/validation | `sampler_test.cpp`, `stream_operator_test.cpp`, `error_handling_test.cpp`, `review_fixes_test.cpp`, `bcsv_coverage_gaps_test.cpp`, `test_cast.cpp`, `bench_dataset_profiles_test.cpp`, `json_escape_test.cpp`, `csv_writer_fail_test.cpp` (portable CsvWriter failure contract; added by W6) |
 | Optional stress | `lz4_stress_test.cpp` (only with `-DBCSV_ENABLE_STRESS_TESTS=ON`) |
+
+Shared test helpers in this directory: `test_temp_utils.h` (cwd-independent
+`tool_path()`/`run_tool()`, unique temp dirs, `ScopedTempDir`) and
+`test_packet_corruption.h` (packet checksum corruption helper for direct-access
+and locality tests). `rebuild_child.cpp` is the child process for the
+footer-rebuild timeout in `unclosed_file_test.cpp`.
 
 Notable contracts pinned by these files:
 
@@ -56,8 +73,13 @@ Notable contracts pinned by these files:
   bits/signed zero/subnormals preserved on all row codecs (CSV bridge preserves
   values but not NaN payload bits).
 - **Crash recovery** (`unclosed_file_test.cpp`, `repair_test.cpp`,
-  `batch_codec_recovery_test.cpp`): complete-packet recovery, footer rebuild,
-  `bcsvRepair`, and footer/packet disagreement handling.
+  `batch_codec_recovery_test.cpp`): complete-packet recovery, footer rebuild in
+  a child process with a hard timeout (`RebuildIndexesTheCompleteRows`,
+  `bcsv_rebuild_child`), `bcsvRepair`, and footer/packet disagreement handling.
+  The interrupted-file tests are split into two parameterized suites sharing
+  one fixture: `PacketInterruptedFileTest` (all 8 methods over packet codecs)
+  and `StreamInterruptedFileTest` (6 methods over stream codecs; no footer, no
+  packets) — no `GTEST_SKIP` instances remain.
 - **C API** (`bcsv_c_api_test.c`, `bcsv_c_api_row_test.c`,
   `bcsv_c_api_full_test.c`, `bcsv_c_api_defects_1520_test.c`,
   `bcsv_c_api_matrix_test.c`): layout/row/writer/
@@ -81,10 +103,12 @@ from `BCSV_BUILD_DIR` (`build/<preset>/bin/`):
 | `test_validate.py` | `bcsvValidate` structure/pattern/comparison modes |
 | `test_cast.py` | `bcsvCast` type conversion/narrowing |
 | `test_compare.py` | `bcsvCompare` tolerance/compare modes |
-| `test_parquet_tools.py` | Parquet transcoders (skips with exit code 5 when pyarrow/pybcsv absent) |
-| `test_versions.py` | One version number in every manifest, and the rule for release candidates |
-| `test_publishing_guards.py` | No workflow publishes a release candidate or a `ci/**` branch |
+| `test_parquet_tools.py` | Parquet transcoders (skips with exit code 5 when pyarrow/pybcsv absent; **required** in the release gate with pyarrow+pybcsv installed) |
+| `test_versions.py` | One version number in every manifest, and the rule for release candidates (`test_update_version_*` skip on Windows: needs a Unix shell for `scripts/update_version.sh`) |
+| `test_publishing_guards.py` | No workflow publishes a release candidate or a `ci/**` branch (needs PyYAML; **required** in the gate) |
+| `test_check_test_skips.py` | Self-tests of `scripts/check_test_skips.py` with synthetic gtest/pytest XML (injected skip, deselection, missing suite, stale allowlist entry, all-green); needs no build |
 | `test_installed_package.py` | Installs the build to a temporary prefix, then builds and runs a separate project against it (`bcsv`, `bcsv::bcsv`, `bcsv_c_api`, `$<TARGET_FILE:bcsv_c_api>`), checks the same names for `add_subdirectory()` and that the parent project keeps its own `CMAKE_CXX_SCAN_FOR_MODULES`, and runs `install.sh --uninstall` on the result. Offline, a few seconds. Not registered on Windows or for cross builds |
+| `test_stdout_failures.py` | Optional Windows stdout-pipe failure test (W6); registered and added to the gate manifest if it lands |
 
 Run them directly from the repository root after building:
 
@@ -133,9 +157,13 @@ every codec and prints their hashes: run it on two platforms to prove that both 
 1.5.25, 1.5.27) and builds each program from `git archive` of its tag into
 `build/<preset>/bin/bcsv_old_<reader|repair>_<version>`,
 so it runs in its own process and sees the old headers only. Without the tags (the default
-shallow checkout of `actions/checkout`, a source archive) none is built and the tests that start with
-`SKIP_WITHOUT_OLD_READER()` are reported as skipped. CI needs `fetch-depth: 0`
-for them to run.
+shallow checkout of `actions/checkout`, a source archive) none is built and the 7 tests that start with
+`SKIP_WITHOUT_OLD_READER()` (`OldReader.*` and `FileConvert`) are reported as skipped.
+The release gate configures with `-DBCSV_REQUIRE_OLD_READER=ON`, which makes a
+missing tag a configure error instead; the four required tags are `v1.5.0`,
+`v1.5.25`, `v1.5.26`, `v1.5.27` (fetched explicitly and non-forced in a separate
+gate clone — see [docs/RELEASE_GATE.md](../docs/RELEASE_GATE.md) §1.1). CI needs
+`fetch-depth: 0` for them to run.
 
 ---
 
@@ -261,3 +289,12 @@ nearest existing file (or add a focused one and add it to `TEST_SOURCES` in
 success and failure paths. Update this README if the source list/counts change.
 For new behaviour, add a regression test; for bug fixes include the triggering
 edge case and deterministic inputs.
+
+Do not add new `GTEST_SKIP()`/`pytest.skip()` for known platform limits: guard
+the test out with `#ifdef __linux__` (compiled out, visible in the per-profile
+test count) or use an explicit `skipif(..., reason="...")`, and add the skip to
+`tests/known_skips.txt` for the affected profile (a skip that stops happening
+makes its entry stale and fails the gate). Run
+`python3 scripts/check_test_skips.py --self-test` after editing the script or
+manifest. The full gate procedure is in
+[docs/RELEASE_GATE.md](../docs/RELEASE_GATE.md).

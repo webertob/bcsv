@@ -73,7 +73,7 @@ def test_both_cmake_files_use_one_pattern():
 def test_cmake(version, tmp_path):
     cmake = os.environ.get("BCSV_CMAKE") or shutil.which("cmake")
     if not cmake:
-        pytest.skip("cmake not found")
+        pytest.skip("cmake not found (install CMake or set BCSV_CMAKE)")
     shutil.copytree(REPO / "cmake", tmp_path / "cmake")
     (tmp_path / "VERSION.txt").write_text(version + "\n")
     (tmp_path / "parse.cmake").write_text(
@@ -94,8 +94,6 @@ def test_cmake(version, tmp_path):
 
 @pytest.fixture
 def stamped_tree(tmp_path):
-    if os.name == "nt" or not shutil.which("bash"):
-        pytest.skip("update_version.sh needs a Unix shell")
     for rel in NEEDED:
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / rel, tmp_path / rel)
@@ -107,6 +105,12 @@ def update_version(tree, version):
                           capture_output=True, text=True, encoding="utf-8")
 
 
+needs_unix_shell = pytest.mark.skipif(
+    sys.platform == "win32" or not shutil.which("bash"),
+    reason="needs a Unix shell (scripts/update_version.sh)")
+
+
+@needs_unix_shell
 def test_update_version_there_and_back(stamped_tree):
     before = {rel: (stamped_tree / rel).read_bytes() for rel in STAMPED}
     original = before["VERSION.txt"].decode().strip()
@@ -121,6 +125,7 @@ def test_update_version_there_and_back(stamped_tree):
     assert {rel: (stamped_tree / rel).read_bytes() for rel in STAMPED} == before
 
 
+@needs_unix_shell
 @pytest.mark.parametrize("version", INVALID)
 def test_update_version_rejects(version, stamped_tree):
     before = (stamped_tree / "VERSION.txt").read_bytes()
