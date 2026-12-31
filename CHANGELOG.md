@@ -141,6 +141,12 @@ the API stays compatible.
 - **pybcsv without PyArrow** (as on Windows ARM64): `read_dataframe()` raised a
   pandas deprecation warning.
 
+### Performance
+
+- Reading rows of a flat file (`WriterFlat`) with a runtime `Layout` is about 5 % faster than in
+  1.5.26, and up to 3.7 times as fast with many BOOL columns; reading `packet` and `packet_lz4`
+  files is 2 to 5 % faster.
+
 ---
 
 ## [1.5.27] - 2026-12-30
