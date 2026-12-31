@@ -213,18 +213,7 @@ not bring it to 1 GB/s. Recoding needs more than the goal of 64 MiB.
 | B5 conversion | **fail**: copying 0.33–0.40 GB/s; recoding 75–76 MiB. Memory of a copy passes. |
 | B6 zstd | measured (section 4) |
 
-## 10. Published statements
-
-| Statement | Measured |
-|---|---|
-| [INTEROPERABILITY](../docs/INTEROPERABILITY.md#compression): zstd 1/3/6/9 size +1/−5/−17/−19%, write 3.4/2.5/1.4/1.1× | confirmed |
-| the same table: read 0.75–0.76× | 0.81–0.89× here: zstd is less slow to read |
-| CHANGELOG: zstd level 6 "about 17 % smaller than with the default" | holds for the synthetic profiles only; recordings: median 5%, range 4–17% |
-| INTEROPERABILITY: on wide recordings, LZ4 level 6 is about 27% smaller than 1–5 "for 50 to 70 % more time to write" | **not confirmed for the time**: the writer alone takes 4.6 to 6.7 times as long as at level 5 (680, 428 and 114 columns). Size: 27% on 680 columns, 15% and 18% on the others. |
-| the same paragraph: levels 1–5 within 4%, 7–9 less than 1% smaller than 6 | confirmed |
-| API_OVERVIEW: the `delta_sparse` dictionary takes up to about 12 MiB | not contradicted; the worst case was not built |
-
-## 11. Commands
+## 10. Commands
 
 Section 2, on an idle machine:
 

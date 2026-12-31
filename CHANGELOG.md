@@ -54,10 +54,11 @@ reads which file: [docs/MIGRATION_1.6.md](docs/MIGRATION_1.6.md). The format:
   short reference. For files with many columns of which most rarely change.
   `delta` stays the default.
 - **zstd packets** (`BATCH_COMPRESS | ZSTD_COMPRESS`, `packet_zstd_batch`): at
-  level 6, files about 17 % smaller than with the default and faster to write, but
-  slower to read ([levels](docs/INTEROPERABILITY.md#compression)). LZ4 stays the
-  default. zstd is bundled; `BCSV_ENABLE_ZSTD=OFF` leaves it out. The C library,
-  the Python extension and each tool grow by about 0.8 MB.
+  level 6, files smaller than with the default (17 % on synthetic data, 5 % in the
+  median on recordings) and faster to write, but slower to read
+  ([levels](docs/INTEROPERABILITY.md#compression)). LZ4 stays the default. zstd is
+  bundled; `BCSV_ENABLE_ZSTD=OFF` leaves it out. The C library, the Python
+  extension and each tool grow by about 0.7 MB.
 - **Column types `FLOAT16`, `FLOAT8_E4M3`, `FLOAT8_E5M2`**
   ([how each language handles them](docs/API_OVERVIEW.md#small-floats)).
 - **Converting files:** `convertFile()`, `bcsv_convert_file()`,

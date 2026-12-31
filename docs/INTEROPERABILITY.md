@@ -120,9 +120,9 @@ setting. With LZ4 the level selects between two compressors:
 | 6–9 | **LZ4HC**, level `level + 3` | still `LZ4_compress_fast` |
 
 So on the default codec the step from 5 to 6 is a change of compressor. On wide
-sensor recordings (650 to 1052 columns) levels 1 to 5 were within 4 % of each
-other, level 6 about 27 % smaller for 50 to 70 % more time to write, and 7 to 9
-less than 1 % smaller again for much more time.
+sensor recordings (114 to 680 columns) levels 1 to 5 were within 4 % of each
+other, level 6 was 15 to 27 % smaller and took the writer 4 to 7 times as long,
+and 7 to 9 were less than 1 % smaller again for much more time.
 
 **zstd** (1.6): with the flags `BATCH_COMPRESS | ZSTD_COMPRESS`, or
 `packet_zstd_batch` in the tools, each packet is one zstd frame and the level
@@ -131,12 +131,13 @@ less than 1 % smaller again for much more time.
 
 | zstd level | file size | write speed | read speed |
 |---|---:|---:|---:|
-| 1 | +1 % | 3.4 × | 0.75 × |
-| 3 | −5 % | 2.5 × | 0.75 × |
-| 6 | −17 % | 1.4 × | 0.76 × |
-| 9 | −19 % | 1.1 × | 0.76 × |
+| 1 | +1 % | 3.4 × | 0.81 × |
+| 3 | −5 % | 2.6 × | 0.84 × |
+| 6 | −17 % | 1.4 × | 0.83 × |
+| 9 | −19 % | 1.1 × | 0.89 × |
 
-Use level 3 where writing speed counts and level 6 where size counts. LZ4 stays
+On six recordings (18 to 680 columns) zstd level 6 saved 5 % in the median (4 to
+17 %). Use level 3 where writing speed counts and level 6 where size counts. LZ4 stays
 the default: it reads faster, and embedded builds can leave zstd out
 (`BCSV_ENABLE_ZSTD=OFF`). Such a build refuses zstd files.
 
