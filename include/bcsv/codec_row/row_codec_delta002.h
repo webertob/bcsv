@@ -64,7 +64,9 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace bcsv {
@@ -399,9 +401,31 @@ private:
 
 public:
     RowCodecDelta002() = default;
-    RowCodecDelta002(const RowCodecDelta002&) = default;
+    // Elementwise copy/move: the defaulted std::tuple copy/move constructor recurses
+    // through the tuple base chain and exceeds MSVC's template recursion limit
+    // (fatal error C1202) for wide layouts (e.g. 290-column RtlWaveformLayoutStatic).
+    // RowCodecDispatch clones the codec through this copy constructor.
+    RowCodecDelta002(const RowCodecDelta002& other)
+        : layout_(other.layout_)
+        , row_header_(other.row_header_)
+        , prev_data_()
+        , grad_data_()
+        , rows_seen_(other.rows_seen_)
+    {
+        copyTupleElements(prev_data_, other.prev_data_, std::make_index_sequence<COLUMN_COUNT>{});
+        copyTupleElements(grad_data_, other.grad_data_, std::make_index_sequence<COLUMN_COUNT>{});
+    }
     RowCodecDelta002& operator=(const RowCodecDelta002&) = default;
-    RowCodecDelta002(RowCodecDelta002&&) = default;
+    RowCodecDelta002(RowCodecDelta002&& other) noexcept
+        : layout_(other.layout_)
+        , row_header_(other.row_header_)
+        , prev_data_()
+        , grad_data_()
+        , rows_seen_(other.rows_seen_)
+    {
+        moveTupleElements(prev_data_, other.prev_data_, std::make_index_sequence<COLUMN_COUNT>{});
+        moveTupleElements(grad_data_, other.grad_data_, std::make_index_sequence<COLUMN_COUNT>{});
+    }
     RowCodecDelta002& operator=(RowCodecDelta002&&) = default;
 
     // ── Lifecycle ────────────────────────────────────────────────────────
@@ -424,6 +448,17 @@ private:
     TupleType grad_data_{};
 
     size_t rows_seen_{0};
+
+    // Elementwise tuple copy/move for the copy/move constructors above (avoids the
+    // recursive std::tuple copy/move constructor — see the constructors' comment).
+    template<size_t... I>
+    static void copyTupleElements(TupleType& dst, const TupleType& src, std::index_sequence<I...>) {
+        ((std::get<I>(dst) = std::get<I>(src)), ...);
+    }
+    template<size_t... I>
+    static void moveTupleElements(TupleType& dst, TupleType& src, std::index_sequence<I...>) noexcept {
+        ((std::get<I>(dst) = std::move(std::get<I>(src))), ...);
+    }
 
     // ── forEachScalarType (fold-expression dispatch) ─────────────────────
 
