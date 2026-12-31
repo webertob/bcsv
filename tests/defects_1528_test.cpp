@@ -148,6 +148,16 @@ TEST_F(Defects1528Test, RowsWithoutData) {
     { SCOPED_TRACE("static delta"); rowsWithoutData<WriterDelta<LayoutStatic<>>>(file("d.bcsv"), none); }
 }
 
+// MSVC 19.44 reported C4702 (unreachable code) at /W4 /WX for columnName() and
+// operator== of a layout without columns (B1). Both still work.
+TEST_F(Defects1528Test, EmptyStaticLayoutHasNoColumnName) {
+    const LayoutStatic<> none;
+    EXPECT_THROW(LayoutStatic<>().columnName(0), std::out_of_range);
+    EXPECT_TRUE(LayoutStatic<>{} == LayoutStatic<>{});
+    EXPECT_TRUE(none == LayoutStatic<>{});
+    EXPECT_TRUE(none == Layout{});
+}
+
 TEST_F(Defects1528Test, VoidColumnBehindData) {
     Layout layout;
     layout.addColumn({"a", ColumnType::INT32});
