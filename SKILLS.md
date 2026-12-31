@@ -79,7 +79,6 @@ manual builds must supply both (see `README.md` § Installation).
 | File | Purpose |
 |------|---------|
 | `bcsv.h` | Main umbrella include — aggregates headers and implementations |
-| `bcsv.hpp` | Stream type traits (`is_fstream`, `has_open_method`, …) |
 | `definitions.h` | `ColumnType`, `visitColumnType()`, `FileFlags`, `ValueType`, magic bytes, limits, codec registry + `resolve*CodecId()`, `version` / `getVersion()` accessors |
 | `small_float.h` | `SmallFloat`: `float16`, `float8_e4m3`, `float8_e5m2` — storage and explicit conversion |
 | `layout.h` / `layout.hpp` | `Layout`, `LayoutStatic<>`, `ColumnDefinition`, observer pattern |

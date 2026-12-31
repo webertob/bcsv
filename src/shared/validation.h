@@ -145,12 +145,6 @@ private:
     double float_tol_;
     std::vector<ValidationMismatch> mismatches_;
 
-    /// NaN equals NaN, and an infinity itself also with a tolerance.
-    bool sameNumber(double a, double b) const {
-        return a == b || (std::isnan(a) && std::isnan(b))
-            || (float_tol_ > 0.0 && std::fabs(a - b) <= float_tol_);
-    }
-
     void recordMismatch(size_t rowIdx, size_t colIdx, bcsv::ColumnType ct,
                         const bcsv::Row& expected, const bcsv::Row& actual) {
         ValidationMismatch m;

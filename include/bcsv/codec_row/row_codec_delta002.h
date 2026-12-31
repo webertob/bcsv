@@ -236,7 +236,6 @@ public:
     static constexpr size_t COLUMN_COUNT  = sizeof...(ColumnTypes);
     static constexpr size_t BOOL_COUNT    = LayoutType::COLUMN_COUNT_BOOL;
     static constexpr size_t STRING_COUNT  = LayoutType::COLUMN_COUNT_STRINGS;
-    static constexpr size_t NUMERIC_COUNT = COLUMN_COUNT - BOOL_COUNT - STRING_COUNT;
 
     static constexpr size_t TOTAL_HEADER_BITS = []() {
         constexpr auto& types = LayoutType::COLUMN_TYPES;
