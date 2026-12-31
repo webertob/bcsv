@@ -50,6 +50,8 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace bcsv {
@@ -256,6 +258,31 @@ public:
 
     RowCodecZoH001() = default;
 
+    // Elementwise copy/move: the defaulted std::tuple copy/move constructor recurses
+    // through the tuple base chain and exceeds MSVC's template recursion limit
+    // (fatal error C1202) for wide layouts (e.g. 290-column RtlWaveformLayoutStatic).
+    // RowCodecDispatch clones the codec through this copy constructor.
+    RowCodecZoH001(const RowCodecZoH001& other)
+        : layout_(other.layout_)
+        , row_header_(other.row_header_)
+        , first_row_in_packet_(other.first_row_in_packet_)
+        , first_row_to_decode_(other.first_row_to_decode_)
+        , prev_data_()
+    {
+        copyTupleElements(prev_data_, other.prev_data_, std::make_index_sequence<COLUMN_COUNT>{});
+    }
+    RowCodecZoH001(RowCodecZoH001&& other) noexcept
+        : layout_(other.layout_)
+        , row_header_(other.row_header_)
+        , first_row_in_packet_(other.first_row_in_packet_)
+        , first_row_to_decode_(other.first_row_to_decode_)
+        , prev_data_()
+    {
+        moveTupleElements(prev_data_, other.prev_data_, std::make_index_sequence<COLUMN_COUNT>{});
+    }
+    RowCodecZoH001& operator=(const RowCodecZoH001&) = default;
+    RowCodecZoH001& operator=(RowCodecZoH001&&) = default;
+
     // ── Lifecycle ────────────────────────────────────────────────────────
     void setup(const LayoutType& layout);
     void reset() noexcept;
@@ -275,6 +302,21 @@ private:
 
     // Local prev-row copy for change detection (tuple-based storage)
     std::tuple<ColumnTypes...> prev_data_;
+
+    // Elementwise tuple copy/move for the copy/move constructors above (avoids the
+    // recursive std::tuple copy/move constructor — see the constructors' comment).
+    template<size_t... I>
+    static void copyTupleElements(std::tuple<ColumnTypes...>& dst,
+                                  const std::tuple<ColumnTypes...>& src,
+                                  std::index_sequence<I...>) {
+        ((std::get<I>(dst) = std::get<I>(src)), ...);
+    }
+    template<size_t... I>
+    static void moveTupleElements(std::tuple<ColumnTypes...>& dst,
+                                  std::tuple<ColumnTypes...>& src,
+                                  std::index_sequence<I...>) noexcept {
+        ((std::get<I>(dst) = std::move(std::get<I>(src))), ...);
+    }
 
     // ── Compile-time helpers ─────────────────────────────────────────────
 
