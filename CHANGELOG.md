@@ -191,6 +191,8 @@ the API stays compatible.
   `BcsvReader.ReadBatch()`; every row now has its own value, cut at its first NUL as
   `GetString()` gives it. In Unity, `GetString()` of a string that is not UTF-8 ended
   with `ExecutionEngineException`; it reads with U+FFFD, as in the NuGet package.
+- **`csv2bcsv --benchmark --json`:** `compression_ratio` was a huge number if the
+  output was larger than the input.
 - **Writer:** an `open()` that is refused (column names too long, a codec this
   build lacks) leaves an existing file as it is, creates neither file nor
   directory, and can be repeated.
