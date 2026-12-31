@@ -246,7 +246,7 @@ def enum_members(path: Path, pattern: str, prefix: str = "") -> dict[str, int]:
 def check_enums(verbose: bool) -> list[str]:
     problems = []
     for name, (c_name, prefix, cs_prefix) in ENUMS.items():
-        expected = enum_members(C_HEADER, r"typedef enum\s*\{([^}]*)\}\s*" + c_name + ";", prefix)
+        expected = enum_members(C_HEADER, r"typedef enum BCSV_ENUM_INT\s*\{([^}]*)\}\s*" + c_name + ";", prefix)
         if not expected:
             problems.append(f"enum {c_name} not found in {C_HEADER.name}")
         for path in (NUGET_DIR / f"{name}.cs", UNITY_PINVOKE):

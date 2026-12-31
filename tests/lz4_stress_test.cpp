@@ -110,40 +110,25 @@ TEST_F(LZ4StressTest, ComprehensiveRandomStream) {
     LZ4CompressionStream<> compressor;
     LZ4DecompressionStream<> decompressor;
 
-    std::vector<std::vector<std::byte>> compressed_stream_data;
-    std::vector<size_t> original_sizes;
-
     std::cout << "[ INFO     ] Running Comprehensive Random Stream Test with " << NUM_STREAMS << " streams." << std::endl;
 
     for (size_t s = 0; s < NUM_STREAMS; ++s) {
         compressor.reset();
         decompressor.reset();
-        compressed_stream_data.clear();
-        original_sizes.clear();
 
         size_t num_packages = pkg_count_dist(rng);
         
-        // --- Compression Phase ---
+        // Each package is checked at once: all packages of a stream together take 9 GB, and
+        // several times that with ThreadSanitizer.
         for (size_t p = 0; p < num_packages; ++p) {
-            size_t pkg_size = size_dist(rng);
+            const size_t pkg_size = size_dist(rng);
             auto input_span = getRandomSpan(pkg_size, p * 1024 + s); // Pseudo-random offset
-            
-            original_sizes.push_back(pkg_size);
-            auto c = compressor.compress(input_span);
-            compressed_stream_data.emplace_back(c.begin(), c.end());
-        }
+            const auto compressed = compressor.compress(input_span);
+            auto decompressed_span = decompressor.decompress(compressed);
 
-        // --- Decompression & Verification Phase ---
-        for (size_t p = 0; p < num_packages; ++p) {
-            auto decompressed_span = decompressor.decompress(compressed_stream_data[p]);
-            
-            // Verify size
-            ASSERT_EQ(decompressed_span.size(), original_sizes[p]) 
+            ASSERT_EQ(decompressed_span.size(), pkg_size)
                 << "Stream " << s << " Package " << p << " size mismatch";
-
-            // Verify content
-            auto original_span = getRandomSpan(original_sizes[p], p * 1024 + s);
-            if (std::memcmp(decompressed_span.data(), original_span.data(), original_sizes[p]) != 0) {
+            if (std::memcmp(decompressed_span.data(), input_span.data(), pkg_size) != 0) {
                 FAIL() << "Stream " << s << " Package " << p << " content mismatch";
             }
         }

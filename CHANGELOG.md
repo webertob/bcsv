@@ -108,6 +108,8 @@ reads which file: [docs/MIGRATION_1.6.md](docs/MIGRATION_1.6.md). The format:
 
 - Everything under [1.5.28](#1528---unreleased) is fixed in 1.6.0 too.
 - A footer of more than 4 GiB made an unreadable file; `close()` fails now.
+- A packet of a batch codec without its end marker, but with a right checksum, was
+  taken for the end of the file. It is reported as damage now.
 
 ---
 

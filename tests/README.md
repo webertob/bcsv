@@ -97,7 +97,7 @@ Python binding tests live separately in [`python/tests/`](../python/tests/README
 
 ### Fuzzers and the cross-language matrix
 
-- `fuzz/`: libFuzzer targets for the file header, the footer and the sections
+- `fuzz/`: libFuzzer targets for the file header, the footer, the sections, Delta003 rows, batch packets and `convertFile()`
   (clang presets).
 - [`matrix/`](matrix/README.md): committed fixtures that the C, Python, C# and
   Unity suites write and read.

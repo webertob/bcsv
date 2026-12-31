@@ -80,6 +80,10 @@ function(add_old_program name version source)
     target_link_libraries(${target} PRIVATE Threads::Threads)
     # Released code is not held to today's warnings.
     target_compile_options(${target} PRIVATE $<IF:$<BOOL:${MSVC}>,/w,-w>)
+    # Nor to today's sanitizers: they would stop at defects that are fixed since.
+    if("${CMAKE_C_FLAGS} ${CMAKE_CXX_FLAGS}" MATCHES "-fsanitize=")
+        target_compile_options(${target} PRIVATE -fno-sanitize=all)
+    endif()
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT MSVC)
         target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fbracket-depth=512>)
         if(APPLE)
