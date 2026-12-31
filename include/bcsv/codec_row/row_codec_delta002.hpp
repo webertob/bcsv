@@ -19,6 +19,7 @@
 
 #include "row_codec_delta002.h"
 #include "../row.hpp"
+#include "row_checks.h"
 
 #include <algorithm>
 #include <cassert>
@@ -255,6 +256,7 @@ void RowCodecDelta002<LayoutType>::deserialize(
 
     // ── First-row state initialisation ───────────────────────────────────
     if (rows_seen_ == 0) {
+        detail::requireAllCells(row_header_, row_header_str_offset_, row_header_str_offset_ + numStrCols);
         prev_data_.assign(row.data_.size(), std::byte{0});
         prev_strg_.resize(row.strg_.size());
         grad_data_.assign(row.data_.size(), std::byte{0});
@@ -350,6 +352,8 @@ void RowCodecDelta002<LayoutType>::deserialize(
             // Unchanged strings stay in the row; prev_strg_ is for serialize() only.
         }
     }
+
+    if (dataOff != buffer.size()) [[unlikely]] detail::throwBytesLeftOver();
 
     rows_seen_++;
 }
@@ -532,6 +536,7 @@ void RowCodecDelta002<LayoutStatic<ColumnTypes...>>::deserialize(
 
     // ── First-row state initialisation ───────────────────────────────────
     if (rows_seen_ == 0) {
+        detail::requireAllCells(row_header_, TOTAL_HEADER_BITS - STRING_COUNT, TOTAL_HEADER_BITS);
         prev_data_ = TupleType{};
         grad_data_ = TupleType{};
     }
@@ -615,6 +620,8 @@ void RowCodecDelta002<LayoutStatic<ColumnTypes...>>::deserialize(
             }(), ...);
         }(std::make_index_sequence<STRING_COUNT>{});
     }
+
+    if (dataOff != buffer.size()) [[unlikely]] detail::throwBytesLeftOver();
 
     // Bulk-copy decoded prev state into output row
     row.data_ = prev_data_;

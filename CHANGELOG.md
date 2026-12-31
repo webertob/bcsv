@@ -108,8 +108,6 @@ reads which file: [docs/MIGRATION_1.6.md](docs/MIGRATION_1.6.md). The format:
 
 - Everything under [1.5.28](#1528---unreleased) is fixed in 1.6.0 too.
 - A footer of more than 4 GiB made an unreadable file; `close()` fails now.
-- A packet of a batch codec without its end marker, but with a right checksum, was
-  taken for the end of the file. It is reported as damage now.
 
 ---
 
@@ -145,6 +143,12 @@ the API stays compatible.
   could return a row of the wrong packet. (A footer that says
   fewer, as `bcsvRepair` up to 1.5.24 could write it, is still read.) And a damaged
   repeat in a zero-order-hold stream file: a changed byte could drop rows.
+- **Malformed rows and packets are an error**, also if the checksum is right: a row
+  with bytes left over, the first row of a packet that leaves cells unchanged (they
+  kept a value of the packet before), and a batch packet without its end marker (all
+  packets behind it were dropped without an error, or `readNext()` threw the same
+  exception forever). This also finds many damaged column types in the header of a
+  1.5 file, which has no checksum; they gave wrong values.
 - **Tools:** the reading tools print one line on stderr for an interrupted file;
   `bcsvValidate` reports it as before.
 - **`bcsvRepair --in-place`** without `--backup` refuses a repair that drops rows,
@@ -170,7 +174,10 @@ the API stays compatible.
 - **`bcsvSampler -f`, `bcsv2csv`** refuse to write over their input; they destroyed it.
 - **`csv2bcsv`, `bcsvCast`:** files get the usual permissions, and a file that is
   replaced keeps its own. They were readable by their owner only (mode 0600).
-- **`--json`** output is valid JSON also for names with control characters.
+- **`--json`** output is valid JSON also for names with control characters, and for
+  text that is not UTF-8 (U+FFFD in place of each wrong byte).
+- **Files with a VOID column:** `bcsvHead`, `bcsvTail` and `bcsv2csv` print an empty
+  string for it, and `bcsvCast` and `bcsvSampler` copy it. They stopped with an error.
 - **Sampler (C++, C, Python, C#, Unity):** setting an expression on a `Sampler`
   that has delivered rows discards the current row. It could go on returning the
   row, or the columns, of the previous selection. `sourceRowPos()` is 0 and
@@ -201,7 +208,8 @@ the API stays compatible.
   build lacks) leaves an existing file as it is, creates neither file nor
   directory, and can be repeated.
 - **`ReaderDirectAccess::read()`** refuses a row of length 0 in a file that is not
-  zero-order-hold, as `readNext()` does (it returned the row before).
+  zero-order-hold, as `readNext()` does (it returned the row before). For a row that
+  cannot be decoded it returns false also if the packet is already loaded (it threw).
 - **`Row::get(index, value)`** into an integer returns false for a floating-point
   cell that is NaN, infinite or out of range (undefined behaviour before).
 - **Rows without data:** files whose columns are all VOID can be read, and
@@ -229,6 +237,8 @@ the API stays compatible.
 - **C API, C#, Unity:** a column type or sampler mode out of range is refused
   (column type 256 became BOOL). In C# and Unity, `AddColumn()` and
   `SetColumnType()` throw `BcsvException` when the library refuses the column.
+- **`bcsv_c_api.h` in C++:** the enums have the underlying type `int`. An invalid value
+  was undefined behaviour before the library could refuse it. No change for C or the ABI.
 
 ---
 

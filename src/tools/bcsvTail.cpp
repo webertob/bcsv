@@ -38,8 +38,8 @@ struct Config {
 
 // Helper: emit a single row from reader through CsvWriter
 static void emitRow(bcsv::CsvWriter<bcsv::Layout>& csv_writer,
-                    const bcsv::Row& row) {
-    row.visitConst([&](size_t col, const auto& val) {
+                    const bcsv::Row& row, const bcsv_cli::ColumnRuns& columns) {
+    bcsv_cli::visitValues(row, columns, [&](size_t col, const auto& val) {
         csv_writer.row().set(col, val);
     });
     csv_writer.writeRow();
@@ -68,7 +68,8 @@ static size_t tailDirectAccess(const Config& config) {
         std::cerr << "Direct-access mode: " << total << " total rows" << std::endl;
     }
 
-    bcsv::CsvWriter<bcsv::Layout> csv_writer(layout, config.delimiter);
+    bcsv::CsvWriter<bcsv::Layout> csv_writer(bcsv_cli::csvLayout(layout), config.delimiter);
+    const auto columns = bcsv_cli::columnsWithValue(layout);
     csv_writer.open(std::cout, config.include_header);
 
     const size_t start = (total > config.num_rows) ? total - config.num_rows : 0;
@@ -77,7 +78,7 @@ static size_t tailDirectAccess(const Config& config) {
         if (!reader.read(i)) {   // a damaged packet
             throw std::runtime_error("Failed to read row " + std::to_string(i) + ": " + reader.getErrorMsg());
         }
-        emitRow(csv_writer, reader.row());
+        emitRow(csv_writer, reader.row(), columns);
         rows_printed++;
     }
 
@@ -109,17 +110,15 @@ static size_t tailSequential(const Config& config) {
 
     // A CsvWriter writing into a reusable stringstream
     std::ostringstream oss;
-    bcsv::CsvWriter<bcsv::Layout> csv_fmt(layout, config.delimiter);
+    bcsv::CsvWriter<bcsv::Layout> csv_fmt(bcsv_cli::csvLayout(layout), config.delimiter);
+    const auto columns = bcsv_cli::columnsWithValue(layout);
     csv_fmt.open(oss, /*includeHeader=*/false);
 
     while (reader.readNext()) {
         oss.str("");
         oss.clear();
 
-        reader.row().visitConst([&](size_t col, const auto& val) {
-            csv_fmt.row().set(col, val);
-        });
-        csv_fmt.writeRow();
+        emitRow(csv_fmt, reader.row(), columns);
 
         row_buffer.push_back(oss.str());
         if (row_buffer.size() > config.num_rows) {
