@@ -262,7 +262,7 @@ jobs:
           cmake --build --preset ${{ matrix.build-preset }} --parallel -- -k 0 > build.log 2>&1 && exit 0
           rc=$?
           join() { cut -c1-400 | awk '{printf "%s%%0A", $0}'; }
-          msg=$(grep -E 'error [A-Z]+[0-9]+|error:|fatal error|internal compiler|out of (heap|memory)' build.log | awk '!seen[$0]++' | head -30 | join)
+          msg=$(grep -E 'error [A-Z]+[0-9]+|warning C[0-9]+|error:|fatal error|internal compiler|out of (heap|memory)' build.log | awk '!seen[$0]++' | head -30 | join)
           [ -n "$msg" ] || msg=$(tail -30 build.log | join)
           echo "::error title=build::$msg"
           exit $rc
@@ -377,7 +377,7 @@ jobs:
           cmake --build --preset ${{ matrix.build-preset }} --parallel -- -k 0 > build.log 2>&1 && exit 0
           rc=$?
           join() { cut -c1-400 | awk '{printf "%s%%0A", $0}'; }
-          msg=$(grep -E 'error [A-Z]+[0-9]+|error:|fatal error|internal compiler|out of (heap|memory)' build.log | awk '!seen[$0]++' | head -30 | join)
+          msg=$(grep -E 'error [A-Z]+[0-9]+|warning C[0-9]+|error:|fatal error|internal compiler|out of (heap|memory)' build.log | awk '!seen[$0]++' | head -30 | join)
           [ -n "$msg" ] || msg=$(tail -30 build.log | join)
           echo "::error title=build::$msg"
           exit $rc
