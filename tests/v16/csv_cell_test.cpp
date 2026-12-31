@@ -10,7 +10,6 @@
 /// @file csv_cell_test.cpp
 /// @brief One table of cells x types for CsvReader and csv2bcsv: both must agree.
 
-#include "support/run_program.hpp"
 #include "test_temp_utils.h"
 
 #include <bcsv/bcsv.h>
@@ -188,29 +187,33 @@ std::string expectedText(const Case& c, ColumnType type, char status) {
 
 fs::path csv2bcsv() {
 #ifdef BCSV_TOOL_DIR
-    return bcsv_test::toolPath("csv2bcsv");
+    return bcsv_test::tool_path("csv2bcsv");
 #else
     return {};
 #endif
 }
 
+#ifdef BCSV_TOOL_DIR
+// A build with tools has the program; a missing executable must fail the test.
+#define SKIP_WITHOUT_CSV2BCSV() (void)0
+#else
 #define SKIP_WITHOUT_CSV2BCSV() \
     if (csv2bcsv().empty()) GTEST_SKIP() << "csv2bcsv is not built"
-
-/// Runs csv2bcsv with `args`; returns its stderr, fails the test if it does not exit with 0.
-std::string convert(const fs::path& in, const fs::path& out, const std::string& args) {
-    const fs::path log = out.string() + ".log";
-    std::string cmd = "\"" + csv2bcsv().string() + "\" -f " + args + " \"" + in.string() + "\" \"" +
-                      out.string() + "\" 2> \"" + log.string() + "\"";
-#ifdef _WIN32
-    cmd = "\"" + cmd + "\"";   // cmd.exe strips one pair of quotes
 #endif
-    const int status = std::system(cmd.c_str());
-    std::ifstream file(log);
-    std::ostringstream text;
-    text << file.rdbuf();
-    EXPECT_EQ(status, 0) << text.str();
-    return text.str();
+
+/// Runs csv2bcsv with `args`; returns its stderr (the warnings), fails the test
+/// if it does not exit with 0.
+std::string convert(const fs::path& in, const fs::path& out,
+                    const std::vector<std::string>& args) {
+    std::vector<std::string> argv;
+    argv.reserve(args.size() + 3);
+    argv.push_back("-f");
+    argv.insert(argv.end(), args.begin(), args.end());
+    argv.push_back(in.string());
+    argv.push_back(out.string());
+    const bcsv_test::ToolResult run = bcsv_test::run_tool(csv2bcsv(), argv);
+    EXPECT_EQ(run.exit_code, 0) << bcsv_test::tool_message(run);
+    return run.err;
 }
 
 /// The number in front of `what` in the warnings of csv2bcsv, 0 without such a warning.
@@ -227,7 +230,9 @@ void write(const fs::path& path, const std::string& text) {
 class CsvCell : public ::testing::TestWithParam<char> {
 protected:
     const std::vector<Case>& cases() const { return GetParam() == '.' ? CASES : DECIMAL_COMMA_CASES; }
-    std::string options() const { return std::string("-d \";\" --decimal-separator ") + GetParam(); }
+    std::vector<std::string> options() const {
+        return {"-d", ";", "--decimal-separator", std::string(1, GetParam())};
+    }
     bcsv_test::ScopedTempDir dir_{"csv_cell"};
 };
 
@@ -263,7 +268,10 @@ TEST_P(CsvCell, ReaderAndToolAgreeOnEveryType) {
         }
 
         if (csv2bcsv().empty()) continue;
-        const std::string log = convert(in, out, options() + " --types v=" + name);
+        std::vector<std::string> args = options();
+        args.push_back("--types");
+        args.push_back("v=" + name);
+        const std::string log = convert(in, out, args);
         EXPECT_EQ(warned(log, "value(s) clamped"), clamped) << log;
         EXPECT_EQ(warned(log, "unparseable value(s)"), unparseable) << log;
         bcsv::Reader<bcsv::Layout> reader;
@@ -346,7 +354,7 @@ TEST(CsvCellTool, ForcedValuesSaturate) {
               "300,-5,9223372036854775808,2,1e400,-1e39\n"
               "-300,18446744073709551616,-9223372036854775809,1.0,1e-400,1e-50\n"
               "2.6,1e400,nan,0.0,-1e400,0.1\n");
-    const std::string log = convert(in, out, "--types int8,uint64,int64,bool,double,float");
+    const std::string log = convert(in, out, {"--types", "int8,uint64,int64,bool,double,float"});
     EXPECT_EQ(log.find("unparseable"), std::string::npos) << log;
     for (size_t pos = 0, i = 0; i < 6; ++i) {
         pos = log.find("3 value(s) clamped", pos + 1);
@@ -375,7 +383,7 @@ TEST(CsvCellTool, ToleranceAcceptsNearbyValues) {
     const bcsv_test::ScopedTempDir dir("csv_cell");
     const fs::path in = dir.path() / "in.csv", out = dir.path() / "out.bcsv";
     write(in, "i,f\n2.001,0.1\n3,1e-50\n");
-    const std::string log = convert(in, out, "--tolerance 0.01");
+    const std::string log = convert(in, out, {"--tolerance", "0.01"});
     EXPECT_EQ(log.find("Warning"), std::string::npos) << log;
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out));
@@ -392,7 +400,7 @@ TEST(CsvCellTool, ToleranceDoesNotClampInferredColumns) {
     const bcsv_test::ScopedTempDir dir("csv_cell");
     const fs::path in = dir.path() / "in.csv", out = dir.path() / "out.bcsv";
     write(in, "max,min\n5,5\n255.4,-0.4\n255.6,-0.6\n");
-    convert(in, out, "--sample 1 --tolerance 0.6");
+    convert(in, out, {"--sample", "1", "--tolerance", "0.6"});
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out));
     ASSERT_EQ(reader.layout().columnType(0), ColumnType::UINT16);
@@ -412,7 +420,7 @@ TEST(CsvCellTool, DoublyQuotedCellsKeepTheirText) {
     const bcsv_test::ScopedTempDir dir("csv_cell");
     const fs::path in = dir.path() / "in.csv", out = dir.path() / "out.bcsv";
     write(in, "a;b;c\ntrue;1;false\n\"\"1\"\";\"\"0\"\";\"\"true\"\"\n");
-    convert(in, out, "-d \";\"");
+    convert(in, out, {"-d", ";"});
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out));
     ASSERT_TRUE(reader.readNext());
@@ -427,7 +435,7 @@ TEST(CsvCellTool, RoundedIntegerBehindTheSampleKeepsItsText) {
     const bcsv_test::ScopedTempDir dir("csv_cell");
     const fs::path in = dir.path() / "in.csv", out = dir.path() / "out.bcsv";
     write(in, "d\n0.1\n0.2\n9007199254740993\n");
-    const std::string log = convert(in, out, "--sample 2");
+    const std::string log = convert(in, out, {"--sample", "2"});
     EXPECT_NE(log.find("kept as STRING"), std::string::npos) << log;
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out));

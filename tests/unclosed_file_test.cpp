@@ -50,21 +50,6 @@
 #include <bcsv/bcsv.h>
 #include "test_temp_utils.h"
 
-#ifdef _WIN32
-#  include <windows.h>
-#  define UNCLOSED_POPEN  _popen
-#  define UNCLOSED_PCLOSE _pclose
-#elif defined(__APPLE__)
-#  include <mach-o/dyld.h>
-#  include <sys/wait.h>
-#  define UNCLOSED_POPEN  popen
-#  define UNCLOSED_PCLOSE pclose
-#else
-#  include <sys/wait.h>
-#  define UNCLOSED_POPEN  popen
-#  define UNCLOSED_PCLOSE pclose
-#endif
-
 using namespace bcsv;
 namespace fs = std::filesystem;
 
@@ -188,48 +173,6 @@ RebuildResult rebuildWithin(const std::string& path, std::chrono::seconds limit)
         std::_Exit(1);   // the stuck thread cannot be joined; end the process
     }
     return fut.get();
-}
-
-fs::path executableDir() {
-#ifdef _WIN32
-    char buf[MAX_PATH];
-    DWORD len = GetModuleFileNameA(nullptr, buf, MAX_PATH);
-    return fs::path(std::string(buf, len)).parent_path();
-#elif defined(__APPLE__)
-    uint32_t size = 0;
-    _NSGetExecutablePath(nullptr, &size);
-    std::string buf(size, '\0');
-    _NSGetExecutablePath(buf.data(), &size);
-    return fs::canonical(buf.c_str()).parent_path();
-#else
-    return fs::canonical("/proc/self/exe").parent_path();
-#endif
-}
-
-struct ToolRun { int exit_code = -1; std::string out; };
-
-ToolRun runTool(const fs::path& tool, const std::string& args) {
-    ToolRun run;
-    std::string cmd = "\"" + tool.string() + "\" " + args;
-#ifdef _WIN32
-    // _popen() runs "cmd /c <line>". When the line starts with a quote and holds
-    // more than two, cmd removes the first and the last one, which breaks the
-    // quoted paths. An extra pair around the whole line is what gets removed.
-    cmd = "\"" + cmd + " 2>NUL\"";
-#else
-    cmd += " 2>/dev/null";
-#endif
-    FILE* pipe = UNCLOSED_POPEN(cmd.c_str(), "r");
-    if (!pipe) return run;
-    std::array<char, 4096> buf{};
-    while (std::fgets(buf.data(), static_cast<int>(buf.size()), pipe)) run.out += buf.data();
-    const int status = UNCLOSED_PCLOSE(pipe);
-#ifdef _WIN32
-    run.exit_code = status;
-#else
-    run.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-#endif
-    return run;
 }
 
 /// "rows_recovered": N from bcsvRepair --json; UINT64_MAX if absent.
@@ -357,11 +300,8 @@ TEST_P(UnclosedFileTest, RebuildIndexesTheCompleteRows) {
 }
 
 TEST_P(UnclosedFileTest, RepairFooterMatchesSequentialAndDryRun) {
-#ifdef _WIN32
-    const fs::path tool = executableDir() / "bcsvRepair.exe";
-#else
-    const fs::path tool = executableDir() / "bcsvRepair";
-#endif
+    const std::string tool = bcsv_test::tool_path("bcsvRepair");
+    ASSERT_FALSE(tool.empty()) << "bcsvRepair path not found (BCSV_TOOL_DIR / exe dir)";
     ASSERT_TRUE(fs::exists(tool)) << tool;
 
     const std::string cut      = (dir_ / "cut.bcsv").string();
@@ -372,19 +312,22 @@ TEST_P(UnclosedFileTest, RepairFooterMatchesSequentialAndDryRun) {
         copyPrefix(full_, cut, c.bytes);
         copyPrefix(full_, inplace, c.bytes);
 
-        const ToolRun dry = runTool(tool, "-i \"" + cut + "\" --dry-run --json");
-        const ToolRun cp  = runTool(tool, "-i \"" + cut + "\" -o \"" + repaired + "\" --json");
-        ToolRun ip = runTool(tool, "-i \"" + inplace + "\" --in-place --json");
-        ASSERT_EQ(dry.exit_code, 0) << dry.out;
-        ASSERT_EQ(cp.exit_code, 0) << cp.out;
+        const bcsv_test::ToolResult dry =
+            bcsv_test::run_tool(tool, {"-i", cut, "--dry-run", "--json"});
+        const bcsv_test::ToolResult cp =
+            bcsv_test::run_tool(tool, {"-i", cut, "-o", repaired, "--json"});
+        bcsv_test::ToolResult ip =
+            bcsv_test::run_tool(tool, {"-i", inplace, "--in-place", "--json"});
+        ASSERT_EQ(dry.exit_code, 0) << bcsv_test::tool_message(dry);
+        ASSERT_EQ(cp.exit_code, 0) << bcsv_test::tool_message(cp);
         const uint64_t dryRows = jsonRowsRecovered(dry.out);
         if (dryRows == 0 && c.bytes > footer_.packetIndex()[0].byte_offset + sizeof(PacketHeader)) {
             // No row at all: the header is suspect, so the file is not touched without a backup.
-            ASSERT_EQ(ip.exit_code, 1) << ip.out;
+            ASSERT_EQ(ip.exit_code, 1) << bcsv_test::tool_message(ip);
             ASSERT_EQ(fs::file_size(inplace), c.bytes);
-            ip = runTool(tool, "-i \"" + inplace + "\" --in-place --backup --json");
+            ip = bcsv_test::run_tool(tool, {"-i", inplace, "--in-place", "--backup", "--json"});
         }
-        ASSERT_EQ(ip.exit_code, 0) << ip.out;
+        ASSERT_EQ(ip.exit_code, 0) << bcsv_test::tool_message(ip);
         EXPECT_EQ(dryRows, jsonRowsRecovered(cp.out));
         EXPECT_EQ(dryRows, jsonRowsRecovered(ip.out));
 
@@ -592,12 +535,12 @@ TEST(UnclosedStreamFileTest, DamagedRepeat) {
             ASSERT_TRUE(da.open(path, true)) << da.getErrorMsg();
             EXPECT_EQ(da.rowCount(), 35u);
             da.close();
-#ifdef _WIN32
-            const fs::path tool = executableDir() / "bcsvRepair.exe";
-#else
-            const fs::path tool = executableDir() / "bcsvRepair";
-#endif
-            EXPECT_EQ(jsonRowsRecovered(runTool(tool, "-i \"" + path + "\" --dry-run --json").out), 35u);
+            const std::string tool = bcsv_test::tool_path("bcsvRepair");
+            ASSERT_FALSE(tool.empty()) << "bcsvRepair path not found (BCSV_TOOL_DIR / exe dir)";
+            const bcsv_test::ToolResult dry =
+                bcsv_test::run_tool(tool, {"-i", path, "--dry-run", "--json"});
+            ASSERT_EQ(dry.exit_code, 0) << bcsv_test::tool_message(dry);
+            EXPECT_EQ(jsonRowsRecovered(dry.out), 35u);
         }
     }
     fs::remove_all(dir);
@@ -1010,40 +953,44 @@ TEST_P(InterruptedFileTest, DamageIsStillAnError) {
 }
 
 TEST_P(InterruptedFileTest, Tools) {
-#ifdef _WIN32
-    const std::string exe = ".exe";
-#else
-    const std::string exe;
-#endif
-    const fs::path bin = executableDir();
     uint64_t bytes = packets_end_ * 7 / 10;
     while (std::binary_search(row_end_.begin(), row_end_.end(), bytes)) ++bytes;   // inside a row
     put(data_.substr(0, bytes));
     const size_t complete = completeRows(bytes);
-    const std::string in  = "\"" + cut_ + "\"";
-    const std::string out = "\"" + (dir_ / "out").string() + "\"";
+    const std::string out_path = (dir_ / "out").string();
     const std::string last = std::to_string(valueT(complete - 1)) + ",";
 
-    auto run = [&](const std::string& tool, const std::string& args) {
-        const ToolRun r = runTool(bin / (tool + exe), args);
-        EXPECT_EQ(r.exit_code, 0) << tool << " " << args << "\n" << r.out;
+    auto run = [&](const std::string& tool, const std::vector<std::string>& args) {
+        std::string shown;
+        for (const auto& arg : args) shown += " " + arg;
+        const bcsv_test::ToolResult r =
+            bcsv_test::run_tool(bcsv_test::tool_path(tool.c_str()), args);
+        EXPECT_EQ(r.exit_code, 0) << tool << shown << bcsv_test::tool_message(r);
         return r.out;
     };
     auto lines = [](const std::string& text) { return static_cast<size_t>(std::count(text.begin(), text.end(), '\n')); };
 
-    EXPECT_EQ(lines(run("bcsvHead", "-n 100000 " + in)), complete + 1);
-    const std::string tail = run("bcsvTail", "-n 1 --no-header " + in);
-    EXPECT_EQ(tail.substr(0, last.size()), last);
-    EXPECT_EQ(lines(run("bcsv2csv", in + " -")), complete + 1);
-    EXPECT_NE(run("bcsvHeader", "-v " + in).find("Row count: " + std::to_string(complete)), std::string::npos);
-    run("bcsvCompare", in + " " + in);
-    run("bcsvCast", "--scan " + in);
-    run("bcsvSampler", "-c \"X[0][0] >= 0\" " + in + " " + out);
-    EXPECT_EQ(sequentialRows((dir_ / "out").string()), complete);
+    const std::string head = run("bcsvHead", {"-n", "100000", cut_});
+    EXPECT_EQ(lines(head), complete + 1) << bcsv_test::output_tail(head);
+    const std::string tail = run("bcsvTail", {"-n", "1", "--no-header", cut_});
+    EXPECT_EQ(tail.substr(0, last.size()), last) << bcsv_test::output_tail(tail);
+    const std::string csv = run("bcsv2csv", {cut_, "-"});
+    EXPECT_EQ(lines(csv), complete + 1) << bcsv_test::output_tail(csv);
+    const std::string header = run("bcsvHeader", {"-v", cut_});
+    EXPECT_NE(header.find("Row count: " + std::to_string(complete)), std::string::npos)
+        << bcsv_test::output_tail(header);
+    run("bcsvCompare", {cut_, cut_});
+    run("bcsvCast", {"--scan", cut_});
+    run("bcsvSampler", {"-c", "X[0][0] >= 0", cut_, out_path});
+    EXPECT_EQ(sequentialRows(out_path), complete);
 
     // The validation reports what reading does not.
-    for (const std::string& args : {in, "-i " + in + " --compare " + in}) {
-        EXPECT_EQ(runTool(bin / ("bcsvValidate" + exe), args).exit_code, 1) << args;
+    const std::string validate = bcsv_test::tool_path("bcsvValidate");
+    for (const std::vector<std::string>& args :
+         {std::vector<std::string>{cut_},
+          std::vector<std::string>{"-i", cut_, "--compare", cut_}}) {
+        const bcsv_test::ToolResult r = bcsv_test::run_tool(validate, args);
+        EXPECT_EQ(r.exit_code, 1) << bcsv_test::tool_message(r);
     }
 }
 
