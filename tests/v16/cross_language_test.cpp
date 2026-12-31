@@ -41,6 +41,7 @@ namespace {
 const fs::path GOLDEN_DIR = BCSV_GOLDEN_DATA_DIR;
 const fs::path MATRIX_DIR = GOLDEN_DIR.parent_path().parent_path() / "matrix";
 const fs::path FILES_DIR = MATRIX_DIR / "files";
+const fs::path FROZEN_DIR = MATRIX_DIR / "frozen-1.6.0-rc.1";   // the fixtures at the format freeze
 
 #ifdef _MSC_VER
 #    pragma warning(disable : 4996)   /* getenv() "may be unsafe" */
@@ -362,9 +363,11 @@ TEST(CrossLanguage, ReadersReadTheFixtures) {
                 if (plain && !fc.plain) continue;
                 expected.insert(fixtureName(rc, fc, plain));
                 expectFile(FILES_DIR / fixtureName(rc, fc, plain), fc.name[0] == 's', plain);
+                expectFile(FROZEN_DIR / fixtureName(rc, fc, plain), fc.name[0] == 's', plain);
             }
         }
     }
+    for (const char* rc : ROW_CODECS) expectFile(FROZEN_DIR / (std::string(rc) + "_v15.bcsv"), false, true);
 #ifdef BCSV_HAS_ZSTD
     for (const char* rc : ROW_CODECS) expected.insert(std::string(rc) + "_v15.bcsv");
     std::set<std::string> found;
