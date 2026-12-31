@@ -136,6 +136,8 @@ the API stays compatible.
 - **C API, C#, Unity:** a column type or sampler mode out of range is refused
   (column type 256 became BOOL). In C# and Unity, `AddColumn()` and
   `SetColumnType()` throw `BcsvException` when the library refuses the column.
+- **`bcsv_c_api.h` in C++:** the enums have the underlying type `int`. An invalid value
+  was undefined behaviour before the library could refuse it. No change for C or the ABI.
 
 ---
 
