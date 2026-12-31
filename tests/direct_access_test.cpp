@@ -31,17 +31,18 @@
 #include <bcsv/bcsv.h>
 #include "test_temp_utils.h"
 #include <bcsv/bcsv.hpp>
+#include "test_packet_corruption.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <iostream>
 #include <iterator>
+#include <memory>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
-#include <chrono>
 #ifndef _WIN32
 #  include <sys/resource.h>
 #  include <unistd.h>
@@ -55,19 +56,18 @@ namespace fs = std::filesystem;
 
 class DirectAccessTest : public ::testing::Test {
 protected:
+    std::unique_ptr<bcsv_test::ScopedTempDir> temp_dir_;
     std::string test_dir_;
 
     void SetUp() override {
         const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
-        test_dir_ = (fs::path("bcsv_test_files") / (std::string(info->test_suite_name())
-                    + "_" + info->name())).string();
-        fs::create_directories(test_dir_);
+        temp_dir_ = std::make_unique<bcsv_test::ScopedTempDir>(
+            std::string(info->test_suite_name()) + "_" + info->name());
+        test_dir_ = temp_dir_->string();
     }
 
     void TearDown() override {
-        if (fs::exists(test_dir_)) {
-            fs::remove_all(test_dir_);
-        }
+        temp_dir_.reset();
     }
 
     std::string testFile(const std::string& name) {
@@ -615,85 +615,221 @@ TEST_F(DirectAccessTest, StaticLayout_PointAccess) {
 }
 
 // ============================================================================
-// Performance comparison: read() head/tail vs full sequential readNext()
+// Deterministic packet locality — corrupt one packet's checksum
 // ============================================================================
+//
+// Head, tail and slice access are verified without wall-clock comparisons:
+// damage the 8-byte payload checksum of one packet (its header and rows stay
+// intact) and prove that direct access reads every other packet and fails
+// only in the damaged one. Timing lives in benchmark/src/bench_direct_access.cpp.
 
-TEST_F(DirectAccessTest, Perf_HeadVsSequential) {
-    const size_t TOTAL = 50000;
-    const size_t HEAD = 100;
-    auto path = testFile("perf_head.bcsv");
-    writeTestFile(path, TOTAL, 64, 1);
+namespace {
 
-    // Time direct-access head
-    auto t0 = std::chrono::high_resolution_clock::now();
-    {
-        bcsv::ReaderDirectAccess<bcsv::Layout> reader;
-        ASSERT_TRUE(reader.open(path));
-        for (size_t i = 0; i < HEAD; ++i) {
-            ASSERT_TRUE(reader.read(i));
+enum class LocalityFileCodec { Packet, PacketLz4, Batch };
+enum class LocalityRowCodec { Flat, Delta };
+
+struct LocalityCodec {
+    LocalityFileCodec file;
+    LocalityRowCodec row;
+};
+
+std::vector<LocalityCodec> localityCodecs() {
+    std::vector<LocalityCodec> cases;
+#ifdef BCSV_HAS_BATCH_CODEC
+    const std::vector<LocalityFileCodec> fileCodecs = {
+        LocalityFileCodec::Packet, LocalityFileCodec::PacketLz4, LocalityFileCodec::Batch};
+#else
+    const std::vector<LocalityFileCodec> fileCodecs = {
+        LocalityFileCodec::Packet, LocalityFileCodec::PacketLz4};
+#endif
+    for (const auto file : fileCodecs) {
+        for (const auto row : {LocalityRowCodec::Flat, LocalityRowCodec::Delta}) {
+            cases.push_back({file, row});
         }
-        reader.close();
     }
-    auto t1 = std::chrono::high_resolution_clock::now();
-    auto da_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
-
-    // Time sequential full read (readNext over all rows)
-    t0 = std::chrono::high_resolution_clock::now();
-    {
-        bcsv::Reader<bcsv::Layout> reader;
-        ASSERT_TRUE(reader.open(path));
-        while (reader.readNext()) { /* consume all */ }
-        reader.close();
-    }
-    t1 = std::chrono::high_resolution_clock::now();
-    auto seq_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
-
-    std::cout << "  Head(" << HEAD << "/" << TOTAL << "): direct=" << da_us
-              << "μs, sequential=" << seq_us << "μs, speedup="
-              << (da_us > 0 ? static_cast<double>(seq_us) / static_cast<double>(da_us) : 0.0)
-              << "x" << std::endl;
-
-    // Direct access head should be faster than reading the entire file
-    EXPECT_LT(da_us, seq_us) << "Direct access head should be faster than full sequential read";
+    return cases;
 }
 
-TEST_F(DirectAccessTest, Perf_TailVsSequential) {
-    const size_t TOTAL = 50000;
-    const size_t TAIL = 100;
-    auto path = testFile("perf_tail.bcsv");
-    writeTestFile(path, TOTAL, 64, 1);
+std::string localityCodecName(const ::testing::TestParamInfo<LocalityCodec>& info) {
+    std::string name;
+    switch (info.param.file) {
+        case LocalityFileCodec::Packet:    name = "Packet"; break;
+        case LocalityFileCodec::PacketLz4: name = "PacketLz4"; break;
+        case LocalityFileCodec::Batch:     name = "Batch"; break;
+    }
+    name += info.param.row == LocalityRowCodec::Flat ? "_Flat" : "_Delta";
+    return name;
+}
 
-    // Time direct-access tail
-    auto t0 = std::chrono::high_resolution_clock::now();
+// First packet whose rows all lie outside [margin, total - margin): the packet
+// that a head or tail read must never load.
+size_t pickInteriorPacket(const bcsv::PacketIndex& index, size_t total, size_t margin) {
+    for (size_t p = 1; p + 1 < index.size(); ++p) {
+        const uint64_t start = index[p].first_row;
+        const uint64_t end = index[p + 1].first_row;
+        if (start >= margin && end <= total - margin && end > start) return p;
+    }
+    return index.size();
+}
+
+} // namespace
+
+class DirectAccessLocalityTest : public DirectAccessTest,
+                                 public ::testing::WithParamInterface<LocalityCodec> {
+protected:
+    static constexpr size_t TOTAL = 20000;
+    static constexpr size_t MARGIN = 100;   // head rows; also tail rows
+
+    void writeLocalityFile(const std::string& path) {
+        const LocalityCodec codec = GetParam();
+        const size_t compression = (codec.file == LocalityFileCodec::Packet) ? 0 : 1;
+        const bcsv::FileFlags flags = (codec.file == LocalityFileCodec::Batch)
+            ? bcsv::FileFlags::BATCH_COMPRESS : bcsv::FileFlags::NONE;
+        if (codec.row == LocalityRowCodec::Flat) {
+            writeTestFileWithCodec<bcsv::WriterFlat<bcsv::Layout>>(path, TOTAL, 64, compression, flags);
+        } else {
+            writeTestFileWithCodec<bcsv::WriterDelta<bcsv::Layout>>(path, TOTAL, 64, compression, flags);
+        }
+    }
+};
+
+TEST_P(DirectAccessLocalityTest, IntactControlAllRowsValidate) {
+    const auto path = testFile("locality_intact.bcsv");
+    writeLocalityFile(path);
+
+    bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+    ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+    ASSERT_EQ(reader.rowCount(), TOTAL);
+    ASSERT_GE(reader.fileFooter().packetIndex().size(), 3u)
+        << "expected several packets at 64 KB per packet";
+
+    for (size_t i = 0; i < TOTAL; ++i) {
+        ASSERT_TRUE(reader.read(i)) << "row " << i << ": " << reader.getErrorMsg();
+        validateRow(reader.row(), i);
+    }
+    reader.close();
+
+    // Sequential control: the intact file reads to the end without an error.
+    bcsv::Reader<bcsv::Layout> sequential;
+    ASSERT_TRUE(sequential.open(path)) << sequential.getErrorMsg();
+    size_t seen = 0;
+    while (sequential.readNext()) ++seen;
+    EXPECT_EQ(seen, TOTAL);
+    EXPECT_TRUE(sequential.getErrorMsg().empty()) << sequential.getErrorMsg();
+    sequential.close();
+}
+
+TEST_P(DirectAccessLocalityTest, CorruptMiddlePacketFailsOnlyThere) {
+    const auto path = testFile("locality_middle.bcsv");
+    writeLocalityFile(path);
+
+    bcsv::FileFooter footer;
+    size_t packetIdx = SIZE_MAX;
+    size_t midRow = 0;
     {
         bcsv::ReaderDirectAccess<bcsv::Layout> reader;
-        ASSERT_TRUE(reader.open(path));
-        for (size_t i = TOTAL - TAIL; i < TOTAL; ++i) {
-            ASSERT_TRUE(reader.read(i));
+        ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+        const auto& index = reader.fileFooter().packetIndex();
+        ASSERT_GE(index.size(), 3u);
+        packetIdx = pickInteriorPacket(index, TOTAL, MARGIN);
+        ASSERT_LT(packetIdx, index.size())
+            << "no interior packet in a " << index.size() << "-packet file";
+        const size_t first = static_cast<size_t>(index[packetIdx].first_row);
+        const size_t next = static_cast<size_t>(index[packetIdx + 1].first_row);
+        midRow = first + (next - first) / 2;
+        footer = reader.fileFooter();
+        reader.close();
+    }
+    ASSERT_NO_THROW(bcsv_test::corruptPacketChecksumLastByte(path, footer, packetIdx));
+
+    // The footer is intact, so the file opens; the first packet is clean.
+    bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+    ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+    EXPECT_EQ(reader.rowCount(), TOTAL);
+
+    // Head and tail lie in other packets: they read and validate.
+    for (size_t i = 0; i < MARGIN; ++i) {
+        ASSERT_TRUE(reader.read(i)) << "head row " << i << ": " << reader.getErrorMsg();
+        validateRow(reader.row(), i);
+    }
+    for (size_t i = TOTAL - MARGIN; i < TOTAL; ++i) {
+        ASSERT_TRUE(reader.read(i)) << "tail row " << i << ": " << reader.getErrorMsg();
+        validateRow(reader.row(), i);
+    }
+
+    // Direct access verifies the checksum before caching: reads fail here.
+    EXPECT_FALSE(reader.read(midRow)) << "row " << midRow << " of damaged packet " << packetIdx;
+    EXPECT_FALSE(reader.getErrorMsg().empty());
+    EXPECT_FALSE(reader.read(static_cast<size_t>(footer.packetIndex()[packetIdx].first_row)))
+        << "first row of damaged packet " << packetIdx;
+    EXPECT_FALSE(reader.getErrorMsg().empty());
+    reader.close();
+
+    // Sequential streaming throws. Row-framed packet codecs deliver the rows of
+    // the damaged packet before the checksum is read at its terminator; the
+    // batch codec checks the whole packet before serving any of its rows.
+    const size_t expectedDelivered =
+        (GetParam().file == LocalityFileCodec::Batch)
+            ? static_cast<size_t>(footer.packetIndex()[packetIdx].first_row)
+            : static_cast<size_t>(footer.packetIndex()[packetIdx + 1].first_row);
+    bcsv::Reader<bcsv::Layout> sequential;
+    ASSERT_TRUE(sequential.open(path)) << sequential.getErrorMsg();
+    size_t delivered = 0;
+    bool threw = false;
+    std::string error;
+    try {
+        while (sequential.readNext()) {
+            validateRow(sequential.row(), delivered);
+            ++delivered;
         }
-        reader.close();
+    } catch (const std::exception& ex) {
+        threw = true;
+        error = ex.what();
     }
-    auto t1 = std::chrono::high_resolution_clock::now();
-    auto da_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
-
-    // Time sequential full read
-    t0 = std::chrono::high_resolution_clock::now();
-    {
-        bcsv::Reader<bcsv::Layout> reader;
-        ASSERT_TRUE(reader.open(path));
-        while (reader.readNext()) {}
-        reader.close();
-    }
-    t1 = std::chrono::high_resolution_clock::now();
-    auto seq_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
-
-    std::cout << "  Tail(" << TAIL << "/" << TOTAL << "): direct=" << da_us
-              << "μs, sequential=" << seq_us << "μs, speedup="
-              << (da_us > 0 ? static_cast<double>(seq_us) / static_cast<double>(da_us) : 0.0)
-              << "x" << std::endl;
-
-    EXPECT_LT(da_us, seq_us) << "Direct access tail should be faster than full sequential read";
+    EXPECT_TRUE(threw) << "sequential read must throw at damaged packet " << packetIdx;
+    EXPECT_FALSE(error.empty());
+    EXPECT_EQ(delivered, expectedDelivered) << "rows delivered before damaged packet " << packetIdx;
+    sequential.close();
 }
+
+TEST_P(DirectAccessLocalityTest, CorruptNextPacketKeepsEarlierPacketReadable) {
+    const auto path = testFile("locality_next.bcsv");
+    writeLocalityFile(path);
+
+    // Corrupt the last packet, whose checksum ends at footerStart - 1.
+    bcsv::FileFooter footer;
+    size_t lastIdx = 0;
+    size_t prevFirst = 0;
+    size_t prevLast = 0;
+    {
+        bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+        ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+        const auto& index = reader.fileFooter().packetIndex();
+        ASSERT_GE(index.size(), 3u);
+        lastIdx = index.size() - 1;
+        prevFirst = static_cast<size_t>(index[lastIdx - 1].first_row);
+        prevLast = static_cast<size_t>(index[lastIdx].first_row) - 1;
+        ASSERT_LE(prevFirst, prevLast);
+        footer = reader.fileFooter();
+        reader.close();
+    }
+    ASSERT_NO_THROW(bcsv_test::corruptPacketChecksumLastByte(path, footer, lastIdx));
+
+    bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+    ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+    ASSERT_TRUE(reader.read(prevFirst)) << reader.getErrorMsg();
+    validateRow(reader.row(), prevFirst);
+    ASSERT_TRUE(reader.read(prevLast)) << reader.getErrorMsg();
+    validateRow(reader.row(), prevLast);
+    // finishPacketRead() stops at the packet's own checksum: the damaged next
+    // packet is never touched by reads of the previous packet.
+    EXPECT_FALSE(reader.read(TOTAL - 1));
+    EXPECT_FALSE(reader.getErrorMsg().empty());
+    reader.close();
+}
+
+INSTANTIATE_TEST_SUITE_P(LocalityCodecs, DirectAccessLocalityTest,
+                         ::testing::ValuesIn(localityCodecs()), localityCodecName);
 
 // ============================================================================
 // Row Codec Matrix — test all row codecs (flat, zoh, delta) with various file
@@ -1353,44 +1489,85 @@ TEST_F(DirectAccessTest, Edge_DefaultCombo_EveryRow) {
     reader.close();
 }
 
-// Performance: central 30% direct access vs full sequential read
-TEST_F(DirectAccessTest, Perf_CentralSlice_Delta) {
-    const size_t TOTAL = 50000;
-    auto path = testFile("perf_central_delta.bcsv");
+// Central 30% slice of a delta-encoded file: every row of the slice validates,
+// and damage outside the slice leaves the slice readable while damage inside
+// the slice fails (deterministic locality, no timing).
+TEST_F(DirectAccessTest, CentralSlice_Delta_ReadsCorrectRows) {
+    const size_t TOTAL = 20000;
+    auto path = testFile("central_slice_delta.bcsv");
     writeTestFileWithCodec<bcsv::WriterDelta<bcsv::Layout>>(path, TOTAL, 64, 1);
 
-    size_t start = TOTAL * 35 / 100;
-    size_t end   = TOTAL * 65 / 100;
-    size_t sliceLen = end - start;
+    const size_t start = TOTAL * 35 / 100;
+    const size_t end   = TOTAL * 65 / 100;
+    ASSERT_LT(start, end);
 
-    // Time direct-access central slice
-    auto t0 = std::chrono::high_resolution_clock::now();
+    // Locate a packet outside the slice (after it, not packet 0: the batch
+    // codec reads packet 0 during open()) and the packet holding the slice's
+    // middle row.
+    bcsv::FileFooter footer;
+    size_t outsideIdx = SIZE_MAX;
+    size_t insideIdx = SIZE_MAX;
+    size_t insideRow = (start + end) / 2;
+    size_t outsideSliceRow = SIZE_MAX;
     {
         bcsv::ReaderDirectAccess<bcsv::Layout> reader;
-        ASSERT_TRUE(reader.open(path));
-        for (size_t i = start; i < end; ++i) {
-            ASSERT_TRUE(reader.read(i));
+        ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+        const auto& index = reader.fileFooter().packetIndex();
+        ASSERT_GE(index.size(), 3u);
+        for (size_t p = 0; p < index.size(); ++p) {
+            const size_t lo = static_cast<size_t>(index[p].first_row);
+            const size_t hi = (p + 1 < index.size())
+                ? static_cast<size_t>(index[p + 1].first_row) : TOTAL;
+            if (hi <= lo) continue;
+            if (lo <= insideRow && insideRow < hi) insideIdx = p;
+            if (p != 0 && outsideIdx == SIZE_MAX && (hi <= start || lo >= end)) {
+                outsideIdx = p;
+            }
         }
+        ASSERT_LT(outsideIdx, index.size()) << "no non-first packet outside the slice";
+        ASSERT_LT(insideIdx, index.size()) << "no packet holds the slice middle row";
+        const size_t insideLo = static_cast<size_t>(index[insideIdx].first_row);
+        const size_t insideHi = (insideIdx + 1 < index.size())
+            ? static_cast<size_t>(index[insideIdx + 1].first_row) : TOTAL;
+        // A slice row in another packet: the slice spans several packets.
+        if (start < insideLo) {
+            outsideSliceRow = start;
+        } else if (insideHi < end) {
+            outsideSliceRow = insideHi;
+        }
+        footer = reader.fileFooter();
         reader.close();
     }
-    auto t1 = std::chrono::high_resolution_clock::now();
-    auto da_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+    ASSERT_LT(outsideSliceRow, end) << "slice must span more than one packet";
 
-    // Time sequential full read (readNext over all rows, skip unwanted)
-    t0 = std::chrono::high_resolution_clock::now();
+    // Damage the packet outside the slice: every slice row still reads.
+    ASSERT_NO_THROW(bcsv_test::corruptPacketChecksumLastByte(path, footer, outsideIdx));
     {
-        bcsv::Reader<bcsv::Layout> reader;
-        ASSERT_TRUE(reader.open(path));
-        while (reader.readNext()) { /* consume all */ }
+        bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+        ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+        for (size_t i = start; i < end; ++i) {
+            ASSERT_TRUE(reader.read(i)) << "slice row " << i << ": " << reader.getErrorMsg();
+            validateRow(reader.row(), i);
+        }
+        const size_t damagedRow = static_cast<size_t>(footer.packetIndex()[outsideIdx].first_row);
+        EXPECT_FALSE(reader.read(damagedRow)) << "row " << damagedRow << " of damaged packet " << outsideIdx;
+        EXPECT_FALSE(reader.getErrorMsg().empty());
         reader.close();
     }
-    t1 = std::chrono::high_resolution_clock::now();
-    auto seq_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
 
-    std::cout << "  Central30%_Delta(" << sliceLen << "/" << TOTAL << "): direct=" << da_us
-              << "μs, sequential=" << seq_us << "μs, speedup="
-              << (da_us > 0 ? static_cast<double>(seq_us) / static_cast<double>(da_us) : 0.0)
-              << "x" << std::endl;
+    // Damage the packet inside the slice: slice rows in other packets still
+    // read; the damaged row fails.
+    ASSERT_NO_THROW(bcsv_test::corruptPacketChecksumLastByte(path, footer, insideIdx));
+    {
+        bcsv::ReaderDirectAccess<bcsv::Layout> reader;
+        ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+        ASSERT_TRUE(reader.read(outsideSliceRow))
+            << "slice row " << outsideSliceRow << ": " << reader.getErrorMsg();
+        validateRow(reader.row(), outsideSliceRow);
+        EXPECT_FALSE(reader.read(insideRow)) << "slice row " << insideRow << " of damaged packet " << insideIdx;
+        EXPECT_FALSE(reader.getErrorMsg().empty());
+        reader.close();
+    }
 }
 
 // ============================================================================
