@@ -10,9 +10,12 @@
  */
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <utility>
 #include <unordered_set>
 #include <chrono>
+#include <iostream>
+#include <vector>
 #include <bcsv/bcsv.h>
 #include <bcsv/codec_row/row_codec_flat001.h>
 #include <bcsv/codec_row/row_codec_flat001.hpp>
@@ -558,27 +561,78 @@ TEST_F(LayoutSyncTest, SetColumns_DuplicateSuffixesAreStable) {
 // Building a layout must not take quadratic time in the number of duplicates.
 // The patterns take milliseconds now and took many seconds with a search that starts
 // again from the first suffix for every duplicate.
+//
+// Self-normalising scaling check instead of a wall-clock limit: the size grows
+// 6x (2 000 -> 12 000 columns), so linear/log-linear work grows about 7.4x and
+// quadratic work about 36x. The best of 5 runs (after one warm-up) must stay
+// within 15x of the smaller input. The 50 us floor on the base keeps the bound
+// above clock resolution when T(2 000) is very small on a fast build. Columns
+// construction and the uniqueness checks are outside the timed region.
 TEST_F(LayoutSyncTest, SetColumns_DuplicatesTakeLinearTime) {
-    constexpr size_t N = 12000;
-    const auto build = [](const std::vector<std::string>& names) {
+    constexpr size_t N_SMALL = 2000;
+    constexpr size_t N_LARGE = 12000;
+    constexpr double MIN_BASE_US = 50.0;
+    constexpr double MAX_RATIO = 15.0;
+
+    const auto makeColumns = [](const std::vector<std::string>& names) {
         std::vector<bcsv::ColumnDefinition> columns;
         columns.reserve(names.size());
         for (const auto& name : names) columns.push_back({name, bcsv::ColumnType::BOOL});
-        const auto start = std::chrono::steady_clock::now();
-        bcsv::Layout layout(columns);
-        const auto elapsed = std::chrono::steady_clock::now() - start;
-        std::unordered_set<std::string> unique;
-        for (size_t i = 0; i < layout.columnCount(); ++i) unique.insert(std::string(layout.columnName(i)));
-        EXPECT_EQ(unique.size(), names.size());
-        return std::chrono::duration<double>(elapsed).count();
+        return columns;
     };
-    std::vector<std::string> same(N, "a");
-    std::vector<std::string> suffixed;      // a.1 ... a.n, then each of them again
-    for (int round = 0; round < 2; ++round) {
-        for (size_t i = 1; i <= N / 2; ++i) suffixed.push_back("a." + std::to_string(i));
-    }
-    EXPECT_LT(build(same), 1.0);
-    EXPECT_LT(build(suffixed), 1.0);
+    const auto sameNames = [](size_t n) { return std::vector<std::string>(n, "a"); };
+    const auto suffixedNames = [](size_t n) {
+        std::vector<std::string> names;      // a.1 ... a.n/2, then each of them again
+        names.reserve(n);
+        for (int round = 0; round < 2; ++round) {
+            for (size_t i = 1; i <= n / 2; ++i) names.push_back("a." + std::to_string(i));
+        }
+        return names;
+    };
+
+    const auto measureBestOf5Micros = [&](const std::vector<std::string>& names) {
+        const auto columns = makeColumns(names);
+        // Warm-up plus correctness checks, outside the timed region.
+        {
+            bcsv::Layout layout(columns);
+            EXPECT_EQ(layout.columnCount(), names.size());
+            std::unordered_set<std::string> unique;
+            unique.reserve(names.size());
+            for (size_t i = 0; i < layout.columnCount(); ++i) {
+                const std::string name = layout.columnName(i);
+                EXPECT_FALSE(name.empty()) << "column " << i;
+                EXPECT_TRUE(unique.insert(name).second) << "duplicate name '" << name << "'";
+            }
+            EXPECT_EQ(unique.size(), names.size());
+        }
+        double bestUs = std::numeric_limits<double>::max();
+        for (int run = 0; run < 5; ++run) {
+            const auto start = std::chrono::steady_clock::now();
+            bcsv::Layout layout(columns);
+            const auto elapsed = std::chrono::steady_clock::now() - start;
+            const double us = std::chrono::duration<double, std::micro>(elapsed).count();
+            EXPECT_EQ(layout.columnCount(), names.size());
+            if (us < bestUs) bestUs = us;
+        }
+        return bestUs;
+    };
+
+    const auto checkScaling = [&](const char* label, const std::vector<std::string>& smallNames,
+                                  const std::vector<std::string>& largeNames) {
+        const double smallUs = measureBestOf5Micros(smallNames);
+        const double largeUs = measureBestOf5Micros(largeNames);
+        const double baseUs = std::max(smallUs, MIN_BASE_US);
+        const double boundUs = MAX_RATIO * baseUs;
+        std::cout << "  SetColumns duplicates (" << label << "): T(" << smallNames.size()
+                  << ")=" << smallUs << "us, T(" << largeNames.size() << ")=" << largeUs
+                  << "us, ratio=" << (largeUs / baseUs) << "x (limit " << MAX_RATIO
+                  << "x, floor " << MIN_BASE_US << "us)" << std::endl;
+        EXPECT_LE(largeUs, boundUs)
+            << label << ": T(" << largeNames.size() << ")=" << largeUs << "us vs T("
+            << smallNames.size() << ")=" << smallUs << "us (bound " << boundUs << "us)";
+    };
+    checkScaling("same", sameNames(N_SMALL), sameNames(N_LARGE));
+    checkScaling("suffixed", suffixedNames(N_SMALL), suffixedNames(N_LARGE));
 }
 
 TEST_F(LayoutSyncTest, SetColumns_DuplicateLongNames_CappedAtMax) {
