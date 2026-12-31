@@ -245,7 +245,15 @@ jobs:
 
       # Every matrix entry is a single-config Ninja preset, so no -C.
       - name: Test
-        run: ctest --test-dir ${{ matrix.build-dir }} --output-on-failure --timeout 300 -j4
+        shell: bash
+        run: |
+          ctest --test-dir ${{ matrix.build-dir }} --output-on-failure --timeout 300 -j4 > test.log 2>&1 && exit 0
+          rc=$?
+          join() { cut -c1-300 | awk '{printf "%s%%0A", $0}'; }
+          echo "::error title=failed-tests::$(sed -n '/tests passed,/,$p' test.log | head -60 | join)"
+          ctest --test-dir ${{ matrix.build-dir }} --rerun-failed --output-on-failure --timeout 300 > rerun.log 2>&1 || true
+          echo "::error title=details::$(grep -v '^ *Start' rerun.log | head -150 | join)"
+          exit $rc
 
   # ────────────────────────────────────────────────────────────────
   # Release builds — weekly schedule + manual dispatch
@@ -340,7 +348,15 @@ jobs:
 
       # Every matrix entry is a single-config Ninja preset, so no -C.
       - name: Test
-        run: ctest --test-dir ${{ matrix.build-dir }} --output-on-failure --timeout 300 -j4
+        shell: bash
+        run: |
+          ctest --test-dir ${{ matrix.build-dir }} --output-on-failure --timeout 300 -j4 > test.log 2>&1 && exit 0
+          rc=$?
+          join() { cut -c1-300 | awk '{printf "%s%%0A", $0}'; }
+          echo "::error title=failed-tests::$(sed -n '/tests passed,/,$p' test.log | head -60 | join)"
+          ctest --test-dir ${{ matrix.build-dir }} --rerun-failed --output-on-failure --timeout 300 > rerun.log 2>&1 || true
+          echo "::error title=details::$(grep -v '^ *Start' rerun.log | head -150 | join)"
+          exit $rc
 
       # A wrong result that only MSVC's optimizer produces cannot be reproduced
       # elsewhere; the object files show the code it generated.
