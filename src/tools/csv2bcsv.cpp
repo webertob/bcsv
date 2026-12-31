@@ -863,7 +863,8 @@ int main(int argc, char* argv[]) {
         double duration_seconds = duration_ms / 1000.0;
 
         // Calculate compression ratio and throughput
-        double compression_ratio = (static_cast<double>(input_file_size - output_file_size) / input_file_size) * 100.0;
+        // Negative for an output larger than the input: cast before subtracting unsigned sizes.
+        double compression_ratio = (static_cast<double>(input_file_size) - static_cast<double>(output_file_size)) / static_cast<double>(input_file_size) * 100.0;
         double throughput_mb_s = (static_cast<double>(input_file_size) / (1024.0 * 1024.0)) / duration_seconds;
         double rows_per_sec = static_cast<double>(row_count) / duration_seconds;
 
