@@ -137,7 +137,7 @@ def capped(code, timeout=60):
     machine. (Windows has no resource module; macOS does not enforce RLIMIT_AS.)"""
     preexec = _cap_address_space if sys.platform.startswith('linux') else None
     p = subprocess.run([sys.executable, '-c', 'import pybcsv\n' + code], capture_output=True,
-                       text=True, timeout=timeout, preexec_fn=preexec)
+                       text=True, encoding='utf-8', timeout=timeout, preexec_fn=preexec)
     assert p.returncode == 0, p.stderr
     return p.stdout.strip()
 

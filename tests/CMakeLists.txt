@@ -63,6 +63,7 @@ set(TEST_SOURCES
     type_probe_test.cpp
     golden_compat_test.cpp
     golden_legacy_test.cpp
+    json_escape_test.cpp
 )
 
 if(BCSV_ENABLE_STRESS_TESTS)
