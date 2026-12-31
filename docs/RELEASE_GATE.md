@@ -309,10 +309,23 @@ Notes on the gtest counts: Windows observed **3034** with
 `InterruptedFileTest` −14 skips, W3 `#ifdef __linux__` guard −1 on Windows, plus
 the two tests added by upstream `3451402`). Linux is expected to compile in 8
 tests guarded by `__linux__` / `!_WIN32` (listed in `tests/known_skips.txt`):
-**3042** — re-observe on the HeavyHitter gate and record the exact number in
-the PR if it differs. W6 added `tests/csv_writer_fail_test.cpp` (6 cases) and
+**3042** — observed on both HeavyHitter gate compilers (GCC 16.2.1 and
+Clang 23.1.7) on 2026-12-31: 3042 gtest tests, 0 failed, 0 skipped; 12 pytest
+suites (all counts above, including `pytest_installed_package` 5) with 0 skips;
+17 non-gtest CTest entries passed. Windows observed 3034 gtest tests with 0
+skips on MSVC 19.52 and MSVC 19.44, 11 pytest suites (only the allowlisted
+POSIX skips), and 16 non-gtest CTest entries. W6 added
+`tests/csv_writer_fail_test.cpp` (6 cases) and
 `tests/integration/test_stdout_failures.py` (4 cases, CTest
 `pytest_stdout_failures`); both are in the manifest above.
+
+Environment note (HeavyHitter, 2026-12-31): Clang 23.1.7 rejects the fetched
+googlebenchmark v1.9.1 header `include/benchmark/benchmark.h` (`__COUNTER__`
+is a C2y extension, `-Werror,-Wc2y-extensions` from the benchmark target's own
+flags); configure the Linux Clang gate with
+`-DCMAKE_CXX_FLAGS=-Wno-error=c2y-extensions` so the third-party header warns
+instead of aborting the build. BCSV's own sources build with `-Werror` clean on
+both GCC 16.2.1 and Clang 23.1.7.
 
 ---
 
