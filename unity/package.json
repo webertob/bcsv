@@ -4,9 +4,9 @@
   "displayName": "BCSV - Binary CSV",
   "description": "Fast, compact binary format for streaming time-series data. Row-by-row I/O with LZ4 compression, Zero-Order Hold encoding, and crash resilience. P/Invoke bindings to the native bcsv_c_api library.",
   "unity": "2021.3",
-  "documentationUrl": "https://github.com/webertob/bcsv/blob/main/unity/README.md",
-  "changelogUrl": "https://github.com/webertob/bcsv/blob/main/unity/CHANGELOG.md",
-  "licensesUrl": "https://github.com/webertob/bcsv/blob/main/LICENSE",
+  "documentationUrl": "https://github.com/webertob/bcsv/blob/master/unity/README.md",
+  "changelogUrl": "https://github.com/webertob/bcsv/blob/master/unity/CHANGELOG.md",
+  "licensesUrl": "https://github.com/webertob/bcsv/blob/master/LICENSE",
   "license": "MIT",
   "keywords": [
     "bcsv",
