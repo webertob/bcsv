@@ -820,7 +820,18 @@ namespace BCSV
         internal static string PtrToStringUtf8(IntPtr ptr)
         {
             if (ptr == IntPtr.Zero) return string.Empty;
-            return Marshal.PtrToStringUTF8(ptr) ?? string.Empty;
+            try { return Marshal.PtrToStringUTF8(ptr) ?? string.Empty; }
+            // Mono throws for bytes that are not UTF-8, which a C or C++ writer can
+            // store; .NET replaces them with U+FFFD, and so does this.
+            catch (Exception) { return ReplaceInvalidUtf8(ptr); }
+        }
+
+        private static unsafe string ReplaceInvalidUtf8(IntPtr ptr)
+        {
+            var bytes = (byte*)ptr;
+            int length = 0;
+            while (bytes[length] != 0) length++;
+            return System.Text.Encoding.UTF8.GetString(bytes, length);
         }
 
         /// <summary>Filename helper: C API returns wchar_t* on Windows, char* elsewhere.</summary>

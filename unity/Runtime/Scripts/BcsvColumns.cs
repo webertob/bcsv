@@ -95,7 +95,8 @@ namespace BCSV
                                 handle, (nuint)c, (IntPtr)pBuf, totalSize);
                         }
                     }
-                    stringColumns[c] = SplitPackedStrings(buf, count);
+                    stringColumns[c] = new string[count];
+                    if (!SplitPackedStrings(buf, stringColumns[c])) ReadStringsOneByOne(handle, c, stringColumns[c]);
                 }
 
                 return new ColumnData(layout.Clone(), types, names, arrays,
@@ -208,19 +209,30 @@ namespace BCSV
             _ => throw new BcsvException($"Cannot allocate array for type {type}")
         };
 
-        /// <summary>Split a packed null-terminated string buffer into individual strings.</summary>
-        internal static string[] SplitPackedStrings(byte[] buf, int count)
+        /// <summary>
+        /// Split a packed null-terminated string buffer into <paramref name="result"/>. False if
+        /// the buffer has more terminators than that has places: a value holds a NUL, and the
+        /// split would hand its tail to the next row.
+        /// </summary>
+        internal static bool SplitPackedStrings(byte[] buf, string[] result)
         {
-            var result = new string[count];
             int offset = 0;
-            for (int i = 0; i < count && offset < buf.Length; i++)
+            for (int i = 0; i < result.Length && offset < buf.Length; i++)
             {
                 int end = Array.IndexOf(buf, (byte)0, offset);
                 if (end < 0) end = buf.Length;
                 result[i] = System.Text.Encoding.UTF8.GetString(buf, offset, end - offset);
                 offset = end + 1;
             }
-            return result;
+            return offset >= buf.Length;
+        }
+
+        // Each value up to its first NUL, as BcsvRow.GetString() gives it.
+        private static void ReadStringsOneByOne(nint handle, int column, string[] result)
+        {
+            for (int r = 0; r < result.Length; r++)
+                result[r] = NativeMethods.PtrToStringUtf8(
+                    NativeMethods.bcsv_reader_column_string(handle, (nuint)column, (nuint)r));
         }
     }
 
