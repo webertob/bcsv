@@ -245,6 +245,30 @@ namespace BCSV.Tests
             }
         }
 
+        // ── Strings ─────────────────────────────────────────────────────
+
+        [Test]
+        public void StringsWithANulOrWithoutUtf8ReadInTheirRows()
+        {
+            // From the C++ writer, because C# cannot write these: "a\0b", "x\xFFy", "z".
+            string path = TmpFile("nul.bcsv");
+            File.WriteAllBytes(path, Convert.FromBase64String(
+                "QkNTVsu7NWsAAAAAAQUcARAAAQAAAAEACwEAc1BLQ1QAAAAAAAAAAKQov7g4YAEDAGEAYjhgAQMAeP95KEAB" +
+                "AQB6/P///wFgSKlKlPnCQUJJRFgcAAAAAAAAAAAAAAAAAAAARUlEWCwAAAADAAAAAAAAALasVpcMVSuv"));
+            var expected = new[] { "a", "x\uFFFDy", "z" };
+
+            using (var columns = BcsvColumns.ReadColumns(path))
+                CollectionAssert.AreEqual(expected, columns.GetStringColumn(0));
+
+            using var reader = new BcsvReader();
+            reader.Open(path);
+            foreach (var value in expected)
+            {
+                Assert.IsTrue(reader.ReadNext(), reader.ErrorMessage);
+                Assert.AreEqual(value, reader.Row.GetString(0));
+            }
+        }
+
         // ── A file that cannot be finished ──────────────────────────────
 
         [Test]
