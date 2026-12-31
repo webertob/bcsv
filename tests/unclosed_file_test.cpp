@@ -603,6 +603,33 @@ TEST(UnclosedStreamFileTest, DamagedRepeat) {
     fs::remove_all(dir);
 }
 
+// A damaged repeat that announces 8 bytes of length: the read fails at the end of the file, and
+// only the bytes it got show that a whole row follows, so that this is not a cut recording.
+TEST(UnclosedStreamFileTest, DamagedRepeatBeforeARow) {
+    const fs::path dir = bcsv_test::unique_temp_dir("unclosed_repeat_row");
+    const std::string two = (dir / "two.bcsv").string(), path = (dir / "three.bcsv").string();
+    Layout layout;
+    for (const char* name : {"a", "b", "c"}) layout.addColumn({name, ColumnType::BOOL});
+    for (const auto& [file, rows] : {std::pair{two, 2}, std::pair{path, 3}}) {
+        WriterZoH<Layout> w(layout);
+        ASSERT_TRUE(w.open(file, true, 0, 64, FileFlags::STREAM_MODE | FileFlags::ZERO_ORDER_HOLD));
+        for (int i = 0; i < rows; ++i) { w.row().set(0, i == 2); w.writeRow(); }   // row 1 repeats row 0
+        w.close();
+    }
+    {
+        std::fstream f(path, std::ios::binary | std::ios::in | std::ios::out);
+        f.seekp(static_cast<std::streamoff>(fs::file_size(two) - 1));   // the repeat
+        f.put('\7');
+    }
+    Reader<Layout> r;
+    ASSERT_TRUE(r.open(path)) << r.getErrorMsg();
+    size_t n = 0;
+    EXPECT_THROW(while (r.readNext()) ++n, std::runtime_error);
+    EXPECT_EQ(n, 1u);
+    r.close();
+    fs::remove_all(dir);
+}
+
 // ── Interrupted files are read without an error (1.5.28) ────────────────────
 //
 // Up to 1.5.27 readNext() threw where the file ends inside a packet, open()
