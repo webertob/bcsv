@@ -49,7 +49,7 @@ namespace bcsv {
      * @brief Metadata of the header or of the footer, sorted by key.
      *
      * Keys are 1 to 1024 bytes of UTF-8 without NUL. Keys that start with "bcsv." are reserved:
-     * set() accepts only the registered ones, with their type (ARCHITECTURE of 1.6.0, 4.2).
+     * set() accepts only the registered ones, with their type (docs/FORMAT.md, section 5).
      * A decoded object can hold others, written by a newer release. They survive copies of the
      * object and selectColumns(), so copy metadata with these and not key by key.
      */

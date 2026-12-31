@@ -39,8 +39,7 @@ The files that 1.6 writes cannot be read by 1.5.
 
 ### Fixed
 
-- The fixes of 1.5.28 below, except the one of `BcsvLayout.RemoveColumn()` and
-  `Clear()`.
+- The fixes of 1.5.28 below.
 
 ## [1.5.28] - unreleased
 

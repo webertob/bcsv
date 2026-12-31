@@ -69,6 +69,19 @@ public class BcsvLifecycleTests : IDisposable
         Assert.Equal(5, rows);
     }
 
+    // With rebuildFooter: false, TryOpen refused them up to 1.5.27, while Open read them.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TryOpen_ReadsAStreamFile(bool rebuildFooter)
+    {
+        using var reader = new BcsvReader();
+        Assert.True(reader.TryOpen(Recording(5, FileFlags.StreamMode), rebuildFooter), reader.ErrorMessage);
+        int rows = 0;
+        while (reader.ReadNext()) rows++;
+        Assert.Equal(5, rows);
+    }
+
     // ── Layout ──────────────────────────────────────────────────────────
 
     [Fact]
@@ -511,6 +524,26 @@ public class BcsvLifecycleTests : IDisposable
         Assert.Throws<BcsvException>(() => layout.AddColumn("x", (ColumnType)256));
         Assert.Throws<BcsvException>(() => layout.SetColumnType(7, ColumnType.Bool));
         Assert.Equal(2, layout.ColumnCount);
+    }
+
+    [Fact]
+    public void ReaderLayout_OfAnOpenReader_RefusesColumnChanges()
+    {
+        using var reader = OpenRecording();
+        var layout = reader.Layout;
+        var before = layout.ToArray();
+
+        Assert.Throws<BcsvException>(() => layout.SetColumnType(0, ColumnType.Double));
+        Assert.Throws<BcsvException>(() => layout.AddColumn("x", ColumnType.Bool));
+        Assert.Throws<BcsvException>(() => layout.RemoveColumn(0));
+        Assert.Throws<BcsvException>(() => layout.Clear());
+
+        Assert.Equal(before, layout.ToArray());
+        Assert.True(reader.ReadNext(), reader.ErrorMessage);
+        using var copy = layout.Clone();
+        copy.SetColumnName(0, "renamed");
+        copy.RemoveColumn(1);
+        Assert.Equal(1, copy.ColumnCount);
     }
 
     [Fact]
