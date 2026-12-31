@@ -13,7 +13,7 @@ def run_tool(tool_path: Path, *args: str, check: bool = True,
     """Run a BCSV CLI tool and return the completed process."""
     result = subprocess.run(
         [str(tool_path), *(str(a) for a in args)],
-        capture_output=True, text=True, timeout=timeout,
+        capture_output=True, text=True, encoding="utf-8", timeout=timeout,   # not the locale's: Windows
     )
     if "BCSV_ENABLE_BATCH_CODEC=OFF" in result.stderr:
         pytest.skip("this build has no batch codec")
