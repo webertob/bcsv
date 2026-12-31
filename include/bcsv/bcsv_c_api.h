@@ -40,8 +40,16 @@ typedef const void* const_bcsv_sampler_t;
 // Enums
 // ============================================================================
 
+// C passes any int as an enum. In C++ only an enum with a stated type can hold every int; for
+// the others an invalid argument would be undefined behaviour before the library can refuse it.
+#ifdef __cplusplus
+#define BCSV_ENUM_INT : int
+#else
+#define BCSV_ENUM_INT
+#endif
+
 // Column type enum — must match bcsv::ColumnType!
-typedef enum {
+typedef enum BCSV_ENUM_INT {
     BCSV_TYPE_BOOL   = 0,
     BCSV_TYPE_UINT8  = 1,
     BCSV_TYPE_UINT16 = 2,
@@ -57,7 +65,7 @@ typedef enum {
 } bcsv_type_t;
 
 // File flags — must match bcsv::FileFlags!
-typedef enum {
+typedef enum BCSV_ENUM_INT {
     BCSV_FLAG_NONE            = 0,
     BCSV_FLAG_ZOH             = 1 << 0,  // Zero-order hold row codec
     BCSV_FLAG_NO_FILE_INDEX   = 1 << 1,  // No file index (sequential scan only)
@@ -67,7 +75,7 @@ typedef enum {
 } bcsv_file_flags_t;
 
 // Sampler mode — must match bcsv::SamplerMode!
-typedef enum {
+typedef enum BCSV_ENUM_INT {
     BCSV_SAMPLER_TRUNCATE = 0,  // Skip rows where window is incomplete at boundaries
     BCSV_SAMPLER_EXPAND   = 1,  // Clamp out-of-bounds references to edge row
 } bcsv_sampler_mode_t;
