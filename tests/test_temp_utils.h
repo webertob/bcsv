@@ -245,7 +245,7 @@ inline std::string tool_message(const ToolResult& run, size_t limit = 4000) {
     return msg;
 }
 
-namespace detail {
+namespace process_detail {
 
 #if defined(_WIN32)
 inline std::wstring widen(const std::string& text) {
@@ -376,7 +376,7 @@ inline std::string read_output_file(int fd) {
     return text;
 }
 #endif
-} // namespace detail
+} // namespace process_detail
 
 /// Runs `tool` with `args` (argv, no shell) and returns its exit code, stdout
 /// and stderr. The streams are redirected to temporary files, so any output
@@ -391,14 +391,14 @@ inline ToolResult run_tool(const std::filesystem::path& tool,
         result.err = "run_tool: empty tool path";
         return result;
     }
-    std::wstring command_line = detail::quote_argument(exe);
+    std::wstring command_line = process_detail::quote_argument(exe);
     for (const std::string& arg : args) {
         command_line += L" ";
-        command_line += detail::quote_argument(detail::widen(arg));
+        command_line += process_detail::quote_argument(process_detail::widen(arg));
     }
 
-    HANDLE out_file = detail::create_output_file();
-    HANDLE err_file = detail::create_output_file();
+    HANDLE out_file = process_detail::create_output_file();
+    HANDLE err_file = process_detail::create_output_file();
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = TRUE;
@@ -433,8 +433,8 @@ inline ToolResult run_tool(const std::filesystem::path& tool,
         }
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
-        result.out = detail::read_output_file(out_file);
-        result.err = detail::read_output_file(err_file);
+        result.out = process_detail::read_output_file(out_file);
+        result.err = process_detail::read_output_file(err_file);
     } else {
         result.err = "run_tool: CreateProcessW failed for \"" + tool.string() +
                      "\": error " + std::to_string(static_cast<unsigned long>(GetLastError()));
@@ -448,8 +448,8 @@ inline ToolResult run_tool(const std::filesystem::path& tool,
         result.err = "run_tool: empty tool path";
         return result;
     }
-    const int out_fd = detail::create_output_file();
-    const int err_fd = detail::create_output_file();
+    const int out_fd = process_detail::create_output_file();
+    const int err_fd = process_detail::create_output_file();
     if (out_fd < 0 || err_fd < 0) {
         if (out_fd >= 0) ::close(out_fd);
         if (err_fd >= 0) ::close(err_fd);
@@ -502,8 +502,8 @@ inline ToolResult run_tool(const std::filesystem::path& tool,
     } else {
         result.err = "run_tool: waitpid failed";
     }
-    result.out = detail::read_output_file(out_fd);
-    result.err += detail::read_output_file(err_fd);
+    result.out = process_detail::read_output_file(out_fd);
+    result.err += process_detail::read_output_file(err_fd);
     ::close(out_fd);
     ::close(err_fd);
     return result;

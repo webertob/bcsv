@@ -178,14 +178,14 @@ ProcessRun run_with_timeout(const std::string& exe, const std::vector<std::strin
                             std::chrono::seconds limit) {
     ProcessRun run;
 #if defined(_WIN32)
-    const std::wstring program = bcsv_test::detail::widen(exe);
-    std::wstring command_line = bcsv_test::detail::quote_argument(program);
+    const std::wstring program = bcsv_test::process_detail::widen(exe);
+    std::wstring command_line = bcsv_test::process_detail::quote_argument(program);
     for (const std::string& arg : args) {
         command_line += L" ";
-        command_line += bcsv_test::detail::quote_argument(bcsv_test::detail::widen(arg));
+        command_line += bcsv_test::process_detail::quote_argument(bcsv_test::process_detail::widen(arg));
     }
-    HANDLE out_file = bcsv_test::detail::create_output_file();
-    HANDLE err_file = bcsv_test::detail::create_output_file();
+    HANDLE out_file = bcsv_test::process_detail::create_output_file();
+    HANDLE err_file = bcsv_test::process_detail::create_output_file();
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = TRUE;
@@ -223,8 +223,8 @@ ProcessRun run_with_timeout(const std::string& exe, const std::vector<std::strin
         if (GetExitCodeProcess(pi.hProcess, &code)) run.result.exit_code = static_cast<int>(code);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
-        run.result.out = bcsv_test::detail::read_output_file(out_file);
-        run.result.err = bcsv_test::detail::read_output_file(err_file);
+        run.result.out = bcsv_test::process_detail::read_output_file(out_file);
+        run.result.err = bcsv_test::process_detail::read_output_file(err_file);
     } else {
         run.result.err = "run_with_timeout: CreateProcessW failed for \"" + exe +
                          "\": error " + std::to_string(static_cast<unsigned long>(GetLastError()));
@@ -233,8 +233,8 @@ ProcessRun run_with_timeout(const std::string& exe, const std::vector<std::strin
     CloseHandle(err_file);
     CloseHandle(nul_in);
 #else
-    const int out_fd = bcsv_test::detail::create_output_file();
-    const int err_fd = bcsv_test::detail::create_output_file();
+    const int out_fd = bcsv_test::process_detail::create_output_file();
+    const int err_fd = bcsv_test::process_detail::create_output_file();
     if (out_fd < 0 || err_fd < 0) {
         if (out_fd >= 0) ::close(out_fd);
         if (err_fd >= 0) ::close(err_fd);
@@ -296,8 +296,8 @@ ProcessRun run_with_timeout(const std::string& exe, const std::vector<std::strin
         if (WIFEXITED(status)) run.result.exit_code = WEXITSTATUS(status);
         else if (WIFSIGNALED(status)) run.result.exit_code = -WTERMSIG(status);
     }
-    run.result.out = bcsv_test::detail::read_output_file(out_fd);
-    run.result.err += bcsv_test::detail::read_output_file(err_fd);
+    run.result.out = bcsv_test::process_detail::read_output_file(out_fd);
+    run.result.err += bcsv_test::process_detail::read_output_file(err_fd);
     ::close(out_fd);
     ::close(err_fd);
 #endif
