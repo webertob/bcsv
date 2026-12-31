@@ -738,14 +738,19 @@ namespace bcsv {
         if (!isCompatible(other)) {
             return false;
         }
-        // Types match — now compare names
-        constexpr size_t N = sizeof...(ColumnTypes);
-        for (size_t i = 0; i < N; ++i) {
-            if (data_->columnName(i) != other.columnName(i)) {
-                return false;
+        // Types match — now compare names. The else-delimited compile-time split keeps
+        // MSVC from reporting unreachable code (C4702) for the zero-column instantiation.
+        if constexpr (sizeof...(ColumnTypes) == 0) {
+            return true;
+        } else {
+            constexpr size_t N = sizeof...(ColumnTypes);
+            for (size_t i = 0; i < N; ++i) {
+                if (data_->columnName(i) != other.columnName(i)) {
+                    return false;
+                }
             }
+            return true;
         }
-        return true;
     }
 
 
