@@ -12,12 +12,11 @@ Tests for the BCSV C++20 library, C API and CLI tools.
   script test, the self-validating examples and the Python integration tests
   (plus the skip-audit self-tests `pytest_check_test_skips`). `ctest -N` prints
   the exact list.
-- **Sources compiled into `bcsv_gtest`:** 61 `.cpp` files — 40 listed in
+- **Sources compiled into `bcsv_gtest`:** 62 `.cpp` files — 41 listed in
   `TEST_SOURCES`, plus 21 globbed from `v16/` (including the `allocations.cpp`
   support TU), and optional `lz4_stress_test.cpp` with
-  `BCSV_ENABLE_STRESS_TESTS=ON`. W6 adds `csv_writer_fail_test.cpp` (+1) when
-  merged. `tests/rebuild_child.cpp` builds the separate `bcsv_rebuild_child`
-  helper executable used by the footer-rebuild timeout test.
+  `BCSV_ENABLE_STRESS_TESTS=ON`. `tests/rebuild_child.cpp` builds the separate
+  `bcsv_rebuild_child` helper executable used by the footer-rebuild timeout test.
 - **Test executables:** `bcsv_gtest`, `bcsv_rebuild_child`, `write_reference_files`,
   `test_c_api`, `test_row_api`, `test_c_api_full`, `test_c_api_defects_1520`,
   `test_c_api_matrix` (built into `build/<preset>/bin/` or `build/bin/` for a
@@ -108,7 +107,7 @@ from `BCSV_BUILD_DIR` (`build/<preset>/bin/`):
 | `test_publishing_guards.py` | No workflow publishes a release candidate or a `ci/**` branch (needs PyYAML; **required** in the gate) |
 | `test_check_test_skips.py` | Self-tests of `scripts/check_test_skips.py` with synthetic gtest/pytest XML (injected skip, deselection, missing suite, stale allowlist entry, all-green); needs no build |
 | `test_installed_package.py` | Installs the build to a temporary prefix, then builds and runs a separate project against it (`bcsv`, `bcsv::bcsv`, `bcsv_c_api`, `$<TARGET_FILE:bcsv_c_api>`), checks the same names for `add_subdirectory()` and that the parent project keeps its own `CMAKE_CXX_SCAN_FOR_MODULES`, and runs `install.sh --uninstall` on the result. Offline, a few seconds. Not registered on Windows or for cross builds |
-| `test_stdout_failures.py` | Optional Windows stdout-pipe failure test (W6); registered and added to the gate manifest if it lands |
+| `test_stdout_failures.py` | Early-closed stdout-pipe failure test for `bcsvHead`/`bcsvTail`/`bcsv2csv -o -` (CTest `pytest_stdout_failures`; required on both profiles) |
 
 Run them directly from the repository root after building:
 

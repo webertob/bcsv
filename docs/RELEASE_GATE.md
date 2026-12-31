@@ -166,6 +166,7 @@ python3 -m pytest -x tests/integration/test_versions.py -q --junitxml=<logs>/pyt
 python3 -m pytest -x tests/integration/test_publishing_guards.py -q --junitxml=<logs>/pytest_publishing_guards.xml
 python3 -m pytest -x tests/integration/test_parquet_tools.py -v --junitxml=<logs>/pytest_parquet_tools.xml
 python3 -m pytest -x tests/integration/test_check_test_skips.py -q --junitxml=<logs>/pytest_check_test_skips.xml
+python3 -m pytest -x tests/integration/test_stdout_failures.py -q --junitxml=<logs>/pytest_stdout_failures.xml
 # Linux only (not registered on Windows / cross builds):
 python3 -m pytest -x tests/integration/test_installed_package.py -v --junitxml=<logs>/pytest_installed_package.xml
 ```
@@ -287,7 +288,7 @@ ON):
 
 | Suite | `windows-release` | `linux-release` |
 |---|---|---|
-| gtest (`bcsv_gtest`) | 3020 | 3028 |
+| gtest (`bcsv_gtest`) | 3034 | 3042 |
 | `pytest_cli_tools` | 483 | 483 |
 | `pytest_sampler` | 40 | 40 |
 | `pytest_validate` | 68 | 68 |
@@ -298,25 +299,20 @@ ON):
 | `pytest_publishing_guards` | 13 | 13 |
 | `pytest_parquet_tools` | 42 | 42 |
 | `pytest_check_test_skips` | 10 | 10 |
+| `pytest_stdout_failures` | 4 | 4 |
 | `pytest_installed_package` | — (not registered) | 5 |
 
-Notes on the gtest counts: the pre-hardening 1.6.0-dev snapshot ran 3015 tests
-on Windows (162 suites, 15 skipped). W1 adds 1, W4 adds 3 (`json_escape_test`),
-W5 replaces the 3 DirectAccess `Perf_*` tests with 18 parameterized locality
-cases + 1 renamed slice test (+16); W3's `#ifdef __linux__` guard removes
-`RepairTest.CopyToAFullDiskFails` from Windows (-1); W7's split removes the 14
-stream `GTEST_SKIP` instances (-14): 3015 + 1 + 3 + 16 - 1 - 14 = **3020** on
-Windows. Linux additionally compiles in 8 tests guarded by `__linux__` /
-`!_WIN32` (listed in `tests/known_skips.txt`): **3028**.
-
-**TODO (integrator, after W6 merges):** W6's `tests/csv_writer_fail_test.cpp`
-adds portable `CsvWriter` failure tests (and may add
-`tests/integration/test_stdout_failures.py` as a new pytest suite). Update the
-`expect gtest` lines in `tests/known_skips.txt` (both release profiles) and, if
-the optional pytest suite exists, add `require pytest_stdout_failures` +
-`expect pytest_stdout_failures <n>` and its XML to the gate command. The counts
-above describe the tree before W6 is merged; record the final numbers in the
-PR and plan status log after W6.
+Notes on the gtest counts: Windows observed **3034** with
+`bcsv_gtest --gtest_list_tests` on MSVC 19.52 after W1–W7 + W6 + upstream sync
+`3451402` (new suites: `Defects1528Test` +1, `JsonEscapeTest` +3, `LocalityCodecs/DirectAccessLocalityTest`
+18 replacing 2 `Perf_*` tests + renamed slice, `CsvWriterFailTest` +6, split
+`InterruptedFileTest` −14 skips, W3 `#ifdef __linux__` guard −1 on Windows, plus
+the two tests added by upstream `3451402`). Linux is expected to compile in 8
+tests guarded by `__linux__` / `!_WIN32` (listed in `tests/known_skips.txt`):
+**3042** — re-observe on the HeavyHitter gate and record the exact number in
+the PR if it differs. W6 added `tests/csv_writer_fail_test.cpp` (6 cases) and
+`tests/integration/test_stdout_failures.py` (4 cases, CTest
+`pytest_stdout_failures`); both are in the manifest above.
 
 ---
 
@@ -338,20 +334,27 @@ them:
 | `ctest -j` overlap | Parallel CTest workers contend for CPU and can make timing-sensitive tests flaky. | Run CTest serially (or isolate timing tests); the only sanctioned timing assertion is the LayoutSync scaling ratio in gtest, and it is a ratio, not a wall-clock bound. |
 | pytest JUnit classnames depend on rootdir | Running pytest by absolute path from another cwd yields `worktrees.<dir>.tests.integration...` classnames; allowlist node IDs would not match. | Run the gate pytest commands from the repository root with relative paths (§2.3). |
 | In-process `_Exit` / thread timeouts | Aborting gtest from inside a test truncates the XML before it is written, hiding skips/failures. | `UnclosedFileTest.RebuildIndexesTheCompleteRows` runs the rebuild in the `bcsv_rebuild_child` child process and terminates it on timeout; no `_Exit` in tests. |
-| `#ifdef`-compiled-out tests | Disk-full/allocation tests compiled out are invisible to skip auditing. | `expect gtest` counts are per profile (Windows 3020 / Linux 3028); the Linux-only tests are compiled in on the Linux gate, and the Windows-skipped POSIX Python tests are explicitly allowlisted. |
+| `#ifdef`-compiled-out tests | Disk-full/allocation tests compiled out are invisible to skip auditing. | `expect gtest` counts are per profile (Windows 3034 / Linux 3042); the Linux-only tests are compiled in on the Linux gate, and the Windows-skipped POSIX Python tests are explicitly allowlisted. |
 
 ### 4.1 Windows write-failure coverage gap (W6)
 
-**TODO (integrator/W6):** W6 supplies the final Windows gap paragraph after
-its stdout-pipe spike. Current state: full-disk simulation for `Writer`,
-`bcsvRepair` and CSV output remains POSIX-only (`/dev/full` +
-`resource.setrlimit(RLIMIT_FSIZE)`) and is exercised on the Linux gate; the
-portable `CsvWriter` failure behavior is covered on both platforms by
-`tests/csv_writer_fail_test.cpp` (W6). On Windows those POSIX disk-full pytest
-tests are skipped with explicit `skipif(sys.platform == "win32", reason=...)`
-and allowlisted in `[windows-release]`. If W6's optional
-`tests/integration/test_stdout_failures.py` lands, it runs on Windows and must
-be added to the manifest as a required suite (see §3.2 TODO).
+**Write-failure coverage (T4b/T6, W6).** The `CsvWriter` stream-failure contract
+(short write, throwing `overflow`, `sync()` failure at final flush, open on an
+already-failed stream, `close()` throwing `std::runtime_error` with non-empty
+getErrorMsg and clearing/being idempotent, reuse after failed close) is
+covered portably by `tests/csv_writer_fail_test.cpp` on both platforms. The
+owned-file branch of `CsvWriter` (`open(path)`, member `stream_`) and the
+binary `Writer` / `bcsvRepair` file-output paths cannot be made to fail
+portably from a unit test: full-disk simulation remains **POSIX-only**
+(`/dev/full` and `RLIMIT_FSIZE` tests in `tests/integration/test_cli_tools.py`),
+so those tests stay mandatory in the Linux gate. On Windows those tests are
+skipped with explicit `skipif(sys.platform == "win32", reason="needs POSIX
+resource.setrlimit (RLIMIT_FSIZE)")` and allowlisted in `[windows-release]`.
+The Windows **stdout** failure path is covered: `tests/integration/test_stdout_failures.py`
+(CTest `pytest_stdout_failures`, required on both profiles) closes the stdout
+pipe after the CSV header and requires nonzero exit, no success output and
+`I/O failure` on stderr (POSIX may instead terminate on SIGPIPE). No production
+failure hook was added.
 
 ---
 

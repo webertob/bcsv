@@ -49,12 +49,12 @@ require pytest_versions
 require pytest_publishing_guards
 require pytest_parquet_tools
 require pytest_check_test_skips
+require pytest_stdout_failures
 
-# Counts are for the hardened 1.6.0 tree at W7 with W1-W5 merged.
-# TODO(integrator): after W6 (tests/csv_writer_fail_test.cpp) merges, add its
-# gtest cases to `expect gtest`; if W6 adds tests/integration/test_stdout_failures.py,
-# add `require pytest_stdout_failures` and `expect pytest_stdout_failures <N>`.
-expect gtest 3020
+# Counts for the hardened 1.6.0 tree at W6 merged + upstream ci/1.6.0-diag2
+# sync (3451402); observed with `bcsv_gtest --gtest_list_tests` on MSVC 19.52.
+# W6 adds CsvWriterFailTest (6 cases) and pytest_stdout_failures (4 cases).
+expect gtest 3034
 expect pytest_cli_tools 483
 expect pytest_sampler 40
 expect pytest_validate 68
@@ -65,6 +65,7 @@ expect pytest_versions 58
 expect pytest_publishing_guards 13
 expect pytest_parquet_tools 42
 expect pytest_check_test_skips 10
+expect pytest_stdout_failures 4
 
 # No gtest skips are expected: RepairTest.CopyToAFullDiskFails and the /dev/full
 # tests are compiled out on Windows (#ifdef __linux__), the InterruptedFileTest
@@ -108,16 +109,18 @@ require pytest_publishing_guards
 require pytest_parquet_tools
 require pytest_check_test_skips
 require pytest_installed_package
+require pytest_stdout_failures
 
-# Counts for the hardened 1.6.0 tree at W7 with W1-W5 merged.
-# TODO(integrator): add W6's gtest cases to `expect gtest` after W6 merges.
-# 3028 = 3020 Windows + 8 tests compiled only where __linux__ or !_WIN32:
+# Counts for the hardened 1.6.0 tree at W6 merged + upstream sync (3451402).
+# Windows observed 3034 via `bcsv_gtest --gtest_list_tests`; Linux is expected to
+# add 8 tests compiled only where __linux__ or !_WIN32:
 #   BatchCodecRecoveryTest.DiskFullIsReported, FlushAsyncTest.BackgroundWriteFailureIsReported,
 #   FormatHardeningTest.DiskFullSmallFileIsReported, RepairTest.CopyToAFullDiskFails,
 #   DirectAccessTest.NoFileIndex_IndexIsBuiltWhileReadingAhead,
 #   DirectAccessTest.NoFileIndex_FileRemovedOrReplacedAfterOpen,
 #   ConvertTool.KillingItLeavesTheSourceWhole, FileConvert.FullDisk.
-expect gtest 3028
+# Re-observe on the Linux gate and record the exact count in the PR if different.
+expect gtest 3042
 expect pytest_cli_tools 483
 expect pytest_sampler 40
 expect pytest_validate 68
@@ -129,6 +132,7 @@ expect pytest_publishing_guards 13
 expect pytest_parquet_tools 42
 expect pytest_check_test_skips 10
 expect pytest_installed_package 5
+expect pytest_stdout_failures 4
 
 # No skips are allowed on the Linux release gate: the gate requires
 # /dev/full, POSIX resource limits, bash, a comma-decimal locale
@@ -144,7 +148,7 @@ expect pytest_installed_package 5
 # ---------------------------------------------------------------------------
 [sanitizer]
 require gtest
-expect gtest 3028
+expect gtest 3042
 
 skip gtest BatchCodecRecoveryTest.FailedAllocationLeavesNoHalfRow | the sanitizer's malloc() ends the process instead
 skip gtest FileConvert.MemoryDoesNotGrowWithTheFile | sanitizers have their own operator new
