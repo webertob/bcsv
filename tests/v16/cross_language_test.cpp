@@ -42,7 +42,12 @@ const fs::path GOLDEN_DIR = BCSV_GOLDEN_DATA_DIR;
 const fs::path MATRIX_DIR = GOLDEN_DIR.parent_path().parent_path() / "matrix";
 const fs::path FILES_DIR = MATRIX_DIR / "files";
 
-bool generating() { return std::getenv("BCSV_WRITE_MATRIX") != nullptr; }
+bool generating() {
+#ifdef _MSC_VER
+#    pragma warning(suppress : 4996)   /* getenv() "may be unsafe" */
+#endif
+    return std::getenv("BCSV_WRITE_MATRIX") != nullptr;
+}
 
 constexpr uint64_t CREATION_TIME = 1700000000;
 constexpr size_t BLOCK_KB = 64, FLUSH_AFTER = 8;
