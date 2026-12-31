@@ -14,7 +14,8 @@ Compared with 1.5.26:
 **Costs**
 - Opening a file with few columns takes about 3 µs longer (the footer is now verified).
 - zstd files are read at 81–89% of the speed of the default (synthetic median).
-- Converting a file runs at about 0.4 GB/s, below the goal of 1 GB/s.
+- Converting a file without new codecs runs at 1.3 GB/s, but at 0.3–0.6 GB/s if it replaces an existing
+  file on ext4, and at 0.9 GB/s for an interrupted recording. New codecs take far longer (section 8).
 - Reading by index (`ReaderDirectAccess`) can need more than 200 MiB for a packet of nearly constant
   columns.
 
@@ -186,21 +187,26 @@ smaller the stored rows, the more of them an 8 MB packet holds (files of 10 M ro
 
 ## 8. Conversion
 
-`bcsvConvert` on a file of 1.15 GB (50 columns, default codecs), median of 3. The input was in the page
-cache; neither the tool nor `cp` flushes to disk.
+`bcsvConvert` on a file of 1.15 GB (50 columns, default codecs), median of 3 to 8. The input was in the
+page cache. Neither the tool nor `cp` waits until the output is on the disk. The copies were measured
+again after they became faster; the commit before needed 2.4 to 5.0 s for them.
 
 | Conversion | Time | Input GB/s | Peak memory |
 |---|--:|--:|--:|
-| copy (no options) | 2.9 s | 0.40 | 20 MiB |
-| `--to 1.5` (copy) | 3.5 s | 0.33 | 20 MiB |
-| 1.5 → 1.6 (copy) | 3.0 s | 0.39 | 20 MiB |
+| copy (no options) | 0.87 s | 1.3 | 29 MiB |
+| `--to 1.5` (copy) | 0.86 s | 1.3 | 29 MiB |
+| 1.5 → 1.6 (copy) | 0.91 s | 1.3 | 29 MiB |
+| copy of an interrupted recording | 1.3 s | 0.9 | 33 MiB |
+| copy over an existing file | 1.9–3.8 s | 0.3–0.6 | 29 MiB |
 | to zstd 3 (recode) | 13 s | 0.09 | 76 MiB |
 | to `delta_sparse` (recode) | 35 s | 0.03 | 75 MiB |
 | for scale: `cp` | 0.24 s | 4.8 | 3 MiB |
 | for scale: `dd conv=fdatasync` | 1.5–2.7 s | 0.4–0.8 | – |
 
-A copy verifies the input and reads the output back; its CPU time alone is 1.5 s, so a faster disk would
-not bring it to 1 GB/s. Recoding needs more than the goal of 64 MiB.
+A second thread verifies the input (0.85 s) while the first writes the output and reads it back (0.5 s). On
+one core the same work takes 1.3 s (0.9 GB/s), which is also what a file without a footer needs. When a
+file replaces another, ext4 writes it to the disk during the rename. Recoding needs more than the goal of
+64 MiB.
 
 ## 9. Gates
 
@@ -210,7 +216,7 @@ not bring it to 1 GB/s. Recoding needs more than the goal of 64 MiB.
 | B2 `delta_sparse` | wide idle decoding passes; with LZ4 nowhere more than 0.4% larger. Uncompressed, a few profiles are larger by at most 0.005%, against "no profile larger". Only the 680-column figure of the prototype was available to compare. |
 | B3 file size | pass |
 | B4 open time | **inconclusive**: the 10,000-column row; all others pass |
-| B5 conversion | **fail**: copying 0.33–0.40 GB/s; recoding 75–76 MiB. Memory of a copy passes. |
+| B5 conversion | **fail**: recoding 75–76 MiB. Copying passes with 1.3 GB/s and 29 MiB; not over an existing file, and not for interrupted recordings (0.9 GB/s). |
 | B6 zstd | measured (section 4) |
 
 ## 10. Commands

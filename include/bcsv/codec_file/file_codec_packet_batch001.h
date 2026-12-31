@@ -418,9 +418,11 @@ public:
     /// not checked: cheap, for packets whose row count the next header gives);
     /// with `verify` true it is decompressed, checksummed and its rows counted.
     /// Never throws on damaged data; nothing is allocated beyond what the file
-    /// holds.
+    /// holds. `block` and `payload` are working memory: pass the same ones for
+    /// each packet, new ones would cost more than the checksum.
     static PacketScan scanPacket(std::istream& is, uint64_t payloadStart, uint64_t fileSize,
-                                 const FileHeader& header, bool verify) {
+                                 const FileHeader& header, bool verify,
+                                 ByteBuffer& block, ByteBuffer& payload) {
         PacketScan scan;
         scan.end = payloadStart;
 
@@ -453,8 +455,12 @@ public:
             return scan;
         }
 
-        ByteBuffer block(static_cast<size_t>(compressed));
-        uint64_t   expected = 0;
+        const auto resize = [](ByteBuffer& buffer, uint64_t size) {
+            if (size > buffer.capacity()) ByteBuffer().swap(buffer);   // not twice the memory while it grows
+            buffer.resize(static_cast<size_t>(size));
+        };
+        resize(block, compressed);
+        uint64_t expected = 0;
         is.read(reinterpret_cast<char*>(block.data()), static_cast<std::streamsize>(compressed));
         const bool blockRead = is.gcount() == static_cast<std::streamsize>(compressed);
         is.read(reinterpret_cast<char*>(&expected), sizeof(expected));
@@ -463,7 +469,7 @@ public:
             scan.error = "packet truncated (compressed block)";
             return scan;
         }
-        ByteBuffer payload(static_cast<size_t>(uncompressed));
+        resize(payload, uncompressed);
         try {
             BlockCodec::decompress(algorithm, block, payload);
         } catch (const std::runtime_error&) {   // damage; bad_alloc is not
