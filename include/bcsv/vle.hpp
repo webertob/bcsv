@@ -367,10 +367,12 @@ namespace bcsv {
              }
         }
         
-        if (numBytes == 2) {
-            buffer[1] = static_cast<uint8_t>(is.get());
-        } else if (numBytes > 2) {
-            is.read(reinterpret_cast<char*>(buffer) + 1, numBytes - 1);   // one read: after a failure, callers look at gcount()
+        if constexpr (MAX_BYTES > 1) {   // a one-byte type has no buffer[1]
+            if (numBytes == 2) {
+                buffer[1] = static_cast<uint8_t>(is.get());
+            } else if (numBytes > 2) {
+                is.read(reinterpret_cast<char*>(buffer) + 1, numBytes - 1);   // one read: after a failure, callers look at gcount()
+            }
         }
         if (!is) {
             throw std::runtime_error("VLE decode: unexpected end of stream");
