@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <fstream>
 #include <span>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -873,6 +874,28 @@ TEST_F(FileConvert, DamagedFooter) {
             EXPECT_TRUE(reports(convertFile(in_, out_, {.overwrite = true}), NO_FOOTER));
             EXPECT_EQ(rowsOf(out_), rows);
         }
+    }
+}
+
+/// The copy that is made while the packets are checked starts from the index in the footer.
+TEST_F(FileConvert, WrongIndexInAValidFooter) {
+    for (const FileCodecId codec : {FileCodecId::PACKET_001, FileCodecId::PACKET_LZ4_BATCH_001}) {
+        write(in_, {.file_codec = codec});
+        const Bytes good = readFile(in_);
+        const FileFooter footer = [&] {
+            ReaderDirectAccess<Layout> reader;
+            EXPECT_TRUE(reader.open(in_));
+            return reader.fileFooter();
+        }();
+        PacketIndex index = footer.packetIndex();
+        ASSERT_GT(index.size(), 2u);
+        ++index[1].first_row;
+        std::ostringstream wrong;
+        FileFooter(index, footer.rowCount()).write(wrong);
+        std::ofstream(in_, std::ios::binary | std::ios::in | std::ios::out).seekp(-static_cast<std::streamoff>(wrong.str().size()), std::ios::end) << wrong.str();
+        ASSERT_NE(readFile(in_), good);
+        convertFile(in_, out_, {.overwrite = true});
+        EXPECT_EQ(readFile(out_), good);
     }
 }
 
