@@ -540,8 +540,10 @@ TEST(UnclosedPacketFileTest, CutRowsThatLookLikeAnEndMarker) {
     w.close();
     Reader<Layout> whole;
     ASSERT_TRUE(whole.open(full)) << whole.getErrorMsg();
+    const uint64_t headerSize = whole.fileHeader().headerSize();
+    whole.close();   // Windows does not remove an open file
     size_t before = 0;
-    for (uint64_t bytes = whole.fileHeader().headerSize(); bytes < fs::file_size(full); ++bytes) {
+    for (uint64_t bytes = headerSize; bytes < fs::file_size(full); ++bytes) {
         SCOPED_TRACE("cut at " + std::to_string(bytes));
         copyPrefix(full, cut, bytes);
         Reader<Layout> r;
