@@ -141,3 +141,4 @@ python/VERSION.txt
 !tests/golden/data/*/*.bcsv
 # the fixtures of the cross-language matrix (tests/matrix)
 !tests/matrix/files/*.bcsv
+!tests/matrix/frozen-*/*.bcsv
