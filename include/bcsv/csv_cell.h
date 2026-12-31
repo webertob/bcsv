@@ -149,6 +149,24 @@ namespace bcsv {
             }
         }
 
+        /// Integers of up to 19 digits, as std::from_chars reads them; false for all other cells.
+        /// (GCC does not always inline from_chars for 64 bits: such columns then took 25-30 % longer.)
+        template<typename T>
+        BCSV_ALWAYS_INLINE bool parseDigits(std::string_view cell, T& out) {
+            const bool negative = std::is_signed_v<T> && !cell.empty() && cell.front() == '-';
+            if (negative) cell.remove_prefix(1);
+            if (cell.empty() || cell.size() > 19) return false;   // 19 digits always fit into uint64_t
+            uint64_t value = 0;
+            for (const char c : cell) {
+                const unsigned digit = static_cast<unsigned char>(c) - unsigned{'0'};
+                if (digit > 9) return false;
+                value = value * 10 + digit;
+            }
+            if (value > static_cast<uint64_t>(std::numeric_limits<T>::max()) + (negative ? 1 : 0)) return false;
+            out = static_cast<T>(negative ? 0 - value : value);
+            return true;
+        }
+
         /// A number without spaces and quotes around it. `out` is T{} on entry.
         template<typename T>
         CellStatus parseNumber(std::string_view text, char decimalSeparator, T& out, std::string& scratch) {
@@ -194,16 +212,13 @@ namespace bcsv {
             return CellStatus::OK;
         } else {
             // Shortcut without a look at spaces and quotes: the usual spellings.
-            const char* const last = cell.data() + cell.size();
             if constexpr (std::is_same_v<T, bool>) {
                 out = cell == "1" || cell == "true";
                 if (out || cell == "0" || cell == "false") return CellStatus::OK;
             } else if constexpr (std::is_integral_v<T>) {
-                if (const auto [end, ec] = std::from_chars(cell.data(), last, out);
-                    end == last && ec == std::errc{}) [[likely]] {
-                    return CellStatus::OK;
-                }
+                if (detail::parseDigits(cell, out)) [[likely]] return CellStatus::OK;
             } else if (decimalSeparator == '.') {
+                const char* const last = cell.data() + cell.size();
                 double d = 0.0;
                 if (const auto [end, ec] = compat::from_chars(cell.data(), last, d);
                     end == last && ec == std::errc{}) [[likely]] {
