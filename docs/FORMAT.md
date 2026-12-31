@@ -1,7 +1,7 @@
 # BCSV 1.6 file format
 
 This is the reference for writing a decoder. It covers everything 1.6 adds, the parts of 1.5 around it, and in the appendix the older files that a 1.6 program must read. The row
-encodings `FLAT001` and `ZOH001` are described in [ARCHITECTURE.md](../ARCHITECTURE.md). Reasons are in the [ADRs](adr/README.md), not here.
+encodings `FLAT001` and `ZOH001` are described in [ARCHITECTURE.md](../ARCHITECTURE.md#row-encodings-flat001-and-zoh001). Reasons are in the [ADRs](adr/README.md), not here.
 
 **Status:** draft for 1.6.0; final when rc.1 is tagged. The hex examples are test vectors.
 
@@ -144,7 +144,14 @@ byte of the previous key at that position, if there is one (this covers the orde
 invalid UTF-8 in STRING and JSON; an integer or `vle` with unneeded bytes; a value length that does not fit; an unknown type; bytes left over. Empty metadata is not written at all.
 
 Keys that start with `bcsv.` are reserved. A decoder accepts all of them. Known ones: `bcsv.col.<i>.<attribute>` with
-`<i>` = column index in decimal without leading zeros, and `bcsv.provenance.<name>`. The list is in the [design document](design/1.6.0/ARCHITECTURE.md), section 4.2.
+`<i>` = column index in decimal without leading zeros, and `bcsv.provenance.<name>`. The keys that writers set today:
+
+| Key | Type |
+|---|---|
+| `bcsv.col.<i>.unit`, `.description` | STRING |
+| `bcsv.col.<i>.index`, `.volatile`, `.monotonic`, `.ordered`, `.source_nullable` | BOOL |
+| `bcsv.col.<i>.nulls_filled` | UINT64 |
+| `bcsv.provenance.source_path`, `.source_sha256`, `.converter`, `.null_policy` | STRING |
 
 ## 6. Rows, packets, blocks
 
