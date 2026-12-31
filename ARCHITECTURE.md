@@ -1,12 +1,11 @@
 # BCSV Architecture
 
 How the library is built, and why. The bytes of a file are specified in
-**[docs/FORMAT.md](docs/FORMAT.md)**; this document adds only the two row
-encodings that FORMAT.md leaves to it ([FLAT001 and ZOH001](#row-encodings-flat001-and-zoh001)).
+**[docs/FORMAT.md](docs/FORMAT.md)**.
 
 | For | Read |
 |---|---|
-| The file format: header, metadata, packets, footer, DELTA003 | [docs/FORMAT.md](docs/FORMAT.md) |
+| The file format: header, metadata, packets, rows, footer | [docs/FORMAT.md](docs/FORMAT.md) |
 | The APIs of C++, C, Python and C# | [docs/API_OVERVIEW.md](docs/API_OVERVIEW.md) |
 | Which header does what | [SKILLS.md](SKILLS.md#source-file-inventory-includebcsv) |
 | Version and compatibility rules | [VERSIONING.md](VERSIONING.md) |
@@ -142,39 +141,6 @@ where reading stops.
     version. Compressed bytes may differ between LZ4 versions.
 13. **`docs/FORMAT.md` and the code change together.** Its examples are tests; a
     rule that is only in the code is a defect of the document.
-
-## Row encodings FLAT001 and ZOH001
-
-Numbers are little-endian and packed without alignment. FLOAT16 is stored as
-UINT16 and both FLOAT8 types as UINT8.
-
-### FLAT001
-
-```text
-row := bits | scalars | n_strings × u16 length | string bytes
-```
-
-- `bits`: one bit per BOOL column, in column order, filled up to whole bytes.
-- `scalars`: the values of all other non-string columns, in column order.
-- Then the lengths of all string columns, and then their bytes, in column order.
-
-A section without content takes no bytes.
-
-### ZOH001
-
-```text
-row := head | cells
-```
-
-- `head` has one bit per column, filled up to whole bytes. The first bits are the
-  **values** of the BOOL columns, in column order. The following bits say which
-  of the other columns changed, grouped by type in the order UINT8, UINT16,
-  UINT32, UINT64, INT8, INT16, INT32, INT64, FLOAT, DOUBLE, STRING, and by column
-  index within a type.
-- `cells` holds the changed values in the order of their bits. A string is
-  `u16 length | bytes`.
-- The first row of a packet has all change bits set.
-- A row that equals the row before it is stored as length 0, without a head.
 
 ## Why
 
