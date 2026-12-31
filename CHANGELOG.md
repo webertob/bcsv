@@ -42,6 +42,12 @@ the API stays compatible.
   could return a row of the wrong packet. (A footer that says
   fewer, as `bcsvRepair` up to 1.5.24 could write it, is still read.) And a damaged
   repeat in a zero-order-hold stream file: a changed byte could drop rows.
+- **Malformed rows and packets are an error**, also if the checksum is right: a row
+  with bytes left over, the first row of a packet that leaves cells unchanged (they
+  kept a value of the packet before), and a batch packet without its end marker (all
+  packets behind it were dropped without an error, or `readNext()` threw the same
+  exception forever). This also finds many damaged column types in the header of a
+  1.5 file, which has no checksum; they gave wrong values.
 - **Tools:** the reading tools print one line on stderr for an interrupted file;
   `bcsvValidate` reports it as before.
 - **`bcsvRepair --in-place`** without `--backup` refuses a repair that drops rows,
@@ -98,7 +104,8 @@ the API stays compatible.
   build lacks) leaves an existing file as it is, creates neither file nor
   directory, and can be repeated.
 - **`ReaderDirectAccess::read()`** refuses a row of length 0 in a file that is not
-  zero-order-hold, as `readNext()` does (it returned the row before).
+  zero-order-hold, as `readNext()` does (it returned the row before). For a row that
+  cannot be decoded it returns false also if the packet is already loaded (it threw).
 - **`Row::get(index, value)`** into an integer returns false for a floating-point
   cell that is NaN, infinite or out of range (undefined behaviour before).
 - **Rows without data:** files whose columns are all VOID can be read, and

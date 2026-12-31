@@ -849,15 +849,21 @@ private:
         size_t remaining = read_current_->size() - read_cursor_;
         if (remaining == 0) {
             packet_open_ = false;
-            throw std::runtime_error("FileCodecPacketBatch001::readRow: packet without terminator");
+            throw std::runtime_error("FileCodecPacketLZ4Batch001::readRow: packet without terminator");
         }
 
         // VLE decode row length.
         uint64_t rowLen = 0;
-        size_t consumed = vleDecode<uint64_t, true>(
-            rowLen,
-            read_current_->data() + read_cursor_,
-            remaining);
+        size_t consumed = 0;
+        try {
+            consumed = vleDecode<uint64_t, true>(
+                rowLen,
+                read_current_->data() + read_cursor_,
+                remaining);
+        } catch (const std::runtime_error&) {   // the packet ends inside it: the next call must not try again
+            packet_open_ = false;
+            throw std::runtime_error("FileCodecPacketLZ4Batch001::readRow: packet without terminator");
+        }
         read_cursor_ += consumed;
 
         // Handle PCKT_TERMINATOR → transition to next packet.

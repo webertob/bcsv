@@ -485,7 +485,7 @@ namespace bcsv {
      *         false if index is out of range or an error occurred
      */
     template<LayoutConcept LayoutType>
-    bool ReaderDirectAccess<LayoutType>::read(size_t index) {
+    bool ReaderDirectAccess<LayoutType>::read(size_t index) try {
         if (!Base::isOpen()) {
             Base::err_msg_ = "Error: File is not open";
             return false;
@@ -520,21 +520,19 @@ namespace bcsv {
         size_t packetIdx = static_cast<size_t>(std::distance(file_footer_.packetIndex().cbegin(), pktIt));
         size_t rowInPacket = index - static_cast<size_t>(pktIt->first_row);
 
-        try {
-            // Load packet into cache if not already cached
-            if (packetIdx != cached_packet_idx_) {
-                if (!loadPacket(packetIdx)) return false;
-            }
-
-            return deserializeCachedRow(rowInPacket, index);
-
-        } catch (const std::exception& ex) {
-            Base::err_msg_ = std::string("Error: Exception during direct read: ") + ex.what();
-            if constexpr (DEBUG_OUTPUTS) {
-                std::cerr << Base::err_msg_ << std::endl;
-            }
-            return false;
+        // Load packet into cache if not already cached
+        if (packetIdx != cached_packet_idx_) {
+            if (!loadPacket(packetIdx)) return false;
         }
+
+        return deserializeCachedRow(rowInPacket, index);
+
+    } catch (const std::exception& ex) {   // also for a row of the cached packet
+        Base::err_msg_ = std::string("Error: Exception during direct read: ") + ex.what();
+        if constexpr (DEBUG_OUTPUTS) {
+            std::cerr << Base::err_msg_ << std::endl;
+        }
+        return false;
     }
 
     /**
