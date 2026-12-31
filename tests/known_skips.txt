@@ -56,30 +56,23 @@ require pytest_check_test_skips
 require pytest_stdout_failures
 
 # Counts for the hardened 1.5.28 port branch (W2-W7 common subset).
-# gtest 1261 DERIVED, not yet observed on this tree: 1.5.28 baseline at
-# 7a71d07 = 1248 tests (observed with `bcsv_gtest --gtest_list_tests` on the
-# MSVC 19.52 snapshot build, batch codec ON), plus W1 +1 (EmptyStaticLayout...),
-# W4 +3 (JsonEscapeTest), W5 +16 (DirectAccess: -3 Perf_*, +18 locality cases,
-# +1 CentralSlice), W6 +6 (CsvWriterFailTest), W3 Windows guard -1
-# (RepairTest.CopyToAFullDiskFails compiled out), W7 split -12 (12 stream
-# Footer/MissingOrDoubledPacket skip instances become non-existent tests).
-# TODO(integrator): confirm 1261 with `bcsv_gtest --gtest_output=xml` /
-# `--gtest_list_tests` on the full gate build and correct if the baseline differs.
-expect gtest 1261
-# Pytest counts observed with `pytest --collect-only -q` on the port branch:
+# gtest observed on the gate builds (2026-12-31): Windows 1262 (MSVC 19.52,
+# direct --gtest_output=xml, 0 failed, 0 skipped); Linux 1268 on HeavyHitter
+# GCC 16.2.1 and Clang 23.1.7 (0 failed, 0 skipped). The earlier derived 1261
+# and 1267 were each off by one from re-counting the baseline plus additions.
+# The 6 Linux-only tests are listed in the [linux-release] note below.
+expect gtest 1262
+# Pytest counts observed with `pytest --collect-only -q` on the port branch;
+# pytest_parquet_tools observed 42 with pybcsv 1.5.28.dev59 (Windows and Linux).
 expect pytest_cli_tools 440
 expect pytest_sampler 38
 expect pytest_validate 64
 expect pytest_cast 34
 expect pytest_compare 45
 expect pytest_benchmark_tools 51
+expect pytest_parquet_tools 42
 expect pytest_check_test_skips 10
 expect pytest_stdout_failures 4
-# TODO(integrator): observe pytest_parquet_tools with pybcsv built in the gate.
-# pybcsv is not installed on the port machine (pytest exits 5 "no tests
-# collected" because test_parquet_tools.py importorskips pybcsv). Do NOT copy
-# the 1.6.0 count (42); the 1.5.28 file has fewer tests. Add
-# `expect pytest_parquet_tools <n>` once observed.
 
 # No gtest skips are expected: RepairTest.CopyToAFullDiskFails and the /dev/full
 # tests are compiled out on Windows (#ifdef __linux__), the InterruptedFileTest
@@ -122,8 +115,9 @@ require pytest_check_test_skips
 require pytest_installed_package
 require pytest_stdout_failures
 
-# gtest 1267 DERIVED, not yet observed on this tree: Windows 1261 + the 6
-# tests compiled on Linux but not on Windows in 1.5.28:
+# gtest 1268 observed on HeavyHitter GCC 16.2.1 (2026-12-31): 1268 tests,
+# 0 failed, 0 skipped, 0 not run (XML). The Windows count is 6 lower because
+# these tests are compiled on Linux but not on Windows in 1.5.28:
 #   BatchCodecRecoveryTest.DiskFullIsReported,
 #   FlushAsyncTest.BackgroundWriteFailureIsReported,
 #   FormatHardeningTest.DiskFullSmallFileIsReported,
@@ -132,19 +126,17 @@ require pytest_stdout_failures
 #   DirectAccessTest.NoFileIndex_FileRemovedOrReplacedAfterOpen.
 # (1.6.0 additionally has ConvertTool.KillingItLeavesTheSourceWhole and
 # FileConvert.FullDisk in tests/v16, which 1.5.28 does not have.)
-# TODO(integrator): re-observe on the Linux gate and record the exact count.
-expect gtest 1267
+expect gtest 1268
 expect pytest_cli_tools 440
 expect pytest_sampler 38
 expect pytest_validate 64
 expect pytest_cast 34
 expect pytest_compare 45
 expect pytest_benchmark_tools 51
+expect pytest_parquet_tools 42
 expect pytest_check_test_skips 10
 expect pytest_installed_package 5
 expect pytest_stdout_failures 4
-# TODO(integrator): observe pytest_parquet_tools with pybcsv built in the gate
-# and add `expect pytest_parquet_tools <n>` (see windows-release note).
 
 # No skips are allowed on the Linux release gate: the gate requires
 # /dev/full, POSIX resource limits, bash, a comma-decimal locale
@@ -161,6 +153,6 @@ expect pytest_stdout_failures 4
 # ---------------------------------------------------------------------------
 [sanitizer]
 require gtest
-expect gtest 1267
+expect gtest 1268
 
 skip gtest BatchCodecRecoveryTest.FailedAllocationLeavesNoHalfRow | the sanitizer's malloc() ends the process instead

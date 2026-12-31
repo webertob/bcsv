@@ -256,14 +256,14 @@ Current 1.5.28 port tree (W1–W7 common subset; Release, batch codec ON):
 
 | Suite | `windows-release` | `linux-release` |
 |---|---|---|
-| gtest (`bcsv_gtest`) | 1261 (derived, TODO observe) | 1267 (derived, TODO observe) |
+| gtest (`bcsv_gtest`) | 1262 (observed) | 1268 (observed) |
 | `pytest_cli_tools` | 440 | 440 |
 | `pytest_sampler` | 38 | 38 |
 | `pytest_validate` | 64 | 64 |
 | `pytest_cast` | 34 | 34 |
 | `pytest_compare` | 45 | 45 |
 | `pytest_benchmark_tools` | 51 | 51 |
-| `pytest_parquet_tools` | TODO observe | TODO observe |
+| `pytest_parquet_tools` | 42 | 42 |
 | `pytest_check_test_skips` | 10 | 10 |
 | `pytest_stdout_failures` | 4 | 4 |
 | `pytest_installed_package` | — (not registered) | 5 |
@@ -271,30 +271,39 @@ Current 1.5.28 port tree (W1–W7 common subset; Release, batch codec ON):
 Notes on the counts:
 
 - Pytest counts were observed with `pytest --collect-only -q` on the port
-  branch. `pytest_parquet_tools` could not be collected on the port machine
-  because `pybcsv` was not installed (`pytest` exits 5, "no tests collected");
-  **TODO(integrator):** observe it with a built `pybcsv` in the gate and add
-  `expect pytest_parquet_tools <n>` to `tests/known_skips.txt`. Do not copy the
-  1.6.0 count (42): the 1.5.28 file has fewer tests.
-- gtest counts are **derived, not yet observed on this tree**. Baseline 1.5.28
-  at `7a71d07` is 1248 tests (observed with `bcsv_gtest --gtest_list_tests` on
-  the MSVC 19.52 snapshot build, batch ON). Added by the hardening port:
-  W1 +1 (`Defects1528Test.EmptyStaticLayoutHasNoColumnName`), W4 +3
-  (`JsonEscapeTest`), W5 +16 (DirectAccess: −3 `Perf_*`, +18 parameterized
-  locality tests, +1 `CentralSlice_Delta_ReadsCorrectRows`), W6 +6
-  (`CsvWriterFailTest`), W3 Windows guard −1 (`RepairTest.CopyToAFullDiskFails`
-  compiled out on Windows), W7 split −12 (the 12 stream `Footer` /
-  `MissingOrDoubledPacket` skip instances no longer exist as tests) ⇒ 1261 on
-  Windows. Linux adds the 6 tests compiled on Linux but not on Windows:
+  branch. `pytest_parquet_tools` was observed at 42 tests with a locally built
+  `pybcsv` 1.5.28.dev59 on Windows and Linux.
+- gtest counts were observed on the gate builds (2026-12-31): **Windows
+  1262** (MSVC 19.52 and MSVC 19.44; direct `--gtest_output=xml`, 0 failed, 0
+  skipped, 0 not run) and **Linux 1268** on HeavyHitter GCC 16.2.1 and Clang
+  23.1.7 (0 failed, 0 skipped, 0 not run). The earlier derived 1261 / 1267 were
+  each off by one from re-counting the baseline plus hardening additions (W1
+  +1 `Defects1528Test.EmptyStaticLayoutHasNoColumnName`, W4 +3 `JsonEscapeTest`,
+  W5 +16 DirectAccess, W6 +6 `CsvWriterFailTest`, W3 `#ifdef __linux__` guard,
+  W7 split −12); observed counts are authoritative. Windows is 6 lower because
+  these tests are compiled on Linux but not on Windows in 1.5.28:
   `BatchCodecRecoveryTest.DiskFullIsReported`,
   `FlushAsyncTest.BackgroundWriteFailureIsReported`,
   `FormatHardeningTest.DiskFullSmallFileIsReported`,
   `RepairTest.CopyToAFullDiskFails` (W3 `#ifdef __linux__`),
   `DirectAccessTest.NoFileIndex_IndexIsBuiltWhileReadingAhead`,
-  `DirectAccessTest.NoFileIndex_FileRemovedOrReplacedAfterOpen`
-  ⇒ 1261 + 6 = 1267. **TODO(integrator):** confirm both numbers with
-  `bcsv_gtest --gtest_list_tests` / the gtest XML on the built gate trees and
-  correct the manifest if the baseline differs.
+  `DirectAccessTest.NoFileIndex_FileRemovedOrReplacedAfterOpen`.
+- Gate run results (2026-12-31/2027-01-01, both branches at the gate tips):
+  Windows MSVC 19.52 and MSVC 19.44 Release `/W4 /WX` built all 153 targets
+  (incl. `bench_macro_datasets`, `bench_codec_compare`); gtest 1262/1262
+  passed on both (MSVC 19.52 542.9 s), 0 failed, 0 skipped; 9 pytest suites
+  (440 cli_tools with 10 allowlisted POSIX skips, 38 sampler, 64 validate, 34
+  cast, 45 compare, 51 benchmark_tools with 10 allowlisted skips, 42
+  parquet_tools, 10 check_test_skips, 4 stdout_failures), 0 failed; non-gtest
+  CTest 15/15; `windows-release` skip audit PASS on both. Linux HeavyHitter
+  GCC 16.2.1 and Clang 23.1.7 built `-Werror` (Clang configured with
+  `-DCMAKE_CXX_FLAGS=-Wno-error=c2y-extensions` because the fetched
+  googlebenchmark v1.9.1 header uses `__COUNTER__` under its own
+  `-Wpedantic -Werror`; 124 occurrences, all in the third-party header, 0
+  other warnings; GCC 0 warnings); gtest 1268/1268 passed (24.6 s GCC, 26.6 s
+  Clang), 0 skipped; 10 pytest suites incl. installed_package 5, 42
+  parquet_tools, 0 skips; non-gtest CTest 16/16; `linux-release` skip audit
+  PASS on both.
 
 ---
 
@@ -316,7 +325,7 @@ them:
 | `ctest -j` overlap | Parallel CTest workers contend for CPU and can make timing-sensitive tests flaky. | Run CTest serially (or isolate timing tests); the only sanctioned timing assertion is the LayoutSync scaling ratio in gtest, and it is a ratio, not a wall-clock bound. |
 | pytest JUnit classnames depend on rootdir | Running pytest by absolute path from another cwd yields `worktrees.<dir>.tests.integration...` classnames; allowlist node IDs would not match. | Run the gate pytest commands from the repository root with relative paths (§2.3). |
 | In-process `_Exit` / thread timeouts | Aborting gtest from inside a test truncates the XML before it is written, hiding skips/failures. | `UnclosedFileTest.RebuildIndexesTheCompleteRows` runs the rebuild in the `bcsv_rebuild_child` child process and terminates it on timeout; no `_Exit` in tests. |
-| `#ifdef`-compiled-out tests | Disk-full/allocation tests compiled out are invisible to skip auditing. | `expect gtest` counts are per profile (Windows 1261 / Linux 1267 derived); the Linux-only tests are compiled in on the Linux gate, and the Windows-skipped POSIX Python tests are explicitly allowlisted. |
+| `#ifdef`-compiled-out tests | Disk-full/allocation tests compiled out are invisible to skip auditing. | `expect gtest` counts are per profile (Windows 1262 / Linux 1268 observed); the Linux-only tests are compiled in on the Linux gate, and the Windows-skipped POSIX Python tests are explicitly allowlisted. |
 
 ### 4.1 Windows write-failure coverage gap (W6)
 
@@ -378,6 +387,6 @@ description / plan status log):
   (`--no-tests=error`), pytest JUnit XML per suite;
 - `check_test_skips.py` output ending in `RESULT: PASS` (plus
   `--self-test` output);
-- the observed test counts that confirm the derived expectations in
-  `tests/known_skips.txt` (gtest Windows/Linux and `pytest_parquet_tools`);
+- the observed test counts recorded in `tests/known_skips.txt` (gtest
+  Windows/Linux and `pytest_parquet_tools`);
 - any known issue, with link and evidence.
