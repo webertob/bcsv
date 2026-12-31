@@ -22,6 +22,7 @@
 
 #include <gtest/gtest.h>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -29,6 +30,7 @@
 #include "bcsv/reader.h"
 #include "bcsv/codec_row/row_codec_dispatch.h"
 #include <bcsv/bcsv.h>
+#include "test_temp_utils.h"
 
 namespace {
 
@@ -66,8 +68,6 @@ using StaticLayout = bcsv::LayoutStatic<bool, int32_t, double, std::string>;
 StaticLayout createStaticLayout() {
     return StaticLayout({"b1", "i32", "d", "s"});
 }
-
-const std::string TEST_DIR = "bcsv_test_files/codec_dispatch";
 
 // ── Write helpers ────────────────────────────────────────────────────────────
 
@@ -176,18 +176,15 @@ void verifyDataStatic(ReaderType& reader) {
 
 class CodecDispatchFlexTest : public ::testing::Test {
 protected:
-    std::string test_dir_;
+    std::unique_ptr<bcsv_test::ScopedTempDir> dir_;
     void SetUp() override {
-        const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
-        test_dir_ = (std::filesystem::path(TEST_DIR) / (std::string(info->test_suite_name())
-                     + "_" + info->name())).string();
-        std::filesystem::create_directories(test_dir_);
+        dir_ = std::make_unique<bcsv_test::ScopedTempDir>("codec_dispatch");
     }
     void TearDown() override {
-        std::filesystem::remove_all(test_dir_);
+        dir_.reset();
     }
     std::string testFile(const std::string& name) {
-        return test_dir_ + "/" + name;
+        return (dir_->path() / name).string();
     }
 };
 
@@ -243,18 +240,15 @@ TEST_F(CodecDispatchFlexTest, ZoHFile_DisabledReader) {
 
 class CodecDispatchStaticTest : public ::testing::Test {
 protected:
-    std::string test_dir_;
+    std::unique_ptr<bcsv_test::ScopedTempDir> dir_;
     void SetUp() override {
-        const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
-        test_dir_ = (std::filesystem::path(TEST_DIR) / (std::string(info->test_suite_name())
-                     + "_" + info->name())).string();
-        std::filesystem::create_directories(test_dir_);
+        dir_ = std::make_unique<bcsv_test::ScopedTempDir>("codec_dispatch");
     }
     void TearDown() override {
-        std::filesystem::remove_all(test_dir_);
+        dir_.reset();
     }
     std::string testFile(const std::string& name) {
-        return test_dir_ + "/" + name;
+        return (dir_->path() / name).string();
     }
 };
 

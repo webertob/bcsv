@@ -93,6 +93,7 @@ target_compile_definitions(bcsv_gtest PRIVATE $<$<CONFIG:Debug>:_GLIBCXX_ASSERTI
 # alone builds the tools those tests invoke too (when tools are enabled).
 if(TARGET bcsvRepair)
     add_dependencies(bcsv_gtest bcsvRepair)
+    target_compile_definitions(bcsv_gtest PRIVATE BCSV_TOOL_DIR="$<TARGET_FILE_DIR:bcsvRepair>")
 endif()
 if(TARGET bcsvCast)
     add_dependencies(bcsv_gtest bcsvCast)
