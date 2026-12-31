@@ -64,6 +64,7 @@ set(TEST_SOURCES
     golden_compat_test.cpp
     golden_legacy_test.cpp
     json_escape_test.cpp
+    csv_writer_fail_test.cpp
 )
 
 if(BCSV_ENABLE_STRESS_TESTS)
@@ -251,6 +252,18 @@ if(Python3_FOUND)
         # Without this, that correct skip reads as a ctest failure -- which is
         # why CI was red on machines without pyarrow while passing locally.
         SKIP_RETURN_CODE 5
+    )
+
+    # Closing the stdout pipe early must fail the CSV-writing tools
+    # (Windows counterpart of the POSIX /dev/full stdout tests).
+    add_test(NAME pytest_stdout_failures
+        COMMAND ${Python3_EXECUTABLE} -m pytest -x
+            "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_stdout_failures.py" -v
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+    )
+    set_tests_properties(pytest_stdout_failures PROPERTIES
+        TIMEOUT 300
+        ENVIRONMENT "BCSV_BUILD_DIR=${CMAKE_BINARY_DIR}"
     )
 endif()
 
