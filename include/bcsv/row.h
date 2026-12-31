@@ -16,6 +16,7 @@
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "definitions.h"
@@ -585,12 +586,36 @@ namespace bcsv {
         // Legacy untyped access — implementation detail for get<T>(size_t), not for external use.
         [[nodiscard]] const void*   get(size_t index) const noexcept;
 
+        // Elementwise tuple copy/move used by the copy/move constructors below.
+        // The defaulted constructors call the recursively-implemented std::tuple
+        // copy/move constructor, which exceeds MSVC's template recursion limit
+        // (fatal error C1202) for wide layouts (e.g. 290-column RtlWaveformLayoutStatic).
+        template<size_t... I>
+        void                        copyDataFrom(const RowStatic& other, std::index_sequence<I...>) {
+            ((std::get<I>(data_) = std::get<I>(other.data_)), ...);
+        }
+        template<size_t... I>
+        void                        moveDataFrom(RowStatic& other, std::index_sequence<I...>) noexcept {
+            ((std::get<I>(data_) = std::move(std::get<I>(other.data_))), ...);
+        }
+
     public:
         // Constructors
         RowStatic() = delete;
         RowStatic(const LayoutType& layout);
-        RowStatic(const RowStatic& other) = default;        // default copy constructor, tuple manages copying its members including strings
-        RowStatic(RowStatic&& other) noexcept = default;    // default move constructor, tuple manages moving its members including strings
+        // Elementwise copy/move: builds the same state as the defaulted constructors
+        // (layout copied, every column value copied/moved) without instantiating the
+        // recursive std::tuple copy/move constructor.
+        RowStatic(const RowStatic& other)
+            : layout_(other.layout_), data_()
+        {
+            copyDataFrom(other, std::make_index_sequence<COLUMN_COUNT>{});
+        }
+        RowStatic(RowStatic&& other) noexcept
+            : layout_(std::move(other.layout_)), data_()
+        {
+            moveDataFrom(other, std::make_index_sequence<COLUMN_COUNT>{});
+        }
         ~RowStatic() = default;
        
                                     template<size_t Index = 0>
