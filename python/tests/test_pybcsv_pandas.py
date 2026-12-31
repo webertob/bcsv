@@ -567,5 +567,17 @@ def test_csv_conversion():
                 os.unlink(fp)
 
 
+@pytest.mark.skipif(not HAS_PANDAS, reason="pandas not installed")
+def test_read_dataframe_without_pyarrow(tmp_path, monkeypatch):
+    """The path taken without PyArrow, as on Windows ARM64, raises no warning."""
+    path = str(tmp_path / "a.bcsv")
+    pybcsv.write_dataframe(pd.DataFrame({"i": [1, 2], "s": ["a", "b"]}), path)
+    monkeypatch.setattr(pybcsv.pandas_utils, "_ARROW_AVAILABLE", False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        df = pybcsv.read_dataframe(path)
+    assert df["i"].tolist() == [1, 2] and df["s"].tolist() == ["a", "b"]
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -138,6 +138,14 @@ the API stays compatible.
   `SetColumnType()` throw `BcsvException` when the library refuses the column.
 - **`bcsv_c_api.h` in C++:** the enums have the underlying type `int`. An invalid value
   was undefined behaviour before the library could refuse it. No change for C or the ABI.
+- **pybcsv without PyArrow** (as on Windows ARM64): `read_dataframe()` raised a
+  pandas deprecation warning.
+
+### Performance
+
+- Reading rows of a flat file (`WriterFlat`) with a runtime `Layout` is about 5 % faster than in
+  1.5.26, and up to 3.7 times as fast with many BOOL columns; reading `packet` and `packet_lz4`
+  files is 2 to 5 % faster.
 
 ---
 

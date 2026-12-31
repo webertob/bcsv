@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 #include "bcsv/vle.hpp"
 #include <sstream>
+#include <string>
 #include <limits>
 #include <vector>
 
@@ -161,4 +162,32 @@ TEST(VLETemplateTest, Overflow) {
     // Max bits = 5 + 7*8 = 61.
     uint64_t tooBig = (1ULL << 62);
     EXPECT_THROW((vleEncode<uint64_t, true>(tooBig, buf, 16)), std::overflow_error);
+}
+
+// Row lengths of 1 to 8 bytes from a stream: value, checksum, and what a cut length leaves behind.
+TEST(VLETemplateTest, StreamLengthOfEverySize) {
+    for (size_t size = 1; size <= 8; ++size) {
+        const uint64_t value = (uint64_t{1} << (8 * size - 3)) - 1;
+        std::ostringstream out;
+        vleEncode<uint64_t, true>(value, out);
+        const std::string bytes = out.str();
+        ASSERT_EQ(bytes.size(), size);
+
+        std::istringstream in(bytes + "x");
+        Checksum::Streaming hash, expected;
+        uint64_t decoded = 0;
+        EXPECT_EQ((vleDecode<uint64_t, true>(in, decoded, &hash)), size);
+        expected.update(bytes.data(), bytes.size());
+        EXPECT_EQ(decoded, value);
+        EXPECT_EQ(hash.finalize(), expected.finalize());
+        EXPECT_EQ(in.get(), 'x');
+
+        for (size_t held = 0; held < size; ++held) {
+            std::istringstream cut(bytes.substr(0, held));
+            EXPECT_THROW((vleDecode<uint64_t, true>(cut, decoded)), std::runtime_error);
+            EXPECT_TRUE(cut.eof());
+            // The stream codecs tell the end of a file from damage by this count.
+            EXPECT_EQ(cut.gcount(), static_cast<std::streamsize>(held > 0 ? held - 1 : 0)) << size << ' ' << held;
+        }
+    }
 }
