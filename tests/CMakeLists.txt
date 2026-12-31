@@ -219,6 +219,15 @@ if(Python3_FOUND)
         TIMEOUT 300
         ENVIRONMENT "BCSV_BUILD_DIR=${CMAKE_BINARY_DIR}"
     )
+
+    # Self-tests of the skip-audit script (scripts/check_test_skips.py). Pure XML
+    # fixtures, no build or CLI tools needed.
+    add_test(NAME pytest_check_test_skips
+        COMMAND ${Python3_EXECUTABLE} -m pytest -x
+            "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_check_test_skips.py" -q
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+    )
+    set_tests_properties(pytest_check_test_skips PROPERTIES TIMEOUT 120)
 endif()
 
 # Set output directory
@@ -240,3 +249,14 @@ target_include_directories(bcsv_gtest PRIVATE
 if(MSVC)
     target_compile_options(bcsv_gtest PRIVATE /bigobj)
 endif()
+
+# Child process for the footer-rebuild timeout test in unclosed_file_test.cpp.
+# The test terminates it on timeout, so a stuck rebuild cannot hang the suite or
+# end the gtest process before it writes its XML report.
+add_executable(bcsv_rebuild_child rebuild_child.cpp)
+target_link_libraries(bcsv_rebuild_child PRIVATE bcsv)
+target_compile_features(bcsv_rebuild_child PRIVATE cxx_std_20)
+set_target_properties(bcsv_rebuild_child PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+)
+add_dependencies(bcsv_gtest bcsv_rebuild_child)

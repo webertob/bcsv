@@ -149,7 +149,12 @@ def fake_macro(tmp_path, exit_code, rows):
     return exe
 
 
-posix_only = pytest.mark.skipif(sys.platform == "win32", reason="needs an executable script")
+posix_only = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="needs a POSIX executable script (fake tool run through its shebang interpreter)")
+sh_script_only = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="needs a POSIX /bin/sh executable script (fake compiler)")
 
 
 @posix_only
@@ -354,7 +359,7 @@ def test_newest_version_is_compared_with_every_other_one():
     assert "| BCSV Default | not comparable | +50.0% | +0.0% |" in table
 
 
-@posix_only
+@sh_script_only
 @pytest.mark.parametrize("arguments, exit_code, message", [
     (["a", "b"], 1, "compilation failed"),
     (["a", "a"], 2, "different names"),

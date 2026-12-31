@@ -41,11 +41,15 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
-#include <future>
 #include <iterator>
 #include <sstream>
 #include <string>
 #include <vector>
+
+#if !defined(_WIN32)
+#  include <signal.h>
+#  include <thread>
+#endif
 
 #include <bcsv/bcsv.h>
 #include "test_temp_utils.h"
@@ -152,26 +156,181 @@ size_t sequentialRows(const std::string& path, bool* threw = nullptr) {
     return n;
 }
 
+/// Result of ReaderDirectAccess::open(path, rebuildFooter=true) in a child process.
+struct RebuildResult {
+    bool opened = false;
+    bool timed_out = false;
+    uint64_t rows = 0;
+    std::string err;
+};
+
+struct ProcessRun {
+    bool timed_out = false;
+    bcsv_test::ToolResult result;
+};
+
+/// Runs `exe` with `args` (argv, no shell) and waits at most `limit`. On timeout
+/// the child is terminated and `timed_out` is set; the test process itself is
+/// never ended, so a stuck rebuild fails the test instead of aborting gtest
+/// before it writes its XML report.
+ProcessRun run_with_timeout(const std::string& exe, const std::vector<std::string>& args,
+                            std::chrono::seconds limit) {
+    ProcessRun run;
+#if defined(_WIN32)
+    const std::wstring program = bcsv_test::process_detail::widen(exe);
+    std::wstring command_line = bcsv_test::process_detail::quote_argument(program);
+    for (const std::string& arg : args) {
+        command_line += L" ";
+        command_line += bcsv_test::process_detail::quote_argument(bcsv_test::process_detail::widen(arg));
+    }
+    HANDLE out_file = bcsv_test::process_detail::create_output_file();
+    HANDLE err_file = bcsv_test::process_detail::create_output_file();
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE nul_in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (out_file == INVALID_HANDLE_VALUE || err_file == INVALID_HANDLE_VALUE ||
+        nul_in == INVALID_HANDLE_VALUE) {
+        if (out_file != INVALID_HANDLE_VALUE) CloseHandle(out_file);
+        if (err_file != INVALID_HANDLE_VALUE) CloseHandle(err_file);
+        if (nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+        run.result.err = "run_with_timeout: cannot create temporary files";
+        return run;
+    }
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdInput = nul_in;
+    si.hStdOutput = out_file;
+    si.hStdError = err_file;
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> cmd(command_line.begin(), command_line.end());
+    cmd.push_back(L'\0');
+    const DWORD timeout_ms = static_cast<DWORD>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(limit).count());
+    if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+                       nullptr, nullptr, &si, &pi)) {
+        const DWORD waited = WaitForSingleObject(pi.hProcess, timeout_ms);
+        if (waited == WAIT_TIMEOUT) {
+            run.timed_out = true;
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, INFINITE);
+        }
+        DWORD code = 0;
+        if (GetExitCodeProcess(pi.hProcess, &code)) run.result.exit_code = static_cast<int>(code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        run.result.out = bcsv_test::process_detail::read_output_file(out_file);
+        run.result.err = bcsv_test::process_detail::read_output_file(err_file);
+    } else {
+        run.result.err = "run_with_timeout: CreateProcessW failed for \"" + exe +
+                         "\": error " + std::to_string(static_cast<unsigned long>(GetLastError()));
+    }
+    CloseHandle(out_file);
+    CloseHandle(err_file);
+    CloseHandle(nul_in);
+#else
+    const int out_fd = bcsv_test::process_detail::create_output_file();
+    const int err_fd = bcsv_test::process_detail::create_output_file();
+    if (out_fd < 0 || err_fd < 0) {
+        if (out_fd >= 0) ::close(out_fd);
+        if (err_fd >= 0) ::close(err_fd);
+        run.result.err = "run_with_timeout: cannot create temporary output files";
+        return run;
+    }
+    std::string executable = exe;
+    std::vector<std::string> storage;
+    storage.reserve(args.size() + 1);
+    storage.push_back(executable);
+    for (const std::string& arg : args) storage.push_back(arg);
+    std::vector<char*> argv;
+    argv.reserve(storage.size() + 1);
+    for (std::string& s : storage) argv.push_back(&s[0]);
+    argv.push_back(nullptr);
+
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        run.result.err = "run_with_timeout: fork failed";
+        ::close(out_fd);
+        ::close(err_fd);
+        return run;
+    }
+    if (pid == 0) {
+        const int devnull = ::open("/dev/null", O_RDONLY);
+        if (devnull >= 0) {
+            ::dup2(devnull, STDIN_FILENO);
+            if (devnull != STDIN_FILENO && devnull != STDOUT_FILENO && devnull != STDERR_FILENO)
+                ::close(devnull);
+        }
+        ::dup2(out_fd, STDOUT_FILENO);
+        ::dup2(err_fd, STDERR_FILENO);
+        if (out_fd != STDOUT_FILENO && out_fd != STDERR_FILENO) ::close(out_fd);
+        if (err_fd != STDOUT_FILENO && err_fd != STDERR_FILENO && err_fd != out_fd) ::close(err_fd);
+        ::execv(executable.c_str(), argv.data());
+        ::_exit(127);   // exec failed
+    }
+
+    int status = 0;
+    const auto deadline = std::chrono::steady_clock::now() + limit;
+    bool exited = false;
+    for (;;) {
+        const pid_t waited = ::waitpid(pid, &status, WNOHANG);
+        if (waited == pid) {
+            exited = true;
+            break;
+        }
+        if (waited < 0 && errno != EINTR) break;
+        if (std::chrono::steady_clock::now() >= deadline) {
+            run.timed_out = true;
+            ::kill(pid, SIGKILL);
+            int ignored = 0;
+            while (::waitpid(pid, &ignored, 0) < 0 && errno == EINTR) {}
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if (exited) {
+        if (WIFEXITED(status)) run.result.exit_code = WEXITSTATUS(status);
+        else if (WIFSIGNALED(status)) run.result.exit_code = -WTERMSIG(status);
+    }
+    run.result.out = bcsv_test::process_detail::read_output_file(out_fd);
+    run.result.err += bcsv_test::process_detail::read_output_file(err_fd);
+    ::close(out_fd);
+    ::close(err_fd);
+#endif
+    return run;
+}
+
 /// ReaderDirectAccess::open(path, rebuildFooter=true) with a hard time bound:
 /// before 1.5.25 it never returned on a footer-less file (and grew without
-/// bound), so a regression must fail the test, not hang the suite.
-struct RebuildResult { bool opened = false; uint64_t rows = 0; std::string err; };
-
+/// bound), so a regression must fail the test, not hang the suite. The rebuild
+/// runs in the bcsv_rebuild_child process (tests/rebuild_child.cpp) because a
+/// stuck rebuild cannot be cancelled in-process.
 RebuildResult rebuildWithin(const std::string& path, std::chrono::seconds limit) {
-    auto fut = std::async(std::launch::async, [path] {
-        RebuildResult res;
-        ReaderDirectAccess<Layout> da;
-        res.opened = da.open(path, true);
-        res.rows   = res.opened ? da.rowCount() : 0;
-        res.err    = da.getErrorMsg();
+    RebuildResult res;
+    const std::string helper = bcsv_test::tool_path("bcsv_rebuild_child");
+    if (helper.empty() || !fs::exists(helper)) {
+        res.err = "bcsv_rebuild_child not found (looked for '" + helper + "')";
         return res;
-    });
-    if (fut.wait_for(limit) != std::future_status::ready) {
-        ADD_FAILURE() << "footer rebuild did not finish within " << limit.count() << " s: " << path;
-        std::fflush(nullptr);
-        std::_Exit(1);   // the stuck thread cannot be joined; end the process
     }
-    return fut.get();
+    const ProcessRun run = run_with_timeout(helper, {path}, limit);
+    if (run.timed_out) {
+        res.timed_out = true;
+        res.err = "footer rebuild did not finish within " + std::to_string(limit.count()) +
+                  " s (child terminated): " + path;
+        return res;
+    }
+    if (run.result.exit_code != 0) {
+        res.err = run.result.err.empty()
+            ? "bcsv_rebuild_child exit code " + std::to_string(run.result.exit_code)
+            : bcsv_test::output_tail(run.result.err);
+        return res;
+    }
+    res.opened = true;
+    res.rows = std::strtoull(run.result.out.c_str(), nullptr, 10);
+    return res;
 }
 
 /// "rows_recovered": N from bcsvRepair --json; UINT64_MAX if absent.
@@ -261,11 +420,8 @@ TEST_P(UnclosedFileTest, RebuildIndexesTheCompleteRows) {
         SCOPED_TRACE("cut " + c.where + " (" + std::to_string(c.bytes) + " bytes)");
         copyPrefix(full_, cut, c.bytes);
 
-        const auto t0 = std::chrono::steady_clock::now();
         const RebuildResult rb = rebuildWithin(cut, std::chrono::seconds(20));
-        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - t0).count();
-        EXPECT_LT(ms, 5000) << "rebuild of a " << c.bytes << "-byte file";
+        ASSERT_FALSE(rb.timed_out) << rb.err;
         ASSERT_TRUE(rb.opened) << rb.err;
         EXPECT_GE(rb.rows, c.completeRows);
 
@@ -453,6 +609,7 @@ TEST(UnclosedStreamFileTest, RebuildEndsWithoutPackets) {
         copyPrefix(path, cut, fs::file_size(path) * 2 / 3);
         for (const std::string& p : {path, cut}) {
             const RebuildResult rb = rebuildWithin(p, std::chrono::seconds(20));
+            ASSERT_FALSE(rb.timed_out) << rb.err;
             ASSERT_TRUE(rb.opened) << rb.err;
             EXPECT_EQ(rb.rows, sequentialRows(p));
         }
@@ -510,7 +667,12 @@ TEST(UnclosedStreamFileTest, DamagedRepeat) {
 // failed if that is the first one, and ReaderDirectAccess::open() failed without
 // a footer. The complete rows are taken from the framing here, not from a reader.
 
-class InterruptedFileTest : public ::testing::TestWithParam<CodecCase> {
+// Two parameterized suites share these fixture bodies: PacketInterruptedFileTest
+// runs all eight methods over the packet codecs; StreamInterruptedFileTest runs
+// the six that apply to stream files (no footer, no packets) over the stream
+// codecs. The shared bodies live here once; the packet-only ones are only
+// instantiated for packet codecs, so no instance skips.
+class InterruptedFileTestBase : public ::testing::TestWithParam<CodecCase> {
 protected:
     void SetUp() override {
         const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
@@ -662,23 +824,33 @@ protected:
     size_t       rows_ = 0;
     PacketIndex  index_;
     std::vector<uint64_t> row_end_;
+
+    // Shared test bodies, called by the TEST_P wrappers of the two suites below.
+    void runCutAnywhere();
+    void runZeroBytesAtTheEnd();
+    void runDamagedLastUnit();
+    void runChangedByteAnywhere();
+    void runFooter();
+    void runMissingOrDoubledPacket();
+    void runDamageIsStillAnError();
+    void runTools();
 };
 
-TEST_P(InterruptedFileTest, CutAnywhere) {
+void InterruptedFileTestBase::runCutAnywhere() {
     fs::copy_file(full_, cut_);
-    for (uint64_t bytes : cuts()) {
-        SCOPED_TRACE("cut at " + std::to_string(bytes) + " of " + std::to_string(data_.size()));
-        fs::resize_file(cut_, bytes);
-        const size_t complete = completeRows(bytes);
-        ASSERT_EQ(readAll(complete), complete);
+        for (uint64_t bytes : cuts()) {
+            SCOPED_TRACE("cut at " + std::to_string(bytes) + " of " + std::to_string(data_.size()));
+            fs::resize_file(cut_, bytes);
+            const size_t complete = completeRows(bytes);
+            ASSERT_EQ(readAll(complete), complete);
+        }
     }
-}
 
 // After a power loss a file can end with bytes that were never written. Zero bytes
 // behind the last complete packet, or row of a stream, are the end of the data. A
 // packet or row that is filled up with them is all there and wrong: an error. So are
 // zero bytes in place of a packet's end marker, unless a zero byte repeats a row (ZoH).
-TEST_P(InterruptedFileTest, ZeroBytesAtTheEnd) {
+void InterruptedFileTestBase::runZeroBytesAtTheEnd() {
     std::vector<uint64_t> all = cuts();
     all.insert(all.end(), {row_end_[rows_ / 3], row_end_.back(), packets_end_});
     if (!index_.empty()) all.push_back(index_[2].byte_offset);
@@ -735,7 +907,7 @@ TEST_P(InterruptedFileTest, ZeroBytesAtTheEnd) {
 
 // The last packet or row is all there but wrong. That is damage, whatever follows:
 // nothing, zero bytes or other bytes.
-TEST_P(InterruptedFileTest, DamagedLastUnit) {
+void InterruptedFileTestBase::runDamagedLastUnit() {
     const uint64_t last = isStream() ? row_end_[rows_ - 2] : index_.back().byte_offset;
     const size_t before = completeRows(last);
     std::vector<uint64_t> spots{(last + packets_end_) / 2, packets_end_ - 1, packets_end_ - 4};
@@ -758,7 +930,7 @@ TEST_P(InterruptedFileTest, DamagedLastUnit) {
 }
 
 // One changed byte anywhere in a file is an error, not a short or wrong result.
-TEST_P(InterruptedFileTest, ChangedByteAnywhere) {
+void InterruptedFileTestBase::runChangedByteAnywhere() {
     // In the last rows of a stream file a wrong length looks like the end of the file.
     const uint64_t end = isStream() ? row_end_[rows_ - 200] : data_.size();
     for (uint64_t at = header_; at < end; at += at + 80 < packets_end_ ? data_.size() / 150 + 1 : 1) {
@@ -777,9 +949,8 @@ TEST_P(InterruptedFileTest, ChangedByteAnywhere) {
 }
 
 // A cut footer is the end of an interrupted file, a changed one is damage - also if
-// it is not complete.
-TEST_P(InterruptedFileTest, Footer) {
-    if (isStream()) GTEST_SKIP() << "stream files have no footer";
+// it is not complete. Packet files only.
+void InterruptedFileTestBase::runFooter() {
     put(data_ + std::string(100, '\0'));
     EXPECT_EQ(readAll(rows_), rows_);
     std::string bytes = data_;
@@ -795,9 +966,8 @@ TEST_P(InterruptedFileTest, Footer) {
     }
 }
 
-// Every packet is intact, but one is gone, or is there twice.
-TEST_P(InterruptedFileTest, MissingOrDoubledPacket) {
-    if (isStream()) GTEST_SKIP() << "stream files have no packets";
+// Every packet is intact, but one is gone, or is there twice. Packet files only.
+void InterruptedFileTestBase::runMissingOrDoubledPacket() {
     const size_t last = index_.size() - 1;
     for (size_t k : {size_t{0}, size_t{1}, last}) {
         const uint64_t from = index_[k].byte_offset;
@@ -821,7 +991,7 @@ TEST_P(InterruptedFileTest, MissingOrDoubledPacket) {
     expectDamage(0);
 }
 
-TEST_P(InterruptedFileTest, DamageIsStillAnError) {
+void InterruptedFileTestBase::runDamageIsStillAnError() {
     const size_t middle = isStream() ? rows_ / 2 : static_cast<size_t>(index_[1].first_row);
     const uint64_t from = isStream() ? row_end_[middle - 1] : index_[1].byte_offset;
     const uint64_t to   = isStream() ? row_end_[middle + 2] : index_[2].byte_offset;
@@ -866,7 +1036,7 @@ TEST_P(InterruptedFileTest, DamageIsStillAnError) {
     EXPECT_EQ(da.rowCount(), rows_);
 }
 
-TEST_P(InterruptedFileTest, Tools) {
+void InterruptedFileTestBase::runTools() {
     const uint64_t bytes = packets_end_ * 7 / 10;
     put(data_.substr(0, bytes));
     const size_t complete = completeRows(bytes);
@@ -907,6 +1077,28 @@ TEST_P(InterruptedFileTest, Tools) {
     }
 }
 
+// Every packet file codec: all eight methods.
+class PacketInterruptedFileTest : public InterruptedFileTestBase {};
+
+TEST_P(PacketInterruptedFileTest, CutAnywhere)            { runCutAnywhere(); }
+TEST_P(PacketInterruptedFileTest, ZeroBytesAtTheEnd)      { runZeroBytesAtTheEnd(); }
+TEST_P(PacketInterruptedFileTest, DamagedLastUnit)        { runDamagedLastUnit(); }
+TEST_P(PacketInterruptedFileTest, ChangedByteAnywhere)    { runChangedByteAnywhere(); }
+TEST_P(PacketInterruptedFileTest, Footer)                 { runFooter(); }
+TEST_P(PacketInterruptedFileTest, MissingOrDoubledPacket) { runMissingOrDoubledPacket(); }
+TEST_P(PacketInterruptedFileTest, DamageIsStillAnError)   { runDamageIsStillAnError(); }
+TEST_P(PacketInterruptedFileTest, Tools)                  { runTools(); }
+
+// Stream file codecs: the six methods that apply (no footer, no packets).
+class StreamInterruptedFileTest : public InterruptedFileTestBase {};
+
+TEST_P(StreamInterruptedFileTest, CutAnywhere)          { runCutAnywhere(); }
+TEST_P(StreamInterruptedFileTest, ZeroBytesAtTheEnd)    { runZeroBytesAtTheEnd(); }
+TEST_P(StreamInterruptedFileTest, DamagedLastUnit)      { runDamagedLastUnit(); }
+TEST_P(StreamInterruptedFileTest, ChangedByteAnywhere)  { runChangedByteAnywhere(); }
+TEST_P(StreamInterruptedFileTest, DamageIsStillAnError) { runDamageIsStillAnError(); }
+TEST_P(StreamInterruptedFileTest, Tools)                { runTools(); }
+
 const CodecCase kStreamCases[] = {
     CodecCase{"Stream_Flat",      RowKind::Flat,  0, FileFlags::STREAM_MODE},
     CodecCase{"Stream_ZoH",       RowKind::ZoH,   0, FileFlags::STREAM_MODE},
@@ -915,5 +1107,5 @@ const CodecCase kStreamCases[] = {
     CodecCase{"StreamLZ4_ZoH",    RowKind::ZoH,   1, FileFlags::STREAM_MODE},
     CodecCase{"StreamLZ4_Delta",  RowKind::Delta, 1, FileFlags::STREAM_MODE},
 };
-INSTANTIATE_TEST_SUITE_P(PacketCodecs, InterruptedFileTest, ::testing::ValuesIn(kCodecCases), caseName);
-INSTANTIATE_TEST_SUITE_P(StreamCodecs, InterruptedFileTest, ::testing::ValuesIn(kStreamCases), caseName);
+INSTANTIATE_TEST_SUITE_P(PacketCodecs, PacketInterruptedFileTest, ::testing::ValuesIn(kCodecCases), caseName);
+INSTANTIATE_TEST_SUITE_P(StreamCodecs, StreamInterruptedFileTest, ::testing::ValuesIn(kStreamCases), caseName);

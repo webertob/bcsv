@@ -1,0 +1,166 @@
+# BCSV known test skips — release-gate allowlist for scripts/check_test_skips.py
+# (1.5.28 profile — Port-1.5.28 of the test-hardening work.)
+#
+# 1.5.28 has no tests/v16, tests/compat, tests/fuzz, golden suites,
+# benchmark/gates.py, test_versions.py or test_publishing_guards.py; the
+# profiles below require only the suites that exist on 1.5.28.
+#
+# Policy: the release gate requires 0 failed tests and 0 skips that are not in
+# this file. Every entry names its profile (platform + config), the exact test
+# node ID or a glob, and why the test cannot run there. An entry that matches no
+# observed skip is stale and fails the gate; so does any skip without an entry,
+# any missing required suite and any test count that differs from `expect`
+# (deselection, e.g. PYTEST_ADDOPTS=-k or --gtest_filter).
+#
+# Syntax (flat text, one directive per line):
+#   [<profile>]
+#   require <suite>                       required input (gtest or a pytest suite)
+#   expect <suite> <count>                exact number of selected tests
+#   skip gtest  <node-id-or-glob> | <reason>
+#   skip pytest <node-id-or-glob> | <reason>
+#
+# Profiles: windows-release, linux-release, sanitizer
+#
+# Node IDs:
+#   gtest  - "<classname>.<name>" from bcsv_gtest's --gtest_output=xml report,
+#            e.g. "S.T" or "PacketCodecs/PacketInterruptedFileTest.Footer/Packet_Flat"
+#   pytest - "<classname>::<name>" from pytest's --junitxml report, e.g.
+#            "tests.integration.test_cli_tools.TestRepairDiskFull::test_copy_*"
+# Patterns use fnmatch ("*", "?"); prefer exact node IDs.
+#
+# Run the gate pytest commands from the repository root with paths relative to
+# it (tests/integration/... and benchmark/tests), because pytest's JUnit
+# classnames are relative to the detected rootdir. See docs/RELEASE_GATE.md.
+#
+# Gate configuration assumed here: Release, /WX (/Werror), BUILD_TESTS=ON,
+# BUILD_TOOLS=ON, BUILD_BENCHMARKS=ON, BUILD_EXAMPLES=ON,
+# BCSV_ENABLE_BATCH_CODEC=ON, BCSV_REQUIRE_OLD_READER=ON (1.6.0 only; 1.5.28 has
+# no tests/compat), and the Python gate dependencies installed (pytest, pyarrow,
+# pandas, numpy, pyyaml, built pybcsv). With that configuration no gtest skips
+# are expected on either release profile; the entries below are the
+# Windows-only Python skips.
+
+# ---------------------------------------------------------------------------
+# Windows: MSVC 19.44 (VS 2022 17.14) and MSVC 19.52 (VS 2026 18.12)
+# ---------------------------------------------------------------------------
+[windows-release]
+require gtest
+require pytest_cli_tools
+require pytest_sampler
+require pytest_validate
+require pytest_cast
+require pytest_compare
+require pytest_benchmark_tools
+require pytest_parquet_tools
+require pytest_check_test_skips
+require pytest_stdout_failures
+
+# Counts for the hardened 1.5.28 port branch (W2-W7 common subset).
+# gtest 1261 DERIVED, not yet observed on this tree: 1.5.28 baseline at
+# 7a71d07 = 1248 tests (observed with `bcsv_gtest --gtest_list_tests` on the
+# MSVC 19.52 snapshot build, batch codec ON), plus W1 +1 (EmptyStaticLayout...),
+# W4 +3 (JsonEscapeTest), W5 +16 (DirectAccess: -3 Perf_*, +18 locality cases,
+# +1 CentralSlice), W6 +6 (CsvWriterFailTest), W3 Windows guard -1
+# (RepairTest.CopyToAFullDiskFails compiled out), W7 split -12 (12 stream
+# Footer/MissingOrDoubledPacket skip instances become non-existent tests).
+# TODO(integrator): confirm 1261 with `bcsv_gtest --gtest_output=xml` /
+# `--gtest_list_tests` on the full gate build and correct if the baseline differs.
+expect gtest 1261
+# Pytest counts observed with `pytest --collect-only -q` on the port branch:
+expect pytest_cli_tools 440
+expect pytest_sampler 38
+expect pytest_validate 64
+expect pytest_cast 34
+expect pytest_compare 45
+expect pytest_benchmark_tools 51
+expect pytest_check_test_skips 10
+expect pytest_stdout_failures 4
+# TODO(integrator): observe pytest_parquet_tools with pybcsv built in the gate.
+# pybcsv is not installed on the port machine (pytest exits 5 "no tests
+# collected" because test_parquet_tools.py importorskips pybcsv). Do NOT copy
+# the 1.6.0 count (42); the 1.5.28 file has fewer tests. Add
+# `expect pytest_parquet_tools <n>` once observed.
+
+# No gtest skips are expected: RepairTest.CopyToAFullDiskFails and the /dev/full
+# tests are compiled out on Windows (#ifdef __linux__), the InterruptedFileTest
+# Footer/MissingOrDoubledPacket cases exist only in the packet suite, the
+# comma-decimal locales are built into Windows, and the 1.5.28 tree has no
+# old-reader tests (tests/compat is 1.6.0 only).
+
+# POSIX file-size limits and /dev/full disk-full simulation (resource.setrlimit).
+skip pytest tests.integration.test_cli_tools.TestRepairDiskFull::* | needs POSIX resource.setrlimit (RLIMIT_FSIZE)
+skip pytest tests.integration.test_cli_tools.TestCsvDiskFull::test_bcsv2csv_to_a_file | needs POSIX resource.setrlimit (RLIMIT_FSIZE)
+skip pytest tests.integration.test_cli_tools.TestCsvDiskFull::test_to_stdout* | needs POSIX /dev/full device for disk-full simulation
+# POSIX permission bits and POSIX-only file names.
+skip pytest tests.integration.test_cli_tools::test_mode_of_new_and_replaced_files | needs POSIX file mode bits (umask, chmod)
+skip pytest tests.integration.test_cli_tools::test_posix_file_name_with_control_characters | Windows file names may not hold control characters or quotes
+
+# Fake tools launched through a shebang interpreter / /bin/sh cannot execute on Windows.
+skip pytest benchmark.tests.test_benchmark_tools::test_run_macro_counts_error_rows_and_rejects_unexplained_failures | needs a POSIX executable script (fake tool run through its shebang interpreter)
+skip pytest benchmark.tests.test_benchmark_tools::test_campaign_exit_code_and_report | needs a POSIX executable script (fake tool run through its shebang interpreter)
+skip pytest benchmark.tests.test_benchmark_tools::test_campaign_with_error_rows_fails_but_keeps_the_report | needs a POSIX executable script (fake tool run through its shebang interpreter)
+skip pytest benchmark.tests.test_benchmark_tools::test_failed_parquet_lane_keeps_the_report | needs a POSIX executable script (fake tool run through its shebang interpreter)
+skip pytest benchmark.tests.test_benchmark_tools::test_failed_pair_fails_the_campaign | needs a POSIX executable script (fake tool run through its shebang interpreter)
+skip pytest benchmark.tests.test_benchmark_tools::test_compare_versions_reports_bad_arguments_and_failed_builds* | needs a POSIX /bin/sh executable script (fake compiler)
+
+# 1.5.28 has no tests/integration/test_versions.py (1.6.0 only), so there are no
+# update_version.sh skip entries here.
+
+# ---------------------------------------------------------------------------
+# Linux: GCC and Clang on HeavyHitter (Release /Werror, locales installed)
+# ---------------------------------------------------------------------------
+[linux-release]
+require gtest
+require pytest_cli_tools
+require pytest_sampler
+require pytest_validate
+require pytest_cast
+require pytest_compare
+require pytest_benchmark_tools
+require pytest_parquet_tools
+require pytest_check_test_skips
+require pytest_installed_package
+require pytest_stdout_failures
+
+# gtest 1268 DERIVED, not yet observed on this tree: Windows 1261 + the 6
+# Linux-only tests compiled only where __linux__ or !_WIN32 in 1.5.28:
+#   BatchCodecRecoveryTest.DiskFullIsReported,
+#   FlushAsyncTest.BackgroundWriteFailureIsReported,
+#   FormatHardeningTest.DiskFullSmallFileIsReported,
+#   RepairTest.CopyToAFullDiskFails,
+#   DirectAccessTest.NoFileIndex_IndexIsBuiltWhileReadingAhead,
+#   DirectAccessTest.NoFileIndex_FileRemovedOrReplacedAfterOpen.
+# (1.6.0 additionally has ConvertTool.KillingItLeavesTheSourceWhole and
+# FileConvert.FullDisk in tests/v16, which 1.5.28 does not have.)
+# TODO(integrator): re-observe on the Linux gate and record the exact count.
+expect gtest 1268
+expect pytest_cli_tools 440
+expect pytest_sampler 38
+expect pytest_validate 64
+expect pytest_cast 34
+expect pytest_compare 45
+expect pytest_benchmark_tools 51
+expect pytest_check_test_skips 10
+expect pytest_installed_package 5
+expect pytest_stdout_failures 4
+# TODO(integrator): observe pytest_parquet_tools with pybcsv built in the gate
+# and add `expect pytest_parquet_tools <n>` (see windows-release note).
+
+# No skips are allowed on the Linux release gate: the gate requires
+# /dev/full, POSIX resource limits, bash, a comma-decimal locale
+# (de_DE.UTF-8 or fr_FR.UTF-8), and the Python extras pyarrow/pyyaml/pybcsv.
+# Missing dependency => the required suite fails (importorskip collection skip
+# or exit 5), never an allowlist entry.
+
+# ---------------------------------------------------------------------------
+# Optional sanitizer lane (ASan/TSan/UBSan presets; not part of the release gate)
+# Configure with the same gate options (tools, batch) and run the complete
+# bcsv_gtest; the allocation-counting test skips because the sanitizer replaces
+# operator new / malloc.
+# 1.5.28 has no CodecDelta003 or FileConvert tests (1.6.0 only).
+# ---------------------------------------------------------------------------
+[sanitizer]
+require gtest
+expect gtest 1268
+
+skip gtest BatchCodecRecoveryTest.FailedAllocationLeavesNoHalfRow | the sanitizer's malloc() ends the process instead

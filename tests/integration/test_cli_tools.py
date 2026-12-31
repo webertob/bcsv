@@ -9,6 +9,7 @@ import os
 import re
 import struct
 import subprocess
+import sys
 import pytest
 from pathlib import Path
 from helpers import (
@@ -1190,6 +1191,8 @@ class TestNewerFile:
 # bcsvRepair when the disk is full
 # ═══════════════════════════════════════════════════════════════════════
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="needs POSIX resource.setrlimit (RLIMIT_FSIZE)")
 class TestRepairDiskFull:
     """A file size limit stands in for a full disk: writes beyond it fail.
 
@@ -1201,7 +1204,7 @@ class TestRepairDiskFull:
         import json
         import signal
         import subprocess
-        resource = pytest.importorskip("resource")   # POSIX only
+        import resource
 
         def limit_file_size():
             signal.signal(signal.SIGXFSZ, signal.SIG_IGN)   # fail the write, do not kill
@@ -1214,7 +1217,6 @@ class TestRepairDiskFull:
     @pytest.fixture
     def no_footer(self, tools, tmp_path):
         """A file that has lost its footer, and only that."""
-        pytest.importorskip("resource")
         path = tmp_path / "broken.bcsv"
         run_tool(tools["bcsvGenerator"], "-p", "mixed_generic", "-n", "2000",
                  "--file-codec", "packet", "--block-size", "64", "-o", path, "-f")
@@ -1277,10 +1279,12 @@ class TestCsvDiskFull:
                  *extra, "-o", path, "-f")
         return path
 
+    @pytest.mark.skipif(sys.platform == "win32",
+                        reason="needs POSIX resource.setrlimit (RLIMIT_FSIZE)")
     def test_bcsv2csv_to_a_file(self, tools, tmp_path):
         import signal
         import subprocess
-        resource = pytest.importorskip("resource")   # POSIX only
+        import resource
         path = self._recording(tools, tmp_path / "in.bcsv")
         full = tmp_path / "full.csv"
         run_tool(tools["bcsv2csv"], path, full)
@@ -1302,10 +1306,10 @@ class TestCsvDiskFull:
         ("bcsv2csv", "packet", ["-"]), ("bcsvHead", "packet", []), ("bcsvTail", "packet", []),
         ("bcsvTail", "stream", []),   # no footer: rows are buffered and printed at the end
     ])
+    @pytest.mark.skipif(not Path("/dev/full").exists(),
+                        reason="needs POSIX /dev/full device for disk-full simulation")
     def test_to_stdout(self, tools, tmp_path, tool, mode, output):
         import subprocess
-        if not Path("/dev/full").exists():
-            pytest.skip("no /dev/full")
         path = self._recording(tools, tmp_path / "in.bcsv", "--file-codec", mode)
         with open("/dev/full", "w") as disk:
             r = subprocess.run([str(tools[tool]), str(path), *output], stdout=disk,
@@ -1371,7 +1375,7 @@ def test_damage_is_an_error_in_every_reading_tool(tools, tmp_path, row_codec, fi
             assert not out.exists(), (where, tool)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+@pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX file mode bits (umask, chmod)")
 def test_mode_of_new_and_replaced_files(tools, tmp_path):
     """csv2bcsv and bcsvCast made their files private (0600) up to 1.5.27."""
     csv_path = tmp_path / "m.csv"
@@ -1454,7 +1458,8 @@ def test_json_output_with_control_characters(tools, tmp_path):
     assert json.dumps(str(path), ensure_ascii=False) in raw
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows file names may not hold control characters or quotes")
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows file names may not hold control characters or quotes")
 def test_posix_file_name_with_control_characters(tools, tmp_path):
     """A POSIX path with control characters and quotes is escaped as well."""
     name = 'a\x01\x1f"b'
