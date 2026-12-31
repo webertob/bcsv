@@ -125,6 +125,15 @@ class TestCsv2Bcsv:
     def test_missing_input(self, tools):
         assert expect_fail(tools["csv2bcsv"])
 
+    def test_compression_ratio_of_larger_output(self, tools, tmp_path):
+        csv_path, path = tmp_path / "tiny.csv", tmp_path / "tiny.bcsv"
+        csv_path.write_text("a\n1\n")
+        r = run_tool(tools["csv2bcsv"], "--benchmark", "--json", csv_path, path)
+        stats = json.loads(next(line for line in r.stderr.splitlines() if line.startswith("{")))
+        before, after = csv_path.stat().st_size, path.stat().st_size
+        assert after > before
+        assert stats["compression_ratio"] == pytest.approx((before - after) / before * 100, abs=0.1)
+
 
 # ═══════════════════════════════════════════════════════════════════════
 # bcsv2csv tests
