@@ -377,13 +377,70 @@ rules; tool `-` input/output; CRLF-free; tests on Linux and Windows.
 Decision point at WP5 completion: if the five tools and their gates are done and
 released as 1.6.1-rc, E7 ships in 1.6.2 or the minor after.
 
+### WP9 — `AsyncWriter` (library + pybcsv; confirmed 2027-01-01)
+
+| | |
+|---|---|
+| **Estimate** | 0.5–1.5 d |
+| **Depends on** | — (runs alongside WP0–WP5) |
+| **Files** | `include/bcsv/async_writer.h/.hpp`, `include/bcsv/bcsv.h`, `CMakeLists.txt`, `python/CMakeLists.txt`, `python/pybcsv/bindings.cpp`, `python/pybcsv/_bcsv.pyi`, `tests/v16/async_writer_test.cpp`, `python/tests/test_async_writer.py`, `docs/adr/0017-async-writer.md`, `docs/API_OVERVIEW.md`, `CHANGELOG.md` |
+
+Tasks:
+
+- [ ] Port part B of the `study/async-writer` prototype (bounded SPSC ring, one
+      worker thread driving an unchanged `Writer`, `queueRows == 0` pass-through,
+      sticky worker errors); `Writer::flushAsync()` and the batch-codec race fix
+      already shipped in 1.6.0.
+- [ ] Carry the 1.6.0 features: `setMetadata()` / `setCreationTime()` before
+      `open()`, `setFooterMetadata()` before or during open (queued to the
+      worker), codec aliases including `delta_sparse`, `detail::DEFAULT_WRITE_FLAGS`.
+- [ ] CMake `BCSV_ENABLE_ASYNC_WRITER` (default ON, defines
+      `BCSV_HAS_ASYNC_WRITER`) and the pybcsv compile definition.
+- [ ] pybcsv `AsyncWriter` binding with the `Writer` codec names, `metadata=`
+      and `creation_time=` on `open()`, `set_footer_metadata()`, and `_bcsv.pyi`
+      stubs.
+- [ ] Tests: byte equivalence across codecs/levels/flags (with `creation_time=0`),
+      durability, disk full, oversized row, close under load, stalled FIFO,
+      metadata/footer metadata; Python equivalence, error and GC tests; clean
+      under TSan.
+
+**Done when:** files are byte-identical to synchronous `Writer` for the same
+inputs; all C++ and Python tests pass; TSan is clean; ADR and docs updated.
+
+### WP10 — Column-projected Delta002 decode (confirmed 2027-01-01)
+
+| | |
+|---|---|
+| **Estimate** | 0.5–1.0 d |
+| **Depends on** | — (runs alongside WP0–WP5) |
+| **Files** | `include/bcsv/codec_row/row_codec_delta002.h/.hpp`, `include/bcsv/codec_row/row_codec_dispatch.h`, `include/bcsv/reader.h`, `python/pybcsv/bindings.cpp`, `tests/v16/column_projection_test.cpp`, `docs/adr/0018-column-projected-decode.md`, `docs/API_OVERVIEW.md`, `CHANGELOG.md` |
+
+Tasks:
+
+- [ ] `setDecodeMask()` in `RowCodecDelta002` for `Layout` and `LayoutStatic`,
+      validating payload lengths of skipped columns; forwarding in
+      `RowCodecDispatch`; `Reader::setDecodeMask()` (after `open()`, before the
+      first `readNext()`).
+- [ ] Hook pybcsv `read_to_arrow(columns=...)` / `read_dataframe(columns=...)`
+      (dynamic `Layout`, Delta002 only; other codecs fall back to full decode).
+- [ ] Tests: masked equals unmasked values on all column types, packets,
+      unchanged/empty strings, first row, damaged skipped lengths; mask-size
+      errors; other codecs ignore the mask; `LayoutStatic` coverage; pybcsv
+      column selection.
+- [ ] Record the ec_repo measurement on the 1.6.0 baseline (optional; correctness
+      is the gate).
+
+**Done when:** outputs are identical to full decode, all row codecs remain
+correct, and the narrow slice adds no C/C#/Unity surface. Broader E6 (I/O
+pruning, Delta003) stays deferred to 1.7.
+
 ---
 
 ## 4. Schedule view (one developer, focused days)
 
 | Week | Work |
 |---|---|
-| 1 | WP0 (probe + grep --meta) · WP0b (VM string fns) |
+| 1 | WP0 (probe + grep --meta) · WP0b (VM string fns) · WP9/WP10 (library, parallel) |
 | 2 | WP1 (grep rows, scanner) · WP6 start (generator metadata, harness) |
 | 3 | WP2 (fingerprints, diff engine, compare --diff) |
 | 4 | WP3 (patch container + apply + tiers) |
@@ -428,6 +485,8 @@ WP3 + WP5. Wall time drops to ~3–4 weeks.
 | Windows pipes/argv misbehaved despite CI | medium / medium | WP7 explicit test matrix and docs; `--format jsonl`/`-o` recommended forms |
 | JSON output contract breaks agents | low / medium | `"schema": 1` field; contract tests assert exact keys |
 | Scope creep (regex, catalog, E7, Packet002) | high / medium | non-goals in the discussion document; WP8 explicitly optional; `bcsvCatalog` deferred |
+| Decode mask leaves stale values if read on unselected columns | medium / medium | documented contract; only pybcsv's columnar reader sets it and reads selected columns; tests assert selected outputs equal full decode; no C/C#/Unity surface |
+| AsyncWriter worker deadlock or lost wake-up under stall | low / high | SPSC ring with seq_cst sleep/wake, FIFO-stalled and close-under-load tests, TSan gate; `queueRows=0` pass-through |
 
 ---
 

@@ -26,6 +26,8 @@ sequentially and captures the context, options considered, and rationale.
 | [014](0014-small-float-types.md) | Small floats are stored like integers of the same size | Accepted | 2026-12-29 |
 | [015](0015-conversion-and-downgrade.md) | Conversion copies packets; downgrade is explicit; the JSON companion is retired | Accepted | 2026-12-29 |
 | [016](0016-reading-files-of-1-0-to-1-2.md) | Files of release 1.2 are read through a small header adapter; 1.0 and 1.1 are refused | Accepted | 2026-12-29 |
+| [017](0017-async-writer.md) | AsyncWriter: a bounded row queue in front of an unchanged Writer | Accepted | 2027-01-01 |
+| [018](0018-column-projected-decode.md) | Column-projected Delta002 decode for selected columns | Accepted | 2027-01-01 |
 
-ADRs 008–016 belong to 1.6.0. How the parts fit together is in
+ADRs 008–016 belong to 1.6.0; 017–018 belong to 1.6.1. How the parts fit together is in
 [ARCHITECTURE.md](../../ARCHITECTURE.md), the file format in [FORMAT.md](../FORMAT.md).

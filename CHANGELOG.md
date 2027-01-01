@@ -10,6 +10,25 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **`bcsv::AsyncWriter`** (C++ and `pybcsv.AsyncWriter`): a `Writer` whose row
+  encoding, compression and file I/O run on one worker thread over a bounded
+  queue. `writeRow()` blocks only when the queue is full (`tryWriteRow()` refuses
+  instead); `flush()` waits for durability and `flushAsync()` enqueues; worker
+  errors are sticky; `queueRows = 0` is a synchronous pass-through. Files are
+  byte-identical to `Writer`. Opt-in at compile time with
+  `BCSV_ENABLE_ASYNC_WRITER` ([ADR-0017](docs/adr/0017-async-writer.md)).
+- **Column-projected decode of `delta` files**: `Reader::setDecodeMask()` and
+  `RowCodecDelta002::setDecodeMask()` skip unselected columns while decoding;
+  pybcsv `read_to_arrow(columns=...)` and `read_dataframe(columns=...)` use it.
+  No format change and no I/O reduction; other row codecs decode all columns
+  ([ADR-0018](docs/adr/0018-column-projected-decode.md)).
+
+---
+
 ## [1.6.0] - 2027-01-01
 
 A new file format, typed metadata, a row codec for wide files, zstd, small

@@ -440,6 +440,28 @@ flush always waits.
 After a row that could not be written, `isPoisoned()` is true and further rows are
 refused until a flush starts a new packet; a stream file has to be closed.
 
+### Writing from a worker thread
+
+`bcsv::AsyncWriter<LayoutType, RowCodec>` (C++ and `pybcsv.AsyncWriter`) runs row
+encoding, packet compression and file I/O on one worker thread over a bounded
+ring of rows. `writeRow()` copies the row into the ring and returns; it blocks
+only while the ring is full, and `tryWriteRow()` refuses instead of blocking.
+`flush()` waits until every earlier row is in the OS; `flushAsync()` queues the
+flush point. Files are byte-identical to `Writer`. The default queue holds 1024
+rows; `queueRows = 0` is a synchronous pass-through without a thread. Worker
+errors are sticky and reported by the next call and by `close()`. Compiled with
+`BCSV_ENABLE_ASYNC_WRITER` (default ON). See
+[ADR-0017](adr/0017-async-writer.md).
+
+### Reading only selected columns
+
+`Reader::setDecodeMask(const std::vector<bool>&)` (call after `open()` and
+before the first `readNext()`) lets the `delta` row codec skip the columns not
+selected; masked columns keep stale values in `row()`. Other row codecs fall
+back to decoding all columns. pybcsv `read_to_arrow(columns=...)` and
+`read_dataframe(columns=...)` use it; the packet is still read and decompressed
+whole. See [ADR-0018](adr/0018-column-projected-decode.md).
+
 ---
 
 ## Feature Matrix
@@ -454,6 +476,8 @@ refused until a flush starts a new packet; a stream file has to be closed.
 | Converting files, downgrade to 1.5 | ✅ | ✅ | ✅ | ✅ |
 | CSV read/write | ✅ | ✅ | ✅ | ✅ |
 | Non-blocking flush | ✅ | ✅ | ✅ | ✅ |
+| Writing from a worker thread (`AsyncWriter`) | ✅ | ❌ | ✅ | ❌ |
+| Column-projected decode (`delta`) | ✅ | ❌ | ✅ | ❌ |
 | Sampler (filter/project) | ✅ | ✅ | ✅ | ✅ |
 | Row visitor | ✅ | ✅ | ❌ | ❌ |
 | Static typing | ✅ | ❌ | ❌ | ❌ |

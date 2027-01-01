@@ -258,8 +258,10 @@ Rationale and consequences are detailed in
   `json_escape.h`).
 - **No regex engine for row matching.** `-e` is literal substring (plus the VM's string
   functions). Users who need regex pipe `--jsonl` into `jq`/`grep`.
-- **No column pruning** (E6) and **no per-packet statistics** (E2) in 1.6.1; the design
-  keeps hooks for both (architecture §9).
+- **No general column pruning** (E6) and **no per-packet statistics** (E2) in 1.6.1.
+  A narrow Delta002 decode mask (WP10, ADR-0018) skips decoding unselected
+  columns for pybcsv's existing `columns=` path; it does not reduce I/O and adds
+  no C/C#/Unity surface. The design keeps hooks for the full E6 (architecture §9).
 - **No in-place rewrite of row data** — row edits always go through temp+rename or
   `convertFile`. Footer metadata edits are the only small in-place writes, with a
   documented crash window and `bcsvRepair` recovery.
@@ -282,6 +284,9 @@ Rationale and consequences are detailed in
 | D8 | Linux first for development and perf gates; Windows/macOS gated in CI from WP0 | Baseline exists on Linux; developer is on Windows; macOS is POSIX |
 | D9 | Exit codes mirror grep/sed/diff/patch/merge | Drop-in inside shell scripts and agents |
 | D10 | E7 stream I/O is optional for 1.6.1 (WP8) | Tools are useful with files and text pipes; binary pipes are a bonus |
+| D11 | `AsyncWriter` ships in 1.6.1 in C++ and pybcsv, behind `BCSV_ENABLE_ASYNC_WRITER` (ADR-0017) | Approves the study prototype part B; `flushAsync()` and the batch race fix already shipped |
+| D12 | Column-projected Delta002 decode ships in 1.6.1 as a narrow slice for pybcsv `columns=` (ADR-0018) | Measured decode win, no format change and no I/O change |
+| D13 | The `2.0.0-dev` lane (branch `1.7.0-dev`) is retargeted to 1.7.0 after 1.6.1 | 1.6.1 stays a no-wire-change minor; the C API removal waits for the next feature lane |
 
 ## 10. Open questions
 

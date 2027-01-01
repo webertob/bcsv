@@ -8,8 +8,11 @@ says so.
 
 - **E2, per-packet min/max statistics**: an optional footer section per numeric
   column, so that time ranges and predicates can skip packets.
-- **E6, sparse-column read API**: read a subset of the columns. With the row
-  codecs the whole row is still decoded; real I/O savings need Packet002.
+- **E6, sparse-column read API**: read a subset of the columns. 1.6.1 added a
+  narrow decode mask for Delta002 (`Reader::setDecodeMask()`, used by pybcsv
+  `columns=`), which skips decoding unselected columns but still reads and
+  decompresses whole packets; other row codecs still decode the whole row, and
+  real I/O savings need Packet002.
 - **E7, stream I/O API**: readers and writers on `std::istream` / `std::ostream`,
   for pipes and networks, and with it piping in the tools.
 - **E14, read-ahead and strided reads** (requested for real-time replay in Unity):
