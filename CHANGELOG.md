@@ -245,8 +245,9 @@ the API stays compatible.
 - **pybcsv without PyArrow** (as on Windows ARM64): `read_dataframe()` raised a
   pandas deprecation warning.
 - **Windows (MSVC):** code with an empty `LayoutStatic<>` compiles with warnings as errors
-  (C4702), and static layouts with a few hundred columns compile (C1202 in `Reader` and in
-  row and codec copies).
+  (C4702), and static layouts with a few hundred numeric and BOOL columns compile (C1202 in
+  `Reader` and in row and codec copies). With hundreds of STRING columns MSVC 19.44 still
+  reports C1202; 19.52 compiles them.
 
 ---
 
