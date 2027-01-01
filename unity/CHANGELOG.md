@@ -41,7 +41,7 @@ The files that 1.6 writes cannot be read by 1.5.
 
 - The fixes of 1.5.28 below.
 
-## [1.5.28] - unreleased
+## [1.5.28] - 2027-01-01
 
 ### Fixed
 
