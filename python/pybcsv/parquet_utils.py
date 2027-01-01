@@ -1229,9 +1229,8 @@ def parquet_to_bcsv(
     rg_count = pf.metadata.num_row_groups
     flags, effective_level = _resolve_codec_flags(file_codec, compression_level)
 
-    # Stream-mode files carry no packets and no footer, so they have no row
-    # index: ReaderDirectAccess.open() fails on them outright and cannot rebuild
-    # one.  Warn rather than refuse -- sequential-only output is a legitimate
+    # Stream-mode files carry no packets, so ReaderDirectAccess.read(index) fails
+    # on them.  Warn rather than refuse -- sequential-only output is a legitimate
     # choice, it just must not be a surprise.
     if file_codec in ("stream", "stream_lz4"):
         warnings.warn(
@@ -1355,9 +1354,7 @@ def bcsv_to_parquet(
 
     if row_slice and total_rows == 0:
         raise ValueError(
-            "Cannot apply --slice: the file reports 0 rows. Either it is empty, "
-            "or it is a stream-mode BCSV file whose row count is unavailable "
-            "without rebuilding the footer. Use an indexed (packet*) file for slicing."
+            "Cannot apply --slice: the file has no rows."
         )
 
     arrow_schema = (
@@ -1423,7 +1420,7 @@ def bcsv_to_parquet(
         )
 
     with pybcsv.ReaderDirectAccess() as reader:
-        reader.open(input_path, rebuild_footer=True)
+        reader.open(input_path)
         gen = pybcsv.iter_arrow_batches(
             reader,
             columns=col_names,

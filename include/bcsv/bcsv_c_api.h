@@ -79,6 +79,7 @@ typedef enum BCSV_ENUM_INT {
     BCSV_SAMPLER_TRUNCATE = 0,  // Skip rows where window is incomplete at boundaries
     BCSV_SAMPLER_EXPAND   = 1,  // Clamp out-of-bounds references to edge row
 } bcsv_sampler_mode_t;
+#undef BCSV_ENUM_INT
 
 // ============================================================================
 // Visitor callback type
@@ -175,7 +176,7 @@ const_bcsv_row_t    bcsv_reader_row     (const_bcsv_reader_t reader);    // retu
                                                                          // never cast const away to set values: in zero-order-hold and
                                                                          // delta files they can show up in later rows (use bcsv_row_clone)
 size_t              bcsv_reader_index   (const_bcsv_reader_t reader);    // sequential: rows consumed (1 after first next()); direct read: 0-based index
-size_t              bcsv_reader_count_rows(const_bcsv_reader_t reader);  // total row count: from the footer, or counted for stream-mode files
+size_t              bcsv_reader_count_rows(const_bcsv_reader_t reader);  // total row count: from the footer, or counted in a file without one
 
 const char*         bcsv_reader_error_msg       (const_bcsv_reader_t reader);    // per-handle error message
 uint8_t             bcsv_reader_compression_level(const_bcsv_reader_t reader);   // compression level of opened file
@@ -246,6 +247,8 @@ const char*             bcsv_csv_reader_filename (const_bcsv_csv_reader_t reader
 #endif
 const_bcsv_layout_t     bcsv_csv_reader_layout   (const_bcsv_csv_reader_t reader);
 bool                    bcsv_csv_reader_next     (bcsv_csv_reader_t reader);       // read next CSV row
+                                  // At the end, bcsv_last_error() can still hold the "Warning: ..." about a skipped
+                                  // line or a defaulted cell: no read failed.
 const_bcsv_row_t        bcsv_csv_reader_row      (const_bcsv_csv_reader_t reader); // current row
 size_t                  bcsv_csv_reader_index    (const_bcsv_csv_reader_t reader);  // rows read so far
 size_t                  bcsv_csv_reader_file_line(const_bcsv_csv_reader_t reader);  // current file line number (1-based)

@@ -46,11 +46,8 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <cstring>
 #include <istream>
 #include <string>
-#include <string_view>
-#include <vector>
 
 namespace bcsv {
 
