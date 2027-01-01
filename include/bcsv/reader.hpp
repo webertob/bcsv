@@ -65,6 +65,17 @@ namespace bcsv {
     }
 
     template<LayoutConcept LayoutType>
+    void Reader<LayoutType>::setDecodeMask(const std::vector<bool>& wanted) {
+        if (!isOpen())
+            throw std::logic_error("Reader::setDecodeMask: call after open()");
+        if (row_pos_ != 0)
+            throw std::logic_error("Reader::setDecodeMask: call before the first readNext()");
+        if (!wanted.empty() && wanted.size() != layout().columnCount())
+            throw std::invalid_argument("Reader::setDecodeMask: mask size != column count");
+        row_codec_.setDecodeMask(wanted);
+    }
+
+    template<LayoutConcept LayoutType>
     void Reader<LayoutType>::release() {
         file_path_.clear();
         // Shut down codecs BEFORE closing the stream.  The batch file codec
