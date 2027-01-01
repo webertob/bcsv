@@ -1174,21 +1174,29 @@ TEST_F(RepairTest, RepairKeepsTheRowsThatTheReaderDelivers) {
         }
         return result;
     };
-    for (size_t level : {0u, 1u}) {
+    for (int variant = 0; variant < 4; ++variant) {
+        const size_t level = variant % 2;
+        const bool as15 = variant >= 2;   // the files of 1.5 have no header checksum: zero bytes may be rows
         for (auto codec : {RowCodec::Flat, RowCodec::ZoH, RowCodec::Delta, RowCodec::DeltaSparse}) {
-            const auto path = testFile("full.bcsv");
+            if (as15 && codec == RowCodec::DeltaSparse) continue;
+            auto path = testFile("full.bcsv");
             switch (codec) {
                 case RowCodec::Flat:  write(WriterFlat<Layout>(layout), path, level, FileFlags::NONE); break;
                 case RowCodec::ZoH:   write(WriterZoH<Layout>(layout), path, level, FileFlags::ZERO_ORDER_HOLD); break;
                 case RowCodec::Delta: write(WriterDelta<Layout>(layout), path, level, FileFlags::DELTA_ENCODING); break;
                 case RowCodec::DeltaSparse: write(WriterDeltaSparse<Layout>(layout), path, level, FileFlags::NONE); break;
             }
+            if (as15) {
+                const auto converted = testFile("full15.bcsv");
+                convertFile(path, converted, {.target = FormatTarget::V1_5, .overwrite = true});
+                path = converted;
+            }
             stripFooter(path);
             const std::string whole = readBytes(path);
             constexpr size_t kPacketEnd = 5 + sizeof(uint64_t);   // end marker, checksum
             for (size_t missing = 1; missing <= kPacketEnd + 40; ++missing) {
                 for (size_t zeros : {0u, 300u}) {
-                    SCOPED_TRACE("level " + std::to_string(level) + ", row codec " + std::to_string(static_cast<int>(codec))
+                    SCOPED_TRACE("variant " + std::to_string(variant) + ", row codec " + std::to_string(static_cast<int>(codec))
                                  + ", " + std::to_string(missing) + " bytes missing, " + std::to_string(zeros) + " zeros");
                     const auto cut = testFile("cut.bcsv"), repaired = testFile("repaired.bcsv");
                     std::ofstream(cut, std::ios::binary) << whole.substr(0, whole.size() - missing) << std::string(zeros, '\0');

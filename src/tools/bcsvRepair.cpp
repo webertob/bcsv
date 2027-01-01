@@ -509,6 +509,8 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
     cut_offset = scan.end;
 
     const uint64_t content_end = contentEnd(cut_offset);
+    // What is salvaged ends here in every file; the doubt about the zeros above only stops --in-place.
+    const uint64_t zeros_from = bcsv::detail::contentEnd(content, cut_offset);
     bool only_a_cut_row_is_left = false;
     bcsv::detail::RowWalk salvage;
     bool tail_damaged = false;
@@ -517,14 +519,14 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
         const bcsv::PacketScan& tail = scan.tail;
         result.had_damage = true;
         // Zero bytes at the end can also have replaced the end marker or the checksum of the packet.
-        if (tail.truncated || (!result.had_footer && isZeroFilled(content_end) && !tail.only_size_wrong)) {
+        if (tail.truncated || (!result.had_footer && isZeroFilled(zeros_from) && !tail.only_size_wrong)) {
             std::ifstream rows(cfg.input_file, std::ios::binary);
-            salvage = bcsv::detail::walkCutPacket(rows, file_header, layout, scan, content_end, /*decode=*/!cfg.ignore_header_checksum);
+            salvage = bcsv::detail::walkCutPacket(rows, file_header, layout, scan, zeros_from, /*decode=*/!cfg.ignore_header_checksum);
             // Kept only if the file simply ends in the packet, or in zero bytes. Otherwise a row length can be
             // damaged, and the rows behind it wrong.
             if (tail.truncated ? !salvage.intact && !salvage.zero_filled
                     : tail.rows > 0 && !checksumMatchesUpTo(cfg.input_file, scan.tail_offset + sizeof(bcsv::PacketHeader),
-                                                            salvage.end, content_end)) {
+                                                            salvage.end, zeros_from)) {
                 salvage = {};
                 tail_damaged = true;
             }
