@@ -148,7 +148,9 @@ TEST(BlockCodecZstd, BuildWithoutZstdNamesTheOption) {
         try { call(); } catch (const std::runtime_error& e) { return e.what(); }
         return "";
     };
-    const std::string expected = "zstd packets are not supported by this build (BCSV_ENABLE_ZSTD=OFF)";
+    const std::string expected = bcsv::NO_ZSTD_IN_BUILD;
+    EXPECT_NE(expected.find("BCSV_ENABLE_ZSTD=OFF"), std::string::npos);
+    EXPECT_NE(expected.find("BCSV_HAS_ZSTD"), std::string::npos);
     EXPECT_EQ(message([] { BlockCodec().init(BlockAlgorithm::ZSTD, 3); }), expected);
     EXPECT_EQ(message([] { decompressed(BlockAlgorithm::ZSTD, bytes({1}), 1); }), expected);
 }

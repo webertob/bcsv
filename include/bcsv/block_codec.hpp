@@ -38,7 +38,7 @@ namespace bcsv {
 enum class BlockAlgorithm : uint8_t { LZ4, ZSTD };
 
 inline constexpr const char* NO_ZSTD_IN_BUILD =
-    "zstd packets are not supported by this build (BCSV_ENABLE_ZSTD=OFF)";
+    "zstd packets are not supported by this build (CMake: BCSV_ENABLE_ZSTD=OFF; other builds: BCSV_HAS_ZSTD is not defined)";
 
 class BlockCodec {
 public:
