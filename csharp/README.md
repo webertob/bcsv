@@ -6,7 +6,7 @@ Fast, compact time-series storage with streaming row-by-row I/O, columnar bulk a
 
 ## Features
 
-- **Sequential & Random Access I/O** — stream rows or jump to any row by index in O(1)
+- **Sequential & Random Access I/O** — stream rows or jump to any row by its index
 - **Columnar Bulk I/O** — read/write entire columns at once with pinned arrays (`BcsvColumns`)
 - **Sampler** — bytecode VM for expression-based row filtering and column projection (`BcsvSampler`)
 - **CSV Interop** — read/write plain CSV files through the same row API (`BcsvCsvReader`/`BcsvCsvWriter`)
@@ -56,7 +56,7 @@ while (reader.ReadNext())
 
 ## Random Access
 
-Read any row by index in O(1) time:
+Read any row by its index (the first access to a packet decodes it):
 
 ```csharp
 using System;

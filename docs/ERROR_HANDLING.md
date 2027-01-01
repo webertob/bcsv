@@ -13,7 +13,7 @@
 | Component | Method | Returns | Error Access |
 |-----------|--------|---------|--------------|
 | **Reader** | `open(filepath)` | `bool` | `getErrorMsg()` |
-| **Reader** | `readNext()` | `bool` | False at EOF; with a non-empty `getErrorMsg()`, rows are missing |
+| **Reader** | `readNext()` | `bool` | False at EOF; with a non-empty `getErrorMsg()`, rows are missing. Throws on damaged data |
 | **Writer** | `open(filepath, overwrite)` | `bool` | `getErrorMsg()` |
 | **Writer** | `writeRow()`, `write(row)`, `flush()`, `close()` | `void` | Throw `std::runtime_error` |
 | **Row** | `get<T>(index)` | `T` or throws | Exceptions only |

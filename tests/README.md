@@ -6,11 +6,11 @@ Tests for the BCSV C++20 library, C API and CLI tools.
 
 - **Framework:** Google Test (GTest) for C++ tests; four standalone C programs for
   the C API; pytest for CLI integration.
-- **What CTest registers:** every GTest case (over 1,050, compiled from **38
+- **What CTest registers:** every GTest case (over 1,050, compiled from **39
   `.cpp` sources**, plus the optional `lz4_stress_test.cpp` behind
   `BCSV_ENABLE_STRESS_TESTS=ON`), 4 C API executables, 1 ELF export-surface
-  script test, 11 self-validating examples, and on Linux/macOS 7 Python
-  integration entries (6 on Windows). `ctest -N` prints the exact list. See
+  script test, 11 self-validating examples, and the Python
+  integration tests. `ctest -N` prints the exact list. See
   [docs/REVIEW_1.5.26.md](../docs/REVIEW_1.5.26.md)
   for the recorded verification runs.
 - **Test executables:** `bcsv_gtest`, `test_c_api`, `test_row_api`,
@@ -20,17 +20,17 @@ Tests for the BCSV C++20 library, C API and CLI tools.
 > **Orphan note:** `tests/vle_test.cpp` exists in the source tree but is **not
 > listed in `tests/CMakeLists.txt`** and is not compiled or run. VLE coverage
 > lives in `vle_template_test.cpp` and the codec/row tests. Treat `vle_test.cpp`
-> as orphaned; do not count it among the 36 compiled sources.
+> as orphaned; do not count it among the 39 compiled sources.
 
 ---
 
 ## Test Files
 
-### Compiled GTest sources (38)
+### Compiled GTest sources (39)
 
 | Area | Sources |
 |------|---------|
-| Row/Layout/API | `row_parameterized_test.cpp`, `vectorized_access_test.cpp`, `visit_test.cpp`, `layout_sync_test.cpp`, `layout_guard_test.cpp`, `bitset_test.cpp`, `nan_inf_test.cpp`, `charconv_compat_test.cpp`, `type_probe_test.cpp` |
+| Row/Layout/API | `row_parameterized_test.cpp`, `vectorized_access_test.cpp`, `visit_test.cpp`, `layout_sync_test.cpp`, `layout_guard_test.cpp`, `bitset_test.cpp`, `nan_inf_test.cpp`, `charconv_compat_test.cpp`, `type_probe_test.cpp`, `json_escape_test.cpp` |
 | Integration/format | `bcsv_comprehensive_test.cpp`, `writer_reader_test.cpp`, `csv_reader_writer_test.cpp`, `file_header_byte_buffer_test.cpp`, `file_footer_test.cpp`, `format_hardening_test.cpp`, `version_gate_test.cpp` |
 | Codecs | `row_codec_flat001_test.cpp`, `row_codec_zoh001_test.cpp`, `row_codec_delta002_test.cpp`, `codec_dispatch_test.cpp`, `file_codec_test.cpp`, `lz4_stream_test.cpp`, `batch_codec_recovery_test.cpp`, `vle_template_test.cpp` |
 | Random access/recovery | `direct_access_test.cpp`, `repair_test.cpp`, `unclosed_file_test.cpp`, `flush_async_test.cpp`, `failed_row_test.cpp`, `defects_1528_test.cpp` |

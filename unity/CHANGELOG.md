@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Interrupted files (no footer, a cut packet or row) open and read without an error and
+  give their complete rows.
+- `BcsvPlayer` plays no damaged recording; it played the rows in front of the damage.
+- Strings: a NUL inside one no longer shifts the values of the following rows in
+  `ReadBatch()`, and a string that is not UTF-8 no longer ends `GetString()` with
+  `ExecutionEngineException`.
 - Native library: setting an expression on a sampler that has delivered rows no
   longer returns the row, or the columns, of the previous selection.
 - `BcsvSampler.Next()`: when it returns false because of an error, `ErrorMessage` of

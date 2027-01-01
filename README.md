@@ -368,7 +368,8 @@ See [docs/API_OVERVIEW.md](docs/API_OVERVIEW.md) for detailed comparison.
 
 ### Error Handling
 
-- **I/O operations return `bool`** - check return value and use `getErrorMsg()`
+- **`open()` and `readNext()` return `bool`** - check it and use `getErrorMsg()`; `readNext()` also throws on damaged data
+- **Writing throws** - `writeRow()`, `write()`, `flush()` and `close()` return nothing
 - **Row access throws exceptions** - catch `std::out_of_range` and `std::runtime_error`
 
 See [docs/ERROR_HANDLING.md](docs/ERROR_HANDLING.md) for complete guide.
