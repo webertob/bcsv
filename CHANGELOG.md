@@ -140,6 +140,9 @@ the API stays compatible.
   was undefined behaviour before the library could refuse it. No change for C or the ABI.
 - **pybcsv without PyArrow** (as on Windows ARM64): `read_dataframe()` raised a
   pandas deprecation warning.
+- **Windows (MSVC):** code with an empty `LayoutStatic<>` compiles with warnings as errors
+  (C4702), and static layouts with a few hundred columns compile (C1202 in `Reader` and in
+  row and codec copies).
 
 ### Performance
 
