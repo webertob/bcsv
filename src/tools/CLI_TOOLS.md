@@ -398,7 +398,7 @@ bcsvConvert --salvage damaged.bcsv rest.bcsv                     # The rows befo
 | `--metadata-json KEY=JSON` | The same for JSON text, stored unchecked | |
 | `--footer-metadata KEY=VALUE`, `--footer-metadata-json KEY=JSON` | The same for the footer | |
 | `--remove-metadata KEY` | Remove a key from header and footer, before any key is set; a warning if there is none | |
-| `--drop-metadata` | With `--to 1.5`: leave out all metadata | refused |
+| `--drop-metadata` | Leave out the metadata of the input; only pairs given here remain. `--to 1.5`, which has none, needs it | kept; `--to 1.5` refuses |
 | `--widen-floats` | With `--to 1.5`: store `float16` and `float8` columns as `float`, which is exact | refused |
 | `--salvage` | Damaged input: convert the rows before the first damage. Not with `--in-place` | refused |
 | `--json` | Report as JSON on stdout | |

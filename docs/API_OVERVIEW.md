@@ -323,6 +323,10 @@ the tool [`bcsvConvert`](../src/tools/CLI_TOOLS.md#bcsvconvert--convert-between-
 - Packets are copied as they are if the codecs, the level, the packet size and
   the column types stay the same; otherwise all rows are written again. Values
   never change.
+- Given header and footer metadata are merged into those of the input: a pair
+  replaces that of its key. A key that the input has in the other section is
+  refused. `drop_metadata` leaves the metadata of the input out, so the given
+  pairs are all there is.
 - For 1.5, `delta_sparse` becomes `delta` and `packet_zstd_batch` becomes
   `packet_lz4_batch`, unless other codecs are named. Metadata and FLOAT16 or
   FLOAT8 columns are refused, before anything is written, without

@@ -80,6 +80,8 @@ namespace bcsv {
         /// Entries after `key` have to move: many calls are fast (linear in total) only in ascending key order.
         void                 set(std::string key, MetadataValue value);
         bool                 erase(std::string_view key);
+        /// Insert or replace all entries of `other`, also reserved ones of a newer release, which set() refuses.
+        void                 merge(const Metadata& other);
         const MetadataValue* find(std::string_view key) const noexcept;   ///< nullptr: absent
 
         /// Attributes of a column are the keys "bcsv.col.<column>.<attribute>".

@@ -35,8 +35,10 @@ namespace bcsv {
         /// the compression changes between LZ4 and zstd.
         std::optional<int>      compression_level{};
         std::optional<int>      block_size_kb{};                    ///< packet size; empty: as in the input
-        std::optional<Metadata> header_metadata{}, footer_metadata{};   ///< replace those of the input; empty: keep
-        bool                    drop_metadata = false;              ///< V1_5 only: leave out metadata, which 1.5 does not have
+        /// Merged into those of the input: an entry replaces that of its key. A key is in the header or in
+        /// the footer, not in both.
+        std::optional<Metadata> header_metadata{}, footer_metadata{};
+        bool                    drop_metadata = false;              ///< leave out those of the input, which 1.5 does not have
         bool                    widen_small_floats = false;         ///< V1_5 only: store FLOAT16 and FLOAT8 columns as FLOAT, which is exact
         /// Accept damage inside the data, and convert the rows before the first damage. Not needed for
         /// an interrupted recording, see convertFile().

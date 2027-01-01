@@ -429,16 +429,17 @@ report["changes"]                                                # ['row codec: 
 
 pybcsv.convert_file(src, dst, *, to="1.6", row_codec=None, file_codec=None,
                     compression_level=None, block_size_kb=None,  # None: as in the input
-                    metadata=None, footer_metadata=None,         # replace those of the input
-                    drop_metadata=False, widen_small_floats=False,   # only for to="1.5"
+                    metadata=None, footer_metadata=None,         # merged into those of the input
+                    drop_metadata=False,                         # leave those of the input out
+                    widen_small_floats=False,                    # only for to="1.5"
                     salvage=False, overwrite=False,
                     creation_time=None) -> {"rows": int, "packets_copied": bool, "changes": list[str]}
 ```
 
 - Row codecs: `flat`, `zoh`, `delta`, `delta_sparse`. File codecs: `stream`, `stream_lz4`, `packet`, `packet_lz4`,
   `packet_lz4_batch`, `packet_zstd_batch`. The values never change.
-- `metadata=` replaces the whole header metadata, column attributes included. To add a pair, pass
-  `{**reader.header_metadata(), "key": value}`.
+- `metadata=` and `footer_metadata=` add pairs to those of the input and replace those of the same key. With
+  `drop_metadata=True` the input's are left out, column attributes included, and the given pairs are all there is.
 - For 1.5, `delta_sparse` becomes `delta` and `packet_zstd_batch` becomes `packet_lz4_batch`. Metadata is refused
   without `drop_metadata`, FLOAT16 and FLOAT8 columns without `widen_small_floats`.
 - A file of an interrupted recording is converted without any option; `changes` says that the footer is missing.

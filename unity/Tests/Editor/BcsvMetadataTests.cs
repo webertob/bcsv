@@ -382,7 +382,7 @@ namespace BCSV.Tests
                 reader.Open(output);
                 Assert.AreEqual(1234567890L, reader.CreationTime);
                 Assert.AreEqual(2L, reader.FooterMetadata["g"]);
-                Assert.IsFalse(reader.FooterMetadata.ContainsKey("f"));
+                Assert.AreEqual(1L, reader.FooterMetadata["f"]);   // merged into those of the input
             }
         }
 

@@ -31,26 +31,29 @@ struct Config {
     bool in_place = false, json = false;
 };
 
-/// convertFile() replaces the metadata of the header or of the footer as a whole, so the
-/// options that edit single pairs start from those of the input.
+/// convertFile() merges the given pairs into the metadata of the input. To remove keys, the tool gives
+/// all pairs that shall remain, and drop_metadata.
 static void editMetadata(Config& cfg) {
-    if (cfg.header_additions.empty() && cfg.footer_additions.empty() && cfg.removed_keys.empty()) return;
-    bcsv::Reader<bcsv::Layout> reader;
-    if (!reader.open(cfg.input_file))
-        throw std::runtime_error("Cannot open " + cfg.input_file + " (" + reader.getErrorMsg() + ")");
-    bcsv::Metadata header = reader.headerMetadata(), footer = reader.footerMetadata();
-    bool header_edited = !cfg.header_additions.empty(), footer_edited = !cfg.footer_additions.empty();
-    for (const std::string& key : cfg.removed_keys) {
-        const bool in_header = header.erase(key), in_footer = footer.erase(key);
-        header_edited |= in_header;
-        footer_edited |= in_footer;
-        if (!in_header && !in_footer)
-            std::cerr << "bcsvConvert: warning: no metadata " << jsonStr(key) << " to remove\n";
+    bcsv::Metadata& header = cfg.header_additions;
+    bcsv::Metadata& footer = cfg.footer_additions;
+    if (!cfg.removed_keys.empty() && !cfg.options.drop_metadata) {
+        bcsv::Reader<bcsv::Layout> reader;
+        if (!reader.open(cfg.input_file))
+            throw std::runtime_error("Cannot open " + cfg.input_file + " (" + reader.getErrorMsg() + ")");
+        bcsv::Metadata kept_header = reader.headerMetadata(), kept_footer = reader.footerMetadata();
+        for (const std::string& key : cfg.removed_keys) {
+            const bool in_header = kept_header.erase(key), in_footer = kept_footer.erase(key);
+            if (!in_header && !in_footer)
+                std::cerr << "bcsvConvert: warning: no metadata " << jsonStr(key) << " to remove\n";
+        }
+        kept_header.merge(header);
+        kept_footer.merge(footer);
+        header = std::move(kept_header);
+        footer = std::move(kept_footer);
+        cfg.options.drop_metadata = true;
     }
-    for (const auto& [key, value] : cfg.header_additions) header.set(key, value);
-    for (const auto& [key, value] : cfg.footer_additions) footer.set(key, value);
-    if (header_edited) cfg.options.header_metadata = std::move(header);
-    if (footer_edited) cfg.options.footer_metadata = std::move(footer);
+    if (!header.empty()) cfg.options.header_metadata = std::move(header);
+    if (!footer.empty()) cfg.options.footer_metadata = std::move(footer);
 }
 
 /// Convert to OUTPUT_FILE, or with --in-place beside the input and then over it.
@@ -128,7 +131,8 @@ int main(int argc, char* argv[]) {
     pairs("--footer-metadata-json", footer_json, "KEY=JSON", "The same for JSON text");
     pairs("--remove-metadata", cfg.removed_keys, "KEY", "Remove a key from header and footer, before any is set");
 
-    app.add_flag("--drop-metadata", cfg.options.drop_metadata, "--to 1.5: leave out all metadata, which 1.5 does not have");
+    app.add_flag("--drop-metadata", cfg.options.drop_metadata,
+                 "Leave out the metadata of the input (--to 1.5, which has none, needs this)");
     app.add_flag("--widen-floats", cfg.options.widen_small_floats, "--to 1.5: store float16 and float8 columns as float");
     app.add_flag("--salvage", cfg.options.salvage, "Damaged input: convert the rows before the first damage")
         ->excludes(in_place);   // what follows the damage would be gone

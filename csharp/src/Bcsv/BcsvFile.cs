@@ -17,7 +17,7 @@ public sealed class BcsvConvertOptions
     /// "packet_zstd_batch"; null: as in the input.
     /// </summary>
     public string? FileCodec { get; set; }
-    /// <summary>Replaces the header metadata of the input; null: keep it.</summary>
+    /// <summary>Merged into the header metadata of the input: a pair replaces that of its key.</summary>
     public BcsvMetadata? HeaderMetadata { get; set; }
     /// <summary>Likewise for the footer.</summary>
     public BcsvMetadata? FooterMetadata { get; set; }
@@ -25,7 +25,7 @@ public sealed class BcsvConvertOptions
     public int CompressionLevel { get; set; }
     /// <summary>Packet size, 64 to 1048576; 0: as in the input.</summary>
     public int BlockSizeKb { get; set; }
-    /// <summary>Only for 1.5, which has no metadata: leave it out instead of failing.</summary>
+    /// <summary>Leave out the metadata of the input, which 1.5 does not have.</summary>
     public bool DropMetadata { get; set; }
     /// <summary>Only for 1.5: store Float16 and Float8 columns as Float instead of failing.</summary>
     public bool WidenSmallFloats { get; set; }

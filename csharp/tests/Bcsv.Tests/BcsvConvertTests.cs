@@ -124,9 +124,9 @@ public class BcsvConvertTests : IDisposable
         reader.Open(output);
         Assert.Equal(1234567890, reader.CreationTime);
         Assert.Equal(true, reader.HeaderMetadata["new"]);
-        Assert.False(reader.HeaderMetadata.ContainsKey("k"));
+        Assert.Equal("v", reader.HeaderMetadata["k"]);       // merged into those of the input
         Assert.Equal(2L, reader.FooterMetadata["g"]);
-        Assert.False(reader.FooterMetadata.ContainsKey("f"));
+        Assert.Equal(1L, reader.FooterMetadata["f"]);
     }
 
     [Fact]

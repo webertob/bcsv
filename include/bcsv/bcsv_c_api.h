@@ -587,12 +587,12 @@ typedef struct {
     const char*           row_codec;           // "flat", "zoh", "delta", "delta_sparse"; NULL: as in the input
     const char*           file_codec;          // "stream", "stream_lz4", "packet", "packet_lz4", "packet_lz4_batch",
                                                // "packet_zstd_batch"; NULL: as in the input
-    const_bcsv_metadata_t header_metadata;     // replaces that of the input; NULL: keep it. Copied, stays the caller's
+    const_bcsv_metadata_t header_metadata;     // merged into that of the input: a pair replaces that of its key. Copied
     const_bcsv_metadata_t footer_metadata;     // likewise
     bcsv_format_t         target;              // for 1.5, NULL codecs that 1.5 lacks become "delta" and "packet_lz4_batch"
     int                   compression_level;   // 1 to 9; 0: as in the input, or the default if the compression changes
     int                   block_size_kb;       // packet size, 64 to 1048576; 0: as in the input
-    bool                  drop_metadata;       // only for 1.5, which has none: leave it out instead of failing
+    bool                  drop_metadata;       // leave out that of the input, which 1.5 does not have
     bool                  widen_small_floats;  // only for 1.5: store FLOAT16 and FLOAT8 columns as FLOAT instead of failing
     bool                  salvage;             // convert the rows before the first damage instead of failing
     bool                  overwrite;           // replace an existing output file

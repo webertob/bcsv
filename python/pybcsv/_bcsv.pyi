@@ -432,5 +432,6 @@ def convert_file(
 ) -> dict[str, Any]:
     """
     Write a BCSV file of any readable version again, as a file of 1.6 or, with to="1.5", as one that
-    every program of bcsv 1.5 can read. Returns {'rows', 'packets_copied', 'changes'}.
+    every program of bcsv 1.5 can read. metadata and footer_metadata are merged into those of the input;
+    drop_metadata leaves those of the input out. Returns {'rows', 'packets_copied', 'changes'}.
     """

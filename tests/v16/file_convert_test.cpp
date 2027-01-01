@@ -301,7 +301,10 @@ TEST_F(FileConvert, ToEveryCodec) {
             for (const FileCodecId file : FILE_CODECS) {
                 SCOPED_TRACE(std::string(toString(row)) + " " + std::string(toString(file)));
                 ConvertOptions options{.row_codec = std::string(toString(row)), .file_codec = std::string(toString(file)), .overwrite = true};
-                if (isStream(file)) options.footer_metadata = Metadata();
+                if (isStream(file)) {   // no footer: give the header metadata again, and leave the rest out
+                    options.drop_metadata = true;
+                    options.header_metadata = before.header_metadata;
+                }
                 const ConvertReport report = convertFile(in_, out_, options);
                 const Facts after(out_);
                 EXPECT_EQ(after.rowCodec(), row);
@@ -358,22 +361,30 @@ TEST_F(FileConvert, NoColumnsOrNoRows) {
 
 // ── Metadata ────────────────────────────────────────────────────────────────
 
-TEST_F(FileConvert, ReplacesMetadata) {
+TEST_F(FileConvert, MergesMetadata) {
     write(in_, {.metadata = true});
+    const Facts before(in_);
     Metadata header, footer;
     header.set("new", "header");
+    header.set("run", "again");   // replaces the input's
     footer.set("new", "footer");
     expectRefused({.header_metadata = header, .footer_metadata = footer}, "'new' can be in the header or in the footer");
+    expectRefused({.header_metadata = footer, .footer_metadata = before.header_metadata}, "in the header or in the footer");
     Metadata noColumn;
     noColumn.setColumn(24, "unit", "m");
     expectRefused({.header_metadata = noColumn}, "column that the layout does not have");
 
-    const ConvertReport report = convertFile(in_, out_, {.header_metadata = header});
+    ConvertReport report = convertFile(in_, out_, {.header_metadata = header});
     EXPECT_TRUE(report.packets_copied);
-    EXPECT_TRUE(reports(report, "header metadata: replaced"));
-    EXPECT_EQ(textOf(Facts(out_).header_metadata), textOf(header));
-    EXPECT_EQ(textOf(Facts(out_).footer_metadata), textOf(Facts(in_).footer_metadata));
-    convertFile(in_, back_, {.header_metadata = Metadata(), .footer_metadata = footer});
+    EXPECT_EQ(report.changes, std::vector<std::string>{"header metadata: changed"});
+    Metadata merged = before.header_metadata;
+    merged.set("new", "header");
+    merged.set("run", "again");
+    EXPECT_EQ(textOf(Facts(out_).header_metadata), textOf(merged));
+    EXPECT_EQ(textOf(Facts(out_).footer_metadata), textOf(before.footer_metadata));
+    report = convertFile(in_, back_, {.footer_metadata = footer, .drop_metadata = true});
+    EXPECT_TRUE(reports(report, "footer metadata: changed"));
+    EXPECT_TRUE(reports(report, "metadata left out: run"));
     EXPECT_TRUE(Facts(back_).header_metadata.empty());
     EXPECT_EQ(textOf(Facts(back_).footer_metadata), textOf(footer));
     EXPECT_EQ(rowsOf(back_), rowsOf(in_));
@@ -411,6 +422,8 @@ TEST_F(FileConvert, To1_5FromEveryCodec) {
             fs::remove(out_);
             expectRefused({.target = FormatTarget::V1_5}, isStream(file) ? "bcsv.col.0.unit, bcsv.col.2.unit, ok, run"
                                                                          : "bcsv.col.0.unit, bcsv.col.2.unit, ok, run, rows_ok");
+            expectRefused({.target = FormatTarget::V1_5, .header_metadata = bcsv_test::exampleMetadata(), .drop_metadata = true},
+                          "bcsv 1.5 has no metadata");
             const ConvertReport report = convertFile(in_, out_, {.target = FormatTarget::V1_5, .drop_metadata = true});
             expect1_5(out_);
             const bool sparse = row == RowCodecId::DELTA003, zstd = file == FileCodecId::PACKET_ZSTD_BATCH_001;
@@ -627,7 +640,6 @@ TEST_F(FileConvert, UnknownFlagsOfOldFilesAreNotCopied) {
 
 TEST_F(FileConvert, InvalidOptions) {
     write(in_, {});
-    expectRefused({.drop_metadata = true}, "only for the target 1.5");
     expectRefused({.widen_small_floats = true}, "only for the target 1.5");
     expectRefused({.row_codec = "delt"}, "Unknown row codec 'delt' (known: flat, zoh, delta, delta_sparse)");
     expectRefused({.file_codec = "zip"}, "Unknown file codec 'zip'");

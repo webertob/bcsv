@@ -475,18 +475,23 @@ def test_convert_without_options_gives_identical_bytes(tmp_path):
         assert a.read() == b.read()
 
 
-def test_convert_replaces_metadata(tmp_path):
+def test_convert_merges_metadata(tmp_path):
     source = write(tmp_path / 'source.bcsv', metadata={'a': 1}, column_metadata={'v': {'unit': 'm'}}, footer={'f': 1})
     out = str(tmp_path / 'out.bcsv')
-    report = pybcsv.convert_file(source, out, metadata={'b': 2})
-    assert reader(out).header_metadata() == {'b': 2} and reader(out).footer_metadata() == {'f': 1}
-    assert report['changes'] == ['header metadata: replaced']
-    pybcsv.convert_file(source, out, metadata={}, footer_metadata={'g': 3}, overwrite=True)
-    assert reader(out).header_metadata() == {} and reader(out).footer_metadata() == {'g': 3}
+    report = pybcsv.convert_file(source, out, metadata={'a': 2, 'b': 3})
+    assert reader(out).header_metadata() == {'a': 2, 'b': 3, 'bcsv.col.1.unit': 'm'}
+    assert reader(out).footer_metadata() == {'f': 1} and report['changes'] == ['header metadata: changed']
+    assert pybcsv.convert_file(source, out, metadata={}, footer_metadata={}, overwrite=True)['changes'] == []
+    for other_section in ({'metadata': {'f': 2}}, {'footer_metadata': {'a': 2}}):
+        with pytest.raises(ValueError, match='not in both'):
+            pybcsv.convert_file(source, out, overwrite=True, **other_section)
+    report = pybcsv.convert_file(source, out, metadata={'f': 2}, drop_metadata=True, overwrite=True)
+    assert reader(out).header_metadata() == {'f': 2} and reader(out).footer_metadata() == {}
+    assert 'metadata left out: a' in report['changes'] and 'metadata left out: f' not in report['changes']
     with pytest.raises(ValueError, match='footer'):
         pybcsv.convert_file(source, out, file_codec='stream', overwrite=True)
-    pybcsv.convert_file(source, out, file_codec='stream', footer_metadata={}, overwrite=True)
-    assert reader(out).metadata() == {'a': 1}
+    pybcsv.convert_file(source, out, file_codec='stream', drop_metadata=True, overwrite=True)
+    assert reader(out).metadata() == {}
 
 
 def test_downgrade_drops_and_widens_only_on_request(tmp_path):
@@ -498,6 +503,8 @@ def test_downgrade_drops_and_widens_only_on_request(tmp_path):
     with pytest.raises(ValueError, match='widen_small_floats'):
         pybcsv.convert_file(source, out, to='1.5', drop_metadata=True)
     assert not out.exists() and list(tmp_path.iterdir()) == [tmp_path / 'source.bcsv']
+    with pytest.raises(ValueError, match='has no metadata'):
+        pybcsv.convert_file(source, out, to='1.5', drop_metadata=True, widen_small_floats=True, metadata={'b': 2})
     report = pybcsv.convert_file(source, out, to='1.5', drop_metadata=True, widen_small_floats=True)
     r = reader(out)
     assert magic(out) == b'BCSV' and r.file_flags() == F.BATCH_COMPRESS | F.DELTA_ENCODING
@@ -520,7 +527,7 @@ def test_convert_arguments_raise(tmp_path):
     source = write(tmp_path / 'source.bcsv')
     out = tmp_path / 'out.bcsv'
     for kwargs in ({'to': '1.4'}, {'row_codec': 'x'}, {'file_codec': 'x'}, {'compression_level': 10},
-                   {'block_size_kb': 1}, {'drop_metadata': True}, {'to': '1.5', 'row_codec': 'delta_sparse'},
+                   {'block_size_kb': 1}, {'to': '1.5', 'row_codec': 'delta_sparse'},
                    {'metadata': {'k': (1,)}}):
         with pytest.raises((ValueError, TypeError)):
             pybcsv.convert_file(source, out, **kwargs)

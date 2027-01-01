@@ -1527,6 +1527,19 @@ class TestMetadata:
             outputs[1].unlink()
             assert run_tool(tools[tool], *[a if a != "0" else "-1" for a in args], outputs[0], check=False).returncode == 2
 
+    def test_bcsvConvert_merges_and_removes_metadata(self, tools, source, tmp_path):
+        out = tmp_path / "c.bcsv"
+        run_tool(tools["bcsvConvert"], "--metadata", "car=b", "--remove-metadata", "setup", source, out)
+        header = validate_json(tools, out)["header_metadata"]
+        assert header["car"]["value"] == "b" and "setup" not in header and header["bcsv.col.1.unit"]["value"] == "m/s"
+        run_tool(tools["bcsvConvert"], "--metadata", "new=1", "--overwrite", source, out)
+        assert {"car", "setup", "new"} <= validate_json(tools, out)["header_metadata"].keys()
+        run_tool(tools["bcsvConvert"], "--drop-metadata", "--metadata", "car=c", "--overwrite", source, out)
+        assert list(validate_json(tools, out)["header_metadata"]) == ["car"]
+        r = run_tool(tools["bcsvConvert"], "--to", "1.5", "--remove-metadata", "setup", source,
+                     tmp_path / "d.bcsv", check=False)
+        assert r.returncode == 1 and "--drop-metadata" in r.stderr
+
     def test_header_shows_version_and_sections(self, tools, source):
         out = run_tool(tools["bcsvHeader"], "-v", source).stdout
         assert "(magic BCS1)" in out

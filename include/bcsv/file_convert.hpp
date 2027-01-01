@@ -277,8 +277,7 @@ namespace bcsv {
         };
         ConvertReport report;
 
-        require(to1_5 || (!options.drop_metadata && !options.widen_small_floats),
-                "drop_metadata (--drop-metadata) and widen_small_floats (--widen-floats) are only for the target 1.5");
+        require(to1_5 || !options.widen_small_floats, "widen_small_floats (--widen-floats) is only for the target 1.5");
         std::error_code ec;
         require(!fs::equivalent(in, out, ec), "The output is the input file: " + out.string());
         require(!fs::exists(out) || (options.overwrite && fs::is_regular_file(out)),
@@ -315,33 +314,41 @@ namespace bcsv {
         const uint32_t oldPacketSize = source.header.getPacketSize();
         const uint32_t packetSize = options.block_size_kb ? static_cast<uint32_t>(blockKb * 1024) : oldPacketSize;
 
-        // ── Metadata ──
-        Metadata   headerMetadata = options.header_metadata.value_or(source.header.metadata());
-        Metadata   footerMetadata = options.footer_metadata.value_or(source.footer.metadata());
-        ByteBuffer footerSection  = source.footer.metadataSection();
+        // ── Metadata ── that of the input, unless dropped, with the given entries merged into it
+        const Metadata oldHeader = source.header.metadata(), oldFooter = source.footer.metadata();
+        Metadata headerMetadata = options.drop_metadata ? Metadata() : oldHeader;
+        Metadata footerMetadata = options.drop_metadata ? Metadata() : oldFooter;
+        if (options.header_metadata) headerMetadata.merge(*options.header_metadata);
+        if (options.footer_metadata) footerMetadata.merge(*options.footer_metadata);
         if (options.header_metadata || options.footer_metadata) {
             headerMetadata.requireStorable(footerMetadata, source.layout.columnCount());
             footerMetadata.requireStorable(headerMetadata, source.layout.columnCount());
-        }
-        if (options.header_metadata) report.changes.push_back("header metadata: replaced");
-        if (options.footer_metadata) {
-            report.changes.push_back("footer metadata: replaced");
-            footerSection.clear();
-            appendMetadataSection(footerMetadata, footerSection);
         }
         if (to1_5 && !(headerMetadata.empty() && footerMetadata.empty())) {
             std::vector<std::string> keys;
             for (const Metadata* metadata : {&headerMetadata, &footerMetadata}) {
                 for (const auto& entry : *metadata) keys.push_back(entry.first);
             }
-            require(options.drop_metadata, "bcsv 1.5 has no metadata; use drop_metadata (--drop-metadata) to leave out: " + joined(keys));
-            for (const std::string& key : keys) report.changes.push_back("metadata left out: " + key);
-            headerMetadata = {};
-            footerMetadata = {};
+            require(false, "bcsv 1.5 has no metadata; use drop_metadata (--drop-metadata), and give none, to leave out: " + joined(keys));
+        }
+        for (const Metadata* metadata : {&oldHeader, &oldFooter}) {
+            for (const auto& entry : *metadata) {
+                if (!headerMetadata.find(entry.first) && !footerMetadata.find(entry.first)) {
+                    report.changes.push_back("metadata left out: " + entry.first);
+                }
+            }
+        }
+        if (options.header_metadata && !std::ranges::equal(headerMetadata, oldHeader)) {
+            report.changes.push_back("header metadata: changed");
+        }
+        ByteBuffer footerSection = source.footer.metadataSection();
+        if (!std::ranges::equal(footerMetadata, oldFooter)) {
+            if (options.footer_metadata) report.changes.push_back("footer metadata: changed");
             footerSection.clear();
+            appendMetadataSection(footerMetadata, footerSection);
         }
         require(!isStream(fileCodec) || footerMetadata.empty(), "A stream file has no footer for the footer metadata; "
-                "set other footer_metadata (--remove-metadata), or another file codec");
+                "leave it out (--remove-metadata, or drop_metadata), or take another file codec");
 
         // ── Column types ──
         Layout layout = source.layout;

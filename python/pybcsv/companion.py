@@ -52,14 +52,10 @@ def import_companion(bcsv_path) -> dict:
 
     provenance = {f"bcsv.provenance.{key}": doc[key] for key in ("source_path", "source_sha256")
                   if doc.get(key) is not None}
-    with pybcsv.Reader() as reader:
-        reader.open(path)
-        metadata = {**reader.header_metadata(), **pairs, **provenance}
-
     target = os.path.realpath(path)
     with tempfile.TemporaryDirectory(prefix=".bcsv-import-", dir=os.path.dirname(target)) as folder:
         new = os.path.join(folder, "new.bcsv")
-        report = pybcsv.convert_file(target, new, metadata=metadata)
+        report = pybcsv.convert_file(target, new, metadata={**pairs, **provenance})
         check("bcsv_rows", report["rows"])
         shutil.copymode(target, new)
         os.replace(new, target)

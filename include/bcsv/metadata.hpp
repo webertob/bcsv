@@ -272,6 +272,16 @@ namespace bcsv {
         cost_ = cost;
     }
 
+    inline void Metadata::merge(const Metadata& other) {
+        std::vector<Entry> merged;
+        merged.reserve(size() + other.size());
+        // of a key that both have, set_union() takes the entry of the first
+        std::ranges::set_union(other.entries_, entries_, std::back_inserter(merged), std::less<>{}, &Entry::first, &Entry::first);
+        entries_ = std::move(merged);
+        cost_ = 0;
+        for (const Entry& entry : entries_) cost_ += detail::entryCost(entry);
+    }
+
     inline bool Metadata::erase(std::string_view key) {
         const size_t pos = lowerBound(key);
         if (pos == size() || entries_[pos].first != key) return false;

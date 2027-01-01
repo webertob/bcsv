@@ -164,7 +164,7 @@ TEST_F(ConvertTool, CodecOptions) {
     EXPECT_TRUE(reports("\"packet size: 65536 -> 131072\""));
 
     // The values that convertFile() refuses
-    for (const char* args : {" --compression-level 0", " --block-size 1", " --drop-metadata", " --widen-floats"}) {
+    for (const char* args : {" --compression-level 0", " --block-size 1", " --widen-floats"}) {
         EXPECT_EQ(convert(inOut() + " --overwrite" + args), 1) << args;
     }
 }
@@ -198,7 +198,7 @@ TEST_F(ConvertTool, MetadataOptionsEditSinglePairs) {
     EXPECT_EQ(textOfValue(out.header_metadata, "limits"), "json [1,2]");
     EXPECT_EQ(textOfValue(out.footer_metadata, "result"), "bad");
     EXPECT_EQ(textOfValue(out.footer_metadata, "count"), "json 3");
-    EXPECT_TRUE(reports("header metadata: replaced"));
+    EXPECT_TRUE(reports("header metadata: changed"));
     EXPECT_EQ(rowsOf(out_), rowsOf(in_));
 
     // A key is in the header or in the footer. Removed first, it can move.
@@ -240,7 +240,7 @@ TEST_F(ConvertTool, InPlace) {
     EXPECT_EQ(filesInDirectory(), 2u) << "input and report";
 
     const Bytes good = readFile(in_);
-    EXPECT_EQ(convert(quoted(in_) + " --in-place --drop-metadata"), 1);
+    EXPECT_EQ(convert(quoted(in_) + " --in-place --widen-floats"), 1);
     EXPECT_TRUE(readFile(in_) == good);
     EXPECT_EQ(filesInDirectory(), 2u);
 }

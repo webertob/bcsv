@@ -2573,5 +2573,6 @@ NB_MODULE(_bcsv, m) {
         nb::arg("drop_metadata") = false, nb::arg("widen_small_floats") = false,
         nb::arg("salvage") = false, nb::arg("overwrite") = false, nb::arg("creation_time") = nb::none(),
         "Write a BCSV file of any readable version again, as a file of 1.6 or, with to=\"1.5\", as one that\n"
-        "every program of bcsv 1.5 can read. Returns {'rows', 'packets_copied', 'changes'}.");
+        "every program of bcsv 1.5 can read. metadata and footer_metadata are merged into those of the input;\n"
+        "drop_metadata leaves those of the input out. Returns {'rows', 'packets_copied', 'changes'}.");
 }
