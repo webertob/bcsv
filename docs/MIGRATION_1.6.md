@@ -40,7 +40,14 @@ Writers of 1.6 write only 1.6 files, also if they use no new feature.
    codecs: `bcsvConvert old.bcsv new.bcsv`. If your files have `.meta.json`
    companions, [import them](#metajson-companions).
 
+Keep those programs below 1.6, or a routine update installs 1.6 and they write files the
+others cannot read: `pip install "pybcsv>=1.5.27,<1.6"`, NuGet `Version="[1.5.27,1.6.0)"`, the Unity
+package URL ending in `#v1.5.27-upm`. With CMake, `find_package(bcsv 1.5)` also accepts 1.6;
+fetch a `v1.5` tag or check `bcsv_VERSION`.
+
 ## Going back to 1.5
+
+Only 1.6 has `bcsvConvert`: keep a 1.6 installation until the files are converted.
 
 `bcsvConvert --to 1.5 in.bcsv out.bcsv`, or `convertFile()` with `FormatTarget::V1_5`
 (C++), `bcsv_convert_file()` (C), `pybcsv.convert_file(..., to="1.5")`,
@@ -90,6 +97,9 @@ instead of changing `reader.Row`. A reader's row can still be passed to
 
 **`Writer::open()`** fails for unknown flag bits and impossible combinations,
 which 1.5 ignored.
+
+**Tools in scripts**, as since 1.5.28: `bcsvRepair --in-place` without `--backup` refuses a repair
+that drops rows, `bcsvValidate` reads every row, and `bcsvTail` fails on damage.
 
 ## `.meta.json` companions
 

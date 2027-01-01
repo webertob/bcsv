@@ -181,6 +181,7 @@ int main() {
 ### 📊 Performance & Benchmarks
 
 - **[benchmark/README.md](benchmark/README.md)** - Benchmark quick-start, methodology and run options
+- **[benchmark/BENCHMARK_REPORT_1.6.0.md](benchmark/BENCHMARK_REPORT_1.6.0.md)** - 1.6.0 compared with 1.5.26
 - **[benchmark/BENCHMARK_REPORT_1.5.26.md](benchmark/BENCHMARK_REPORT_1.5.26.md)** -
   results of 1.5.26, compared with 1.5.10 to 1.5.25 (15 profiles, 100,000 rows).
   Medians:
@@ -278,7 +279,7 @@ bcsv/
 ├── python/                # 🐍 Python package (pip install pybcsv)
 ├── csharp/                # 💼 C# NuGet package (dotnet add package Bcsv)
 ├── unity/                 # 🎮 Unity UPM integration
-├── benchmark/             # 📊 Benchmark harness + 1.5.26 report
+├── benchmark/             # 📊 Benchmark harness + reports
 ├── cmake/                 # 🔧 Build system utilities + CMake package config
 │
 ├── ARCHITECTURE.md        # 🏗️  Design and technical specification
@@ -316,7 +317,8 @@ See [docs/API_OVERVIEW.md](docs/API_OVERVIEW.md) for detailed comparison.
 
 ### Error Handling
 
-- **I/O operations return `bool`** - check return value and use `getErrorMsg()`
+- **`open()` and `readNext()` return `bool`** - check it and use `getErrorMsg()`; `readNext()` also throws on damaged data
+- **Writing throws** - `writeRow()`, `write()`, `flush()` and `close()` return nothing
 - **Row access throws exceptions** - catch `std::out_of_range` and `std::runtime_error`
 - **An interrupted file is no error**, a damaged one is
 

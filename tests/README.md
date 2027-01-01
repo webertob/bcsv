@@ -23,7 +23,7 @@ Tests for the BCSV C++20 library, C API and CLI tools.
 
 | Area | Sources |
 |------|---------|
-| Row/Layout/API | `row_parameterized_test.cpp`, `vectorized_access_test.cpp`, `visit_test.cpp`, `layout_sync_test.cpp`, `layout_guard_test.cpp`, `bitset_test.cpp`, `nan_inf_test.cpp`, `charconv_compat_test.cpp`, `type_probe_test.cpp` |
+| Row/Layout/API | `row_parameterized_test.cpp`, `vectorized_access_test.cpp`, `visit_test.cpp`, `layout_sync_test.cpp`, `layout_guard_test.cpp`, `bitset_test.cpp`, `nan_inf_test.cpp`, `charconv_compat_test.cpp`, `type_probe_test.cpp`, `json_escape_test.cpp` |
 | Integration/format | `bcsv_comprehensive_test.cpp`, `writer_reader_test.cpp`, `csv_reader_writer_test.cpp`, `file_header_byte_buffer_test.cpp`, `file_footer_test.cpp`, `format_hardening_test.cpp`, `version_gate_test.cpp`, `golden_compat_test.cpp`, `golden_legacy_test.cpp` |
 | Codecs | `row_codec_flat001_test.cpp`, `row_codec_zoh001_test.cpp`, `row_codec_delta002_test.cpp`, `codec_dispatch_test.cpp`, `file_codec_test.cpp`, `lz4_stream_test.cpp`, `batch_codec_recovery_test.cpp`, `vle_template_test.cpp` |
 | Random access/recovery | `direct_access_test.cpp`, `repair_test.cpp`, `unclosed_file_test.cpp`, `flush_async_test.cpp`, `failed_row_test.cpp`, `defects_1528_test.cpp` |
@@ -236,9 +236,9 @@ genhtml coverage_filtered.info --output-directory coverage_html
 | `BUILD_TOOLS` | ON | Build CLI tools used by integration tests |
 | `BUILD_BENCHMARKS` | ON | Adds `benchmark/` (benchmark options are in `benchmark/CMakeLists.txt`: `BCSV_BUILD_BENCHMARKS`, `BCSV_BUILD_MICRO_BENCHMARKS`, `BCSV_ENABLE_EXTERNAL_CSV_BENCH`, `BCSV_ENABLE_EXTERNAL_PARQUET_BENCH`; see [SKILLS.md](../SKILLS.md)) |
 
-For benchmark operation, profiles and the current 1.5.26 report, see
+For benchmark operation, profiles and the current report, see
 [benchmark/README.md](../benchmark/README.md) and
-[benchmark/BENCHMARK_REPORT_1.5.26.md](../benchmark/BENCHMARK_REPORT_1.5.26.md).
+[benchmark/BENCHMARK_REPORT_1.6.0.md](../benchmark/BENCHMARK_REPORT_1.6.0.md).
 
 ## Debugging Failed Tests
 

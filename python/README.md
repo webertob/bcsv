@@ -126,7 +126,7 @@ import pybcsv
 with pybcsv.ReaderDirectAccess() as da:
     da.open("data.bcsv")
     print(f"Total rows: {len(da)}")
-    row = da[42]         # read row 42 directly (O(1) seek)
+    row = da[42]         # read row 42 directly (decodes only its packet)
     print(da.read(100))  # alternative syntax
 ```
 

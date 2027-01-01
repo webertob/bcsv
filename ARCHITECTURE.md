@@ -82,7 +82,8 @@ Packets are independent of each other: each starts with fresh codec state, so a
 damaged packet does not spoil the next and a reader can seek to any of them. The
 default packet size is 8 MiB (`Writer::open(blockSizeKB)`, 64 KiB to 1 GiB).
 
-The batch codec is the only part with a thread of its own; see
+Reading and writing start no thread but the batch codec's (`convertFile()` checks the packets on a second one
+while it copies them); see
 [docs/THREAD_SAFETY.md](docs/THREAD_SAFETY.md).
 
 ### Reading

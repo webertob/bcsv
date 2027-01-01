@@ -10,7 +10,7 @@ How to run the benchmarks, what the numbers mean and when two of them may be com
 | How does BCSV compare with Parquet? | `run.py wip --external=parquet` |
 | Which file codec × row codec × layout combination is best? | [`bench_codec_compare`](#codec-cross-product-bench_codec_compare) |
 
-Results of the current release: [`BENCHMARK_REPORT_1.5.26.md`](BENCHMARK_REPORT_1.5.26.md).
+Results of the current release: [`BENCHMARK_REPORT_1.6.0.md`](BENCHMARK_REPORT_1.6.0.md).
 
 ## What is measured
 

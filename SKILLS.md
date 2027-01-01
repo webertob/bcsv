@@ -209,7 +209,7 @@ Executables land in `build/<preset>/bin/` (or `build/bin/` for a plain
 | Subsystem | Read |
 |---|---|
 | Tests | `tests/README.md` |
-| Benchmarks | `benchmark/README.md`, `benchmark/BENCHMARK_REPORT_1.5.26.md`, `benchmark/REFERENCE_WORKLOADS.md` |
+| Benchmarks | `benchmark/README.md`, `benchmark/BENCHMARK_REPORT_1.6.0.md`, `benchmark/REFERENCE_WORKLOADS.md` |
 | CLI tools | `src/tools/CLI_TOOLS.md` |
 | Examples | `examples/README.md` |
 | Python (nanobind + pandas/Polars/Parquet) | `python/README.md`, `python/tests/README.md` |
