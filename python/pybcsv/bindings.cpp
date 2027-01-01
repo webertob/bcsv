@@ -1058,6 +1058,16 @@ namespace {
         return ok;
     }
 
+    /// open() of a reader, which throws why it failed, and for which file. To call with the GIL held.
+    template<typename ReaderT, typename... Args>
+    void open_reader(ReaderT& r, const std::string& filename, Args... args) {
+        bool success;
+        { nb::gil_scoped_release release; success = r.open(filename, args...); }
+        if (success) return;
+        const std::string reason = r.getErrorMsg();
+        throw std::runtime_error((reason.empty() ? "Failed to open file" : reason) + " (file: " + filename + ")");
+    }
+
     /// The Sampler of the Python API: knows its reader, so that next() can tell
     /// the end of the data from a reader that cannot go on.
     struct PySampler : bcsv::Sampler<bcsv::Layout> {
@@ -1701,14 +1711,8 @@ NB_MODULE(_bcsv, m) {
     auto reader_cls = nb::class_<ReaderT>(m, "Reader")
                           .def(nb::init<>())
                           .def("open", [](ReaderT& reader, const std::string& filename) {
-            bool success;
-            { nb::gil_scoped_release release; success = reader.open(filename); }
-            if (!success) {
-                std::string error = reader.getErrorMsg();
-                if (error.empty()) error = "Failed to open file for reading: " + filename;
-                throw std::runtime_error(error);
-            }
-            return success; }, nb::arg("filename"))
+            open_reader(reader, filename);
+            return true; }, nb::arg("filename"))
                           .def("layout", &ReaderT::layout, nb::rv_policy::reference_internal)
                           .def("read_next", [](ReaderT& r) {
             nb::gil_scoped_release release;
@@ -1881,14 +1885,8 @@ NB_MODULE(_bcsv, m) {
     da_reader_cls
         .def(nb::init<>())
         .def("open", [](DaReaderT& r, const std::string& filename, bool rebuild_footer) {
-            bool success;
-            { nb::gil_scoped_release release; success = r.open(filename, rebuild_footer); }
-            if (!success) {
-                std::string err = r.getErrorMsg();
-                if (err.empty()) err = "Failed to open file: " + filename;
-                throw std::runtime_error(err);
-            }
-            return success; }, nb::arg("filename"), nb::arg("rebuild_footer") = false)
+            open_reader(r, filename, rebuild_footer);
+            return true; }, nb::arg("filename"), nb::arg("rebuild_footer") = false)
         .def("read", [](DaReaderT& r, size_t index) {
             bool success;
             { nb::gil_scoped_release release; success = r.read(index); }
@@ -2079,12 +2077,7 @@ NB_MODULE(_bcsv, m) {
     m.def("read_columns", [](const std::string& filename) -> nb::dict {
         // Phase 1: Single open via ReaderDirectAccess for count + sequential read
         bcsv::ReaderDirectAccess<bcsv::Layout> reader;
-        {
-            nb::gil_scoped_release release;
-            if (!reader.open(filename, true)) {
-                throw std::runtime_error("Failed to open file: " + filename);
-            }
-        }
+        open_reader(reader, filename, true);
         const size_t num_rows = reader.rowCount();
         const auto& layout = reader.layout();
         const size_t num_cols = layout.columnCount();
@@ -2251,11 +2244,7 @@ NB_MODULE(_bcsv, m) {
 
         // Open the file
         bcsv::ReaderDirectAccess<bcsv::Layout> reader;
-        {
-            nb::gil_scoped_release release;
-            if (!reader.open(filename, true))
-                throw std::runtime_error("Failed to open file: " + filename);
-        }
+        open_reader(reader, filename, true);
         const size_t total_rows = reader.rowCount();
         const auto& layout = reader.layout();
         const size_t num_cols = layout.columnCount();

@@ -16,6 +16,7 @@ concurrent access, large strings, and invalid parameters.
 import os
 import tempfile
 import unittest
+from importlib.util import find_spec
 
 import pybcsv
 
@@ -46,6 +47,26 @@ class TestErrorHandling(unittest.TestCase):
         with self.assertRaises(Exception):
             reader = pybcsv.Reader()
             reader.open(non_existent)
+
+    def test_every_reader_says_why_it_cannot_open(self):
+        layout = pybcsv.Layout()
+        layout.add_column("i", pybcsv.ColumnType.INT32)
+        with pybcsv.Writer(layout) as writer:
+            writer.open(self.test_file)
+            writer.write_row([1])
+        with open(self.test_file, "r+b") as f:   # offset 13: the minor version of the format
+            f.seek(13)
+            minor = f.read(1)[0]
+            f.seek(13)
+            f.write(bytes([minor + 1]))
+        readers = [pybcsv.Reader().open, pybcsv.ReaderDirectAccess().open, pybcsv.read_columns]
+        if find_spec("pyarrow"):
+            readers.append(pybcsv.read_to_arrow)
+        if find_spec("pandas"):
+            readers.append(pybcsv.read_dataframe)
+        for read in readers:
+            with self.assertRaisesRegex(RuntimeError, r"version.*\(file: .*test\.bcsv\)"):
+                read(self.test_file)
 
     def test_invalid_file_write(self):
         invalid_path = "/invalid/path/that/does/not/exist/test.bcsv"
