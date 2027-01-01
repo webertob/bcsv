@@ -537,8 +537,10 @@ namespace BCSV.Tests
         private static readonly string[][] Digests = Tests == null ? new string[0][] :
             File.ReadAllLines(Path.Combine(Matrix, "golden.tsv")).Select(l => l.Split('\t')).ToArray();
 
+        // One case even without golden.tsv, for SetUp to ignore: NUnit fails an empty source.
         public static IEnumerable<object[]> Releases() =>
-            Digests.Where(d => d[1] != "refused").Select(d => d[0].Split('/')[0]).Distinct().Select(r => new object[] { r });
+            Digests.Where(d => d[1] != "refused").Select(d => d[0].Split('/')[0]).Distinct().DefaultIfEmpty("")
+                .Select(r => new object[] { r });
 
         private static readonly uint[] CrcTable = Enumerable.Range(0, 256).Select(n =>
         {
