@@ -48,8 +48,6 @@
 #include <cstdint>
 #include <istream>
 #include <string>
-#include <string_view>
-#include <vector>
 
 namespace bcsv::detail {
 

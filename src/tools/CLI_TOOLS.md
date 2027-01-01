@@ -75,7 +75,7 @@ bcsvRepair -i broken.bcsv -o repaired.bcsv             # Repair to new file
 # Generate → inspect → filter → export
 bcsvGenerator -p weather_timeseries -n 50000 -o weather.bcsv
 bcsvHeader weather.bcsv
-bcsvSampler -c 'X[0][3] > 25.0' -s 'X[0][0], X[0][3]' weather.bcsv hot_days.bcsv
+bcsvSampler -c 'X[0][4] > 25.0' -s 'X[0][0], X[0][4]' weather.bcsv hot_days.bcsv
 bcsv2csv hot_days.bcsv hot_days.csv
 
 # Slice and export
@@ -614,7 +614,7 @@ bcsvSampler -s 'X[0][0], (X[-1][1] + X[0][1] + X[1][1]) / 3.0' data.bcsv  # Movi
 
 ## bcsvGenerator — Generate Synthetic Datasets
 
-Generate BCSV files from 14 built-in dataset profiles with configurable row count, data mode, and encoding.
+Generate BCSV files from 15 built-in dataset profiles with configurable row count, data mode, and encoding.
 
 ### Usage
 
@@ -655,7 +655,7 @@ Exit codes: 0 = success, 1 = runtime error, 2 = argument error.
 | `stream_lz4` | Streaming LZ4 |
 | `stream` | Streaming, no compression |
 
-### Dataset Profiles (14)
+### Dataset Profiles (15)
 
 | Profile | Cols | Description |
 |---------|------|-------------|
@@ -673,6 +673,7 @@ Exit codes: 0 = success, 1 = runtime error, 2 = argument error.
 | `financial_orders` | 22 | Order/trade feed |
 | `realistic_measurement` | 38 | DAQ session with phases |
 | `rtl_waveform` | 290 | RTL digital waveform capture |
+| `measurement_campaign` | 84 | Float and double groups of a measurement campaign |
 
 ---
 

@@ -277,8 +277,10 @@ int main(int argc, char* argv[]) {
                 writer.close();
             } catch (...) {   // e.g. a damaged input: leave no output that looks complete
                 std::error_code ec;
-                writer.close();
-                std::filesystem::remove(cfg.output_file, ec);
+                try { writer.close(); } catch (const std::exception&) {}   // the first error counts
+                if (std::filesystem::is_regular_file(cfg.output_file, ec)) {
+                    std::filesystem::remove(cfg.output_file, ec);
+                }
                 throw;
             }
         };
