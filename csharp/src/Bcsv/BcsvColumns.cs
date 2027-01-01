@@ -106,6 +106,12 @@ public static class BcsvColumns
         }
     }
 
+    /// <summary>The signature of 1.5, kept for assemblies built against it.</summary>
+    public static void WriteColumns(string filename, BcsvLayout layout,
+        IDictionary<int, Array> columns, int rowCount,
+        string rowCodec, int compression, FileFlags flags, bool overwrite) =>
+        WriteColumns(filename, layout, columns, rowCount, rowCodec, compression, flags, overwrite, null);
+
     /// <summary>Write column arrays to a BCSV file. creationTime as for SetCreationTime; null: now.</summary>
     public static void WriteColumns(string filename, BcsvLayout layout,
         IDictionary<int, Array> columns, int rowCount,
