@@ -196,7 +196,7 @@ else()
 endif()
 
 target_link_libraries(_bcsv PRIVATE pybcsv_zstd)
-target_compile_definitions(_bcsv PRIVATE BCSV_HAS_BATCH_CODEC=1)
+target_compile_definitions(_bcsv PRIVATE BCSV_HAS_BATCH_CODEC=1 BCSV_HAS_ASYNC_WRITER=1)
 
 # ── Install ─────────────────────────────────────────────────────────────
 install(TARGETS _bcsv LIBRARY DESTINATION pybcsv)

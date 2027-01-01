@@ -3,8 +3,9 @@
 include(CMakeFindDependencyMacro)
 
 # Threads::Threads is part of the exported bcsv interface when the batch codec
-# is enabled; find_package(bcsv) runs in a fresh directory that has not found it.
-if(@BCSV_ENABLE_BATCH_CODEC@)
+# or AsyncWriter is enabled; find_package(bcsv) runs in a fresh directory that
+# has not found it.
+if(@BCSV_ENABLE_BATCH_CODEC@ OR @BCSV_ENABLE_ASYNC_WRITER@)
     find_dependency(Threads)
 endif()
 

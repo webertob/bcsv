@@ -70,6 +70,10 @@
 #include "codec_row/row_codec_delta002.hpp"     // Delta row codec implementation
 #include "codec_row/row_codec_delta003.hpp"     // Delta003 codec implementation
 #include "writer.hpp"
+#ifdef BCSV_HAS_ASYNC_WRITER
+#include "async_writer.h"         // AsyncWriter (1.6.1; needs <thread>)
+#include "async_writer.hpp"
+#endif
 #include "file_convert.hpp"
 #include "csv_writer.hpp"         // CsvWriter implementation
 #include "csv_reader.hpp"         // CsvReader implementation

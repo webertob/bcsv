@@ -464,6 +464,69 @@ namespace {
         void invalidateCache() { cached_row_writer.reset(); }
     };
 
+#ifdef BCSV_HAS_ASYNC_WRITER
+    // ── PyAsyncWriter: Writer driven by a worker thread (ADR-0017, 1.6.1) ──
+    // Same shape as PyWriter. AsyncWriter owns a thread, so it is neither
+    // copyable nor movable: the variant is emplaced in place and never moved.
+    struct PyAsyncWriter {
+        using FlatWriter        = bcsv::AsyncWriter<bcsv::Layout, bcsv::RowCodecFlat001<bcsv::Layout>>;
+        using ZoHWriter         = bcsv::AsyncWriter<bcsv::Layout, bcsv::RowCodecZoH001<bcsv::Layout>>;
+        using DeltaWriter       = bcsv::AsyncWriter<bcsv::Layout, bcsv::RowCodecDelta002<bcsv::Layout>>;
+        using DeltaSparseWriter = bcsv::AsyncWriter<bcsv::Layout, bcsv::RowCodecDelta003<bcsv::Layout>>;
+        using WriterVariant     = std::variant<FlatWriter, ZoHWriter, DeltaWriter, DeltaSparseWriter>;
+
+        std::optional<WriterVariant>      writer_;
+        std::optional<OptimizedRowWriter> cached_row_writer;
+        std::string                       codec_name_;
+
+        PyAsyncWriter(const bcsv::Layout& layout, const std::string& row_codec, size_t queue_rows)
+            : codec_name_(row_codec) {
+            if (row_codec == "flat")
+                writer_.emplace(std::in_place_type<FlatWriter>, layout, queue_rows);
+            else if (row_codec == "zoh")
+                writer_.emplace(std::in_place_type<ZoHWriter>, layout, queue_rows);
+            else if (row_codec == "delta")
+                writer_.emplace(std::in_place_type<DeltaWriter>, layout, queue_rows);
+            else if (row_codec == "delta_sparse")
+                writer_.emplace(std::in_place_type<DeltaSparseWriter>, layout, queue_rows);
+            else
+                throw std::runtime_error("Unknown row codec: '" + row_codec +
+                                         "'. Use 'delta', 'delta_sparse', 'zoh', or 'flat'.");
+        }
+        ~PyAsyncWriter() {
+            // The worker may still be compressing: never join with the GIL held.
+            nb::gil_scoped_release release;
+            writer_.reset();
+        }
+
+        template<typename F>
+        decltype(auto) visit(F&& f) { return std::visit(std::forward<F>(f), *writer_); }
+        template<typename F>
+        decltype(auto) visit(F&& f) const { return std::visit(std::forward<F>(f), *writer_); }
+
+        OptimizedRowWriter& ensureCachedWriter() {
+            if (!cached_row_writer.has_value())
+                cached_row_writer.emplace(visit([](auto& w) -> const bcsv::Layout& { return w.layout(); }));
+            return *cached_row_writer;
+        }
+
+        /// Convert with the GIL held (Python objects), then hand the row over.
+        /// The fast path does not release the GIL: a free ring slot means the
+        /// hand-off is a row copy, cheaper than a GIL round trip. Only a full
+        /// ring (back-pressure) releases it while blocking.
+        void writeOne(const nb::list& values) {
+            auto& cached = ensureCachedWriter();
+            visit([&](auto& w) {
+                cached.write_row_fast(w.row(), values);
+                if (!w.tryWriteRow()) {
+                    nb::gil_scoped_release release;
+                    w.writeRow();
+                }
+            });
+        }
+    };
+#endif
+
     // ── Numpy columnar I/O helpers ─────────────────────────────────────
 
     inline nb::object bcsv_type_to_numpy_dtype(bcsv::ColumnType ct) {
@@ -1706,6 +1769,94 @@ NB_MODULE(_bcsv, m) {
                         }
                     });
                 } }, nb::arg("batch"), "Write a pa.RecordBatch to the currently open BCSV file.");
+
+#ifdef BCSV_HAS_ASYNC_WRITER
+    // ── AsyncWriter binding (ADR-0017, 1.6.1) ───────────────────────────
+    nb::class_<PyAsyncWriter>(m, "AsyncWriter",
+        "Writer whose row encoding, compression and file I/O run on a worker thread. "
+        "Files are byte-identical to Writer; flush() waits for durability, "
+        "flush(wait=False) only enqueues the flush point.")
+        .def(nb::init<const bcsv::Layout&, const std::string&, size_t>(),
+             nb::arg("layout"), nb::arg("row_codec") = "delta",
+             nb::arg("queue_rows") = bcsv::DEFAULT_ASYNC_QUEUE_ROWS)
+        .def("open", [](PyAsyncWriter& pw, const std::string& filename, bool overwrite,
+                        size_t compression_level, size_t block_size_kb, bcsv::FileFlags flags,
+                        const std::optional<nb::dict>& metadata, const std::optional<nb::dict>& column_metadata,
+                        const nb::object& metadata_from, const std::optional<nb::list>& metadata_columns,
+                        std::optional<uint64_t> creation_time) {
+            pw.cached_row_writer.reset();
+            bool success = pw.visit([&](auto& w) {
+                if (!w.isOpen()) {      // else open() says so; the setters would only say "call before open()"
+                    w.setMetadata(header_metadata_for(w.layout(), metadata, column_metadata, metadata_from, metadata_columns));
+                    w.setCreationTime(creation_time.value_or(static_cast<uint64_t>(std::time(nullptr))));
+                }
+                return w.open(filename, overwrite, compression_level, block_size_kb, flags);
+            });
+            if (!success) {
+                std::string err = pw.visit([](auto& w) { return w.getErrorMsg(); });
+                throw std::runtime_error("Failed to open file for writing: " + filename +
+                                         (err.empty() ? "" : " (" + err + ")"));
+            }
+            return success; }, nb::arg("filename"), nb::arg("overwrite") = false,
+             nb::arg("compression_level") = bcsv::DEFAULT_COMPRESSION_LEVEL,
+             nb::arg("block_size_kb") = bcsv::DEFAULT_PACKET_SIZE_KB,
+             nb::arg("flags") = DEFAULT_FILE_FLAGS,
+             nb::kw_only(), nb::arg("metadata") = nb::none(), nb::arg("column_metadata") = nb::none(),
+             nb::arg("metadata_from") = nb::none(), nb::arg("metadata_columns") = nb::none(),
+             nb::arg("creation_time") = nb::none())
+        .def("set_footer_metadata", [](PyAsyncWriter& pw, const nb::dict& metadata) {
+            bcsv::Metadata footer = to_metadata(metadata);
+            pw.visit([&](auto& w) { w.setFooterMetadata(std::move(footer)); });
+        }, nb::arg("metadata"))
+        .def("write_row", [](PyAsyncWriter& pw, const nb::list& values) {
+            const auto& layout = pw.visit([](auto& w) -> const bcsv::Layout& { return w.layout(); });
+            if (values.size() != layout.columnCount())
+                throw std::runtime_error("Row length mismatch: expected " +
+                    std::to_string(layout.columnCount()) + ", got " + std::to_string(values.size()));
+            pw.writeOne(values); })
+        .def("write_rows", [](PyAsyncWriter& pw, const nb::list& rows) {
+            if (rows.size() == 0) return;
+            const auto& layout = pw.visit([](auto& w) -> const bcsv::Layout& { return w.layout(); });
+            const size_t expected = layout.columnCount();
+            for (size_t i = 0; i < rows.size(); ++i) {
+                nb::list vals = nb::cast<nb::list>(rows[i]);
+                if (vals.size() != expected)
+                    throw std::runtime_error("Row " + std::to_string(i) + " length mismatch: expected " +
+                        std::to_string(expected) + ", got " + std::to_string(vals.size()));
+                pw.writeOne(vals);
+            } })
+        .def("flush", [](PyAsyncWriter& pw, bool wait) {
+            nb::gil_scoped_release release;
+            pw.visit([wait](auto& w) { if (wait) w.flush(); else w.flushAsync(); }); },
+            nb::arg("wait") = true,
+            "wait=True: return once every earlier row is in the OS (like Writer.flush). "
+            "wait=False: enqueue the flush point and return.")
+        .def("close", [](PyAsyncWriter& pw) {
+            nb::gil_scoped_release release;
+            pw.visit([](auto& w) { w.close(); }); })
+        .def("is_open", [](PyAsyncWriter& pw) { return pw.visit([](auto& w) { return w.isOpen(); }); })
+        .def("is_async", [](PyAsyncWriter& pw) { return pw.visit([](auto& w) { return w.isAsync(); }); })
+        .def("is_poisoned", [](PyAsyncWriter& pw) { return pw.visit([](auto& w) { return w.isPoisoned(); }); })
+        .def("row_count", [](PyAsyncWriter& pw) { return pw.visit([](auto& w) { return w.rowCount(); }); })
+        .def("rows_written", [](PyAsyncWriter& pw) { return pw.visit([](auto& w) { return w.rowsWritten(); }); })
+        .def("pending", [](PyAsyncWriter& pw) { return pw.visit([](auto& w) { return w.pending(); }); })
+        .def("queue_capacity", [](PyAsyncWriter& pw) { return pw.visit([](auto& w) { return w.queueCapacity(); }); })
+        .def("row_codec", [](PyAsyncWriter& pw) -> const std::string& { return pw.codec_name_; })
+        .def("compression_level", [](PyAsyncWriter& pw) { return pw.visit([](auto& w) { return w.compressionLevel(); }); })
+        .def("file_flags", [](PyAsyncWriter& pw) { return pw.visit([](auto& w) { return w.fileFlags(); }); })
+        .def("error_msg", [](PyAsyncWriter& pw) { return pw.visit([](auto& w) { return w.getErrorMsg(); }); })
+        .def("layout", [](PyAsyncWriter& pw) -> const bcsv::Layout& { return pw.visit([](auto& w) -> const bcsv::Layout& { return w.layout(); }); }, nb::rv_policy::reference_internal)
+        .def("__enter__", [](PyAsyncWriter& pw) -> PyAsyncWriter& { return pw; }, nb::rv_policy::reference)
+        .def("__exit__", [](PyAsyncWriter& pw, nb::args) {
+            nb::gil_scoped_release release;
+            pw.visit([](auto& w) { w.close(); }); })
+        .def("__repr__", [](PyAsyncWriter& pw) {
+            bool open = pw.visit([](auto& w) { return w.isOpen(); });
+            size_t rows = pw.visit([](auto& w) { return w.rowCount(); });
+            return "<AsyncWriter codec='" + pw.codec_name_ + "' open=" +
+                   (open ? "True" : "False") + " rows=" + std::to_string(rows) + ">"; });
+    m.attr("DEFAULT_ASYNC_QUEUE_ROWS") = bcsv::DEFAULT_ASYNC_QUEUE_ROWS;
+#endif
 
     // ── Reader binding ─────────────────────────────────────────────────
 
