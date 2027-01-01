@@ -454,16 +454,19 @@ this file any more; `bcsv_to_parquet()` warns if it finds one that was not impor
 
 ```bash
 bcsv-import-companion recordings/*.bcsv        # or *.bcsv.meta.json
+bcsv-import-companion --dry-run recordings/*.bcsv   # what would happen; writes nothing
 ```
 
 ```python
 pybcsv.import_companion("data.bcsv")           # returns the report of convert_file()
+pybcsv.import_companion("data.bcsv", dry_run=True)   # {'rows', 'metadata'} that would be imported
 ```
 
 - The file becomes a file of version 1.6: **programs of 1.5 cannot read it any more**. Rows, codecs and creation time stay.
 - The `.meta.json` must describe the file: size, SHA-256 and number of rows are checked, and nothing is changed if one differs.
   If it was written with `bcsv_hash=False`, there is no SHA-256 to check.
 - `key_value_metadata` becomes the metadata of the file, `source_path` and `source_sha256` become `bcsv.provenance.*`.
+  A companion with other keys than pybcsv 1.5 wrote is refused and the keys are named, so that nothing is lost unseen.
 - The new file replaces the old one after it was verified. The `.meta.json` stays; delete it when you no longer need it.
 - The command goes on after an error and then ends with exit code 1.
 

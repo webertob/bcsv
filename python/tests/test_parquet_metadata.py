@@ -344,7 +344,7 @@ def test_import_companion_without_hashes(tmp_path):
     {'bcsv_sha256': DIGEST}, {'bcsv_sha256': 42}, {'bcsv_sha256': ''}, {'bcsv_bytes': 1}, {'bcsv_bytes': None},
     {'bcsv_bytes': '100'}, {'bcsv_rows': 99}, {'bcsv_rows': None}, {'bcsv_sha256': None, 'bcsv_rows': 99},
     {'metadata_json_version': 2}, {'key_value_metadata': None}, {'key_value_metadata': {'bcsv.col.0.unit': 'm'}},
-    {'source_path': 7}], ids=str)
+    {'source_path': 7}, {'calibration': {'gain': 2}}], ids=str)
 def test_wrong_companion_is_not_imported(tmp_path, changes):
     path, content = with_companion(tmp_path, **changes)
     with pytest.raises(ValueError):
@@ -352,6 +352,29 @@ def test_wrong_companion_is_not_imported(tmp_path, changes):
     with open(path, 'rb') as f:
         assert f.read() == content
     assert sorted(os.listdir(tmp_path)) == ['x.bcsv', 'x.bcsv.meta.json']
+
+
+def test_import_companion_names_the_keys_it_would_lose(tmp_path):
+    path, _ = with_companion(tmp_path, calibration={'gain': 2}, axes=['x'])
+    for dry_run in (False, True):
+        with pytest.raises(ValueError, match='not imported: axes, calibration'):
+            pybcsv.import_companion(path, dry_run=dry_run)
+
+
+def test_import_companion_dry_run(tmp_path, monkeypatch, capsys):
+    good, content = with_companion(tmp_path, name='good.bcsv')
+    report = pybcsv.import_companion(good, dry_run=True)
+    assert report['rows'] == 100 and report['metadata']['bcsv.provenance.source_path'] == 'a.parquet'
+    bad, _ = with_companion(tmp_path, name='bad.bcsv', bcsv_rows=99)
+    wrong, _ = with_companion(tmp_path, name='wrong.bcsv', source_path=7)
+    before = {name: (tmp_path / name).read_bytes() for name in os.listdir(tmp_path)}
+    monkeypatch.setattr(sys, 'argv', ['bcsv-import-companion', '--dry-run', good, bad, wrong])
+    with pytest.raises(SystemExit) as e:
+        companion.main()
+    out, err = capsys.readouterr()
+    assert e.value.code == 1 and out.splitlines() == [f'{good}: would be imported, 100 rows']
+    assert 'bad.bcsv' in err and 'wrong.bcsv' in err
+    assert {name: (tmp_path / name).read_bytes() for name in os.listdir(tmp_path)} == before
 
 
 @pytest.mark.parametrize('text', ['{not json', '[]', '1', '{}', ''])

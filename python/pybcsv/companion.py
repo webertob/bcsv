@@ -21,14 +21,21 @@ import tempfile
 import pybcsv
 
 SUFFIX = ".meta.json"
+# What pybcsv 1.5 wrote. An import of a companion with other keys would lose them.
+_KEYS = frozenset(("metadata_json_version", "source_path", "source_sha256", "bcsv_sha256", "bcsv_bytes",
+                   "bcsv_rows", "key_value_metadata"))
 
 
-def import_companion(bcsv_path) -> dict:
+def import_companion(bcsv_path, *, dry_run: bool = False) -> dict:
     """Move the metadata of ``<bcsv_path>.meta.json`` into the BCSV file, which becomes a file of 1.6.
 
     The file is replaced only after the new one was verified; the ``.meta.json`` stays. The rows, the codecs
-    and the creation time do not change. Raises ValueError if the ``.meta.json`` does not describe this file.
-    Returns the report of convert_file().
+    and the creation time do not change. Raises ValueError if the ``.meta.json`` does not describe this file,
+    or has keys that would not be imported. Returns the report of convert_file().
+
+    With ``dry_run`` nothing is written: the companion is checked in the same way, and the result is
+    ``{'rows', 'metadata'}``, what would be imported. Damage inside a file whose companion records no SHA-256
+    shows only at the import.
     """
     path = os.fspath(bcsv_path)
     companion = path + SUFFIX
@@ -37,6 +44,8 @@ def import_companion(bcsv_path) -> dict:
     pairs = doc.get("key_value_metadata") if isinstance(doc, dict) else None
     if not isinstance(pairs, dict) or doc.get("metadata_json_version") != 1:
         raise ValueError(f"'{companion}' was not written by parquet_to_bcsv() of pybcsv 1.5")
+    if unknown := sorted(doc.keys() - _KEYS):
+        raise ValueError(f"'{companion}' has keys that are not imported: {', '.join(unknown)}. Nothing was imported.")
     if any(key.startswith("bcsv.") for key in pairs):
         raise ValueError(f"'{companion}' uses keys with the reserved prefix 'bcsv.'")
 
@@ -52,10 +61,17 @@ def import_companion(bcsv_path) -> dict:
 
     provenance = {f"bcsv.provenance.{key}": doc[key] for key in ("source_path", "source_sha256")
                   if doc.get(key) is not None}
+    metadata = {**pairs, **provenance}
+    if dry_run:
+        pybcsv.Writer(pybcsv.Layout()).set_footer_metadata(metadata)    # refuses what the import would
+        with pybcsv.ReaderDirectAccess() as reader:
+            reader.open(path)
+            check("bcsv_rows", reader.row_count())
+        return {"rows": doc["bcsv_rows"], "metadata": metadata}
     target = os.path.realpath(path)
     with tempfile.TemporaryDirectory(prefix=".bcsv-import-", dir=os.path.dirname(target)) as folder:
         new = os.path.join(folder, "new.bcsv")
-        report = pybcsv.convert_file(target, new, metadata={**pairs, **provenance})
+        report = pybcsv.convert_file(target, new, metadata=metadata)
         check("bcsv_rows", report["rows"])
         shutil.copymode(target, new)
         os.replace(new, target)
@@ -69,12 +85,15 @@ def main() -> None:
         description="Move the metadata of FILE.meta.json, written by pybcsv 1.5, into the BCSV file. "
                     "The file becomes a file of version 1.6, which programs of 1.5 cannot read.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {pybcsv.__version__}")
+    parser.add_argument("--dry-run", action="store_true", help="Say what would happen to each file, and write nothing")
     parser.add_argument("files", nargs="+", metavar="FILE", help="BCSV file, or its .meta.json")
+    args = parser.parse_args()
     failed = False
-    for name in parser.parse_args().files:
+    for name in args.files:
         path = name.removesuffix(SUFFIX)
         try:
-            print(f"{path}: imported, {import_companion(path)['rows']} rows")
+            rows = import_companion(path, dry_run=args.dry_run)["rows"]
+            print(f"{path}: {'would be imported' if args.dry_run else 'imported'}, {rows} rows")
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             failed = True
             print(f"Error: {path}: {exc}", file=sys.stderr)
