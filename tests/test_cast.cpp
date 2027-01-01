@@ -10,85 +10,40 @@
 #include <gtest/gtest.h>
 #include <cstdio>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 #include <bcsv/bcsv.h>
-
-#ifdef _WIN32
-#  define CAST_POPEN  _popen
-#  define CAST_PCLOSE _pclose
-#  define CAST_EXE_SUFFIX ".exe"
-#else
-#  include <sys/wait.h>
-#  define CAST_POPEN  popen
-#  define CAST_PCLOSE pclose
-#  define CAST_EXE_SUFFIX ""
-#endif
+#include "test_temp_utils.h"
 
 namespace fs = std::filesystem;
-
-// Find the bcsvCast binary from common build locations
-static std::string findCastBin() {
-    fs::path cur = fs::current_path();
-
-    std::string candidates[] = {
-        (cur / "bin" / "bcsvCast" CAST_EXE_SUFFIX).string(),
-        (cur / "../bin" / "bcsvCast" CAST_EXE_SUFFIX).string(),
-        (cur / "bcsvCast" CAST_EXE_SUFFIX).string(),
-        "build/ninja-debug/bin/bcsvCast" CAST_EXE_SUFFIX,
-        "build/ninja-release/bin/bcsvCast" CAST_EXE_SUFFIX,
-    };
-
-    for (auto& c : candidates) {
-        fs::path p(c);
-        if (fs::exists(p) && fs::is_regular_file(p))
-            return p.string();
-    }
-
-    return (cur / "bin" / "bcsvCast" CAST_EXE_SUFFIX).string();
-}
 
 class CastTest : public ::testing::Test {
 protected:
     std::string test_dir_;
     std::string cast_bin_;
+    std::unique_ptr<bcsv_test::ScopedTempDir> dir_;
 
     void SetUp() override {
-        const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
-        test_dir_        = (fs::path("tmp") /
-                            (std::string(info->test_suite_name()) + "_" +
-                             info->name()))
-                               .string();
-        fs::create_directories(test_dir_);
-        cast_bin_ = findCastBin();
+        dir_ = std::make_unique<bcsv_test::ScopedTempDir>("cast_test");
+        test_dir_ = dir_->string();
+        cast_bin_ = bcsv_test::tool_path("bcsvCast");
     }
 
     void TearDown() override {
-        if (fs::exists(test_dir_)) {
-            fs::remove_all(test_dir_);
-        }
+        dir_.reset();
     }
 
+    /// Runs bcsvCast; stdout and stderr are both appended to `stdout_out` (the
+    /// tests read messages of either stream from it). A tool path that could
+    /// not be resolved fails the test through the non-zero result.
     int runCast(const std::vector<std::string>& args,
-                  std::string&                    stdout_out, std::string& /*stderr*/) {
-        std::string cmd = "\"" + cast_bin_ + "\"";
-        for (auto& a : args)
-            cmd += " " + a;
-
-        std::string merged = cmd + " 2>&1";
-        FILE*       pipe   = CAST_POPEN(merged.c_str(), "r");
-        if (!pipe)
-            return -1;
-
-        char buf[256];
-        while (std::fgets(buf, sizeof(buf), pipe))
-            stdout_out += buf;
-        int rc = CAST_PCLOSE(pipe);
-#ifdef _WIN32
-        return rc;  // _pclose returns the process exit code directly
-#else
-        return WIFEXITED(rc) ? WEXITSTATUS(rc) : -1;
-#endif
+                  std::string&                    stdout_out, std::string& stderr_out) {
+        const bcsv_test::ToolResult run = bcsv_test::run_tool(cast_bin_, args);
+        stdout_out += run.out;
+        stdout_out += run.err;
+        stderr_out = run.err;
+        return run.exit_code;
     }
 
     void writeInt64File(const std::string&          path,
@@ -199,7 +154,7 @@ TEST_F(CastTest, Int64ToBool) {
     std::string sout, serr;
     int         rc = runCast({"-o", out.string(), path.string()},
                                sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -215,7 +170,7 @@ TEST_F(CastTest, Int64ToUint8) {
     std::string sout, serr;
     int         rc = runCast({"-o", out.string(), path.string()},
                                sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -231,7 +186,7 @@ TEST_F(CastTest, Int64ToUint16) {
     std::string sout, serr;
     int         rc = runCast({"-o", out.string(), path.string()},
                                sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -247,7 +202,7 @@ TEST_F(CastTest, Int64ToInt8) {
     std::string sout, serr;
     int         rc = runCast({"-o", out.string(), path.string()},
                                sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -263,7 +218,7 @@ TEST_F(CastTest, Int64ToInt32) {
     std::string sout, serr;
     int         rc = runCast({"-o", out.string(), path.string()},
                                sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -277,7 +232,7 @@ TEST_F(CastTest, Int64Unchanged) {
 
     std::string sout, serr;
     int         rc = runCast({path.string()}, sout, serr);
-    EXPECT_EQ(rc, 0);
+    EXPECT_EQ(rc, 0) << sout;
     EXPECT_NE(sout.find("narrowest"), std::string::npos);
 }
 
@@ -290,7 +245,7 @@ TEST_F(CastTest, DoubleWithNegativeToSigned) {
     auto        out = path.parent_path() / "out.bcsv";
     std::string sout, serr;
     int         rc = runCast({"-o", out.string(), path.string()}, sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -317,7 +272,7 @@ TEST_F(CastTest, Uint64LargeValues) {
 
     std::string sout, serr;
     int         rc = runCast({path.string()}, sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     // Verify analyze shows unchanged
     EXPECT_NE(sout.find("narrowest"), std::string::npos);
@@ -331,7 +286,7 @@ TEST_F(CastTest, Uint64ToUint32) {
     std::string sout, serr;
     int         rc = runCast({"-o", out.string(), path.string()},
                                sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -349,7 +304,7 @@ TEST_F(CastTest, DoubleToFloat) {
     std::string sout, serr;
     int         rc = runCast({"-o", out.string(), path.string()},
                                sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -367,7 +322,7 @@ TEST_F(CastTest, DoubleToInt32) {
     std::string sout, serr;
     int         rc = runCast({"-o", out.string(), path.string()},
                                sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -386,7 +341,7 @@ TEST_F(CastTest, DoubleToBool) {
     std::string sout, serr;
     int         rc = runCast({"-o", out.string(), path.string()},
                                sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -403,7 +358,7 @@ TEST_F(CastTest, DoubleWithNaN) {
     std::string sout, serr;
     int         rc = runCast({"-o", out.string(), path.string()},
                                sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -421,7 +376,7 @@ TEST_F(CastTest, DoubleUnchanged) {
 
     std::string sout, serr;
     int         rc = runCast({path.string()}, sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
     EXPECT_NE(sout.find("narrowest"), std::string::npos);
 }
 
@@ -436,7 +391,7 @@ TEST_F(CastTest, StringToInt32) {
     int         rc = runCast({"--string-to-value", "-o", out.string(),
                                 path.string()},
                                sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -456,7 +411,7 @@ TEST_F(CastTest, StringToBool) {
     int         rc = runCast({"--string-to-value", "-o", out.string(),
                                 path.string()},
                                sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -470,7 +425,7 @@ TEST_F(CastTest, StringMixedNoConversion) {
 
     std::string sout, serr;
     int         rc = runCast({"--string-to-value", path.string()}, sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
     // No narrowing possible — string column can't become numeric
     EXPECT_NE(sout.find("narrowest"), std::string::npos);
 }
@@ -481,7 +436,7 @@ TEST_F(CastTest, StringWithoutFlag) {
 
     std::string sout, serr;
     int         rc = runCast({path.string()}, sout, serr);
-    EXPECT_EQ(rc, 0);
+    EXPECT_EQ(rc, 0) << sout;
     // Without --string-to-value, string columns are not probed
     EXPECT_NE(sout.find("narrowest"), std::string::npos);
 }
@@ -492,7 +447,7 @@ TEST_F(CastTest, StringPartial) {
 
     std::string sout, serr;
     int         rc = runCast({"--string-to-value", path.string()}, sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
     EXPECT_NE(sout.find("narrowest"), std::string::npos);
 }
 
@@ -505,7 +460,7 @@ TEST_F(CastTest, StringLeads) {
     int         rc = runCast({"--string-to-value", "-o", out.string(),
                                 path.string()},
                                sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -529,7 +484,7 @@ TEST_F(CastTest, ShortOutputIsCaptured) {
 
     std::string sout, serr;
     int         rc = runCast({path.string()}, sout, serr);
-    EXPECT_EQ(rc, 0);
+    EXPECT_EQ(rc, 0) << sout;
     EXPECT_FALSE(sout.empty()) << "stdout was not captured at all";
     EXPECT_NE(sout.find("narrowest"), std::string::npos)
         << "Expected 'narrowest' in output; got: " << sout;
@@ -546,7 +501,7 @@ TEST_F(CastTest, ConvertSameInputOutput) {
     std::string sout, serr;
     int         rc = runCast({"-o", path.string(), path.string()},
                                sout, serr);
-    EXPECT_NE(rc, 0) << "Must reject output == input to prevent corruption";
+    EXPECT_NE(rc, 0) << "Must reject output == input to prevent corruption; got: " << sout;
     EXPECT_NE(sout.find("--in-place"), std::string::npos)
         << "Error should suggest --in-place; got: " << sout;
 
@@ -571,7 +526,7 @@ TEST_F(CastTest, EmptyFileGracefulError) {
     std::string sout, serr;
     int         rc = runCast({path.string()}, sout, serr);
     // Empty files are opened successfully; 0 rows means no narrowing
-    EXPECT_EQ(rc, 0);
+    EXPECT_EQ(rc, 0) << sout;
 }
 
 // ── Mixed file ──
@@ -590,7 +545,7 @@ TEST_F(CastTest, MixedColumns) {
     std::string sout, serr;
     int         rc = runCast({"-o", out.string(), path.string()},
                                sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -611,7 +566,7 @@ TEST_F(CastTest, SignedZero) {
     std::string sout, serr;
     int         rc = runCast({"-o", out.string(), path.string()},
                                sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -629,7 +584,7 @@ TEST_F(CastTest, RoundTripIntToUint8) {
     std::string sout, serr;
     int         rc = runCast({"-o", out.string(), path.string()},
                                sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -656,7 +611,7 @@ TEST_F(CastTest, RoundTripStringToInt) {
     int         rc = runCast({"--string-to-value", "-o", out.string(),
                                 path.string()},
                                sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -678,14 +633,14 @@ TEST_F(CastTest, RoundTripStringToInt) {
 TEST_F(CastTest, HelpFlag) {
     std::string sout, serr;
     int         rc = runCast({"--help"}, sout, serr);
-    EXPECT_EQ(rc, 0);
-    EXPECT_NE(sout.find("bcsvCast"), std::string::npos);
+    EXPECT_EQ(rc, 0) << sout;
+    EXPECT_NE(sout.find("bcsvCast"), std::string::npos) << sout;
 }
 
 TEST_F(CastTest, NoArgs) {
     std::string sout, serr;
     int         rc = runCast({}, sout, serr);
-    EXPECT_NE(rc, 0);
+    EXPECT_NE(rc, 0) << sout;
 }
 
 // Removed flags (--convert / --analyze / -f) must be rejected as unknown options.
@@ -694,17 +649,17 @@ TEST_F(CastTest, RemovedConvertFlagRejected) {
     writeInt64File(path.string(), {0, 1, 2});
 
     std::string sout, serr;
-    EXPECT_NE(runCast({"--convert", path.string()}, sout, serr), 0);
+    EXPECT_NE(runCast({"--convert", path.string()}, sout, serr), 0) << sout;
     sout.clear();
-    EXPECT_NE(runCast({"--analyze", path.string()}, sout, serr), 0);
+    EXPECT_NE(runCast({"--analyze", path.string()}, sout, serr), 0) << sout;
     sout.clear();
-    EXPECT_NE(runCast({"-f", path.string()}, sout, serr), 0);
+    EXPECT_NE(runCast({"-f", path.string()}, sout, serr), 0) << sout;
 }
 
 TEST_F(CastTest, NonexistentFile) {
     std::string sout, serr;
     int         rc = runCast({"/nonexistent/path/data.bcsv"}, sout, serr);
-    EXPECT_NE(rc, 0);
+    EXPECT_NE(rc, 0) << sout;
 }
 
 // ── Regression: INT64 → UINT64 no-narrow (zero savings, pure risk) ──
@@ -717,7 +672,7 @@ TEST_F(CastTest, Int64NoSignednessFlipToUint64) {
     // Analyze mode: column should remain INT64 (no flip to UINT64)
     std::string sout, serr;
     int         rc = runCast({path.string()}, sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
     // Should report "narrowest" since INT64→UINT64 is same-width and blocked
     EXPECT_NE(sout.find("narrowest"), std::string::npos);
     // Should NOT show UINT64 in optimal column
@@ -735,7 +690,7 @@ TEST_F(CastTest, Int64ToUint32BigValues) {
     auto        out = path.parent_path() / "out.bcsv";
     std::string sout, serr;
     int         rc = runCast({"-o", out.string(), path.string()}, sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -783,7 +738,7 @@ TEST_F(CastTest, PositionalConvert) {
     std::string sout, serr;
     // Two positionals → convert, no flags required.
     int rc = runCast({path.string(), out.string()}, sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
 
     bcsv::Reader<bcsv::Layout> reader;
     ASSERT_TRUE(reader.open(out.string()));
@@ -798,7 +753,7 @@ TEST_F(CastTest, OutputAliasStillWorks) {
     auto        out = path.parent_path() / "out.bcsv";
     std::string sout, serr;
     int         rc = runCast({"-o", out.string(), path.string()}, sout, serr);
-    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rc, 0) << sout;
     EXPECT_TRUE(fs::exists(out));
 }
 

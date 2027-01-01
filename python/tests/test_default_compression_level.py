@@ -171,7 +171,7 @@ class TestParquetEntryPointsAgree(_TempDirCase):
             [sys.executable, "-c",
              "from pybcsv.parquet_utils import parquet2bcsv_cli; parquet2bcsv_cli()",
              src, "-o", cli, "-f", "--no-metadata2json"],
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(_level_of(cli), DEFAULT)
@@ -186,13 +186,13 @@ class TestBundledCliDefaults(_TempDirCase):
         if exe is None:
             self.skipTest(search_description("csv2bcsv"))
         csv = self.path("in.csv")
-        with open(csv, "w") as fh:
+        with open(csv, "w", encoding="utf-8") as fh:
             fh.write("id,val\n")
             for i in range(500):
                 fh.write(f"{i},{i * 1.5}\n")
         out = self.path("out.bcsv")
         result = subprocess.run([exe, csv, out, "--overwrite"],
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
         self.assertEqual(_level_of(out), DEFAULT)
 
