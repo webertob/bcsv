@@ -297,7 +297,10 @@ The rules:
 - `hasFooter()` is false for stream files, interrupted files and a damaged footer.
 - **Creation time:** `setCreationTime()` (`bcsv_writer_set_creation_time`,
   `creation_time=`, `SetCreationTime`) replaces the time in the header, for example
-  by 0 (unknown) for files that must be equal byte for byte.
+  by 0 (unknown) for files that must be equal byte for byte. The Python functions
+  that write a file take `creation_time=` too, as do `BcsvColumns.WriteColumns`
+  (`creationTime:`) and the tools `csv2bcsv`, `parquet2bcsv` and `bcsvConvert`
+  (`--creation-time`).
 
 ---
 
@@ -323,6 +326,7 @@ the tool [`bcsvConvert`](../src/tools/CLI_TOOLS.md#bcsvconvert--convert-between-
 - Packets are copied as they are if the codecs, the level, the packet size and
   the column types stay the same; otherwise all rows are written again. Values
   never change.
+- The creation time stays, unless `creation_time` is given (`CreationTime` in C#).
 - Given header and footer metadata are merged into those of the input: a pair
   replaces that of its key. A key that the input has in the other section is
   refused. `drop_metadata` leaves the metadata of the input out, so the given

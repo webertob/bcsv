@@ -98,6 +98,14 @@ instead of changing `reader.Row`. A reader's row can still be passed to
 **`Writer::open()`** fails for unknown flag bits and impossible combinations,
 which 1.5 ignored.
 
+**Header bytes can no longer be patched or masked.** The header of a 1.6 file ends
+in a checksum that covers everything before it, the creation time included; a
+changed byte is an error. Programs that identify files by a hash write them with
+creation time 0 (unknown): `creation_time=0`, `setCreationTime(0)`,
+`--creation-time 0`. For `parquet_to_bcsv()` also pass `source_hash=False`
+(`--no-source-hash`) and keep the name of the input file, which is stored. Then
+equal data gives equal bytes; the hashes still change with a release of bcsv.
+
 **Tools in scripts**, as since 1.5.28: `bcsvRepair --in-place` without `--backup` refuses a repair
 that drops rows, `bcsvValidate` reads every row, and `bcsvTail` fails on damage.
 
@@ -112,8 +120,9 @@ bcsv-import-companion recordings/*.bcsv      # or the *.meta.json files
 ```
 
 The files become 1.6 files; upgrade their readers first. The companion must match
-its file in size, SHA-256 and number of rows, else the file stays as it is. The
-command does not delete companions.
+its file in size, SHA-256 and number of rows, and have no other keys than pybcsv
+1.5 wrote, else the file stays as it is. `--dry-run` says what would happen to
+each file, and writes nothing. The command does not delete companions.
 
 | In the companion | In the BCSV file |
 |---|---|

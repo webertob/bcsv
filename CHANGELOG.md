@@ -35,7 +35,8 @@ reads which file: [docs/MIGRATION_1.6.md](docs/MIGRATION_1.6.md). The format:
   `pybcsv.read_metadata_json`, `metadata_json_path`, the arguments
   `metadata2json`, `bcsv_hash` and `json2metadata`, and C#/Unity
   `BcsvMetadata.ReadCompanion`, `CompanionSuffix` and `CompanionPath` are
-  removed. Import old companions with `bcsv-import-companion`.
+  removed. Import old companions with `bcsv-import-companion` (`--dry-run` shows
+  what would happen; a companion with keys of its own is refused).
 - **`Writer::open()` refuses flags that no file can have**, before it touches an
   existing file (1.5 ignored unknown bits).
 - **Layouts accept only known column types.** `ColumnType` has three new values:
@@ -64,7 +65,8 @@ reads which file: [docs/MIGRATION_1.6.md](docs/MIGRATION_1.6.md). The format:
 - **Converting files:** `convertFile()`, `bcsv_convert_file()`,
   `pybcsv.convert_file()`, `BcsvFile.Convert` and the tool `bcsvConvert` write a
   file again with other codecs or metadata, as 1.6 or as a file that every 1.5
-  program reads. A file that is replaced keeps its permissions.
+  program reads. A file that is replaced keeps its permissions. Given metadata is
+  merged into that of the input; `drop_metadata` leaves the input's out.
   Without new codecs the data is copied, checked on a second thread
   ([speed](benchmark/BENCHMARK_REPORT_1.6.0.md#8-conversion)).
 - **Header checksum** and **compressed column names and types**. A damaged header
@@ -79,6 +81,11 @@ reads which file: [docs/MIGRATION_1.6.md](docs/MIGRATION_1.6.md). The format:
   `set_footer_metadata()`, `write_from_arrow(null_policy=)`,
   `bcsv_to_parquet(restore_nulls=True)`, `read_to_arrow(dictionary=True)`,
   `CsvReader.parse_error_count()`, `import_companion()`.
+- **Creation time** can be set for files that must be equal byte for byte (0 =
+  unknown): `creation_time=` of the Python functions that write or convert a file,
+  `--creation-time` of `csv2bcsv`, `parquet2bcsv` and `bcsvConvert`, the field
+  `creation_time` of the conversion options (C#, Unity: `CreationTime`) and
+  `BcsvColumns.WriteColumns(creationTime:)`.
 - **C#/Unity:** `BcsvMetadata`, `HasFooter`, `CreationTime`, `ParseErrorCount`,
   `BcsvRecorder.Metadata`; NuGet `BcsvLayout` has `RowDataSize`,
   `ColumnCountByType()` and the `GetColumn…` aliases of Unity.
@@ -111,6 +118,8 @@ reads which file: [docs/MIGRATION_1.6.md](docs/MIGRATION_1.6.md). The format:
 
 - Everything under [1.5.28](#1528---2027-01-01) is fixed in 1.6.0 too.
 - A footer of more than 4 GiB made an unreadable file; `close()` fails now.
+- **Python:** `read_columns()`, `read_to_arrow()`, `read_dataframe()` and
+  `read_polars()` say why a file cannot be opened.
 
 ---
 
