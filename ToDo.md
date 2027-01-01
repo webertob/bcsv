@@ -29,7 +29,11 @@ says so.
 - **Small floats in `BcsvRecorder` and `BcsvPlayer`**: there are no channels of
   these types.
 
-## 2.0.0 (reserved, nothing requires it)
+## 1.7.0 (the next feature lane; formerly `2.0.0-dev`, nothing requires it)
+
+The former `2.0.0-dev` work (unified `_u` C file API, standard LZ4-frame CSV,
+removal of the legacy `bcsv_csv_*` family) is rebased onto the 1.6.1 tag and
+becomes the basis of this lane (branch `1.7.0-dev`). Reserved items:
 
 - **Packet002, hybrid row-columnar packets**: transpose a packet to per-column
   chunks when it is flushed. Measured on transposed Delta002 output: 16 to 18 %

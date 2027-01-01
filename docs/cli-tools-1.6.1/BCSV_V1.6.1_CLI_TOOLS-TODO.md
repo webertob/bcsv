@@ -377,7 +377,7 @@ rules; tool `-` input/output; CRLF-free; tests on Linux and Windows.
 Decision point at WP5 completion: if the five tools and their gates are done and
 released as 1.6.1-rc, E7 ships in 1.6.2 or the minor after.
 
-### WP9 — `AsyncWriter` (library + pybcsv; confirmed 2027-01-01)
+### WP9 — `AsyncWriter` (library + pybcsv; confirmed 2027-01-01, **done**)
 
 | | |
 |---|---|
@@ -387,27 +387,28 @@ released as 1.6.1-rc, E7 ships in 1.6.2 or the minor after.
 
 Tasks:
 
-- [ ] Port part B of the `study/async-writer` prototype (bounded SPSC ring, one
+- [x] Port part B of the `study/async-writer` prototype (bounded SPSC ring, one
       worker thread driving an unchanged `Writer`, `queueRows == 0` pass-through,
       sticky worker errors); `Writer::flushAsync()` and the batch-codec race fix
       already shipped in 1.6.0.
-- [ ] Carry the 1.6.0 features: `setMetadata()` / `setCreationTime()` before
+- [x] Carry the 1.6.0 features: `setMetadata()` / `setCreationTime()` before
       `open()`, `setFooterMetadata()` before or during open (queued to the
       worker), codec aliases including `delta_sparse`, `detail::DEFAULT_WRITE_FLAGS`.
-- [ ] CMake `BCSV_ENABLE_ASYNC_WRITER` (default ON, defines
+- [x] CMake `BCSV_ENABLE_ASYNC_WRITER` (default ON, defines
       `BCSV_HAS_ASYNC_WRITER`) and the pybcsv compile definition.
-- [ ] pybcsv `AsyncWriter` binding with the `Writer` codec names, `metadata=`
+- [x] pybcsv `AsyncWriter` binding with the `Writer` codec names, `metadata=`
       and `creation_time=` on `open()`, `set_footer_metadata()`, and `_bcsv.pyi`
       stubs.
-- [ ] Tests: byte equivalence across codecs/levels/flags (with `creation_time=0`),
+- [x] Tests: byte equivalence across codecs/levels/flags (with `creation_time=0`),
       durability, disk full, oversized row, close under load, stalled FIFO,
       metadata/footer metadata; Python equivalence, error and GC tests; clean
-      under TSan.
+      under TSan (17 tests; full gtest 3041/3041 and pytest `test_async_writer.py`
+      green on 2027-01-01).
 
 **Done when:** files are byte-identical to synchronous `Writer` for the same
 inputs; all C++ and Python tests pass; TSan is clean; ADR and docs updated.
 
-### WP10 — Column-projected Delta002 decode (confirmed 2027-01-01)
+### WP10 — Column-projected Delta002 decode (confirmed 2027-01-01, **done**)
 
 | | |
 |---|---|
@@ -417,18 +418,19 @@ inputs; all C++ and Python tests pass; TSan is clean; ADR and docs updated.
 
 Tasks:
 
-- [ ] `setDecodeMask()` in `RowCodecDelta002` for `Layout` and `LayoutStatic`,
+- [x] `setDecodeMask()` in `RowCodecDelta002` for `Layout` and `LayoutStatic`,
       validating payload lengths of skipped columns; forwarding in
       `RowCodecDispatch`; `Reader::setDecodeMask()` (after `open()`, before the
       first `readNext()`).
-- [ ] Hook pybcsv `read_to_arrow(columns=...)` / `read_dataframe(columns=...)`
+- [x] Hook pybcsv `read_to_arrow(columns=...)` / `read_dataframe(columns=...)`
       (dynamic `Layout`, Delta002 only; other codecs fall back to full decode).
-- [ ] Tests: masked equals unmasked values on all column types, packets,
+- [x] Tests: masked equals unmasked values on all column types, packets,
       unchanged/empty strings, first row, damaged skipped lengths; mask-size
       errors; other codecs ignore the mask; `LayoutStatic` coverage; pybcsv
-      column selection.
+      column selection (5 C++ tests and 16 Python cases; TSan clean; full gtest
+      3041/3041 green on 2027-01-01).
 - [ ] Record the ec_repo measurement on the 1.6.0 baseline (optional; correctness
-      is the gate).
+      is the gate) — not run in this pass.
 
 **Done when:** outputs are identical to full decode, all row codecs remain
 correct, and the narrow slice adds no C/C#/Unity surface. Broader E6 (I/O

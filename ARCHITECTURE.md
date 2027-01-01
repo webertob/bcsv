@@ -182,4 +182,5 @@ exceptions, and optionally fixed-size buffers.
 ## Not decided yet
 
 A columnar packet layout ("Packet002"), a null type and the magic `BCS2` are
-reserved for 2.0.0. Open ideas are in [ToDo.md](ToDo.md).
+reserved for the next feature lane (1.7.0, formerly the 2.0.0 lane). Open ideas
+are in [ToDo.md](ToDo.md).
