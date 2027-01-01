@@ -109,12 +109,12 @@ reads which file: [docs/MIGRATION_1.6.md](docs/MIGRATION_1.6.md). The format:
 
 ### Fixed
 
-- Everything under [1.5.28](#1528---unreleased) is fixed in 1.6.0 too.
+- Everything under [1.5.28](#1528---2027-01-01) is fixed in 1.6.0 too.
 - A footer of more than 4 GiB made an unreadable file; `close()` fails now.
 
 ---
 
-## [1.5.28] - unreleased
+## [1.5.28] - 2027-01-01
 
 Fixes for defects found while 1.6.0 was developed. No change of the file format;
 the API stays compatible.
