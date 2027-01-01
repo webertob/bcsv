@@ -42,7 +42,7 @@ BRANCHES = ["master", "1.6.0-dev", "ci/1.6.0-w0", "ci/v1.6.0", "v1.6.0", "releas
 
 
 def load():
-    return {path.name: path.read_text() for path in WORKFLOWS.glob("*.y*ml")}
+    return {path.name: path.read_text(encoding="utf-8") for path in WORKFLOWS.glob("*.y*ml")}
 
 
 def filter_regex(pattern):

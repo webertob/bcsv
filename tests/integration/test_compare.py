@@ -78,6 +78,7 @@ def _assert_col_type(bcsv_path: Path, expected_type: str, tools) -> None:
         [str(tools["bcsvHeader"]), str(bcsv_path)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     for line in r.stdout.split("\n"):
         parts = line.split()
@@ -820,6 +821,6 @@ def test_an_output_that_cannot_be_opened_is_an_error(tools, tmp_path, args):
     target.mkdir()
     cmd = [str(tools[args[0]]), *args[1:]]
     cmd += [str(source), str(target), "-f"] if args[0] == "bcsvSampler" else ["-o", str(target), "-f"]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
     assert r.returncode != 0
     assert "Cannot open file for writing" in r.stderr

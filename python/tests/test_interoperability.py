@@ -76,14 +76,15 @@ class TestInteroperability(unittest.TestCase):
         result = subprocess.run(
             [self.bcsv2csv_exe, bcsv_file, csv_file],
             capture_output=True,
-            text=True
+            text=True,
+            encoding='utf-8'
         )
         
         self.assertEqual(result.returncode, 0, f"C++ reader failed: {result.stderr}")
         self.assertTrue(os.path.exists(csv_file))
         
         # Verify CSV content
-        with open(csv_file, 'r') as f:
+        with open(csv_file, 'r', encoding='utf-8') as f:
             csv_content = f.read().strip()
         
         expected_lines = [
@@ -131,14 +132,15 @@ class TestInteroperability(unittest.TestCase):
 3,Charlie,92.1,true
 4,Diana,98.7,false"""
         
-        with open(csv_file, 'w') as f:
+        with open(csv_file, 'w', encoding='utf-8') as f:
             f.write(csv_content)
         
         # Convert CSV to BCSV with C++
         result = subprocess.run(
             [self.csv2bcsv_exe, csv_file, bcsv_file],
             capture_output=True,
-            text=True
+            text=True,
+            encoding='utf-8'
         )
         
         self.assertEqual(result.returncode, 0, f"C++ writer failed: {result.stderr}")
@@ -213,7 +215,8 @@ class TestInteroperability(unittest.TestCase):
         result = subprocess.run(
             [self.bcsv2csv_exe, original_bcsv, csv_file],
             capture_output=True,
-            text=True
+            text=True,
+            encoding='utf-8'
         )
         self.assertEqual(result.returncode, 0, f"BCSV to CSV failed: {result.stderr}")
         
@@ -221,7 +224,8 @@ class TestInteroperability(unittest.TestCase):
         result = subprocess.run(
             [self.csv2bcsv_exe, csv_file, roundtrip_bcsv],
             capture_output=True,
-            text=True
+            text=True,
+            encoding='utf-8'
         )
         self.assertEqual(result.returncode, 0, f"CSV to BCSV failed: {result.stderr}")
         
@@ -272,13 +276,14 @@ class TestInteroperability(unittest.TestCase):
         result = subprocess.run(
             [self.bcsv2csv_exe, bcsv_file, csv_file],
             capture_output=True,
-            text=True
+            text=True,
+            encoding='utf-8'
         )
         
         self.assertEqual(result.returncode, 0, f"Large file conversion failed: {result.stderr}")
         
         # Verify CSV has correct number of lines (header + data)
-        with open(csv_file, 'r') as f:
+        with open(csv_file, 'r', encoding='utf-8') as f:
             csv_lines = f.readlines()
         
         self.assertEqual(len(csv_lines), 1001)  # 1 header + 1000 data rows
@@ -329,7 +334,8 @@ class TestInteroperability(unittest.TestCase):
         result = subprocess.run(
             [self.bcsv2csv_exe, bcsv_file, csv_file],
             capture_output=True,
-            text=True
+            text=True,
+            encoding='utf-8'
         )
         
         self.assertEqual(result.returncode, 0, f"Unicode conversion failed: {result.stderr}")

@@ -246,7 +246,8 @@ def test_command_line(pa, pq, files):
 
     def run(name, *args):
         code = f'from pybcsv.parquet_utils import {name}_cli; {name}_cli()'
-        return subprocess.run([sys.executable, '-c', code, *args], capture_output=True, text=True)
+        return subprocess.run([sys.executable, '-c', code, *args], capture_output=True, text=True,
+                              encoding='utf-8')
 
     assert run('parquet2bcsv', files.source, '-o', files.bcsv, '--null-policy', 'nan', '-v').returncode == 0
     assert run('bcsv2parquet', files.bcsv, '-o', files.back, '--restore-nulls').returncode == 0

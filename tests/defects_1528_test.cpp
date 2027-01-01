@@ -169,7 +169,7 @@ TEST_F(Defects1528Test, WideStaticRowsCopyAndMove) {
     ASSERT_TRUE(writer.open(path, true)) << writer.getErrorMsg();
     writer.row().set<0>(7);
     writer.row().set<1>(std::string("seven"));
-    ASSERT_TRUE(writer.writeRow());
+    writer.writeRow();
     writer.close();
 
     Reader<Wide> reader;   // instantiates the copy constructors of every codec

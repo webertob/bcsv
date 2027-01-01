@@ -132,10 +132,17 @@ static inline void bcsv_test_remove_dir(const char* path) {
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <random>
 #include <string>
 #include <system_error>
+#include <vector>
+#ifndef _WIN32
+#  include <sys/wait.h>
+#endif
 
 namespace bcsv_test {
 
@@ -211,6 +218,42 @@ public:
 private:
     std::filesystem::path path_;
 };
+
+#ifdef BCSV_TOOL_DIR   // BUILD_TOOLS=ON
+/// Path of a command-line tool of this build.
+inline std::string tool_path(const std::string& name) {
+#ifdef _WIN32
+    return (std::filesystem::path(BCSV_TOOL_DIR) / (name + ".exe")).string();
+#else
+    return (std::filesystem::path(BCSV_TOOL_DIR) / name).string();
+#endif
+}
+#endif
+
+struct ToolResult {
+    int exit_code = -1;   ///< -1: did not exit by itself
+    std::string out, err;
+};
+
+/// Runs a program. Arguments may hold spaces, but no quotes, `$` or `%`.
+inline ToolResult run_tool(const std::string& tool, const std::vector<std::string>& args) {
+    const ScopedTempDir dir("run_tool");
+    const std::string out = (dir.path() / "out").string(), err = (dir.path() / "err").string();
+    std::string cmd = "\"" + tool + "\"";
+    for (const std::string& arg : args) cmd += " \"" + arg + "\"";
+    cmd += " >\"" + out + "\" 2>\"" + err + "\"";
+#ifdef _WIN32
+    const int code = std::system(("\"" + cmd + "\"").c_str());   // cmd.exe strips one pair of quotes
+#else
+    const int status = std::system(cmd.c_str());
+    const int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#endif
+    const auto text = [](const std::string& path) {
+        std::ifstream file(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    return {code, text(out), text(err)};
+}
 
 /// Creates a unique temporary directory and switches the current directory to
 /// it for the lifetime of the object, restoring the original directory and

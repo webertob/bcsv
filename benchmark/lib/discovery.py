@@ -99,7 +99,8 @@ def discover_language_json(run_dir: Path, language: str) -> Path | None:
 
 def _git(root: Path, *args: str) -> str | None:
     try:
-        result = subprocess.run(["git", *args], cwd=str(root), capture_output=True, text=True, timeout=20)
+        result = subprocess.run(["git", *args], cwd=str(root), capture_output=True, text=True,
+                                encoding="utf-8", timeout=20)
     except (subprocess.TimeoutExpired, OSError):
         return None
     return result.stdout.strip() if result.returncode == 0 else None
