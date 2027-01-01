@@ -19,7 +19,9 @@
 #include <limits>
 #include <cstring>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
+#include <utility>
 
 // Include auto-generated version information.
 // Use angle-bracket form so the compiler searches -I paths (including
@@ -60,7 +62,23 @@
     #define BCSV_SELF_CONTAINED
 #endif
 
+// MSVC cannot compile std::tuple's copy and move constructors for a few hundred elements
+// (C1202). There the static row and its codecs copy element by element instead.
+#if defined(_MSC_VER) && !defined(__clang__)
+    #define BCSV_ELEMENTWISE_TUPLE_COPY
+#endif
+
 namespace bcsv {
+
+    namespace detail {
+        /// Assigns every element of one tuple to another; moves if the source is an rvalue.
+        template<typename Tuple, typename Source>
+        void assignElements(Tuple& destination, Source&& source) {
+            [&]<size_t... I>(std::index_sequence<I...>) {
+                ((std::get<I>(destination) = std::get<I>(std::forward<Source>(source))), ...);
+            }(std::make_index_sequence<std::tuple_size_v<Tuple>>{});
+        }
+    }
 
     // The wire format is written by memcpy of native integers and documented
     // as little-endian.  Until explicit byte-order conversion exists, refuse
