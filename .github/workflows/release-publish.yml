@@ -276,6 +276,7 @@ jobs:
           ```
         draft: false
         prerelease: false
+        make_latest: legacy   # by version and date: an older line's patch does not take over
     
     - name: Summary
       run: |

@@ -75,7 +75,7 @@ include/CLI11-2.6.2/  # Bundled CLI11 (tools only)
 src/tools/             # 12 CLI tools (csv2bcsv, bcsv2csv, bcsvHead/Tail/Header, bcsvSampler, bcsvGenerator, bcsvValidate, bcsvRepair, bcsvCast, bcsvCompare, bcsvConvert)
 src/shared/            # Shared test/benchmark datasets, validation/comparison helpers
 tests/                 # GTest suite (the .cpp listed in CMakeLists.txt and every .cpp in `v16/`) + C API tests (.c) + Python integration tests
-benchmark/             # Python orchestrator + benchmark executables + 1.5.26 report
+benchmark/             # Python orchestrator + benchmark executables + reports
 python/                # nanobind bindings + pandas/Polars/Parquet integration
 csharp/                # C# / NuGet bindings (P/Invoke)
 unity/                 # Unity bindings (same C# code in BCSV namespace)
@@ -102,7 +102,7 @@ examples/              # 11 C++ example programs
 
 ## Error Handling
 
-- I/O operations (`open`, `readNext`, `writeRow`): return `bool`, use `getErrorMsg()` for details
+- `open()` and `readNext()` return `bool` (details in `getErrorMsg()`); `writeRow()`, `flush()` and `close()` are `void` and throw
 - Logic errors (out-of-range, type mismatch): throw exceptions
 - Debug output: controlled by `DEBUG_OUTPUTS` constexpr in `definitions.h`
 
@@ -175,5 +175,5 @@ re-litigating settled decisions.
 - `src/tools/CLI_TOOLS.md` — all 12 CLI tools with options and examples
 - `tests/README.md` — test infrastructure details and current counts
 - `benchmark/README.md` — benchmark orchestrator and profiles;
-  `benchmark/BENCHMARK_REPORT_1.5.26.md` — current baseline report
+  `benchmark/BENCHMARK_REPORT_1.6.0.md` — current report, compared with 1.5.26
 - `ToDo.md` — open roadmap items (shipped work lives in `CHANGELOG.md`)
