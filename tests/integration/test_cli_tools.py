@@ -1703,6 +1703,24 @@ class TestFileModes:
         assert out.stat().st_mode & 0o777 == 0o640
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX file mode bits (umask, chmod)")
+def test_mode_of_new_and_replaced_files(tools, tmp_path):
+    """csv2bcsv and bcsvCast made their files private (0600) up to 1.5.27."""
+    csv_path = tmp_path / "m.csv"
+    csv_path.write_text("a\n1\n300\n")
+    plain = tmp_path / "plain"
+    plain.touch()                       # what the umask of this process gives
+    out, cast = tmp_path / "m.bcsv", tmp_path / "cast.bcsv"
+    run_tool(tools["csv2bcsv"], csv_path, out)
+    run_tool(tools["bcsvCast"], "--optimize", out, cast)
+    assert out.stat().st_mode == cast.stat().st_mode == plain.stat().st_mode
+    out.chmod(0o640)
+    run_tool(tools["bcsvCast"], "--static", "0=int64", "--in-place", out)
+    assert out.stat().st_mode & 0o777 == 0o640
+    run_tool(tools["csv2bcsv"], "-f", csv_path, out)
+    assert out.stat().st_mode & 0o777 == 0o640
+
+
 @pytest.mark.parametrize("tool,args", [("bcsvSampler", ["-c", "true", "-f"]), ("bcsv2csv", [])])
 def test_output_must_not_be_the_input(tools, tmp_path, tool, args):
     """Up to 1.5.27 the input was truncated while it was read."""

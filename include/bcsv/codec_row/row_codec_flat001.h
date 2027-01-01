@@ -59,12 +59,13 @@ public:
         if (this != &other) {
             // Acquire new guard before releasing old — strong exception safety.
             LayoutGuard newGuard = other.layout_ ? LayoutGuard(other.layout_->data()) : LayoutGuard();
+            std::vector<Cell> newCells = other.cells_;
             guard_.release();
             layout_ = other.layout_;
             wire_data_size_ = other.wire_data_size_;
             packed_offsets_ = other.packed_offsets_;
             offsets_ptr_ = other.offsets_ptr_;
-            cells_ = other.cells_;
+            cells_ = std::move(newCells);
             guard_ = std::move(newGuard);
         }
         return *this;

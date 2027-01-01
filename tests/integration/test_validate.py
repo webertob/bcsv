@@ -396,3 +396,17 @@ class TestDefects1528:
         run_tool(tools[tool], *args, files[1], *tolerance)
         r = run_tool(tools[tool], *args, files[2], *tolerance, check=False)
         assert r.returncode == 1
+
+    def test_creation_time_beyond_the_clock(self, tools, tmp_path, validate_data):
+        old = tmp_path / "old.bcsv"   # a 1.5 header has no checksum that the patch would break
+        run_tool(tools["bcsvConvert"], "--to", "1.5", validate_data["small_bcsv"], old)
+        data = bytearray(old.read_bytes())
+        path = tmp_path / "time.bcsv"
+        for seconds, text in ((10413792000, "2300-01-01 00:00:00 UTC"),
+                              (253402300799, "9999-12-31 23:59:59 UTC"),
+                              (2**47, "(out of range)"), (2**64 - 1, "(out of range)")):
+            data[4:12] = seconds.to_bytes(8, "little")
+            path.write_bytes(data)
+            r = run_tool(tools["bcsvValidate"], "-i", path)
+            created = next(line for line in r.stderr.splitlines() if line.startswith("Created:"))
+            assert text in created, seconds

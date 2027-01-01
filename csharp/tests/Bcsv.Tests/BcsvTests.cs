@@ -604,6 +604,19 @@ public class BcsvTests : IDisposable
         }
     }
 
+    [Fact]
+    public void ReadColumns_StringWithANul_KeepsEveryValueInItsRow()
+    {
+        // From the C++ writer, because C# cannot write a NUL: "a\0b", "x\xFFy", "z".
+        var path = TmpFile("nul.bcsv");
+        File.WriteAllBytes(path, Convert.FromBase64String(
+            "QkNTVsu7NWsAAAAAAQUcARAAAQAAAAEACwEAc1BLQ1QAAAAAAAAAAKQov7g4YAEDAGEAYjhgAQMAeP95KEAB" +
+            "AQB6/P///wFgSKlKlPnCQUJJRFgcAAAAAAAAAAAAAAAAAAAARUlEWCwAAAADAAAAAAAAALasVpcMVSuv"));
+
+        using var data = BcsvColumns.ReadColumns(path);
+        Assert.Equal(new[] { "a", "x\uFFFDy", "z" }, data.GetStringColumn(0));
+    }
+
     // 1.5.25: ReadColumns returns the rows the packets hold, not the footer's
     // count - a stream-mode file has no footer (it used to return 0 rows).
     [Theory]

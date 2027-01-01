@@ -91,6 +91,7 @@ def tools(bin_dir):
         "bcsvCompare",
         "bcsvCast",
         "bcsvRepair",
+        "bcsvConvert",
     ]
     result = {}
     missing = []

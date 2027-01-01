@@ -223,6 +223,21 @@ class TestReadArrowBatch(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_batch_larger_than_the_file(self):
+        """Memory is for the rows there are, not for batch_size."""
+        path = _tmp()
+        try:
+            pybcsv.write_from_arrow(path, _generate_table(3))
+            with pybcsv.ReaderDirectAccess() as r:
+                r.open(path)
+                # More than any host can allocate.
+                self.assertEqual(r.read_arrow_batch(0, 2**50).num_rows, 3)
+                self.assertEqual(r.read_arrow_batch(2, 2**50).num_rows, 1)
+                self.assertIsNone(r.read_arrow_batch(3, 2**50))
+                self.assertIsNone(r.read_arrow_batch(2**60, 2**50))
+        finally:
+            os.unlink(path)
+
     def test_file_row_count(self):
         path = _tmp()
         try:
