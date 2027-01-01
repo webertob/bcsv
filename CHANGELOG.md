@@ -10,7 +10,7 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [1.6.0] - unreleased
+## [1.6.0] - 2027-01-01
 
 A new file format, typed metadata, a row codec for wide files, zstd, small
 floats, and conversion between 1.6 and 1.5. How to upgrade, and which program

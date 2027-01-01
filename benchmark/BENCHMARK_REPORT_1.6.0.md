@@ -1,4 +1,6 @@
-# BCSV 1.6.0-rc.1 Benchmark Report
+# BCSV 1.6.0 Benchmark Report
+
+Measured on 1.6.0-rc.1.
 
 Compared with 1.5.26:
 

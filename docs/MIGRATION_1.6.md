@@ -15,7 +15,7 @@ The same holds for every language and tool of a release.
 | 1.2 | not supported² | refused | read |
 | 1.3, 1.4 | read | read | read |
 | 1.5 | read | read | read |
-| 1.6 | refused¹ | refused, names the version | read |
+| 1.6 | refused¹ | refused, names the version³ | read |
 | 1.6, converted [to 1.5](#going-back-to-15) | read | read | read |
 
 ¹ "Invalid magic number in BCSV header"; 1.5.0 to 1.5.13 only say that the file
@@ -23,6 +23,9 @@ cannot be opened. `bcsvRepair` of these releases refuses such a file and leaves 
 unchanged.
 
 ² Refused, except that some of them open with a wrong layout and no rows.
+
+³ Some of pybcsv's bulk readers of 1.5, such as `read_columns()`, only say
+"Failed to open file".
 
 A file of 1.0 or 1.1 has to be read with a release of that time and written again
 with 1.2 or later. Files written by a release candidate of 1.6.0 are not
@@ -32,8 +35,9 @@ Writers of 1.6 write only 1.6 files, also if they use no new feature.
 
 ## Order of the upgrade
 
-1. Update the programs that stay on 1.5 for now to 1.5.27 or later. They then say
-   which version a 1.6 file has, instead of "Invalid magic number".
+1. Update the programs that stay on 1.5 for now to 1.5.28. They then say which
+   version a 1.6 file has, instead of "Invalid magic number", and read interrupted
+   recordings.
 2. Upgrade every program that reads the files, and check it on your 1.5 files.
 3. Upgrade the writers.
 4. Old files need no conversion. Convert those that shall get metadata or other
@@ -41,8 +45,8 @@ Writers of 1.6 write only 1.6 files, also if they use no new feature.
    companions, [import them](#metajson-companions).
 
 Keep those programs below 1.6, or a routine update installs 1.6 and they write files the
-others cannot read: `pip install "pybcsv>=1.5.27,<1.6"`, NuGet `Version="[1.5.27,1.6.0)"`, the Unity
-package URL ending in `#v1.5.27-upm`. With CMake, `find_package(bcsv 1.5)` also accepts 1.6;
+others cannot read: `pip install "pybcsv>=1.5.28,<1.6"`, NuGet `Version="[1.5.28,1.6.0)"`, the Unity
+package URL ending in `#v1.5.28-upm`. With CMake, `find_package(bcsv 1.5)` also accepts 1.6;
 fetch a `v1.5` tag or check `bcsv_VERSION`.
 
 ## Going back to 1.5

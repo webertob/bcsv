@@ -5,7 +5,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://isocpp.org/)
-[![Version](https://img.shields.io/badge/version-1.6.0--rc.3-orange.svg)](VERSIONING.md)
+[![Version](https://img.shields.io/badge/version-1.6.0-orange.svg)](VERSIONING.md)
 
 > **Versioning:** Since v1.5.0, library version and file format version are **unified**.
 > A single version from [`VERSION.txt`](VERSION.txt) (verified against git tags at
@@ -240,7 +240,7 @@ BCSV requires **C++20** with full library support for `<span>`, `<bit>`, `<conce
 
 ## Project Status
 
-**Current Version:** v1.6.0-rc.3
+**Current Version:** v1.6.0
 
 New in 1.6: typed metadata in header and footer, the `delta_sparse` row codec,
 zstd packets, `FLOAT16` and `FLOAT8` columns, and conversion between 1.6 and 1.5
