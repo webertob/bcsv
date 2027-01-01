@@ -8,24 +8,25 @@ import hashlib
 import json
 import math
 import os
-import re
 import sys
 import time
 import warnings
-from typing import Dict, List, Optional, Set, Tuple, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 import pybcsv
+from .companion import SUFFIX as _COMPANION_SUFFIX
 
 # ---- Constants ----
 #
 # Type-mapping notes
 # ------------------
 # Parquet types without a 1:1 BCSV equivalent are widened or collapsed:
-#   • float16 / bfloat16  ->  BCSV FLOAT  (widened to IEEE 754 binary32)
+#   • bfloat16  ->  BCSV FLOAT  (widened to IEEE 754 binary32)
 #   • string / large_string  ->  BCSV STRING  (BCSV has no length distinction)
 
 
@@ -39,6 +40,7 @@ _FLAT_ARROW_TYPES = {
     pa.uint16(),
     pa.uint32(),
     pa.uint64(),
+    pa.float16(),
     pa.float32(),
     pa.float64(),
     pa.string(),
@@ -55,18 +57,15 @@ _ARROW_TO_BCSV = {
     pa.uint16(): pybcsv.ColumnType.UINT16,
     pa.uint32(): pybcsv.ColumnType.UINT32,
     pa.uint64(): pybcsv.ColumnType.UINT64,
+    pa.float16(): pybcsv.ColumnType.FLOAT16,
     pa.float32(): pybcsv.ColumnType.FLOAT,
     pa.float64(): pybcsv.ColumnType.DOUBLE,
     pa.string(): pybcsv.ColumnType.STRING,
     pa.large_string(): pybcsv.ColumnType.STRING,
 }
 
-_FP16_TYPES = {pa.float16()}
-try:
-    _FP16_TYPES.add(pa.bfloat16())
-except AttributeError:
-    # bfloat16 not available in this PyArrow build
-    pass
+# Empty where this PyArrow build has no bfloat16.
+_WIDENED_TYPES = {pa.bfloat16()} if hasattr(pa, "bfloat16") else set()
 
 # Maps BCSV types to Arrow for the unflatten path (BCSV -> Parquet).
 # BCSV STRING maps to Arrow string (not large_string) — the common case.
@@ -80,6 +79,9 @@ _BCSV_TO_ARROW = {
     pybcsv.ColumnType.UINT16: pa.uint16(),
     pybcsv.ColumnType.UINT32: pa.uint32(),
     pybcsv.ColumnType.UINT64: pa.uint64(),
+    pybcsv.ColumnType.FLOAT16: pa.float16(),
+    pybcsv.ColumnType.FLOAT8_E4M3: pa.float32(),   # Arrow has no 8-bit float
+    pybcsv.ColumnType.FLOAT8_E5M2: pa.float32(),
     pybcsv.ColumnType.FLOAT: pa.float32(),
     pybcsv.ColumnType.DOUBLE: pa.float64(),
     pybcsv.ColumnType.STRING: pa.string(),
@@ -112,7 +114,7 @@ def _collect_reserved_names(schema: pa.Schema) -> Set[str]:
     """Collect top-level flat column names that reserve dot-notation paths."""
     reserved: Set[str] = set()
     for field in schema:
-        if field.type in _FLAT_ARROW_TYPES or field.type in _FP16_TYPES:
+        if field.type in _FLAT_ARROW_TYPES or field.type in _WIDENED_TYPES:
             reserved.add(field.name)
     return reserved
 
@@ -160,8 +162,8 @@ def _flatten_node(
     _check_underscore_name(field.name)
     name = f"{path}.{field.name}" if path else field.name
 
-    if field.type in _FLAT_ARROW_TYPES or field.type in _FP16_TYPES:
-        actual_type = pa.float32() if field.type in _FP16_TYPES else field.type
+    if field.type in _FLAT_ARROW_TYPES or field.type in _WIDENED_TYPES:
+        actual_type = pa.float32() if field.type in _WIDENED_TYPES else field.type
         if name in reserved:
             c, d = _resolve_collision(name, actual_type, path, field.name, reserved)
             return [(c, d)]
@@ -194,10 +196,10 @@ def _flatten_node(
                     result.extend(_flatten_node(child, bracket, reserved, depth + 1))
             return result
 
-        if value_type not in _FLAT_ARROW_TYPES and value_type not in _FP16_TYPES:
+        if value_type not in _FLAT_ARROW_TYPES and value_type not in _WIDENED_TYPES:
             raise _unsupported_type_error(name, field.type)
 
-        widened_type = pa.float32() if value_type in _FP16_TYPES else value_type
+        widened_type = pa.float32() if value_type in _WIDENED_TYPES else value_type
         items = [(f"{name}[{i}]", widened_type) for i in range(list_size)]
         for n, _ in items:
             reserved.add(n)
@@ -220,9 +222,9 @@ def flatten_parquet_schema(schema: pa.Schema) -> List[Tuple[str, pa.DataType]]:
     reserved = _collect_reserved_names(schema)
     result: List[Tuple[str, pa.DataType]] = []
     for field in schema:
-        if field.type in _FLAT_ARROW_TYPES or field.type in _FP16_TYPES:
+        if field.type in _FLAT_ARROW_TYPES or field.type in _WIDENED_TYPES:
             _check_underscore_name(field.name)
-            actual_type = pa.float32() if field.type in _FP16_TYPES else field.type
+            actual_type = pa.float32() if field.type in _WIDENED_TYPES else field.type
             result.append((field.name, actual_type))
         else:
             _check_underscore_name(field.name)
@@ -265,9 +267,9 @@ def _extract_flat_array(batch: pa.RecordBatch, flat_name: str) -> pa.Array:
     """
     # Fast path: flat_name matches a literal column name (common for
     # pre-flattened Parquet files with dot-separated identifiers).
-    for i in range(len(batch.schema)):
-        if batch.schema.field(i).name == flat_name:
-            return batch.column(i)
+    col_idx = batch.schema.get_field_index(flat_name)
+    if col_idx >= 0:
+        return batch.column(col_idx)
 
     # Undo collision-escape underscores before navigating: a struct path whose
     # flattened name collided with a literal dotted column was escaped (e.g.
@@ -277,11 +279,7 @@ def _extract_flat_array(batch: pa.RecordBatch, flat_name: str) -> pa.Array:
     parts = _strip_escape_suffixes(_decompose_name(flat_name))
     root_name: str = parts[0]  # type: ignore[assignment]
 
-    col_idx = -1
-    for i in range(len(batch.schema)):
-        if batch.schema.field(i).name == root_name:
-            col_idx = i
-            break
+    col_idx = batch.schema.get_field_index(root_name)
     if col_idx < 0:
         raise ValueError(f"Column '{root_name}' not found in batch schema")
 
@@ -299,6 +297,19 @@ def _extract_flat_array(batch: pa.RecordBatch, flat_name: str) -> pa.Array:
         arr = pc.struct_field(arr, [index])
 
     return arr
+
+
+def _source_nullable(schema: pa.Schema, flat_name: str) -> bool:
+    """Whether the source field of a flat column, or a struct or list around it, is nullable."""
+    if schema.get_field_index(flat_name) >= 0:
+        return schema.field(flat_name).nullable
+    parts = _strip_escape_suffixes(_decompose_name(flat_name))
+    field = schema.field(parts[0])
+    nullable = field.nullable
+    for part in parts[1:]:
+        field = field.type.value_field if isinstance(part, int) else field.type.field(part)
+        nullable |= field.nullable
+    return nullable
 
 
 # ---- Name decomposition ----
@@ -359,11 +370,6 @@ def _render_path(parts: List[Union[str, int]]) -> str:
         else:
             out = f"{out}.{part}" if out else part
     return out
-
-
-def _find_flat_column(col_map: dict, lookup_key: str) -> Optional[pa.Array]:
-    """Look up a column in col_map by exact name."""
-    return col_map.get(lookup_key)
 
 
 # ---- Unflattening (BCSV -> Parquet) ----
@@ -530,19 +536,11 @@ def unflatten_batch(
     When called in a tight loop, pass `cached_schema` (pre-computed via
     unflatten_schema_to_arrow) to avoid rebuilding the schema on every batch.
     """
-    names = bcsv_layout.get_column_names()
-    types = bcsv_layout.get_column_types()
-
-    if cached_schema is not None:
-        target_schema = cached_schema
-    else:
-        arrow_types: List[pa.DataType] = []
-        for t in types:
-            if t in _BCSV_TO_ARROW:
-                arrow_types.append(_BCSV_TO_ARROW[t])
-            else:
-                raise ValueError(f"Cannot map BCSV type '{t.name.lower()}' to Arrow.")
-        target_schema = unflatten_schema_to_arrow(names, types)
+    target_schema = cached_schema
+    if target_schema is None:
+        target_schema = unflatten_schema_to_arrow(
+            bcsv_layout.get_column_names(), bcsv_layout.get_column_types()
+        )
 
     col_map: dict = {}
     for i in range(len(batch.schema)):
@@ -572,7 +570,7 @@ def _build_nested_array(
     if not pa.types.is_struct(field.type) and not pa.types.is_fixed_size_list(
         field.type
     ):
-        arr = _find_flat_column(col_map, lookup_key)
+        arr = col_map.get(lookup_key)
         if arr is not None:
             return arr
         raise ValueError(f"Cannot find array for column '{lookup_key}'")
@@ -592,7 +590,7 @@ def _build_nested_array(
                 # looking for a single column called 'parent[idx]'.
                 chunks.append(_build_nested_array(element_field, col_map, bracket))
                 continue
-            arr = _find_flat_column(col_map, bracket)
+            arr = col_map.get(bracket)
             if arr is not None:
                 chunks.append(arr)
             else:
@@ -658,7 +656,7 @@ def _flat_schema_to_bcsv_layout(
             raise ValueError(
                 f"Cannot map Parquet type '{arrow_type}' to BCSV for column "
                 f"'{name}'. Supported leaf types: bool, int8/16/32/64, "
-                "uint8/16/32/64, float32/64, string, large_string."
+                "uint8/16/32/64, float16/32/64, string, large_string."
             )
         layout.add_column(name, btype)
     return layout
@@ -700,6 +698,10 @@ def validate_parquet_schema(pf: pq.ParquetFile) -> None:
                 )
 
 
+def _first_null(col: pa.Array) -> int:
+    return pc.index(pc.is_null(col), True).as_py()
+
+
 def _check_nulls(batch: pa.RecordBatch, row_offset: int) -> None:
     """Raise ValueError on the first null in any column of the batch.
 
@@ -713,23 +715,16 @@ def _check_nulls(batch: pa.RecordBatch, row_offset: int) -> None:
             continue
 
         field_name = batch.schema.field(i).name
-        first_null = pc.index(pc.is_null(col), True).as_py()
-        location = (
-            f" at row {row_offset + first_null}"
-            if first_null is not None and first_null >= 0
-            else ""
-        )
         raise ValueError(
-            f"Null value detected in column '{field_name}'{location}. "
+            f"Null value detected in column '{field_name}' at row "
+            f"{row_offset + _first_null(col)}. "
             "BCSV does not support nulls. Filter before conversion."
         )
 
 
 NULL_POLICIES = ("reject", "nan", "zero")
 
-# Float types whose nulls "nan" may fill.  float16 is here because
-# flatten_parquet_schema widens it to BCSV FLOAT (see the type-mapping note at
-# the top of this module); the fill happens before that widening.
+# Float types whose nulls "nan" may fill.
 _FLOAT_ARROW_TYPES = (pa.float16(), pa.float32(), pa.float64())
 
 
@@ -750,6 +745,8 @@ def _apply_null_policy(
     batch: pa.RecordBatch, row_offset: int, policy: str
 ) -> Tuple[pa.RecordBatch, int]:
     """Enforce `policy` on the nulls in `batch`, returning (batch, filled_count).
+
+    `batch` is a RecordBatch or a Table. Also used by write_from_arrow().
 
     ``"reject"`` (default) is the historical behaviour: any null in any column
     raises.
@@ -787,15 +784,9 @@ def _apply_null_policy(
         if policy == "nan" and field.type not in _FLOAT_ARROW_TYPES:
             # Same message shape as _check_nulls, so the caller sees the same
             # column-and-row detail whichever policy refused.
-            first_null = pc.index(pc.is_null(col), True).as_py()
-            location = (
-                f" at row {row_offset + first_null}"
-                if first_null is not None and first_null >= 0
-                else ""
-            )
             raise ValueError(
-                f"Null value detected in column '{field.name}'{location}, of type "
-                f"{field.type}. null_policy='nan' fills nulls in float columns "
+                f"Null value detected in column '{field.name}' at row "
+                f"{row_offset + _first_null(col)}, of type {field.type}. null_policy='nan' fills nulls in float columns "
                 "only -- there is no NaN for this type. Use null_policy='zero' to "
                 "fill it with the BCSV default, or filter the column before "
                 "conversion."
@@ -809,249 +800,96 @@ def _apply_null_policy(
             if policy == "nan"
             else _zero_scalar(field.type)
         )
-        # Explicit fill rather than relying on write_batch's to_numpy(): an
-        # integer null that reaches that path becomes INT_MIN, not 0.
         columns[i] = pc.fill_null(col, fill)
 
     if columns is None:
         return batch, 0
-    return pa.RecordBatch.from_arrays(columns, schema=batch.schema), filled
+    return type(batch).from_arrays(columns, schema=batch.schema), filled
 
 
-# ---- File-level metadata JSON companion (R2) ----
+# ---- Metadata ----
 
-METADATA_JSON_SUFFIX = ".meta.json"
-METADATA_JSON_VERSION = 1
-
-# pyarrow stores its own serialised Arrow schema under this key in the Parquet
-# footer.  It is an implementation detail, not user metadata: copying it into
-# the JSON would bloat the file and re-stamping it on the way back would
-# describe the wrong schema.
+# pyarrow keeps its own data under these keys. It describes the Parquet file, not the measurement.
 _ARROW_INTERNAL_METADATA_KEYS = {b"ARROW:schema", b"pandas"}
 
 
-def metadata_json_path(bcsv_path: str) -> str:
-    """Path of the metadata JSON companion belonging to `bcsv_path`."""
-    return bcsv_path + METADATA_JSON_SUFFIX
-
-
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-
-
-def _file_sha256(path: str, chunk: int = 1 << 20) -> str:
-    h = hashlib.sha256()
+def _file_sha256(path: str) -> str:
     with open(path, "rb") as fh:
-        for block in iter(lambda: fh.read(chunk), b""):
-            h.update(block)
-    return h.hexdigest()
+        return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
-def _parquet_key_value_metadata(pf: pq.ParquetFile) -> Dict[str, str]:
+def _parquet_key_value_metadata(pf: pq.ParquetFile) -> Dict[str, Union[str, bytes]]:
     """File-level key/value metadata of `pf`, minus pyarrow's internal keys."""
-    raw = pf.metadata.metadata or {}
-    out = {}
-    for key, value in raw.items():
+    out: Dict[str, Union[str, bytes]] = {}
+    for key, value in (pf.metadata.metadata or {}).items():
         if key in _ARROW_INTERNAL_METADATA_KEYS:
             continue
-        try:
-            out[key.decode("utf-8")] = value.decode("utf-8")
-        except UnicodeDecodeError:
-            warnings.warn(
-                f"Skipping non-UTF-8 Parquet metadata key {key!r}; it cannot be "
-                "represented in the metadata JSON.",
-                stacklevel=2,
+        name = key.decode("utf-8", "replace")
+        if name.startswith("bcsv.") or name.encode("utf-8") != key:
+            raise ValueError(
+                f"The Parquet metadata key {key!r} cannot be stored in a BCSV file: keys are UTF-8 "
+                "and 'bcsv.' is reserved. Pass metadata= (CLI: --no-metadata) to replace the "
+                "metadata of the source."
             )
+        try:
+            out[name] = value.decode("utf-8")
+        except UnicodeDecodeError:
+            out[name] = value
     return out
 
 
-def read_metadata_json(
-    bcsv_path: str, expected_rows: Optional[int] = None
-) -> Optional[Dict[str, str]]:
-    """Read the key/value metadata JSON for `bcsv_path`, or None if absent.
+def _to_parquet_value(value: Any) -> bytes:
+    """Parquet metadata is untyped: str and bytes stay as they are, anything else becomes JSON text."""
+    if isinstance(value, bytes):
+        return value
+    return (value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)).encode("utf-8")
 
-    Returns only the document's ``key_value_metadata`` object -- the pairs
-    copied verbatim out of the source Parquet file's footer.  The document
-    level around it (``metadata_json_version``, ``source_path``,
-    ``source_sha256``, ``bcsv_sha256``, ``bcsv_bytes``, ``bcsv_rows``) is what
-    `parquet_to_bcsv` recorded about its own conversion; it is consumed by the
-    binding check and is *not* returned.  Read the JSON directly if you need it.
 
-    The two levels share one namespace with nothing to keep them apart, so a
-    key here does not necessarily mean what the same key means one level up.
-    ``source_sha256`` is the case that bites: at the document level it is the
-    digest of the **Parquet input** to this conversion, while a pipeline whose
-    earlier stage stamped its own ``source_sha256`` into the Parquet footer
-    puts a second, different digest under that name inside
-    ``key_value_metadata`` -- two different links of the same chain, one name.
-    ``source_path``, ``bcsv_sha256``, ``bcsv_bytes``, ``bcsv_rows`` and
-    ``metadata_json_version`` collide the same way.
-
-    Raises ValueError if the file exists but is unreadable, or if it does not
-    belong to `bcsv_path`.  Both are refusals on purpose: a provenance record
-    that is silently skipped, or silently applied to the wrong data, is worse
-    than no provenance record at all.
-
-    Args:
-        expected_rows: Row count of the BCSV file, when the caller already
-            knows it.  Checked against the recorded count if both are present.
-    """
-    path = metadata_json_path(bcsv_path)
-    if not os.path.exists(path):
-        return None
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            doc = json.load(fh)
-        meta = doc["key_value_metadata"]
-        if not isinstance(meta, dict):
-            raise TypeError("key_value_metadata is not an object")
-    except (json.JSONDecodeError, KeyError, TypeError, OSError) as exc:
+def _columns_to_restore(
+    reader: pybcsv.ReaderDirectAccess, names: List[str], types: List[pybcsv.ColumnType]
+) -> Set[str]:
+    """The columns in which every NaN was a null in the source. Raises where that is not certain."""
+    policy = reader.header_metadata().get("bcsv.provenance.null_policy")
+    if policy is None:
         raise ValueError(
-            f"Metadata JSON '{path}' exists but could not be read: {exc}. "
-            "Delete it or pass json2metadata=False to ignore it."
-        ) from exc
-
-    _verify_metadata_json_binds_to(doc, path, bcsv_path, expected_rows)
-    return {str(k): str(v) for k, v in meta.items()}
-
-
-def _binding_int(doc: dict, key: str, path: str) -> Optional[int]:
-    """Read an integral binding field, refusing a malformed one.
-
-    A field that is present but not a non-negative integer is a corrupt
-    document, not an absent field: skipping it would silently drop the very
-    check the caller is relying on.
-    """
-    if key not in doc or doc[key] is None:
-        return None
-    value = doc[key]
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(
-            f"Metadata JSON '{path}': '{key}' is {value!r}, not a number."
+            "Cannot restore nulls: the file does not record how nulls were converted. "
+            "parquet_to_bcsv() records it since 1.6."
         )
-    if value != int(value) or value < 0:
-        raise ValueError(
-            f"Metadata JSON '{path}': '{key}' is {value!r}, not a non-negative "
-            "integer."
-        )
-    return int(value)
-
-
-def _verify_metadata_json_binds_to(
-    doc: dict, path: str, bcsv_path: str, expected_rows: Optional[int]
-) -> None:
-    """Refuse a metadata JSON that does not describe this BCSV file.
-
-    The JSON is addressed only by path, so a document left behind by an earlier
-    conversion to the same output name would otherwise be applied to unrelated
-    data -- stamping it with someone else's provenance.
-
-    `bcsv_sha256` is the identity check and is written by default.  `bcsv_bytes`
-    and `bcsv_rows` are cheap pre-checks that fail faster and with a clearer
-    message; on their own they are only a *heuristic* -- two unrelated
-    recordings of the same shape can share a size and a row count -- so when the
-    digest is absent (``bcsv_hash=False``) that is what the guarantee degrades
-    to, and the error message says so.
-    """
-    recorded_bytes = _binding_int(doc, "bcsv_bytes", path)
-    file_exists = os.path.exists(bcsv_path)
-    if recorded_bytes is not None and file_exists:
-        actual = os.path.getsize(bcsv_path)
-        if actual != recorded_bytes:
-            raise ValueError(
-                f"Metadata JSON '{path}' does not describe '{bcsv_path}': it "
-                f"records a {recorded_bytes}-byte file, but that file is "
-                f"{actual} bytes. It is most likely left over from an earlier "
-                "conversion to the same output name. Delete it, regenerate it, "
-                "or pass json2metadata=False."
-            )
-
-    recorded_rows = _binding_int(doc, "bcsv_rows", path)
-    if (
-        recorded_rows is not None
-        and expected_rows is not None
-        and recorded_rows != expected_rows
-    ):
-        raise ValueError(
-            f"Metadata JSON '{path}' does not describe '{bcsv_path}': it "
-            f"records {recorded_rows} rows, but the file holds {expected_rows}. "
-            "It is most likely left over from an earlier conversion to the same "
-            "output name. Delete it, regenerate it, or pass json2metadata=False."
-        )
-
-    recorded_digest = doc.get("bcsv_sha256")
-    if recorded_digest is None:
-        return
-    if not isinstance(recorded_digest, str) or not _SHA256_RE.match(recorded_digest):
-        raise ValueError(
-            f"Metadata JSON '{path}': 'bcsv_sha256' is {recorded_digest!r}, not a "
-            "SHA-256 hex digest."
-        )
-    if not file_exists:
-        return
-    actual_digest = _file_sha256(bcsv_path)
-    if actual_digest != recorded_digest:
-        raise ValueError(
-            f"Metadata JSON '{path}' does not describe '{bcsv_path}': the file's "
-            f"SHA-256 is {actual_digest}, but the document records "
-            f"{recorded_digest}. The provenance in it belongs to different data. "
-            "Delete it, regenerate it, or pass json2metadata=False."
-        )
-
-
-def _write_metadata_json(
-    bcsv_path: str,
-    source_path: str,
-    metadata: Dict[str, str],
-    source_hash: bool,
-    rows: int,
-    bcsv_hash: bool = True,
-) -> str:
-    # `metadata` goes in under `key_value_metadata` untouched, so a key it
-    # carries can share a name with one of the document-level fields written
-    # here without either shadowing the other -- they sit at different levels.
-    # `source_sha256` is the one that has actually confused consumers: this
-    # one is the digest of `source_path`, the Parquet input, while an upstream
-    # stage that stamped `source_sha256` into that Parquet's footer leaves a
-    # different digest under the same name one level down.  Documented on
-    # `read_metadata_json` and on the C#/Unity `BcsvMetadata`; the collision
-    # rule belongs to E12, which replaces this document with an in-format
-    # metadata section.
-    doc = {
-        "metadata_json_version": METADATA_JSON_VERSION,
-        "source_path": os.path.basename(source_path),
-        "source_sha256": _file_sha256(source_path) if source_hash else None,
-        # Binds this document to the BCSV file beside it -- see
-        # _verify_metadata_json_binds_to.  The digest is the identity check;
-        # size and row count are cheap pre-checks, and are only a heuristic on
-        # their own.
-        "bcsv_sha256": _file_sha256(bcsv_path) if bcsv_hash else None,
-        "bcsv_bytes": os.path.getsize(bcsv_path),
-        "bcsv_rows": rows,
-        "key_value_metadata": metadata,
+    attributes = reader.column_metadata()
+    nans = {
+        name: 0 for name in names if attributes.get(name, {}).get("source_nullable")
     }
-    path = metadata_json_path(bcsv_path)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(doc, fh, indent=2, sort_keys=True)
-        fh.write("\n")
-    return path
-
-
-def _discard_stale_metadata_json(bcsv_path: str) -> None:
-    """Remove a metadata JSON left over from an earlier conversion.
-
-    Called whenever the BCSV file is (re)written without a new one: the old
-    document describes data that no longer exists at this path.
-    """
-    path = metadata_json_path(bcsv_path)
-    if os.path.exists(path):
-        try:
-            os.remove(path)
-        except OSError as exc:
-            warnings.warn(
-                f"Could not remove stale metadata JSON '{path}': {exc}. It now "
-                "describes different data; delete it by hand.",
-                stacklevel=3,
+    if nans and policy != "nan":
+        column = max(nans, key=lambda name: attributes[name].get("nulls_filled", 0))
+        raise ValueError(
+            f"Cannot restore the nulls of column '{column}': the file was "
+            f"converted with null_policy='{policy}', not 'nan'."
+        )
+    floats = [
+        n for n, t in zip(names, types) if n in nans and _BCSV_TO_ARROW[t] in _FLOAT_ARROW_TYPES
+    ]
+    if floats:
+        for batch in pybcsv.iter_arrow_batches(reader, columns=floats):
+            for name, column in zip(floats, batch.columns):
+                nans[name] += int(np.isnan(column.to_numpy(zero_copy_only=False)).sum())
+    for name, count in nans.items():
+        filled = attributes[name].get("nulls_filled", 0)
+        if count != filled:
+            raise ValueError(
+                f"Cannot restore the nulls of column '{name}': it holds {count} NaN, but the file "
+                f"records {filled} filled null(s), so it is unknown which NaN was a null."
             )
+    return {name for name in floats if nans[name]}
+
+
+def _restore_nulls(batch: pa.RecordBatch, names: Set[str]) -> pa.RecordBatch:
+    columns, fields = list(batch.columns), list(batch.schema)
+    for i, field in enumerate(fields):
+        if field.name in names:
+            values = columns[i].to_numpy(zero_copy_only=False)
+            columns[i] = pa.array(values, type=field.type, mask=np.isnan(values))
+            fields[i] = field.with_nullable(True)
+    return pa.RecordBatch.from_arrays(columns, schema=pa.schema(fields))
 
 
 # ---- Selection & helpers ----
@@ -1115,28 +953,32 @@ def _flat_arrow_schema(names: List[str], types: List[pybcsv.ColumnType]) -> pa.S
     return pa.schema(fields)
 
 
+_FILE_CODECS = ("packet_lz4_batch", "packet_zstd_batch", "packet_lz4", "packet", "stream_lz4", "stream")
+
+
 def _resolve_codec_flags(
     file_codec: str, compression_level: int
 ) -> Tuple[pybcsv.FileFlags, int]:
     """Map --file-codec + --compression-level to (FileFlags, effective_level)."""
     F = pybcsv.FileFlags
-    valid = ("packet_lz4_batch", "packet_lz4", "packet", "stream_lz4", "stream")
-    if file_codec not in valid:
+    if file_codec not in _FILE_CODECS:
         raise ValueError(
-            f"Unknown --file-codec: {file_codec}. Valid: {', '.join(valid)}"
+            f"Unknown --file-codec: {file_codec}. Valid: {', '.join(_FILE_CODECS)}"
         )
 
-    has_lz4 = file_codec in ("packet_lz4_batch", "packet_lz4", "stream_lz4")
-    has_batch = file_codec == "packet_lz4_batch"
+    compressed = file_codec not in ("packet", "stream")
+    has_batch = file_codec in ("packet_lz4_batch", "packet_zstd_batch")
     is_stream = file_codec in ("stream_lz4", "stream")
 
     flags = F.NONE
     if has_batch:
         flags = F(int(flags) | int(F.BATCH_COMPRESS))
+    if file_codec == "packet_zstd_batch":
+        flags = F(int(flags) | int(F.ZSTD_COMPRESS))
     if is_stream:
         flags = F(int(flags) | int(F.STREAM_MODE))
 
-    effective_level = compression_level if has_lz4 else 0
+    effective_level = compression_level if compressed else 0
     return flags, effective_level
 
 
@@ -1156,9 +998,9 @@ def parquet_to_bcsv(
     benchmark: bool = False,
     json_output: bool = False,
     null_policy: str = "reject",
-    metadata2json: bool = True,
     source_hash: bool = True,
-    bcsv_hash: bool = True,
+    metadata: Optional[Dict[str, Any]] = None,
+    creation_time: Optional[int] = None,
 ) -> dict:
     """Convert a Parquet file to BCSV with streaming batches.
 
@@ -1187,23 +1029,20 @@ def parquet_to_bcsv(
             zero is indistinguishable from a measured zero.  Prefer ``"nan"``
             for float columns, and reach for ``"zero"`` only when a downstream
             consumer genuinely treats 0/False/"" as "absent".
-        metadata2json: Write the source's file-level Parquet key/value metadata
-            to ``<output_path>.meta.json`` so ``bcsv_to_parquet`` can restore
-            it.  BCSV's header has no key/value section of its own (see R2 in
-            docs/INTEROPERABILITY.md).  Set False to suppress the file
-            entirely; the ``.bcsv`` itself does not depend on it.
-        source_hash: Include the source Parquet file's SHA-256 in the metadata
-            JSON, as a record of where the data came from.  Set False to skip
-            hashing multi-GB inputs.
-        bcsv_hash: Include the *output* BCSV file's SHA-256, which is what binds
-            the document to the file beside it -- ``bcsv_to_parquet`` refuses a
-            document whose digest does not match. Set False to skip the extra
-            read pass; the binding then degrades to a size and row-count
-            heuristic, which two recordings of the same shape can both satisfy.
+        source_hash: Record the SHA-256 of the Parquet file as
+            ``bcsv.provenance.source_sha256``.  Set False to save reading a big
+            input twice.
+        metadata: Metadata for the header of the BCSV file.  Default: the
+            file-level key/value pairs of the Parquet file; given pairs replace
+            them.  File name, converter, null policy and the nullability of each
+            column are recorded in any case, and the number of filled nulls in
+            the footer, which stream codecs do not have.
+        creation_time: Seconds since 1970 for the header, 0 = unknown; None:
+            now.  With 0 and source_hash=False, equal data from a file of the
+            same name gives equal bytes (with one release of bcsv).
 
     Returns:
-        dict with ``rows``, ``elapsed_s``, ``nulls_filled`` and
-        ``metadata_json`` (its path, or None if none was written).
+        dict with ``rows``, ``elapsed_s`` and ``nulls_filled``.
     """
     if null_policy not in NULL_POLICIES:
         raise ValueError(
@@ -1220,7 +1059,8 @@ def parquet_to_bcsv(
 
     validate_parquet_schema(pf)
 
-    flat_schema = flatten_parquet_schema(pf.schema_arrow)
+    source_schema = pf.schema_arrow  # a property that builds the schema each time
+    flat_schema = flatten_parquet_schema(source_schema)
     flat_arrow_schema = pa.schema(flat_schema)
     bcsv_layout = _flat_schema_to_bcsv_layout(flat_schema)
 
@@ -1228,6 +1068,20 @@ def parquet_to_bcsv(
     total_rows = 0
     rg_count = pf.metadata.num_row_groups
     flags, effective_level = _resolve_codec_flags(file_codec, compression_level)
+
+    header: Dict[str, Any] = {
+        "bcsv.provenance.source_path": os.path.basename(input_path).encode("utf-8", "replace").decode(),
+        "bcsv.provenance.converter": f"pybcsv {pybcsv.__version__}",
+        "bcsv.provenance.null_policy": null_policy,
+    }
+    for i, (name, _) in enumerate(flat_schema):
+        header[f"bcsv.col.{i}.source_nullable"] = _source_nullable(source_schema, name)
+    if metadata is None:
+        metadata = _parquet_key_value_metadata(pf)
+    if twice := header.keys() & metadata.keys():
+        raise ValueError(f"metadata: '{min(twice)}' is set by parquet_to_bcsv()")
+    if source_hash:
+        header["bcsv.provenance.source_sha256"] = _file_sha256(input_path)
 
     # Stream-mode files carry no packets, so ReaderDirectAccess.read(index) fails
     # on them.  Warn rather than refuse -- sequential-only output is a legitimate
@@ -1249,7 +1103,7 @@ def parquet_to_bcsv(
             file=sys.stderr,
         )
 
-    nulls_filled = 0
+    nulls_filled: Dict[str, int] = {}
     with pybcsv.Writer(bcsv_layout, row_codec) as writer:
         writer.open(
             output_path,
@@ -1257,26 +1111,21 @@ def parquet_to_bcsv(
             compression_level=effective_level,
             block_size_kb=packet_size_kb,
             flags=flags,
+            metadata={**header, **metadata},
+            creation_time=creation_time,
         )
         for batch in pf.iter_batches(batch_size=chunk_size):
             flat = flatten_batch(batch, flat_schema, flat_arrow_schema)
-            flat, filled = _apply_null_policy(flat, total_rows, null_policy)
-            nulls_filled += filled
+            for i, column in enumerate(flat.columns):
+                if column.null_count:
+                    key = f"bcsv.col.{i}.nulls_filled"
+                    nulls_filled[key] = nulls_filled.get(key, 0) + column.null_count
+            flat, _ = _apply_null_policy(flat, total_rows, null_policy)
             writer.write_batch(flat)
             total_rows += len(flat)
-            del batch, filled, flat
-
-    metadata_json_written = None
-    kv = _parquet_key_value_metadata(pf) if metadata2json else {}
-    if kv:
-        metadata_json_written = _write_metadata_json(
-            output_path, input_path, kv, source_hash, total_rows, bcsv_hash
-        )
-    else:
-        # The BCSV file was just (re)written; any metadata JSON sitting at this
-        # path describes data that no longer exists here.  Leaving it would let
-        # bcsv_to_parquet stamp this file with someone else's provenance.
-        _discard_stale_metadata_json(output_path)
+            del batch, flat
+        if nulls_filled and file_codec not in ("stream", "stream_lz4"):
+            writer.set_footer_metadata(nulls_filled)
 
     elapsed = time.monotonic() - t0
     _emit_benchmark(benchmark, json_output, total_rows, elapsed)
@@ -1285,19 +1134,16 @@ def parquet_to_bcsv(
         if nulls_filled:
             what = "NaN" if null_policy == "nan" else "the BCSV default (0/False/\"\")"
             print(
-                f"Filled {nulls_filled} null(s) with {what} "
+                f"Filled {sum(nulls_filled.values())} null(s) with {what} "
                 f"(null_policy='{null_policy}')",
                 file=sys.stderr,
             )
-        if metadata_json_written:
-            print(f"Metadata JSON written: {metadata_json_written}", file=sys.stderr)
         print(f"Output written: {output_path}", file=sys.stderr)
 
     return {
         "rows": total_rows,
         "elapsed_s": round(elapsed, 4),
-        "nulls_filled": nulls_filled,
-        "metadata_json": metadata_json_written,
+        "nulls_filled": sum(nulls_filled.values()),
     }
 
 
@@ -1314,19 +1160,22 @@ def bcsv_to_parquet(
     verbose: bool = False,
     benchmark: bool = False,
     json_output: bool = False,
-    json2metadata: bool = True,
-    metadata: Optional[Dict[str, str]] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+    restore_nulls: bool = False,
 ) -> dict:
     """Convert a BCSV file to Parquet with streaming batches.
 
     Args:
-        json2metadata: Restore file-level key/value metadata from
-            ``<input_path>.meta.json`` if it exists, stamping it into the output
-            Parquet footer.  See ``parquet_to_bcsv(metadata2json=...)``.  The
-            file is optional: if it is absent the conversion proceeds and the
-            output simply carries no key/value metadata.
-        metadata: Explicit key/value metadata for the output footer.  Takes
-            precedence over the metadata JSON.
+        metadata: File-level key/value pairs for the Parquet file.  Default: the
+            metadata of the BCSV file without the reserved ``bcsv.*`` keys, i.e.
+            without column attributes and provenance; given pairs replace it.
+            ``str`` and ``bytes`` are written as they are, other types as JSON
+            text, because Parquet does not know types here.
+        restore_nulls: Turn NaN back into null in the columns that were nullable
+            in the source of ``parquet_to_bcsv``.  This is only done if
+            null_policy was ``"nan"`` and each of these columns still holds as
+            many NaNs as nulls were filled; otherwise ValueError names the
+            column.  Needs an extra pass over these columns.
     """
     if not force and os.path.exists(output_path):
         raise FileExistsError(
@@ -1335,109 +1184,73 @@ def bcsv_to_parquet(
 
     t0 = time.monotonic()
 
-    # Deferred until the row count is known, so the metadata JSON can be checked
-    # against the file it claims to describe.
-    kv_metadata = metadata
-
-    da = pybcsv.ReaderDirectAccess()
-    da.open(input_path)
-    bcsv_layout = da.layout()
-    total_rows = da.row_count()
-    da.close()
-
-    if kv_metadata is None and json2metadata:
-        kv_metadata = read_metadata_json(input_path, expected_rows=total_rows)
-
-    col_names, col_types, slice_start, slice_end = _parse_selection(
-        bcsv_layout, total_rows, columns, row_slice
-    )
-
-    if row_slice and total_rows == 0:
-        raise ValueError(
-            "Cannot apply --slice: the file has no rows."
-        )
-
-    arrow_schema = (
-        unflatten_schema_to_arrow(col_names, col_types)
-        if unflatten
-        else _flat_arrow_schema(col_names, col_types)
-    )
-
-    # Pre-compute subset layout + cached Arrow schema once (outside the batch loop)
-    subset_layout: Optional[pybcsv.Layout] = None
-    unflatten_schema: Optional[pa.Schema] = None
-    if unflatten:
-        if col_names and col_names != list(bcsv_layout.get_column_names()):
-            # Build the subset layout in the user-requested column order (col_names),
-            # NOT file order — otherwise the streamed output and the empty-file
-            # fallback (which uses arrow_schema, built from col_names) disagree, and
-            # a requested reordering is silently ignored.
-            type_by_name = dict(
-                zip(
-                    bcsv_layout.get_column_names(),
-                    bcsv_layout.get_column_types(),
-                )
-            )
-            subset_layout = pybcsv.Layout()
-            for n in col_names:
-                subset_layout.add_column(n, type_by_name[n])
-        else:
-            subset_layout = bcsv_layout
-        layout_names = list(subset_layout.get_column_names())
-        layout_types = list(subset_layout.get_column_types())
-        unflatten_schema = unflatten_schema_to_arrow(layout_names, layout_types)
-
     total_written = 0
-    rows_to_write: Optional[int] = (
-        (slice_end - slice_start) if slice_end is not None else None
-    )
     pq_writer: Optional[pq.ParquetWriter] = None
 
-    if verbose:
-        col_desc = ", ".join(col_names[:5]) + (
-            f" ... ({len(col_names)} total)" if len(col_names) > 5 else ""
-        )
-        print(
-            f"Converting {total_rows} rows, "
-            f"slice={'all' if not row_slice else row_slice}, "
-            f"columns=[{col_desc}]",
-            file=sys.stderr,
-        )
-
     def _create_writer(schema: pa.Schema) -> pq.ParquetWriter:
-        if kv_metadata:
-            # Merge onto whatever pyarrow already put there (ARROW:schema), so
-            # the restored pairs join the footer rather than replacing it.
-            merged = dict(schema.metadata or {})
-            merged.update(
-                {k.encode("utf-8"): v.encode("utf-8") for k, v in kv_metadata.items()}
-            )
-            schema = schema.with_metadata(merged)
+        # Merge onto whatever pyarrow already put there (ARROW:schema).
+        merged = dict(schema.metadata or {})
+        merged.update({k.encode("utf-8"): _to_parquet_value(v) for k, v in metadata.items()})
         return pq.ParquetWriter(
-            output_path,
-            schema,
-            compression=parquet_compression,
+            output_path, schema.with_metadata(merged), compression=parquet_compression
         )
 
     with pybcsv.ReaderDirectAccess() as reader:
         reader.open(input_path)
-        gen = pybcsv.iter_arrow_batches(
-            reader,
-            columns=col_names,
-            batch_size=chunk_size,
-            start_row=slice_start,
+        bcsv_layout = reader.layout()
+        total_rows = reader.row_count()
+        if metadata is None:
+            metadata = reader.metadata()
+            if (
+                os.path.exists(f"{input_path}{_COMPANION_SUFFIX}")
+                and "bcsv.provenance.source_path" not in reader.header_metadata()
+            ):
+                warnings.warn(
+                    f"The metadata in '{input_path}{_COMPANION_SUFFIX}' is not read any more. "
+                    f"Run 'bcsv-import-companion {input_path}' once to move it into the BCSV file.",
+                    stacklevel=2,
+                )
+
+        col_names, col_types, slice_start, slice_end = _parse_selection(
+            bcsv_layout, total_rows, columns, row_slice
         )
 
-        for batch in gen:
+        if row_slice and total_rows == 0:
+            raise ValueError(
+                "Cannot apply --slice: the file has no rows."
+            )
+
+        arrow_schema = (
+            unflatten_schema_to_arrow(col_names, col_types)
+            if unflatten
+            else _flat_arrow_schema(col_names, col_types)
+        )
+        rows_to_write: Optional[int] = (
+            (slice_end - slice_start) if slice_end is not None else None
+        )
+        restore = _columns_to_restore(reader, col_names, col_types) if restore_nulls else set()
+
+        if verbose:
+            col_desc = ", ".join(col_names[:5]) + (
+                f" ... ({len(col_names)} total)" if len(col_names) > 5 else ""
+            )
+            print(
+                f"Converting {total_rows} rows, "
+                f"slice={'all' if not row_slice else row_slice}, "
+                f"columns=[{col_desc}]",
+                file=sys.stderr,
+            )
+
+        for batch in pybcsv.iter_arrow_batches(
+            reader, columns=col_names, batch_size=chunk_size, start_row=slice_start
+        ):
             if rows_to_write is not None and total_written >= rows_to_write:
                 break
 
+            if restore:
+                batch = _restore_nulls(batch, restore)
             if unflatten:
-                batch = unflatten_batch(
-                    batch,
-                    subset_layout,  # type: ignore[arg-type]
-                    cached_schema=unflatten_schema,
-                )
+                batch = unflatten_batch(batch, bcsv_layout, cached_schema=arrow_schema)
 
             if pq_writer is None:
                 pq_writer = _create_writer(batch.schema)
@@ -1495,16 +1308,6 @@ def _emit_benchmark(
 
 def parquet2bcsv_cli() -> None:
     """CLI entry point for parquet2bcsv."""
-    try:
-        import pyarrow.parquet  # noqa: F401
-    except ImportError:
-        print(
-            "Error: pyarrow is required for Parquet conversion. "
-            "Install with: pip install pybcsv[arrow]",
-            file=sys.stderr,
-        )
-        sys.exit(2)
-
     parser = argparse.ArgumentParser(
         prog="parquet2bcsv",
         description="Convert Parquet files to BCSV format.",
@@ -1530,19 +1333,13 @@ def parquet2bcsv_cli() -> None:
     parser.add_argument(
         "--row-codec",
         default="delta",
-        choices=["delta", "zoh", "flat"],
+        choices=["delta", "delta_sparse", "zoh", "flat"],
         help="Row codec (default: delta)",
     )
     parser.add_argument(
         "--file-codec",
         default="packet_lz4_batch",
-        choices=[
-            "packet_lz4_batch",
-            "packet_lz4",
-            "packet",
-            "stream_lz4",
-            "stream",
-        ],
+        choices=_FILE_CODECS,
         help="File codec (default: packet_lz4_batch)",
     )
     parser.add_argument(
@@ -1550,7 +1347,7 @@ def parquet2bcsv_cli() -> None:
         type=int,
         default=pybcsv.DEFAULT_COMPRESSION_LEVEL,
         help=(
-            "LZ4 compression level 0-9 "
+            "Compression level of the file codec 0-9 "
             f"(default: {pybcsv.DEFAULT_COMPRESSION_LEVEL})"
         ),
     )
@@ -1576,22 +1373,19 @@ def parquet2bcsv_cli() -> None:
         "is indistinguishable from a measured one",
     )
     parser.add_argument(
-        "--no-metadata2json",
+        "--no-metadata",
         action="store_true",
-        help="Do not write <output>.meta.json with the source's key/value metadata",
+        help="Do not store the file-level key/value metadata of the source",
+    )
+    parser.add_argument(
+        "--creation-time",
+        type=int,
+        help="Creation time in the header, seconds since 1970, 0 = unknown (default: now)",
     )
     parser.add_argument(
         "--no-source-hash",
         action="store_true",
-        help="Omit the source Parquet's SHA-256 from <output>.meta.json "
-        "(faster on large inputs)",
-    )
-    parser.add_argument(
-        "--no-bcsv-hash",
-        action="store_true",
-        help="Omit the output BCSV's SHA-256 from <output>.meta.json. Skips one "
-        "read pass, but the document then binds to its file only by size and row "
-        "count -- a heuristic, not an identity check",
+        help="Do not record the SHA-256 of the input (faster on large inputs)",
     )
     parser.add_argument(
         "-v",
@@ -1612,6 +1406,8 @@ def parquet2bcsv_cli() -> None:
     )
 
     args = parser.parse_args()
+    if args.creation_time is not None and args.creation_time < 0:
+        parser.error("--creation-time must be 0 or more")
     output = args.output or f"{args.input}.bcsv"
 
     try:
@@ -1628,9 +1424,9 @@ def parquet2bcsv_cli() -> None:
             benchmark=args.benchmark,
             json_output=args.json,
             null_policy=args.null_policy,
-            metadata2json=not args.no_metadata2json,
             source_hash=not args.no_source_hash,
-            bcsv_hash=not args.no_bcsv_hash,
+            metadata={} if args.no_metadata else None,
+            creation_time=args.creation_time,
         )
     except (ValueError, FileExistsError, FileNotFoundError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -1639,16 +1435,6 @@ def parquet2bcsv_cli() -> None:
 
 def bcsv2parquet_cli() -> None:
     """CLI entry point for bcsv2parquet."""
-    try:
-        import pyarrow.parquet  # noqa: F401
-    except ImportError:
-        print(
-            "Error: pyarrow is required for Parquet conversion. "
-            "Install with: pip install pybcsv[arrow]",
-            file=sys.stderr,
-        )
-        sys.exit(2)
-
     parser = argparse.ArgumentParser(
         prog="bcsv2parquet",
         description="Convert BCSV files to Parquet format.",
@@ -1731,10 +1517,15 @@ def bcsv2parquet_cli() -> None:
         help="With --benchmark: JSON timing to stdout",
     )
     parser.add_argument(
-        "--no-json2metadata",
+        "--no-metadata",
         action="store_true",
-        help="Ignore <input>.meta.json instead of restoring its key/value "
-        "metadata into the Parquet footer",
+        help="Do not write the metadata of the BCSV file to the Parquet file",
+    )
+    parser.add_argument(
+        "--restore-nulls",
+        action="store_true",
+        help="Turn NaN back into null where parquet2bcsv --null-policy nan filled nulls; "
+        "fails if a column holds other NaNs too",
     )
 
     args = parser.parse_args()
@@ -1759,7 +1550,8 @@ def bcsv2parquet_cli() -> None:
             verbose=args.verbose,
             benchmark=args.benchmark,
             json_output=args.json,
-            json2metadata=not args.no_json2metadata,
+            metadata={} if args.no_metadata else None,
+            restore_nulls=args.restore_nulls,
         )
     except (ValueError, FileExistsError, FileNotFoundError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

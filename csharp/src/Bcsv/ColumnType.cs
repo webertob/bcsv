@@ -15,5 +15,11 @@ public enum ColumnType
     Int64  = 8,
     Float  = 9,
     Double = 10,
-    String = 11
+    String = 11,
+    /// <summary>IEEE binary16. Since 1.6.</summary>
+    Float16     = 12,
+    /// <summary>OCP 8-bit float without infinity. Since 1.6.</summary>
+    Float8E4M3  = 13,
+    /// <summary>OCP 8-bit float with infinity. Since 1.6.</summary>
+    Float8E5M2  = 14
 }

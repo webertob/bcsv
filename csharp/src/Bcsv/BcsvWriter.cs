@@ -14,33 +14,26 @@ public sealed class BcsvWriter : IDisposable
     private string? _error;   // why the last failed call failed; null: ask the handle
 
     /// <param name="layout">Layout defining columns. Must remain alive while writer is in use.</param>
-    /// <param name="rowCodec">"flat", "zoh", or "delta" (default).</param>
+    /// <param name="rowCodec">
+    /// "flat", "zoh", "delta" (default) or, since 1.6, "delta_sparse": as delta, but
+    /// columns that rarely change cost nothing. Any other name is an ArgumentException.
+    /// </param>
     public BcsvWriter(BcsvLayout layout, string rowCodec = "delta")
     {
-        _handle = rowCodec switch
-        {
-            "flat" => NativeMethods.bcsv_writer_create(layout.Handle),
-            "zoh"  => NativeMethods.bcsv_writer_create_zoh(layout.Handle),
-            "delta" => NativeMethods.bcsv_writer_create_delta(layout.Handle),
+        if (layout == null)
+            throw new ArgumentNullException(nameof(layout));
 
-            // Anything else used to land here as delta, so a typo recorded
-            // happily in a codec nobody asked for and the file gave no sign
-            // of it. pybcsv has always rejected an unknown name; this makes
-            // the two agree.
-            _ => throw new ArgumentException(
-                    $"Unknown row codec: '{rowCodec}'. Use \"delta\", \"zoh\", or \"flat\".",
-                    nameof(rowCodec)),
-        };
+        _handle = NativeMethods.bcsv_writer_create_ex(layout.Handle, rowCodec);
         GC.KeepAlive(layout);   // a finalizer would destroy it under the call
         if (_handle == 0)
-            throw new BcsvException("Failed to create writer");
+            throw new ArgumentException(NativeMethods.LastError(), nameof(rowCodec));
         _row = new BcsvRow(NativeMethods.bcsv_writer_row(_handle), Lease);
     }
 
     ~BcsvWriter() => Dispose(false);
 
     private NativeLease _lease;   // taken on the first loan of a row or layout
-    internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open() : _lease;
+    internal NativeLease Lease => _lease.IsNone ? _lease = NativeLease.Open(writable: true) : _lease;
 
     public void Dispose()
     {
@@ -77,17 +70,19 @@ public sealed class BcsvWriter : IDisposable
     /// </param>
     /// <remarks>
     /// <para>
-    /// <see cref="FileFlags.ZeroOrderHold"/> and <see cref="FileFlags.DeltaEncoding"/>
-    /// are <b>output-only</b>. Whatever is passed for them is discarded and replaced
-    /// from the row codec chosen in the constructor, because a header claiming one
-    /// codec while the rows were produced by another is a file no reader can trust.
+    /// <see cref="FileFlags.ZeroOrderHold"/>, <see cref="FileFlags.DeltaEncoding"/> and
+    /// <see cref="FileFlags.DeltaSparse"/> are <b>output-only</b>. Whatever is passed
+    /// for them is discarded and replaced from the row codec chosen in the constructor,
+    /// because a header claiming one codec while the rows were produced by another is a
+    /// file no reader can trust.
     /// So <c>Open(path, flags: FileFlags.ZeroOrderHold)</c> compiles, looks right and
     /// does nothing: to record zero-order-hold, pass <c>"zoh"</c> to
     /// <see cref="BcsvWriter(BcsvLayout, string)"/> instead.
     /// </para>
     /// <para>
     /// The bits this argument does honour are <see cref="FileFlags.NoFileIndex"/>,
-    /// <see cref="FileFlags.StreamMode"/> and <see cref="FileFlags.BatchCompress"/>.
+    /// <see cref="FileFlags.StreamMode"/>, <see cref="FileFlags.BatchCompress"/> and
+    /// <see cref="FileFlags.ZstdCompress"/>.
     /// <see cref="FileFlags"/> reports what actually reached the header.
     /// </para>
     /// </remarks>
@@ -117,6 +112,83 @@ public sealed class BcsvWriter : IDisposable
             compression, blockSizeKb, (int)flags);
         _error = ok ? null : NativeMethods.LastError();
         return ok;
+    }
+
+    /// <summary>
+    /// Metadata for the header of the next file: call before Open. It survives a crash.
+    /// Each call replaces what was set before; Close() forgets it, a failed open keeps it.
+    /// </summary>
+    /// <exception cref="BcsvException">
+    /// The file is open, or the metadata does not fit: a reserved key, an attribute of a
+    /// column that the layout does not have, or a key that the footer metadata has too.
+    /// </exception>
+    public void SetMetadata(BcsvMetadata metadata) => Set(metadata, footer: false);
+
+    /// <summary>
+    /// Metadata for the footer, which Close() writes: call at any time before it. A
+    /// stream-mode file has no footer: then this call, or Open after it, fails.
+    /// </summary>
+    public void SetFooterMetadata(BcsvMetadata metadata) => Set(metadata, footer: true);
+
+    private void Set(BcsvMetadata metadata, bool footer)
+    {
+        if (metadata == null) throw new ArgumentNullException(nameof(metadata));
+        nint native = metadata.ToNative();
+        try
+        {
+            Require(footer ? NativeMethods.bcsv_writer_set_footer_metadata(_handle, native)
+                           : NativeMethods.bcsv_writer_set_metadata(_handle, native),
+                    footer ? "SetFooterMetadata" : "SetMetadata");
+        }
+        finally { NativeMethods.bcsv_metadata_destroy(native); }
+    }
+
+    /// <summary>
+    /// Takes over the header metadata of an open reader, also keys that only a newer
+    /// release knows. Call before Open.
+    /// </summary>
+    /// <param name="columns">
+    /// For a writer with other columns: column k gets the attributes of the reader's column
+    /// columns[k], or none for -1. Null if the columns are the same.
+    /// </param>
+    public void CopyMetadata(BcsvReader reader, int[]? columns = null)
+    {
+        if (reader == null) throw new ArgumentNullException(nameof(reader));
+        // A closed reader would give an empty copy, and the loss would go unnoticed.
+        if (!reader.IsOpen) throw new BcsvException("CopyMetadata failed: the reader has no open file");
+        nint native = NativeMethods.bcsv_reader_copy_header_metadata(reader.Handle);
+        Require(native != 0, "CopyMetadata");
+        try
+        {
+            if (columns != null)
+            {
+                var sources = new nuint[columns.Length];
+                for (int i = 0; i < columns.Length; i++)   // -1 is SIZE_MAX there
+                    sources[i] = columns[i] < 0 ? unchecked((nuint)ulong.MaxValue) : (nuint)columns[i];
+                Require(NativeMethods.bcsv_metadata_select_columns(native, sources, (nuint)sources.Length),
+                        "CopyMetadata");
+            }
+            Require(NativeMethods.bcsv_writer_set_metadata(_handle, native), "CopyMetadata");
+        }
+        finally { NativeMethods.bcsv_metadata_destroy(native); }
+        GC.KeepAlive(reader);
+    }
+
+    /// <summary>
+    /// The creation time of the next file in seconds since 1970, 0 = unknown: call before
+    /// Open. Without it Open takes the current time.
+    /// </summary>
+    public void SetCreationTime(long unixSeconds)
+    {
+        if (unixSeconds < 0) throw new ArgumentOutOfRangeException(nameof(unixSeconds));
+        Require(NativeMethods.bcsv_writer_set_creation_time(_handle, (ulong)unixSeconds), "SetCreationTime");
+    }
+
+    private void Require(bool ok, string what)
+    {
+        if (ok) return;
+        _error = NativeMethods.LastError();
+        throw new BcsvException($"{what} failed: {_error}");
     }
 
     /// <summary>The flags actually written to the file header.</summary>

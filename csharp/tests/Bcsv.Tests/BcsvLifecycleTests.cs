@@ -242,8 +242,8 @@ public class BcsvLifecycleTests : IDisposable
         using (var reader = new BcsvReader())
         {
             reader.Open(path);
-            while (reader.ReadNext()) { }
-            Assert.NotEqual(string.Empty, reader.ErrorMessage);
+            var ex = Assert.Throws<BcsvException>(() => { while (reader.ReadNext()) { } });
+            Assert.Equal(ex.Message, reader.ErrorMessage);
         }
     }
 
@@ -510,7 +510,8 @@ public class BcsvLifecycleTests : IDisposable
             reader.Open(path);
             using var sampler = new BcsvSampler(reader);
             int rows = 0;
-            while (sampler.Next()) rows++;
+            if (damaged) Assert.Throws<BcsvException>(() => { while (sampler.Next()) rows++; });
+            else while (sampler.Next()) rows++;
             Assert.Equal(damaged ? 200 : 400, rows);
             Assert.Equal(damaged, reader.ErrorMessage != "");
         }

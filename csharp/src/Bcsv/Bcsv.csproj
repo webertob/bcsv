@@ -8,7 +8,7 @@
 
     <!-- NuGet package metadata -->
     <PackageId>Bcsv</PackageId>
-    <Version>1.5.28</Version>
+    <Version>1.6.0</Version>
     <Authors>Tobias Weber</Authors>
     <Description>C# bindings for the BCSV (Binary CSV) library — fast, compact time-series storage with streaming row-by-row and columnar bulk I/O.</Description>
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
@@ -21,7 +21,7 @@
   </PropertyGroup>
 
   <!-- Include NuGet README and the root LICENSE (which carries the LZ4,
-       xxHash and CLI11 third-party notices required for binary redistribution). -->
+       zstd, xxHash and CLI11 third-party notices required for binary redistribution). -->
   <ItemGroup>
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />
     <None Include="..\..\..\LICENSE" Pack="true" PackagePath="\" Link="LICENSE" />

@@ -12,6 +12,8 @@
 #include <cstdint>
 #include <fstream>
 #include <filesystem>
+#include <optional>
+#include <stdexcept>
 #include <string>
 
 #include "definitions.h"
@@ -20,7 +22,9 @@
 #include "codec_row/row_codec_flat001.h"
 #include "codec_row/row_codec_zoh001.h"
 #include "codec_row/row_codec_delta002.h"
+#include "codec_row/row_codec_delta003.h"
 #include "file_header.h"
+#include "metadata.h"
 #include "codec_file/file_codec_dispatch.h"
 
 namespace bcsv {
@@ -50,6 +54,12 @@ namespace bcsv {
         static constexpr FileFlags value = FileFlags::DELTA_ENCODING;
     };
 
+    /// Sparse delta codec requires the DELTA_SPARSE flag in the file header.
+    template<typename LayoutType>
+    struct RowCodecFileFlags<RowCodecDelta003<LayoutType>> {
+        static constexpr FileFlags value = FileFlags::DELTA_SPARSE;
+    };
+
     /**
      * @brief Class for writing BCSV binary files
      */
@@ -65,7 +75,10 @@ namespace bcsv {
         using FilePath          = std::filesystem::path;
 
         std::string             err_msg_;                    // last error message description
-        FileHeader              file_header_;                // File header for accessing flags and metadata
+        FileHeader              file_header_;                // Also keeps the metadata set for the next open()
+        std::optional<uint64_t> creation_time_;              // Set for the next open()
+        Metadata                footer_metadata_;            // Set for the next close()
+        void                    forgetSettings();            // Of the three above
         FilePath                file_path_;                  // Always present
         std::ofstream           stream_;                     // Always binary file stream
 
@@ -99,8 +112,8 @@ namespace bcsv {
         /// The flags actually written to the file header, which are not
         /// necessarily the ones passed to open(): the row-codec bits are
         /// replaced from the compile-time codec so the header can never
-        /// disagree with the codec that produced the rows (see
-        /// ROW_CODEC_FLAGS_MASK in writer.hpp). Exposed so a caller can check
+        /// disagree with the codec that produced the rows, and SCHEMA_SECTION
+        /// and HEADER_METADATA describe what the writer stored. Exposed so a caller can check
         /// what it actually got instead of assuming, which nothing but
         /// reopening the file allowed before 1.5.17. Meaningful only once the
         /// file is open.
@@ -116,6 +129,23 @@ namespace bcsv {
         /// packet-based file codecs, flush() starts a new packet, where both
         /// sides start anew. Stream files have no packets. See writeRow().
         bool                    isPoisoned() const              { return write_poisoned_; }
+
+        /// Metadata for the header of the next file, replacing what was set before. It is written by
+        /// open(), so it survives a crash; every file codec has it. A failed open() keeps it for the
+        /// next attempt, close() forgets it, also when no file is open.
+        /// Throws std::logic_error if the file is open, std::invalid_argument for an attribute of a
+        /// column that the layout does not have, a key that the footer metadata has, or more than 32 MiB.
+        /// Attributes belong to column numbers: if the layout changes before open(), they describe the
+        /// columns that have these numbers then, and open() fails if there are none.
+        void                    setMetadata(Metadata metadata);
+        /// Metadata for the footer, replacing what was set before: at any time before close(), which
+        /// writes it. It is lost if the writer crashes. Stream files have no footer: open() fails
+        /// with STREAM_MODE if there is any, and this throws std::logic_error while one is open.
+        /// Otherwise as setMetadata().
+        void                    setFooterMetadata(Metadata metadata);
+        /// Creation time for the header of the next file in seconds since 1970, 0 = unknown. Without
+        /// it open() takes the current time. close() forgets it. Throws std::logic_error if the file is open.
+        void                    setCreationTime(uint64_t epochSeconds);
         bool                    open(const FilePath& filepath, bool overwrite = false, size_t compressionLevel = DEFAULT_COMPRESSION_LEVEL, size_t blockSizeKB = DEFAULT_PACKET_SIZE_KB, FileFlags flags = detail::DEFAULT_WRITE_FLAGS);
         RowType&                row()                           { return row_; }
         const RowType&          row() const                     { return row_; }
@@ -133,5 +163,26 @@ namespace bcsv {
 
     template<LayoutConcept LayoutType>
     using WriterDelta = Writer<LayoutType, RowCodecDelta002<LayoutType>>;
+
+    /// As WriterDelta, but columns that rarely change cost nothing. Programs before 1.6 cannot read the files.
+    template<LayoutConcept LayoutType>
+    using WriterDeltaSparse = Writer<LayoutType, RowCodecDelta003<LayoutType>>;
+
+    /// Calls action(writer) with a closed writer for `layout` that has the row codec `id`, and
+    /// returns its result. For names see rowCodecId().
+    template<LayoutConcept LayoutType, typename Action>
+    decltype(auto) visitWriter(const LayoutType& layout, RowCodecId id, Action&& action) {
+        const auto call = [&]<typename WriterType>() -> decltype(auto) {
+            WriterType writer(layout);
+            return action(writer);
+        };
+        switch (id) {
+            case RowCodecId::FLAT001:  return call.template operator()<WriterFlat<LayoutType>>();
+            case RowCodecId::ZOH001:   return call.template operator()<WriterZoH<LayoutType>>();
+            case RowCodecId::DELTA002: return call.template operator()<WriterDelta<LayoutType>>();
+            case RowCodecId::DELTA003: return call.template operator()<WriterDeltaSparse<LayoutType>>();
+        }
+        throw std::logic_error("visitWriter: unknown row codec");
+    }
 
 } // namespace bcsv

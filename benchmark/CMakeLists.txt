@@ -36,6 +36,18 @@ if(BCSV_BUILD_BENCHMARKS)
         target_compile_options(bench_macro_datasets PRIVATE /bigobj)
     endif()
 
+    # --- Release gate workloads (wide-idle, string-heavy, open time); see gates.py ---
+    add_executable(bench_gate_workloads src/bench_gate_workloads.cpp)
+    target_link_libraries(bench_gate_workloads PRIVATE bcsv)
+    target_compile_features(bench_gate_workloads PRIVATE cxx_std_20)
+    target_include_directories(bench_gate_workloads PRIVATE ${BCSV_SHARED_DIR})
+    set_target_properties(bench_gate_workloads PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+    )
+    if(MSVC)
+        target_compile_options(bench_gate_workloads PRIVATE /bigobj)
+    endif()
+
     # --- CSV generator for CLI-tool round-trip benchmarks ---
     add_executable(bench_generate_csv src/bench_generate_csv.cpp)
     target_link_libraries(bench_generate_csv PRIVATE bcsv)

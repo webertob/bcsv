@@ -30,7 +30,7 @@
 namespace bcsv {
 
 namespace detail {
-    /// memcpy() of a cell with a constant size: with a variable one GCC branches several times more.
+    /// memcpy() of a cell. With a size that is no constant, GCC calls the library for each cell.
     BCSV_ALWAYS_INLINE void copyCell(std::byte* dst, const std::byte* src, size_t size) {
         switch (size) {
             case 1:  std::memcpy(dst, src, 1); break;
@@ -90,20 +90,14 @@ inline std::span<std::byte> RowCodecFlat001<LayoutType>::serialize(
     const uint32_t bits_sz  = rowHeaderSize();
     const uint32_t data_sz  = wire_data_size_;
     const uint32_t fixed_sz = wireFixedSize();
-    const size_t   count    = layout_->columnCount();
-
-    const ColumnType* types   = layout_->columnTypes().data();
-    const uint32_t*   offsets = layout_->columnOffsets().data();
 
     // ── Pre-scan: sum string payload sizes for a single buffer.resize() ──
     // Clamp to MAX_STRING_LENGTH — the write loop below truncates to that
     // limit, and the buffer size must match the bytes actually written
     // (an unclamped size would leave uninitialized bytes in the row span).
     size_t strg_payload = 0;
-    for (size_t i = 0; i < count; ++i) {
-        if (types[i] == ColumnType::STRING) {
-            strg_payload += std::min(row.strg_[offsets[i]].size(), MAX_STRING_LENGTH);
-        }
+    for (const Cell& cell : cells_) {
+        if (cell.size == 0) strg_payload += std::min(row.strg_[cell.offset].size(), MAX_STRING_LENGTH);
     }
 
     // Resize buffer once for the entire row
@@ -119,14 +113,9 @@ inline std::span<std::byte> RowCodecFlat001<LayoutType>::serialize(
     size_t len_off  = off_row + bits_sz + data_sz;
     size_t pay_off  = off_row + fixed_sz;
 
-    for (size_t i = 0; i < count; ++i) {
-        const ColumnType type = types[i];
-        const uint32_t   off  = offsets[i];
-
-        if (type == ColumnType::BOOL) {
-            // bools already bulk-copied via bits_
-        } else if (type == ColumnType::STRING) {
-            const std::string& str = row.strg_[off];
+    for (const Cell& cell : cells_) {
+        if (cell.size == 0) {
+            const std::string& str = row.strg_[cell.offset];
             const uint16_t len = static_cast<uint16_t>(std::min(str.size(), MAX_STRING_LENGTH));
             std::memcpy(&buffer[len_off], &len, sizeof(uint16_t));
             len_off += sizeof(uint16_t);
@@ -135,9 +124,8 @@ inline std::span<std::byte> RowCodecFlat001<LayoutType>::serialize(
                 pay_off += len;
             }
         } else {
-            const size_t len = sizeOf(type);   // 0 for VOID, whose offset can be the end
-            std::memcpy(buffer.data() + wire_off, row.data_.data() + off, len);
-            wire_off += len;
+            detail::copyCell(&buffer[wire_off], &row.data_[cell.offset], cell.size);
+            wire_off += cell.size;
         }
     }
 

@@ -79,7 +79,10 @@ library.
 
 ## Internal Threading: the Batch File Codec
 
-One component is internally multi-threaded: `FileCodecPacketLZ4Batch001`
+`convertFile()` also starts a thread when it copies a closed file: it checks the packets while they
+are copied and ends before the call returns.
+
+One component is internally multi-threaded: `FileCodecPacketBatch001`
 (selected by `FileFlags::BATCH_COMPRESS`, the default codec) owns a single
 background `std::jthread` that performs packet compression/decompression and
 all stream I/O. This does **not** change the public contract — `Writer` and
@@ -112,5 +115,5 @@ guard these invariants:
 ```bash
 cmake --preset clang-tsan
 cmake --build --preset clang-tsan-build --target bcsv_gtest bcsvRepair -j
-./build/clang-tsan/bin/bcsv_gtest --gtest_filter='*Batch*:*LZ4*:FileCodec*'
+./build/clang-tsan/bin/bcsv_gtest --gtest_filter='*Batch*:*LZ4*:FileCodec*:FileConvert*'
 ```

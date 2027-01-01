@@ -10,6 +10,119 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.6.0] - 2027-01-01
+
+A new file format, typed metadata, a row codec for wide files, zstd, small
+floats, and conversion between 1.6 and 1.5. How to upgrade, and which program
+reads which file: [docs/MIGRATION_1.6.md](docs/MIGRATION_1.6.md). The format:
+[docs/FORMAT.md](docs/FORMAT.md).
+
+### Breaking changes
+
+- **Files.** Everything that 1.6 writes starts with `BCS1`, with or without new
+  features, and no 1.5 program reads it. 1.5.27 and later 1.5 releases name the
+  version of such a file; older ones say "Invalid magic number". 1.6 reads the
+  files of release 1.2 and later. For 1.5 readers convert with
+  `bcsvConvert --to 1.5`; writers cannot write 1.5.
+- **C#/Unity: a row that cannot be read throws.** `ReadNext()`, `ReadBatch()` and
+  `foreach` on `BcsvReader`, `BcsvSampler` and `BcsvCsvReader` throw
+  `BcsvException`, where they ended like the end of the file. Sequential reading
+  of that file is then over. Calls on a disposed reader or sampler throw too.
+- **C#/Unity: rows of readers are read-only.** Setters and `Clear()` on
+  `reader.Row` throw `InvalidOperationException`. A value set there reappeared in
+  later rows.
+- **`.meta.json` companions are gone.** Metadata lives in the BCSV file.
+  `pybcsv.read_metadata_json`, `metadata_json_path`, the arguments
+  `metadata2json`, `bcsv_hash` and `json2metadata`, and C#/Unity
+  `BcsvMetadata.ReadCompanion`, `CompanionSuffix` and `CompanionPath` are
+  removed. Import old companions with `bcsv-import-companion` (`--dry-run` shows
+  what would happen; a companion with keys of its own is refused).
+- **`Writer::open()` refuses flags that no file can have**, before it touches an
+  existing file (1.5 ignored unknown bits).
+- **Layouts accept only known column types.** `ColumnType` has three new values:
+  a `switch` over it, or a C++ row visitor that names each type, needs cases for
+  them.
+- **C++ API:** removed and renamed symbols, listed with their replacements in the
+  [migration guide](docs/MIGRATION_1.6.md#c).
+
+### Added
+
+- **Metadata** in the header and footer of a file: typed key/value pairs, column
+  attributes such as `unit` and `description`, and provenance. In C++, C, Python,
+  C#, Unity and the tools ([overview](docs/API_OVERVIEW.md#metadata)).
+- **`delta_sparse` row codec** (flag `DELTA_SPARSE`): a column that does not
+  change costs nothing in a row, and a string that comes again in a packet is a
+  short reference. For files with many columns of which most rarely change.
+  `delta` stays the default.
+- **zstd packets** (`BATCH_COMPRESS | ZSTD_COMPRESS`, `packet_zstd_batch`): at
+  level 6, files smaller than with the default (17 % on synthetic data, 5 % in the
+  median on recordings) and faster to write, but slower to read
+  ([levels](docs/INTEROPERABILITY.md#compression)). LZ4 stays the default. zstd is
+  bundled; `BCSV_ENABLE_ZSTD=OFF` leaves it out. The C library, the Python
+  extension and each tool grow by about 0.7 MB.
+- **Column types `FLOAT16`, `FLOAT8_E4M3`, `FLOAT8_E5M2`**
+  ([how each language handles them](docs/API_OVERVIEW.md#small-floats)).
+- **Converting files:** `convertFile()`, `bcsv_convert_file()`,
+  `pybcsv.convert_file()`, `BcsvFile.Convert` and the tool `bcsvConvert` write a
+  file again with other codecs or metadata, as 1.6 or as a file that every 1.5
+  program reads. A file that is replaced keeps its permissions. Given metadata is
+  merged into that of the input; `drop_metadata` leaves the input's out.
+  Without new codecs the data is copied, checked on a second thread
+  ([speed](benchmark/BENCHMARK_REPORT_1.6.0.md#8-conversion)).
+- **Header checksum** and **compressed column names and types**. A damaged header
+  is now an error; up to 1.5 a flipped bit in a column type gave wrong values.
+  A file grows by 4 bytes unless the compressed names save more.
+  `bcsvRepair --ignore-header-checksum` recovers the rows.
+- **Release 1.2 files** are read.
+- **C API:** `bcsv_writer_create_ex()` (row codec by name), metadata, creation
+  time, `bcsv_reader_has_footer()`, `bcsv_convert_file()`,
+  `bcsv_csv_reader_parse_error_count()`, getters and setters for small floats.
+- **pybcsv:** `metadata=` and `column_metadata=`, `has_footer()`,
+  `set_footer_metadata()`, `write_from_arrow(null_policy=)`,
+  `bcsv_to_parquet(restore_nulls=True)`, `read_to_arrow(dictionary=True)`,
+  `CsvReader.parse_error_count()`, `import_companion()`.
+- **Creation time** can be set for files that must be equal byte for byte (0 =
+  unknown): `creation_time=` of the Python functions that write or convert a file,
+  `--creation-time` of `csv2bcsv`, `parquet2bcsv` and `bcsvConvert`, the field
+  `creation_time` of the conversion options (C#, Unity: `CreationTime`) and
+  `BcsvColumns.WriteColumns(creationTime:)`.
+- **C#/Unity:** `BcsvMetadata`, `HasFooter`, `CreationTime`, `ParseErrorCount`,
+  `BcsvRecorder.Metadata`; NuGet `BcsvLayout` has `RowDataSize`,
+  `ColumnCountByType()` and the `GetColumn…` aliases of Unity.
+- **Tools:** `bcsvHeader -v` and `-m`, `csv2bcsv --metadata`,
+  `bcsvCompare --metadata`; `bcsvValidate` shows metadata; `bcsvCast`,
+  `bcsvSampler` and `bcsvRepair` keep it.
+
+### Changed
+
+- **`parquet_to_bcsv()` and `bcsv_to_parquet()`** keep the key/value metadata of
+  the Parquet file in the BCSV file and write it back byte for byte. A source
+  with a key that starts with `bcsv.` or is not UTF-8 is refused.
+- **`write_from_arrow(table, filename)`**: the table comes first. The old order
+  works and raises a `DeprecationWarning`.
+- **`float16` stays `FLOAT16`** from Parquet, pandas and Arrow (was `FLOAT` or
+  `DOUBLE`).
+- **One CSV cell parser** for `CsvReader` and `csv2bcsv`. Some cells now give
+  another value, column type or error
+  ([table](docs/MIGRATION_1.6.md#csv-input)). `parseErrorCount()` also counts
+  skipped lines.
+- **`bcsvCast`** without a SPEC leaves a `FLOAT` column `FLOAT` where the integer
+  type would be larger.
+- **`Reader::open()`** reads and checks the footer; `hasFooter()` tells the result.
+- **Faster:** `CsvWriter` writes text columns faster (same output), and reading
+  the rows of packet files is faster.
+- `FileCodecPacketLZ4Batch001` is now `FileCodecPacketBatch001`; the old name is
+  an alias.
+
+### Fixed
+
+- Everything under [1.5.28](#1528---2027-01-01) is fixed in 1.6.0 too.
+- A footer of more than 4 GiB made an unreadable file; `close()` fails now.
+- **Python:** `read_columns()`, `read_to_arrow()`, `read_dataframe()` and
+  `read_polars()` say why a file cannot be opened.
+
+---
+
 ## [1.5.28] - 2027-01-01
 
 Fixes for defects found while 1.6.0 was developed. No change of the file format;
@@ -144,12 +257,6 @@ the API stays compatible.
   (C4702), and static layouts with a few hundred numeric and BOOL columns compile (C1202 in
   `Reader` and in row and codec copies). With hundreds of STRING columns MSVC 19.44 still
   reports C1202; 19.52 compiles them.
-
-### Performance
-
-- Reading rows of a flat file (`WriterFlat`) with a runtime `Layout` is about 5 % faster than in
-  1.5.26, and up to 3.7 times as fast with many BOOL columns; reading `packet` and `packet_lz4`
-  files is 2 to 5 % faster.
 
 ---
 

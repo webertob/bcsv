@@ -120,7 +120,7 @@ class TestReadArrowBatch(unittest.TestCase):
     def test_yields_correct_count(self):
         path = _tmp()
         try:
-            pybcsv.write_from_arrow(path, _generate_table(1000))
+            pybcsv.write_from_arrow(_generate_table(1000), path)
             with pybcsv.ReaderDirectAccess() as r:
                 r.open(path, rebuild_footer=True)
                 batches = list(pybcsv.iter_arrow_batches(r, batch_size=300))
@@ -135,7 +135,7 @@ class TestReadArrowBatch(unittest.TestCase):
     def test_batch_boundary_integrity(self):
         path = _tmp()
         try:
-            pybcsv.write_from_arrow(path, _generate_table(300))
+            pybcsv.write_from_arrow(_generate_table(300), path)
             with pybcsv.ReaderDirectAccess() as r:
                 r.open(path, rebuild_footer=True)
                 batches = list(pybcsv.iter_arrow_batches(r, batch_size=100))
@@ -151,7 +151,7 @@ class TestReadArrowBatch(unittest.TestCase):
     def test_all_12_types(self):
         path = _tmp()
         try:
-            pybcsv.write_from_arrow(path, _generate_table(50))
+            pybcsv.write_from_arrow(_generate_table(50), path)
             with pybcsv.ReaderDirectAccess() as r:
                 r.open(path, rebuild_footer=True)
                 batches = list(pybcsv.iter_arrow_batches(r, batch_size=20))
@@ -164,7 +164,7 @@ class TestReadArrowBatch(unittest.TestCase):
     def test_column_filter(self):
         path = _tmp()
         try:
-            pybcsv.write_from_arrow(path, _generate_table(50))
+            pybcsv.write_from_arrow(_generate_table(50), path)
             with pybcsv.ReaderDirectAccess() as r:
                 r.open(path, rebuild_footer=True)
                 batches = list(
@@ -179,7 +179,7 @@ class TestReadArrowBatch(unittest.TestCase):
     def test_start_row_seek(self):
         path = _tmp()
         try:
-            pybcsv.write_from_arrow(path, _generate_table(100))
+            pybcsv.write_from_arrow(_generate_table(100), path)
             with pybcsv.ReaderDirectAccess() as r:
                 r.open(path, rebuild_footer=True)
                 batches = list(
@@ -195,7 +195,7 @@ class TestReadArrowBatch(unittest.TestCase):
     def test_empty_file(self):
         path = _tmp()
         try:
-            pybcsv.write_from_arrow(path, _generate_table(0))
+            pybcsv.write_from_arrow(_generate_table(0), path)
             with pybcsv.ReaderDirectAccess() as r:
                 r.open(path, rebuild_footer=True)
                 batches = list(pybcsv.iter_arrow_batches(r))
@@ -207,7 +207,7 @@ class TestReadArrowBatch(unittest.TestCase):
         """Test read_arrow_batch directly without iter_arrow_batches helper."""
         path = _tmp()
         try:
-            pybcsv.write_from_arrow(path, _generate_table(100))
+            pybcsv.write_from_arrow(_generate_table(100), path)
             with pybcsv.ReaderDirectAccess() as r:
                 r.open(path, rebuild_footer=True)
                 b1 = r.read_arrow_batch(0, 30)
@@ -241,7 +241,7 @@ class TestReadArrowBatch(unittest.TestCase):
     def test_file_row_count(self):
         path = _tmp()
         try:
-            pybcsv.write_from_arrow(path, _generate_table(256))
+            pybcsv.write_from_arrow(_generate_table(256), path)
             with pybcsv.ReaderDirectAccess() as r:
                 r.open(path, rebuild_footer=True)
                 self.assertEqual(r.row_count(), 256)
@@ -251,7 +251,7 @@ class TestReadArrowBatch(unittest.TestCase):
     def test_early_gc_cleanup(self):
         path = _tmp()
         try:
-            pybcsv.write_from_arrow(path, _generate_table(1000))
+            pybcsv.write_from_arrow(_generate_table(1000), path)
             with pybcsv.ReaderDirectAccess() as r:
                 r.open(path, rebuild_footer=True)
                 batches = list(pybcsv.iter_arrow_batches(r, batch_size=100))
@@ -271,7 +271,7 @@ class TestReadArrowBatch(unittest.TestCase):
         """Verify iter_arrow_batches returns a generator."""
         path = _tmp()
         try:
-            pybcsv.write_from_arrow(path, _generate_table(10))
+            pybcsv.write_from_arrow(_generate_table(10), path)
             with pybcsv.ReaderDirectAccess() as r:
                 r.open(path, rebuild_footer=True)
                 gen = pybcsv.iter_arrow_batches(r, batch_size=10)
@@ -374,7 +374,7 @@ class TestWriteBatch(unittest.TestCase):
 
     def test_codec_variants(self):
         layout = _all_types_layout()
-        for codec in ("flat", "zoh", "delta"):
+        for codec in ("flat", "zoh", "delta", "delta_sparse"):
             with self.subTest(codec=codec):
                 path = _tmp()
                 try:

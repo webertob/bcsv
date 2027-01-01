@@ -42,21 +42,14 @@ namespace bcsv {
 
     /// Map a BCSV ColumnType to an expression ExprType.
     inline ExprType columnTypeToExprType(ColumnType ct) {
-        switch (ct) {
-            case ColumnType::BOOL:   return ExprType::BOOL;
-            case ColumnType::INT8:
-            case ColumnType::INT16:
-            case ColumnType::INT32:
-            case ColumnType::INT64:  return ExprType::INT;
-            case ColumnType::UINT8:
-            case ColumnType::UINT16:
-            case ColumnType::UINT32:
-            case ColumnType::UINT64: return ExprType::UINT;
-            case ColumnType::FLOAT:
-            case ColumnType::DOUBLE: return ExprType::FLOAT;
-            case ColumnType::STRING: return ExprType::STRING;
-            default:                 return ExprType::UNRESOLVED;
-        }
+        if (ct == ColumnType::VOID) return ExprType::UNRESOLVED;
+        return visitColumnType(ct, []<typename T>() {
+            if constexpr (std::is_same_v<T, bool>)             return ExprType::BOOL;
+            else if constexpr (std::is_same_v<T, std::string>) return ExprType::STRING;
+            else if constexpr (detail::is_float_v<T>)          return ExprType::FLOAT;
+            else if constexpr (std::is_signed_v<T>)            return ExprType::INT;
+            else                                               return ExprType::UINT;
+        });
     }
 
     template<typename LayoutType>
@@ -331,7 +324,7 @@ namespace bcsv {
 
         // ── Type promotion ──────────────────────────────────────────
         //
-        //  Rules (matching §5.3 of the plan):
+        //  Rules:
         //    INT  op FLOAT → FLOAT
         //    UINT op INT   → INT
         //    UINT op FLOAT → FLOAT

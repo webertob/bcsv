@@ -88,10 +88,7 @@ namespace BCSV
             }
         }
 
-        public BcsvLayout AddColumn(string name, ColumnType type)
-        {
-            return AddColumn(ColumnCount, name, type);
-        }
+        public BcsvLayout AddColumn(string name, ColumnType type) => AddColumn(ColumnCount, name, type);
 
         public BcsvLayout AddColumn(int index, string name, ColumnType type)
         {

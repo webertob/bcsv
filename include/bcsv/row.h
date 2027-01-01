@@ -473,13 +473,14 @@ namespace bcsv {
     template<typename LayoutType> class RowCodecFlat001;
     template<typename LayoutType> class RowCodecZoH001;
     template<typename LayoutType> class RowCodecDelta002;
+    template<typename LayoutType> class RowCodecDelta003;
 
     class Row {
         // Codec friend access — direct access to bits_, data_, strg_ for serialization.
-        // See docs/ITEM_11_PLAN.md §5 for rationale.
         template<typename LT> friend class RowCodecFlat001;
         template<typename LT> friend class RowCodecZoH001;
         template<typename LT> friend class RowCodecDelta002;
+        template<typename LT> friend class RowCodecDelta003;
 
     private:
         // Immutable after construction
@@ -567,10 +568,10 @@ namespace bcsv {
         using column_type = std::tuple_element_t<Index, typename LayoutType::ColTypes>;
 
         // Codec friend access — direct access to data_ for serialization.
-        // See docs/ITEM_11_PLAN.md §5 for rationale.
         template<typename LT> friend class RowCodecFlat001;
         template<typename LT> friend class RowCodecZoH001;
         template<typename LT> friend class RowCodecDelta002;
+        template<typename LT> friend class RowCodecDelta003;
 
     private:
         // Immutable after construction

@@ -31,15 +31,20 @@
 #include "../checksum.hpp"
 #include "../definitions.h"
 #include "../file_footer.h"
+#include "../metadata.h"
 #include "../packet_header.h"
+#include "../section.h"
 #include "../vle.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <exception>
 #include <istream>
+#include <span>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 
@@ -51,7 +56,8 @@ namespace bcsv::detail {
     inline bool packetOrFooterFollows(std::istream& is, uint64_t from, uint64_t minFirstRow,
                                       uint64_t firstPacketOffset) {
         // A footer starts with BIDX and the entry of the first packet, or (without
-        // an index) with BIDX EIDX. The four letters alone may be data.
+        // an index) with BIDX EIDX, or with BID2 and the head of a metadata section.
+        // The four letters alone may be data.
         constexpr size_t NEED = 4 + sizeof(PacketIndexEntry);
         std::vector<char> buf(64 * 1024);
         size_t held = 0;
@@ -61,15 +67,17 @@ namespace bcsv::detail {
             is.read(buf.data() + held, static_cast<std::streamsize>(buf.size() - held));
             held += static_cast<size_t>(is.gcount());
             const std::string_view view(buf.data(), held);
-            for (const bool footer : {false, true}) {
-                const std::string_view name = footer ? "BIDX" : "PKCT";
+            for (const std::string_view name : {"PKCT", "BIDX", "BID2"}) {
                 for (size_t at = view.find(name); at != view.npos; at = view.find(name, at + 1)) {
                     const char* p = buf.data() + at;
-                    if (!footer) {
+                    if (name == "PKCT") {
                         PacketHeader header;
                         if (held - at < sizeof(header)) break;
                         std::memcpy(static_cast<void*>(&header), p, sizeof(header));
                         if (header.validate() && header.first_row_index >= minFirstRow) return true;
+                    } else if (name == "BID2") {
+                        if (held - at < 8) break;
+                        if (p[4] == static_cast<char>(SectionId::METADATA) && (p[5] & ~1) == 0 && p[6] == 0 && p[7] == 0) return true;
                     } else {
                         uint32_t next = 0;
                         PacketIndexEntry first;
@@ -150,27 +158,54 @@ namespace bcsv::detail {
         }
         return false;
     }
-    /// Whether only zero bytes, or nothing, follow from offset `from` on.
-    inline bool onlyZerosFollow(std::istream& is, uint64_t from) {
-        std::vector<char> buf(64 * 1024);
+
+    /// The offset behind the last byte that is not zero, or `from`.
+    inline uint64_t contentEnd(std::istream& is, uint64_t from) {
         is.clear();
-        is.seekg(static_cast<std::streamoff>(from));
-        while (is.good()) {
-            is.read(buf.data(), static_cast<std::streamsize>(buf.size()));
-            if (std::any_of(buf.begin(), buf.begin() + is.gcount(), [](char c) { return c != 0; })) return false;
+        is.seekg(0, std::ios::end);
+        uint64_t end = static_cast<uint64_t>(std::streamoff(is.tellg()));
+        std::vector<char> block(64 * 1024);
+        while (end > from) {
+            const uint64_t size = std::min<uint64_t>(block.size(), end - from);
+            is.seekg(static_cast<std::streamoff>(end - size));
+            if (!is.read(block.data(), static_cast<std::streamsize>(size))) return end;
+            const auto last = std::string_view(block.data(), static_cast<size_t>(size)).find_last_not_of('\0');
+            if (last != std::string_view::npos) return end - size + last + 1;
+            end -= size;
         }
-        return !is.bad();
+        return from;
     }
 
+    /// For something from offset `begin` on that seems to be cut by the end of the file: whether it is
+    /// all there, and only its size is damaged. isWhole(data) tells whether `data`, which starts at
+    /// `begin`, is complete according to its checksum. Zero bytes may follow, and its last bytes may be zero.
+    template<typename IsWhole>
+    bool wholeDespiteItsSize(std::istream& is, uint64_t begin, uint64_t maxSize, IsWhole&& isWhole) {
+        const uint64_t content = contentEnd(is, begin);
+        if (content - begin > maxSize) return false;
+        ByteBuffer bytes(static_cast<size_t>(content - begin + sizeof(uint64_t)));
+        is.clear();
+        is.seekg(static_cast<std::streamoff>(begin));
+        is.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        const size_t held = static_cast<size_t>(is.gcount());
+        for (size_t size = static_cast<size_t>(content - begin); size <= held; ++size) {
+            if (isWhole(std::span<const std::byte>(bytes.data(), size))) return true;
+        }
+        return false;
+    }
+
+    /// Whether only zero bytes, or nothing, follow from offset `from` on.
+    inline bool onlyZerosFollow(std::istream& is, uint64_t from) { return contentEnd(is, from) == from; }
+
     /// Where a packet could start but none does: whether the packets properly end at
-    /// offset `at`. That is the case for nothing, zero bytes, a cut packet header, and
+    /// offset `at`; the first one starts at `firstPacketOffset`. That is the case for nothing, zero bytes, a cut packet header, and
     /// a footer that is intact as far as it goes.
-    inline bool packetsEndAt(std::istream& is, uint64_t at) {
+    inline bool packetsEndAt(std::istream& is, uint64_t at, uint64_t firstPacketOffset) {
         is.clear();
         is.seekg(0, std::ios::end);
         const uint64_t left = static_cast<uint64_t>(std::streamoff(is.tellg())) - at;
         FileFooter footer;
-        if (footer.read(is) && footer.encodedSize() == left) return true;
+        if (footer.read(is, firstPacketOffset) && footer.encodedSize() == left) return true;
         if (onlyZerosFollow(is, at)) return true;
 
         char magic[4] = {};
@@ -180,13 +215,33 @@ namespace bcsv::detail {
         const size_t got = static_cast<size_t>(is.gcount());
         if (is.bad()) return false;
         if (left < sizeof(PacketHeader) && std::memcmp(magic, MAGIC_BYTES_PCKT, got) == 0) return true;
-        if (std::memcmp(magic, MAGIC_BYTES_FOOTER_BIDX, got) != 0) return false;
+        const bool metadata = std::memcmp(magic, "BID2", got) == 0;
+        if (!metadata && std::memcmp(magic, "BIDX", got) != 0) return false;
+        if (got < sizeof(magic)) return true;
 
         // A footer that is cut, or has zero bytes behind it, or is damaged.
         Checksum::Streaming hash;
         hash.update(magic, sizeof(magic));
+        uint64_t size = sizeof(magic);
+        if (metadata) {
+            // The section has a checksum of its own, so it can be checked if it is complete.
+            std::array<std::byte, SectionHead::SIZE> start;
+            if (left < size + start.size()) return true;
+            is.read(reinterpret_cast<char*>(start.data()), static_cast<std::streamsize>(start.size()));
+            try {
+                const SectionHead head = SectionHead::parse(start, SectionId::METADATA, MAX_METADATA_BYTES, UINT64_MAX);
+                if (left < size + start.size() + head.bodySize()) return true;
+                is.seekg(static_cast<std::streamoff>(at + size));
+                const ByteBuffer section = readSection(is, SectionId::METADATA, MAX_METADATA_BYTES, left - size);
+                Metadata::decode(decodeSection(section, SectionId::METADATA));
+                hash.update(section);
+                size += section.size();
+            } catch (const std::runtime_error&) {
+                return false;
+            }
+        }
         PacketIndexEntry last;
-        for (uint64_t size = sizeof(magic);; size += sizeof(PacketIndexEntry)) {
+        for (bool first = true;; first = false, size += sizeof(PacketIndexEntry)) {
             FileFooter::ConstSection end;
             char* bytes = reinterpret_cast<char*>(&end);
             is.read(bytes, sizeof(PacketIndexEntry));
@@ -202,7 +257,8 @@ namespace bcsv::detail {
             if (count < static_cast<std::streamsize>(sizeof(PacketIndexEntry))) return true;
             PacketIndexEntry entry;
             std::memcpy(static_cast<void*>(&entry), bytes, sizeof(entry));
-            if (entry.byte_offset <= last.byte_offset || entry.byte_offset >= at || entry.first_row < last.first_row) {
+            if (entry.byte_offset <= last.byte_offset || entry.byte_offset > at - sizeof(PacketHeader) || entry.first_row < last.first_row ||
+                (first && (entry.byte_offset != firstPacketOffset || entry.first_row != 0))) {
                 return false;
             }
             hash.update(bytes, sizeof(entry));
@@ -228,7 +284,17 @@ namespace bcsv::detail {
         is.clear();
         is.seekg(0, std::ios::end);
         const uint64_t size = static_cast<uint64_t>(std::streamoff(is.tellg()));
-        return !streamRowFollows(is, size - held + 1, maxRowLength);
+        // With its length unknown, the row may start anywhere behind the first byte. At the first
+        // one, too: a length that is 0 now was read as a row of its own.
+        const auto isWhole = [](std::span<const std::byte> data) {
+            for (size_t start = 0; start <= sizeof(uint64_t) && start + sizeof(uint32_t) < data.size(); ++start) {
+                const auto row = data.subspan(start, data.size() - start - sizeof(uint32_t));
+                if (Checksum::compute32(row.data(), row.size()) == unalignedRead<uint32_t>(row.data() + row.size())) return true;
+            }
+            return false;
+        };
+        return !streamRowFollows(is, size - held + 1, maxRowLength) &&
+               !wholeDespiteItsSize(is, size - held, maxRowLength + 16, isWhole);
     }
 
 } // namespace bcsv::detail

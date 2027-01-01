@@ -289,6 +289,19 @@ TEST_F(Defects1528Test, IntegerFromAFloatingPointCell) {
     expectIntegerFromDouble<uint64_t>(0x1p64, false);
 }
 
+TEST_F(Defects1528Test, IntegerFromASmallFloatCell) {
+    Layout layout;
+    layout.addColumn({"h", ColumnType::FLOAT16});
+    Row row(layout);
+    for (auto [value, fits] : std::initializer_list<std::pair<float, bool>>{{127.0f, true}, {128.0f, false}, {-128.0f, true},
+             {std::numeric_limits<float>::quiet_NaN(), false}, {std::numeric_limits<float>::infinity(), false}}) {
+        row.set(0, static_cast<float16>(value));
+        int8_t out = 77;
+        EXPECT_EQ(row.get(0, out), fits) << value;
+        EXPECT_EQ(out, fits ? static_cast<int8_t>(value) : int8_t{77}) << value;
+    }
+}
+
 // As a double it rounds to INT64_MIN, and was stored without a parse error.
 TEST_F(Defects1528Test, CsvIntegerBelowTheInt64Range) {
     std::ofstream(file("i.csv")) << "a\n-9223372036854775808\n-9223372036854775809\n";

@@ -130,6 +130,9 @@ static const ColSpec kCols[] = {
     { "f32", BCSV_TYPE_FLOAT  },
     { "f64", BCSV_TYPE_DOUBLE },
     { "s",   BCSV_TYPE_STRING },
+    { "f16", BCSV_TYPE_FLOAT16 },
+    { "fa",  BCSV_TYPE_FLOAT8_E4M3 },
+    { "fb",  BCSV_TYPE_FLOAT8_E5M2 },
 };
 static const int NUM_COLS = (int)(sizeof(kCols) / sizeof(kCols[0]));
 
@@ -149,17 +152,21 @@ static void set_column(bcsv_row_t row, int col) {
         case BCSV_TYPE_INT64:  bcsv_row_set_int64(row, col, kI64);         break;
         case BCSV_TYPE_FLOAT:  bcsv_row_set_float(row, col, 3.5f);         break;
         case BCSV_TYPE_DOUBLE: bcsv_row_set_double(row, col, 1.0e300);     break;
+        case BCSV_TYPE_FLOAT16:     bcsv_row_set_float16(row, col, 0.25f); break;
+        case BCSV_TYPE_FLOAT8_E4M3: bcsv_row_set_float8(row, col, 3.25f);  break;
+        case BCSV_TYPE_FLOAT8_E5M2: bcsv_row_set_float8(row, col, -1.5f);  break;
         default:               bcsv_row_set_string(row, col, "hello");     break;
     }
 }
 
 /* Columns whose entire stored domain converts to double exactly: bool, all
- * ints up to 32 bit, float, double. u64/i64 exceed 2^53 → rejected loudly. */
+ * ints up to 32 bit, small floats, float, double. u64/i64 exceed 2^53 → rejected loudly. */
 static int widens_to_double(bcsv_type_t t) {
     switch (t) {
         case BCSV_TYPE_BOOL:   case BCSV_TYPE_UINT8:  case BCSV_TYPE_UINT16:
         case BCSV_TYPE_UINT32: case BCSV_TYPE_INT8:   case BCSV_TYPE_INT16:
         case BCSV_TYPE_INT32:  case BCSV_TYPE_FLOAT:  case BCSV_TYPE_DOUBLE:
+        case BCSV_TYPE_FLOAT16: case BCSV_TYPE_FLOAT8_E4M3: case BCSV_TYPE_FLOAT8_E5M2:
             return 1;
         default:
             return 0;
@@ -176,6 +183,9 @@ static double expected_as_double(bcsv_type_t t) {
         case BCSV_TYPE_INT32:  return -2000000000.0;
         case BCSV_TYPE_FLOAT:  return 3.5;
         case BCSV_TYPE_DOUBLE: return 1.0e300;
+        case BCSV_TYPE_FLOAT16:     return 0.25;
+        case BCSV_TYPE_FLOAT8_E4M3: return 3.25;
+        case BCSV_TYPE_FLOAT8_E5M2: return -1.5;
         default:               return 0.0;
     }
 }
@@ -243,6 +253,16 @@ static int check_get(bcsv_row_t row, int want, int col) {
             return exact ? (s && strcmp(s, "hello") == 0 && !err[0])
                          : (s == NULL && err[0] != '\0');
         }
+        case BCSV_TYPE_FLOAT16: {
+            float v = bcsv_row_get_float16(row, col); err = bcsv_last_error();
+            return exact ? (v == 0.25f && !err[0]) : (v == 0.0f && err[0] != '\0');
+        }
+        case BCSV_TYPE_FLOAT8_E4M3: case BCSV_TYPE_FLOAT8_E5M2: {   /* one getter for both types */
+            const bcsv_type_t type = kCols[col].type;
+            float v = bcsv_row_get_float8(row, col); err = bcsv_last_error();
+            return type == BCSV_TYPE_FLOAT8_E4M3 || type == BCSV_TYPE_FLOAT8_E5M2
+                 ? (v == (float)expected_as_double(type) && !err[0]) : (v == 0.0f && err[0] != '\0');
+        }
         default:
             return 0;
     }
@@ -268,7 +288,7 @@ static void test_getter_matrix(void) {
             }
         }
     }
-    TEST_ASSERT(fails == 0, "all 144 getter/type combinations follow the contract");
+    TEST_ASSERT(fails == 0, "all getter/type combinations follow the contract");
 
     /* The consumer's exact case: float poses + uint32 indices via GetDouble. */
     bcsv_clear_last_error();
@@ -410,6 +430,7 @@ static void test_shutdown_bulk(void) {
     bcsv_reader_t rd = bcsv_reader_create();
     (void)bcsv_reader_open(rd, tmpname("bulk1"));
     bcsv_row_t orphan = bcsv_row_create(layout);
+    bcsv_metadata_t metadata = bcsv_metadata_create();
 
     bcsv_clear_last_error();
     bcsv_shutdown();
@@ -446,6 +467,9 @@ static void test_shutdown_bulk(void) {
     TEST_ASSERT(bcsv_last_error()[0] != '\0', "post-shutdown reader close: logged no-op");
     bcsv_reader_destroy(rd);
     bcsv_row_destroy(orphan);
+    bcsv_clear_last_error();
+    bcsv_metadata_destroy(metadata);
+    TEST_ASSERT(bcsv_last_error()[0] != '\0', "post-shutdown metadata destroy: logged no-op");
     bcsv_layout_destroy(layout);
 
     bcsv_clear_last_error();
@@ -502,19 +526,32 @@ static void test_poison_api(void) {
     bcsv_layout_destroy(layout);
 }
 
-/* ── Enum arguments wider than the C++ enum (1.5.28): cut to 8 bits before ── */
+/* ── Enum arguments wider than the C++ enum (1.6): cut to 8 or 16 bits before ─ */
 
 static void test_enum_arguments_are_not_cut(void) {
     TEST_START("Enum arguments out of range are refused");
     bcsv_layout_t layout = bcsv_layout_create();
-    TEST_ASSERT(!bcsv_layout_add_column(layout, 0, "x", (bcsv_type_t)256), "256 is not BOOL");
-    TEST_ASSERT(strstr(bcsv_last_error(), "Invalid column type (256)") != NULL, "message names the type");
+    const int types[] = {256, 267, -1, 15, 256 + 255};   /* 256 was BOOL, 267 STRING */
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+        TEST_ASSERT(!bcsv_layout_add_column(layout, 0, "x", (bcsv_type_t)types[i]), "column refused");
+        TEST_ASSERT(strstr(bcsv_last_error(), "Invalid column type") != NULL, "message names the type");
+    }
     TEST_ASSERT(bcsv_layout_column_count(layout) == 0, "layout still empty");
     TEST_ASSERT(bcsv_layout_add_column(layout, 0, "a", BCSV_TYPE_BOOL), "valid type accepted");
     bcsv_layout_set_column_type(layout, 0, (bcsv_type_t)267);
     TEST_ASSERT(strstr(bcsv_last_error(), "Invalid column type (267)") != NULL, "set_column_type refused");
     TEST_ASSERT(bcsv_layout_column_type(layout, 0) == BCSV_TYPE_BOOL, "type unchanged");
     TEST_ASSERT(bcsv_layout_column_count_by_type(layout, (bcsv_type_t)256) == 0, "256 is not counted as BOOL");
+
+    bcsv_writer_t w = bcsv_writer_create(layout);
+    remove(tmpname("wideflag"));
+    TEST_ASSERT(!bcsv_writer_open(w, tmpname("wideflag"), true, 1, 64, (bcsv_file_flags_t)0x10008), "flags refused");
+    TEST_ASSERT(strstr(bcsv_last_error(), "Invalid file flags") != NULL, "message names the flags");
+    TEST_ASSERT(!bcsv_writer_is_open(w), "writer stays closed");
+    FILE* f = fopen(tmpname("wideflag"), "rb");
+    TEST_ASSERT(f == NULL, "no file created");
+    if (f) fclose(f);
+    bcsv_writer_destroy(w);
 
     bcsv_reader_t rd = bcsv_reader_create();
     bcsv_sampler_t sampler = bcsv_sampler_create(rd);
@@ -543,17 +580,16 @@ static void test_newer_file_refused(void) {
     FILE* f = fopen(tmpname("newer"), "r+b");
     TEST_ASSERT(f != NULL, "file opened for patching");
     if (!f) return;
-    fseek(f, 3, SEEK_SET);  fputc('1', f);       /* magic BCS1 */
-    fseek(f, 13, SEEK_SET); fputc(6, f);         /* 1.6 */
-    fseek(f, 18, SEEK_SET); fputc(0xFF, f);      /* column count: not that of 1.5 */
+    fseek(f, 13, SEEK_SET); fputc(99, f);        /* 1.99 */
+    fseek(f, 18, SEEK_SET); fputc(0xFF, f);      /* column count: may mean anything there */
     fclose(f);
 
     bcsv_reader_t rd = bcsv_reader_create();
     TEST_ASSERT(!bcsv_reader_open(rd, tmpname("newer")), "open refused");
-    TEST_ASSERT(strstr(bcsv_last_error(), "Incompatible file version: 1.6") != NULL, "message names the version");
+    TEST_ASSERT(strstr(bcsv_last_error(), "Incompatible file version: 1.99") != NULL, "message names the version");
     TEST_ASSERT(strstr(bcsv_last_error(), "upgrade bcsv") != NULL, "message says what to do");
     TEST_ASSERT(!bcsv_reader_open_ex(rd, tmpname("newer"), true), "open_ex with rebuild refused");
-    TEST_ASSERT(strstr(bcsv_last_error(), "Incompatible file version: 1.6") != NULL, "same message");
+    TEST_ASSERT(strstr(bcsv_last_error(), "Incompatible file version: 1.99") != NULL, "same message");
     TEST_ASSERT(!bcsv_reader_is_open(rd), "reader stays closed");
     bcsv_reader_destroy(rd);
     bcsv_clear_last_error();

@@ -53,7 +53,7 @@ void RowCodecZoH001<LayoutType>::setup(const LayoutType& layout) {
 
     for (size_t i = 0; i < count; ++i) {
         const uint32_t off = offsets[i];
-        switch (types[i]) {
+        switch (detail::storageType(types[i])) {
             case ColumnType::BOOL:   break; // handled via row_header_ bits
             case ColumnType::UINT8:  off_uint8_.push_back(off);  break;
             case ColumnType::UINT16: off_uint16_.push_back(off); break;

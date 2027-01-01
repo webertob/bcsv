@@ -11,14 +11,14 @@
 
 /**
  * @file lz4_block.hpp
- * @brief Stateless LZ4 block compression/decompression for batch codecs.
+ * @brief Stateless LZ4 block compression for batch codecs.
  *
  * Provides one-shot block-mode compression using externally allocated state.
  * Each instance is thread-safe (no shared mutable state between calls on
  * separate instances).  Adaptive mode: uses LZ4 fast for compression levels
  * 1-5 and LZ4 HC for levels 6-9.
  *
- * Unlike the streaming wrappers in lz4_stream.hpp, these classes have no
+ * Unlike the streaming wrappers in lz4_stream.hpp, the compressor has no
  * dictionary context — each compression call is independent.  This is ideal
  * for batch codecs where an entire packet payload is compressed at once.
  */
@@ -129,9 +129,6 @@ public:
         }
     }
 
-    bool isInitialized() const noexcept { return state_ != nullptr; }
-    bool isHC() const noexcept { return use_hc_; }
-
     /**
      * @brief Compress src into dst (appending).
      * @param src  Uncompressed input data.
@@ -174,58 +171,6 @@ private:
     bool   use_hc_{false};
     int    acceleration_{1};
     int    hc_level_{9};
-};
-
-/**
- * @brief Stateless LZ4 block decompressor.
- *
- * Uses LZ4_decompress_safe() — no streaming context, each call is independent.
- * The caller must know the maximum uncompressed size (stored in the wire format).
- */
-class LZ4BlockDecompressor {
-public:
-    LZ4BlockDecompressor() = default;
-
-    /**
-     * @brief Decompress a single LZ4 block.
-     * @param src             Compressed data.
-     * @param dst             Output buffer — must be pre-sized to hold decompressed data.
-     * @param maxDecompressed Maximum expected decompressed size.
-     * @return Span of decompressed bytes within dst.
-     */
-    std::span<const std::byte> decompress(
-            std::span<const std::byte> src,
-            ByteBuffer& dst,
-            size_t maxDecompressed) {
-        if (src.empty()) {
-            dst.clear();
-            return {};
-        }
-
-        if (src.size() > static_cast<size_t>(INT_MAX) ||
-            maxDecompressed > static_cast<size_t>(INT_MAX)) {
-            throw std::runtime_error(
-                "LZ4BlockDecompressor: block size exceeds LZ4 API int range");
-        }
-        if (static_cast<uint64_t>(maxDecompressed) > lz4MaxExpansionBound(src.size())) {
-            throw std::runtime_error(
-                "LZ4BlockDecompressor: declared decompressed size exceeds LZ4 expansion bound");
-        }
-
-        dst.resize(maxDecompressed);
-
-        int result = LZ4_decompress_safe(
-            reinterpret_cast<const char*>(src.data()),
-            reinterpret_cast<char*>(dst.data()),
-            static_cast<int>(src.size()),
-            static_cast<int>(maxDecompressed));
-
-        if (result < 0) {
-            throw std::runtime_error("LZ4BlockDecompressor: decompression failed");
-        }
-
-        return std::span<const std::byte>(dst.data(), static_cast<size_t>(result));
-    }
 };
 
 } // namespace bcsv

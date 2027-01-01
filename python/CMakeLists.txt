@@ -28,10 +28,11 @@ endif()
 
 file(READ "${_PY_VERSION_FILE}" _PY_FILE_VERSION)
 string(STRIP "${_PY_FILE_VERSION}" _PY_FILE_VERSION)
-string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _PY_FV_MATCH "${_PY_FILE_VERSION}")
+# Same pattern as cmake/GetGitVersion.cmake, which an sdist does not contain.
+string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)(-rc\\.(0|[1-9][0-9]*))?$" _PY_FV_MATCH "${_PY_FILE_VERSION}")
 if(NOT _PY_FV_MATCH)
     message(FATAL_ERROR
-        "[pybcsv] ${_PY_VERSION_FILE} contains '${_PY_FILE_VERSION}', not a valid X.Y.Z version.")
+        "[pybcsv] ${_PY_VERSION_FILE} contains '${_PY_FILE_VERSION}', not a valid X.Y.Z or X.Y.Z-rc.N version.")
 endif()
 
 set(BCSV_VERSION_MAJOR ${CMAKE_MATCH_1})
@@ -123,6 +124,18 @@ endif()
 
 set(LZ4_DIR "${BCSV_INCLUDE_DIR}/lz4-1.10.0")
 
+# zstd, compiled once for the extension and the tools. Hidden symbols, because
+# PyArrow brings another zstd into the process.
+add_library(pybcsv_zstd STATIC "${BCSV_INCLUDE_DIR}/zstd-1.6.0/zstd.c")
+target_compile_definitions(pybcsv_zstd
+    PRIVATE ZSTDLIB_VISIBLE= ZSTDERRORLIB_VISIBLE=
+    INTERFACE BCSV_HAS_ZSTD=1)
+set_target_properties(pybcsv_zstd PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    C_STANDARD 99
+    C_VISIBILITY_PRESET hidden
+)
+
 set(BCSV_SOURCES
     pybcsv/bindings.cpp
 )
@@ -182,6 +195,7 @@ else()
     target_link_libraries(_bcsv PRIVATE pthread)
 endif()
 
+target_link_libraries(_bcsv PRIVATE pybcsv_zstd)
 target_compile_definitions(_bcsv PRIVATE BCSV_HAS_BATCH_CODEC=1)
 
 # ── Install ─────────────────────────────────────────────────────────────
@@ -217,7 +231,7 @@ if(PYBCSV_BUILD_TOOLS AND BCSV_TOOLS_DIR AND EXISTS "${CLI11_INCLUDE_DIR}/CLI11.
     # Keep in sync with pybcsv/tools.py::TOOLS.
     set(PYBCSV_TOOLS
         csv2bcsv bcsv2csv bcsvHeader bcsvCast bcsvValidate
-        bcsvHead bcsvTail bcsvSampler bcsvCompare bcsvRepair bcsvGenerator)
+        bcsvHead bcsvTail bcsvSampler bcsvCompare bcsvRepair bcsvGenerator bcsvConvert)
 
     # Compile the vendored LZ4 once, shared by every tool (the extension
     # module compiles its own copy because nanobind owns that target).
@@ -234,7 +248,7 @@ if(PYBCSV_BUILD_TOOLS AND BCSV_TOOLS_DIR AND EXISTS "${CLI11_INCLUDE_DIR}/CLI11.
             ${BCSV_SHARED_DIR}
         )
         target_include_directories(${tool} SYSTEM PRIVATE ${CLI11_INCLUDE_DIR})
-        target_link_libraries(${tool} PRIVATE pybcsv_tools_lz4)
+        target_link_libraries(${tool} PRIVATE pybcsv_tools_lz4 pybcsv_zstd)
         target_compile_definitions(${tool} PRIVATE BCSV_HAS_BATCH_CODEC=1 XXH_INLINE_ALL)
         set_target_properties(${tool} PROPERTIES
             CXX_STANDARD 20

@@ -64,6 +64,7 @@ struct Config {
     CheckFlags  flags;
     double      tolerance = 0.0;
     std::string rows_str, cols_str;
+    bool        metadata = false;
     bool        verbose = false;
 };
 
@@ -117,8 +118,15 @@ static CheckMode parseMode(const std::string& spec) {
 // Emit result
 // ================================================================
 
-static void emitResult(const bcsv_compare::FileComparisonResult& result, bool verbose) {
-    if (verbose)
+static void emitResult(const bcsv_compare::FileComparisonResult& result,
+                       const std::vector<std::string>& metadata, bool verbose) {
+    if (!verbose)
+        return;
+    for (const auto& line : metadata)
+        std::cout << "  " << line << "\n";
+    if (result.mismatches.empty() && !metadata.empty())
+        std::cout << "Result: different\n";
+    else
         std::cout << bcsv_compare::formatSummary(result);
 }
 
@@ -152,8 +160,8 @@ static int compareFiles(const Config& cfg) {
         return 2;
     }
 
-    bcsv_cli::noteIfInterrupted(cfg.file_a, readerA.fileFlags());
-    bcsv_cli::noteIfInterrupted(cfg.file_b, readerB.fileFlags());
+    bcsv_cli::noteIfInterrupted(cfg.file_a, readerA);
+    bcsv_cli::noteIfInterrupted(cfg.file_b, readerB);
 
     const auto& layoutA = readerA.layout();
     const auto& layoutB = readerB.layout();
@@ -171,6 +179,12 @@ static int compareFiles(const Config& cfg) {
     result.cols_a    = layoutA.columnCount();
     result.cols_b    = layoutB.columnCount();
 
+    std::vector<std::string> metadata;
+    if (cfg.metadata)
+        metadata = bcsv_cli::metadataDifferences(readerA, readerB);
+    if (!metadata.empty())
+        result.identical = false;
+
     {
         auto lchk = bcsv_compare::compareLayouts(layoutA, layoutB,
                                                  f.checkNames, f.checkTypes);
@@ -178,7 +192,7 @@ static int compareFiles(const Config& cfg) {
                                  lchk.structural.begin(), lchk.structural.end());
         if (!lchk.ok) {
             result.identical = false;
-            emitResult(result, cfg.verbose);
+            emitResult(result, metadata, cfg.verbose);
             readerA.close();
             readerB.close();
             return 1;
@@ -194,14 +208,17 @@ static int compareFiles(const Config& cfg) {
         m.file_a_val = std::to_string(readerA.rowCount());
         m.file_b_val = std::to_string(readerB.rowCount());
         result.mismatches.push_back(std::move(m));
-        emitResult(result, cfg.verbose);
+        // Damage is an error and not just a difference: read both to their ends.
+        while (readerA.readNext()) {}
+        while (readerB.readNext()) {}
+        emitResult(result, metadata, cfg.verbose);
         readerA.close();
         readerB.close();
         return 1;
     }
 
     if (!f.checkValues) {
-        emitResult(result, cfg.verbose);
+        emitResult(result, metadata, cfg.verbose);
         readerA.close();
         readerB.close();
         return result.identical ? 0 : 1;
@@ -233,10 +250,11 @@ static int compareFiles(const Config& cfg) {
     size_t rowIdx = 0, valMismatchCount = 0;
     size_t maxMismatches = cfg.verbose ? 100 : 10;
 
-    while (true) {
+    for (;;) {
         const bool moreA = readerA.readNext();
-        const bool moreB = readerB.readNext();   // also at the end of A: this checks B's last packet
-        if (!moreA || !moreB) break;
+        const bool moreB = readerB.readNext();   // also at the end of A: that checks B's last packet
+        if (!moreA || !moreB)
+            break;
         if (rowSpec.contains(rowIdx)) {
             for (auto& s : strategies) {
                 bool ok = bcsv_compare::compareCellWithStrategy(
@@ -271,7 +289,7 @@ static int compareFiles(const Config& cfg) {
 
     readerA.close();
     readerB.close();
-    emitResult(result, cfg.verbose);
+    emitResult(result, metadata, cfg.verbose);
     return result.identical ? 0 : 1;
 }
 
@@ -301,6 +319,8 @@ int main(int argc, char* argv[]) {
                    "Absolute epsilon for float/double (default: 0.0)");
     app.add_option("--rows", cfg.rows_str, "Row indices to compare, e.g. 0:99,-10:");
     app.add_option("--cols", cfg.cols_str, "Column indices to compare");
+    app.add_flag("--metadata", cfg.metadata,
+                 "Header and footer metadata must be equal too");
     app.add_flag("-v,--verbose", cfg.verbose, "Report mismatch details to stdout");
 
     app.footer(

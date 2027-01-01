@@ -4,15 +4,21 @@ High-performance Python bindings for the [BCSV](https://github.com/webertob/bcsv
 
 ## Features
 
-- **High Performance**: Binary format with optional LZ4 compression and delta encoding
+- **High Performance**: Binary format with optional LZ4 or zstd compression and delta encoding
+- **Metadata**: typed key/value pairs and column attributes in the file
 - **Pandas Integration**: Columnar DataFrame read/write via numpy zero-copy
-- **Type Safety**: Preserves column types and data integrity (10 numeric types + strings)
+- **Type Safety**: Preserves column types and data integrity (bool, integers, floats from 8 to 64 bit, strings)
 - **Cross-platform**: Linux (x86_64, ARM64), macOS (x86_64, ARM64), Windows (AMD64, ARM64)
 - **Context Managers**: All readers/writers support `with` statements
 - **Streaming I/O**: Row-by-row read/write, never loads entire file into memory
 - **Direct Access**: Random-access reads by row index via `ReaderDirectAccess`
 - **Sampler**: Bytecode VM for server-side row filtering and column projection
 - **CSV Interop**: Convert between CSV and BCSV via `from_csv()` / `to_csv()`
+- **Parquet**: streaming conversion in both directions
+
+**Upgrading from 1.5:** programs with pybcsv 1.5 cannot read what 1.6 writes, and
+`.meta.json` files are replaced by metadata in the file. See the
+[migration guide](https://github.com/webertob/bcsv/blob/master/docs/MIGRATION_1.6.md).
 
 ## Installation
 
@@ -32,27 +38,10 @@ python -m venv .venv
 .venv/bin/python -m pip install -e python
 ```
 
-Two things to know about the editable install:
-
-- After a release bump, **reinstall it**. The compiled extension auto-rebuilds on
-  import, but its version string does not, so it keeps reporting the previous
-  release while carrying the current code — which then labels benchmark results
-  with the wrong version:
-
-  ```bash
-  .venv/bin/python -m pip install -e python --no-deps --force-reinstall
-  ```
-
-- A stray editable install in `~/.local` shadows the venv for every interpreter
-  outside it and puts broken `bcsv2parquet` / `parquet2bcsv` scripts on `PATH`.
-  The symptom is an import error naming `DEFAULT_COMPRESSION_LEVEL`.
-
-Verify what is actually installed, and see [VERSIONING.md](../VERSIONING.md) for
-the details of both failure modes:
-
-```bash
-scripts/check_versions.py --skip-manifests --python .venv/bin/python
-```
+After a version bump, reinstall with `--no-deps --force-reinstall`: the extension
+rebuilds on import, but its version string does not. A stray editable install in
+`~/.local` shadows the venv for other interpreters. Details in
+[VERSIONING.md](../VERSIONING.md#checking-every-stamp).
 
 ## Quick Start
 
@@ -69,7 +58,7 @@ layout.add_column("value", pybcsv.DOUBLE)
 
 # Write rows (context manager auto-closes)
 with pybcsv.Writer(layout) as writer:
-    writer.open("data.bcsv")
+    writer.open("data.bcsv", overwrite=True)
     writer.write_row([1, "Alice", 123.45])
     writer.write_row([2, "Bob", 678.90])
 
@@ -153,6 +142,7 @@ PATH in an activated venv with no compiler or CMake required:
 | `bcsv2csv` | BCSV → CSV with row/column selection |
 | `bcsvHeader` | Show a file's schema |
 | `bcsvHead` / `bcsvTail` | Show the first/last N rows |
+| `bcsvConvert` | Other codecs or metadata; a file that bcsv 1.5 can read (`--to 1.5`) |
 | `bcsvCast` | Change/narrow column types |
 | `bcsvSampler` | Filter/project rows with a condition expression |
 | `bcsvValidate` | Integrity-check a file |
@@ -184,14 +174,13 @@ they handle files larger than memory.
 ```bash
 # Parquet → BCSV
 parquet2bcsv input.parquet -o output.bcsv
-#   --row-codec {delta,zoh,flat}          row codec (default: delta)
-#   --file-codec {packet_lz4_batch,...}   file codec (default: packet_lz4_batch)
+#   --row-codec {delta,delta_sparse,...}   row codec (default: delta)
+#   --file-codec {packet_lz4_batch,...}   file codec (default: packet_lz4_batch; packet_zstd_batch is smaller)
 #   --chunk-size N                        rows per streamed batch (default: 512000)
 #   --null-policy {reject,nan,zero}       Parquet nulls (default: reject)
-#   --no-metadata2json                    skip <output>.meta.json
-#   --no-source-hash                      omit the source Parquet's SHA-256
-#   --no-bcsv-hash                        omit the output BCSV's SHA-256 (weakens the
-#                                         companion's binding to a heuristic)
+#   --no-metadata                         do not store the key/value metadata of the source
+#   --no-source-hash                      do not record the source's SHA-256 (saves reading it twice)
+#   --creation-time N                     header time in seconds since 1970, 0 = unknown (default: now)
 #   -f/--force                            overwrite an existing output
 
 # BCSV → Parquet
@@ -200,7 +189,8 @@ bcsv2parquet input.bcsv -o output.parquet
 #   --slice 10:100          Python-style row slice
 #   --unflatten (default)   reconstruct nested structs from dotted/bracketed names
 #   --no-unflatten          keep flat columns (names like 'a.b', 'vals[0]')
-#   --no-json2metadata      ignore <input>.meta.json instead of restoring it
+#   --no-metadata           do not write the metadata to the Parquet file
+#   --restore-nulls         NaN back to null where '--null-policy nan' filled them; checked, see below
 #   --parquet-compression {none,snappy,gzip,zstd,lz4}
 ```
 
@@ -223,51 +213,33 @@ columns using dotted (`location.lat`) and bracketed (`vals[0]`) names;
   `zero` fills every type with the BCSV default — what an unset cell already
   holds — and is the only policy that can carry integer, bool or string nulls.
 
-  Both filling policies lose information, differently. `nan` only loses it when
-  the column *also* holds genuine NaNs, in which case the two collapse and
-  `bcsv2parquet` cannot separate them. `zero` is unconditionally lossy: a filled
-  zero is indistinguishable from a measured zero, so nothing downstream can tell
-  the sample was missing. Choose it only when a consumer genuinely treats
-  `0`/`False`/`""` as absent.
-- **File-level metadata** (`--no-metadata2json` / `--no-json2metadata`): BCSV's
-  header has no key/value section, so `parquet2bcsv` writes the source's Parquet
-  key/value metadata to `<output>.meta.json` (`metadata2json=True` by default)
-  and `bcsv2parquet` restores it into the output footer
-  (`json2metadata=True` by default). pyarrow's internal `ARROW:schema` key is
-  excluded. The file is optional in both directions: suppress its generation
-  with `--no-metadata2json`, and `bcsv2parquet` works fine without one — the
-  output simply carries no key/value metadata.
+  `zero` is lossy: a filled zero is indistinguishable from a measured zero. Choose
+  it only when a consumer genuinely treats `0`/`False`/`""` as absent.
 
-  It records the BCSV file's SHA-256 and refuses to be applied to a file whose
-  digest does not match, so a document left over from an earlier conversion to
-  the same output name cannot stamp unrelated data with someone else's
-  provenance. `--no-bcsv-hash` skips that read pass, but then the binding rests
-  on byte size and row count alone — a heuristic two recordings of the same
-  shape can both satisfy, not an identity check.
+  A null in a struct or fixed-size list is a null of each column made from it.
+- **Restoring nulls** (`--restore-nulls`, `restore_nulls=True`): `parquet2bcsv` records
+  which columns were nullable and how many nulls it filled. `bcsv2parquet` turns NaN back
+  into null in these columns, but only if the policy was `nan` and each column still
+  holds exactly that many NaNs. Otherwise a NaN may have been measured, and it raises and
+  names the column; leave that column out with `--columns`, or keep the NaNs. The count is in the footer,
+  so files of `stream` codecs and interrupted files are refused if they hold NaNs.
+- **File-level metadata**: `parquet2bcsv` stores the key/value pairs of the Parquet
+  file in the header of the BCSV file, and `bcsv2parquet` writes them back unchanged.
+  pyarrow's own keys `ARROW:schema` and `pandas` are left out. A source with a key that starts
+  with `bcsv.` or is not UTF-8 is refused; `metadata=` or `--no-metadata` replaces its pairs.
+  Parquet metadata has no types: numbers, `bool`, `None` and JSON values that were set in a BCSV
+  file become JSON text there. Column attributes such as units are not exported.
+- **Provenance:** `reader.header_metadata()` shows where a converted file comes from:
+  `bcsv.provenance.source_path` (file name), `.source_sha256`, `.converter`, `.null_policy`.
 
-  `read_metadata_json` and `BcsvMetadata.ReadCompanion` return only the
-  document's `key_value_metadata` object — the Parquet footer pairs, verbatim.
-  The document level around it (`metadata_json_version`, `source_path`,
-  `source_sha256`, `bcsv_sha256`, `bcsv_bytes`, `bcsv_rows`) describes the
-  conversion itself and is not returned; parse the JSON if you need it. Mind
-  that the two levels share one namespace: `source_sha256` at the document level
-  is the digest of the **Parquet input**, while a pipeline that stamped its own
-  `source_sha256` into the Parquet footer leaves a different digest under the
-  same name inside `key_value_metadata`. Same name, two levels, two different
-  links of the chain — `source_path`, `bcsv_sha256`, `bcsv_bytes`, `bcsv_rows`
-  and `metadata_json_version` behave the same way.
-
-  1.6.0 replaces this transitional companion with in-format typed metadata in all
-  bindings. Per `DevelopmentTask_1.6.0.md` F1, `read_metadata_json` /
-  `BcsvMetadata.ReadCompanion` / `MiniJson` are retired in that same release
-  with a migration path from legacy `.meta.json` files (see item E12 in
-  `ToDo.md`). Do not build long-lived code against the companion.
+  pybcsv 1.5 kept all this in `<output>.meta.json`; see
+  [below](#importing-metajson-files-of-15) for these files.
 - **Random access:** the `packet*` file codecs write a footer index, so
   `ReaderDirectAccess` / `BcsvReader.Read(index)` work on the output. The
   `stream` and `stream_lz4` codecs write no packets and no footer — the result
   is **sequential-only** and `parquet2bcsv` warns when you ask for one.
-- **Type widening:** `float16`/`bfloat16` widen to `float32`; `large_string`
-  maps to `string`.
+- **Types:** `float16` stays `FLOAT16`; `bfloat16` widens to `float32`; `large_string`
+  maps to `string`. `FLOAT8_*` columns become `float32`, because Parquet has no 8-bit float.
 - **Unsupported types** (variable-length lists, maps, timestamps, decimals,
   dictionaries) are rejected with a clear error.
 - **Column names ending in `_`** are rejected (the unflatten escape protocol
@@ -294,6 +266,11 @@ columns using dotted (`location.lat`) and bracketed (`vals[0]`) names;
 | `pybcsv.FLOAT` | 32-bit float |
 | `pybcsv.DOUBLE` | 64-bit float |
 | `pybcsv.STRING` | Variable-length string |
+| `pybcsv.FLOAT16` | 16-bit float (1.6) |
+| `pybcsv.FLOAT8_E4M3` / `pybcsv.FLOAT8_E5M2` | 8-bit floats (1.6) |
+
+Small floats are read as `float`; whole columns as `numpy.float16` and Arrow `halffloat`, FLOAT8 columns as `float32`,
+which is exact. A value that is too large raises.
 
 ## API Reference
 
@@ -323,10 +300,15 @@ layout[i]             # ColumnDefinition at index i
 writer = pybcsv.Writer(layout: Layout, row_codec: str = "delta")
 writer.open(filename: str, overwrite: bool = False,
             compression_level: int = 6, block_size_kb: int = 8192,
-            flags: FileFlags = FileFlags.BATCH_COMPRESS)  # raises RuntimeError on failure
+            flags: FileFlags = FileFlags.BATCH_COMPRESS,   # raises RuntimeError on failure
+            *, metadata=None, column_metadata=None,        # 1.6, see "Metadata"
+            metadata_from=None, metadata_columns=None,
+            creation_time=None)                            # seconds since 1970; 0 = unknown; None = now
+writer.set_footer_metadata(metadata: dict)  # any time before close()
 writer.write_row(values: list)
 writer.write_rows(rows: list[list])     # batch write
-writer.flush(wait: bool = True)  # wait=False (1.5.23): return without waiting for the compression
+writer.write_batch(batch)               # pa.RecordBatch with the columns of the layout
+writer.flush(wait: bool = True)  # wait=False: return without waiting for the compression
 writer.close()
 writer.is_open() -> bool
 writer.row_count() -> int
@@ -341,7 +323,8 @@ with pybcsv.Writer(layout) as w:
     w.write_row([...])
 ```
 
-Row codec options: `"flat"`, `"zoh"` (zero-order hold), `"delta"` (default).
+Row codec options: `"delta"` (default), `"delta_sparse"` (as delta, but columns that rarely change
+cost nothing and repeated strings become short references), `"zoh"` (zero-order hold), `"flat"`.
 
 ### Reader
 
@@ -362,6 +345,9 @@ reader.file_flags() -> FileFlags
 reader.compression_level() -> int
 reader.version_string() -> str
 reader.creation_time() -> int           # Unix epoch seconds from file header (0 = unknown)
+reader.has_footer() -> bool             # False: stream mode, no close(), or a damaged footer
+reader.read_batch(batch_size=10000)     # dict of numpy arrays / lists, None at the end
+reader.metadata() -> dict               # see "Metadata"; also header_metadata(), footer_metadata(), column_metadata()
 reader.count_rows() -> int              # row count from the footer; without one, the rows of the complete packets (stream mode: rows counted)
 
 # Iterator protocol
@@ -392,10 +378,97 @@ da.file_flags() -> FileFlags
 da.compression_level() -> int
 da.version_string() -> str
 da.creation_time() -> int               # Unix epoch seconds from file header (0 = unknown)
+da.has_footer() -> bool                 # and metadata(), header_metadata(), footer_metadata(), column_metadata()
+da.read_arrow_batch(start_row=0, batch_size=512000, columns=None)  # pa.RecordBatch or None
+pybcsv.iter_arrow_batches(da, batch_size=512000, columns=None, start_row=0)
 
 len(da)               # row count
 da[i]                 # read row at index i
 ```
+
+### Metadata
+
+Files can hold typed key/value pairs, in the header and in the footer:
+
+```python
+with pybcsv.Writer(layout) as writer:
+    writer.open("data.bcsv", overwrite=True,
+                metadata={"test_bench": "B7", "run": 42, "setup": {"gain": [1, 2]}},
+                column_metadata={"speed": {"unit": "m/s"}, 0: {"monotonic": True}})
+    writer.write_row([...])
+    writer.set_footer_metadata({"finished": "limit reached"})   # what is known at the end
+
+with pybcsv.Reader() as reader:
+    reader.open("data.bcsv")
+    reader.metadata()           # {"test_bench": "B7", "run": 42, ..., "finished": "limit reached"}
+    reader.column_metadata()    # {"t": {"monotonic": True}, "speed": {"unit": "m/s"}}
+```
+
+- Values are `None`, `bool`, `int`, `float`, `str`, `bytes`, and `dict` or `list`, which are stored as JSON and
+  returned parsed. NumPy numbers count as the Python ones. A value that would read back as another one raises:
+  an integer beyond 64 bits, a `tuple`, a dict key in a JSON value that is not a `str`, NaN inside a JSON value.
+- **Header metadata** survives a crash. **Footer metadata** is lost with it, and stream files cannot have any.
+  A key can be in one of the two, not in both.
+- `metadata()` leaves out the reserved keys, which start with `bcsv.`; `header_metadata()` and `footer_metadata()`
+  return all. Column attributes are reserved keys: `unit`, `description` (str), `index`, `volatile`, `monotonic`,
+  `ordered`, `source_nullable` (bool) and `nulls_filled` (int). BCSV stores them and does not act on them.
+- To copy the header metadata of another file, pass its open reader as `metadata_from=`; this keeps reserved keys
+  of newer releases. If the columns differ, `metadata_columns=` names the source column of each column of the
+  writer, or `None`: `metadata_columns=["speed", None, 0]`. Pairs in `metadata=` and `column_metadata=` are
+  set on top of the copy.
+- `write_columns()`, `write_dataframe()`, `write_polars()` and `write_from_arrow()` take `metadata=` for the header
+  and, like `parquet_to_bcsv()` and `from_csv()`, `creation_time=`.
+  Column attributes go in there as `"bcsv.col.<index>.<attribute>"`.
+
+### Converting files
+
+```python
+pybcsv.convert_file("old.bcsv", "new.bcsv")                      # any version to 1.6
+report = pybcsv.convert_file("new.bcsv", "for_1_5.bcsv", to="1.5", drop_metadata=True)
+report["changes"]                                                # ['row codec: delta_sparse -> delta', ...]
+
+pybcsv.convert_file(src, dst, *, to="1.6", row_codec=None, file_codec=None,
+                    compression_level=None, block_size_kb=None,  # None: as in the input
+                    metadata=None, footer_metadata=None,         # merged into those of the input
+                    drop_metadata=False,                         # leave those of the input out
+                    widen_small_floats=False,                    # only for to="1.5"
+                    salvage=False, overwrite=False,
+                    creation_time=None) -> {"rows": int, "packets_copied": bool, "changes": list[str]}
+```
+
+- Row codecs: `flat`, `zoh`, `delta`, `delta_sparse`. File codecs: `stream`, `stream_lz4`, `packet`, `packet_lz4`,
+  `packet_lz4_batch`, `packet_zstd_batch`. The values never change.
+- `metadata=` and `footer_metadata=` add pairs to those of the input and replace those of the same key. With
+  `drop_metadata=True` the input's are left out, column attributes included, and the given pairs are all there is.
+- For 1.5, `delta_sparse` becomes `delta` and `packet_zstd_batch` becomes `packet_lz4_batch`. Metadata is refused
+  without `drop_metadata`, FLOAT16 and FLOAT8 columns without `widen_small_floats`.
+- A file of an interrupted recording is converted without any option; `changes` says that the footer is missing.
+  A damaged file raises `RuntimeError`; `salvage=True` converts the rows before the damage.
+- The output must be another file than the input. An existing one is refused without `overwrite`. After an error
+  there is no output.
+
+### Importing `.meta.json` files of 1.5
+
+pybcsv 1.5 wrote the metadata of a converted Parquet file to `<file>.bcsv.meta.json`. 1.6 does not read
+this file any more; `bcsv_to_parquet()` warns if it finds one that was not imported. Move it into the BCSV file once:
+
+```bash
+bcsv-import-companion recordings/*.bcsv        # or *.bcsv.meta.json
+bcsv-import-companion --dry-run recordings/*.bcsv   # what would happen; writes nothing
+```
+
+```python
+pybcsv.import_companion("data.bcsv")           # returns the report of convert_file()
+pybcsv.import_companion("data.bcsv", dry_run=True)   # {'rows', 'metadata'} that would be imported
+```
+
+- The file becomes a file of version 1.6: **programs of 1.5 cannot read it any more**. Rows, codecs and creation time stay.
+- The `.meta.json` must describe the file: size, SHA-256 and number of rows are checked, and nothing is changed if one differs.
+  If it was written with `bcsv_hash=False`, there is no SHA-256 to check.
+- `key_value_metadata` becomes the metadata of the file, `source_path` and `source_sha256` become `bcsv.provenance.*`.
+  A companion with other keys than pybcsv 1.5 wrote is refused and the keys are named, so that nothing is lost unseen.
+- The new file replaces the old one after it was verified. The `.meta.json` stays; delete it when you no longer need it.
+- The command goes on after an error and then ends with exit code 1.
 
 ### Files whose writer never reached close()
 
@@ -423,10 +496,10 @@ damaged footer is reported when a reader gets to it, at the end of the data.
 the error can come after wrong values. A file without a footer has no checksum over the
 whole file; to know whether a file is complete, run `bcsvValidate`
 (`pybcsv.tools.run("bcsvValidate", path)`), which reports a missing footer.
-`ReaderDirectAccess.open(path, rebuild_footer=True)` opens a damaged file with the rows
-before the damage.
+`ReaderDirectAccess.open(path, rebuild_footer=True)` also opens a damaged file that a
+plain open refuses; reading raises where the damage is.
 
-`bcsvRepair -o repaired.bcsv broken.bcsv` (or `--in-place`) keeps the complete
+`bcsvRepair -o repaired.bcsv broken.bcsv` (or `--in-place --backup`) keeps the complete
 packets and writes a footer; afterwards the footer, the sequential reader and
 `bcsvRepair --dry-run` report the same row count, and every reader works on the
 file. Run it with `pybcsv.tools.run("bcsvRepair", ...)`.
@@ -439,8 +512,7 @@ write; if it says more rows than there are, they raise: packets are missing.
 `ReaderDirectAccess` and `iter_arrow_batches` address rows through the
 footer's index; a packet that holds other rows than the index assigns to it
 raises `RuntimeError` (`footer inconsistent with the packets`) rather than
-returning wrong rows. Files repaired by bcsvRepair 1.5.24 or older can carry a
-footer one batch packet short: repair them again.
+returning wrong rows.
 
 ### CsvWriter / CsvReader
 
@@ -459,6 +531,7 @@ csv_r = pybcsv.CsvReader(layout, delimiter=',', decimal_sep='.')
 csv_r.open(filename, has_header=True)
 for row in csv_r:       # iterator support
     print(row)
+csv_r.parse_error_count()   # cells read as 0 or False, and lines skipped
 csv_r.close()
 ```
 
@@ -505,34 +578,13 @@ pybcsv.FileFlags(10)                       # reconstructs the same combination
 pybcsv.FileFlags.NO_FILE_INDEX in flags    # True
 ```
 
-> Combining flags did not work before **1.5.17** — the binding produced a bare
-> `int`, which every write function then rejected as the wrong type. Any single
-> flag worked; nothing else did. Upgrade if you need more than one.
-
-**Three of the five are settings; two are outputs.**
-
-| flag | value | settable at `open()`? |
-|---|---:|---|
-| `NO_FILE_INDEX` | 2 | yes |
-| `STREAM_MODE` | 4 | yes |
-| `BATCH_COMPRESS` | 8 | yes |
-| `ZERO_ORDER_HOLD` | 1 | **no — comes from `row_codec`** |
-| `DELTA_ENCODING` | 16 | **no — comes from `row_codec`** |
-
-The row-codec bits describe how the rows were actually encoded, so they are not
-a request: a writer replaces whatever you pass for them with its own codec's
-value, because a header claiming one codec while the rows use another is a file
-no reader can trust. Choose the codec where it is actually chosen:
-
-```python
-writer = pybcsv.Writer(layout, "zoh")      # here — not in open()'s flags
-writer.open(path, flags=pybcsv.FileFlags.BATCH_COMPRESS)
-writer.file_flags()                        # what actually reached the header
-```
-
-`Writer.file_flags()` is new in 1.5.17; `Reader.file_flags()` has always
-reported the same thing for a file it has open. See
-[docs/API_OVERVIEW.md](../docs/API_OVERVIEW.md) for the full account.
+**Some are settings; the others are outputs.** `NO_FILE_INDEX`, `STREAM_MODE`,
+`BATCH_COMPRESS` and `ZSTD_COMPRESS` can be given to `open()`. The bits of the row
+codec follow from `row_codec`, and a writer replaces whatever is passed for them;
+`SCHEMA_SECTION` and `HEADER_METADATA` describe the header. For zstd pass
+`FileFlags.BATCH_COMPRESS | FileFlags.ZSTD_COMPRESS`. What reached the file is
+`writer.file_flags()`. The full table:
+[API overview](../docs/API_OVERVIEW.md#codecs-and-file-flags).
 
 ### Utility Functions
 
@@ -543,7 +595,9 @@ pybcsv.write_dataframe(df, filename,
                        row_codec="delta",
                        type_hints=None,          # dict[str, ColumnType]
                        strict=False,             # True == nan_policy="raise"
-                       nan_policy="preserve")    # "preserve" | "coerce" | "raise"
+                       nan_policy="preserve",    # "preserve" | "coerce" | "raise"
+                       metadata=None,            # pairs for the file header (1.6)
+                       creation_time=None)       # as Writer.open(): 0 = unknown, None = now (1.6)
 pybcsv.read_dataframe(filename, columns=None,
                       optimize_dtypes=True)      # -> pd.DataFrame
 #   columns: names to read, in the order you want them. A name the file does not
@@ -551,15 +605,19 @@ pybcsv.read_dataframe(filename, columns=None,
 #   optimize_dtypes=False: int64/float64 as pandas infers from Python values,
 #     instead of the width of the BCSV column types.
 
+# Arrow (requires pyarrow)
+pybcsv.read_to_arrow(filename, columns=None, chunk_size=0, *, dictionary=False)   # -> pa.Table
+#   dictionary=True: string columns as Arrow dictionary arrays (1.6). Saves memory if values repeat.
+
 # CSV conversion (requires pandas)
-pybcsv.from_csv(csv_file, bcsv_file, compression_level=6, type_hints=None)
+pybcsv.from_csv(csv_file, bcsv_file, compression_level=6, type_hints=None, creation_time=None)
 pybcsv.to_csv(bcsv_file, csv_file)
 
 # Columnar I/O (numpy arrays)
 pybcsv.read_columns(filename) -> dict[str, np.ndarray | list[str]]
 pybcsv.write_columns(filename, columns, col_order, col_types,
                      row_codec="delta", compression_level=6,
-                     flags=FileFlags.BATCH_COMPRESS)
+                     flags=FileFlags.BATCH_COMPRESS, *, metadata=None, creation_time=None)
 # Type utilities
 pybcsv.type_to_string(column_type) -> str
 ```
@@ -574,34 +632,6 @@ python -m pytest python/tests/ -v
 
 See [python/tests/README.md](tests/README.md) for the test module list and
 optional-dependency notes.
-
-## File Structure
-
-```text
-python/
-├── pybcsv/
-│   ├── __init__.py           # Public API and exports
-│   ├── __init__.pyi          # Public typing stubs
-│   ├── _bcsv.pyi             # Native extension stubs
-│   ├── py.typed              # PEP 561 marker
-│   ├── __version__.py        # Version shim; _version.py is setuptools-scm generated
-│   ├── bindings.cpp          # C++ nanobind bindings
-│   ├── pandas_utils.py       # Pandas/CSV integration (write_dataframe/read_dataframe, from_csv/to_csv)
-│   ├── polars_utils.py       # Polars integration (read_polars/write_polars)
-│   ├── parquet_utils.py      # Parquet ↔ BCSV converters + companion metadata
-│   └── tools.py              # Bundled CLI tool discovery/run helpers
-├── examples/
-│   ├── basic_usage.py        # Core BCSV operations
-│   ├── pandas_integration.py # DataFrame examples
-│   ├── advanced_usage.py     # DirectAccess, Sampler, CSV, columnar I/O
-│   └── performance_benchmark.py
-├── tests/                    # 25 test modules + conftest.py (pytest)
-├── benchmarks/               # Python benchmark runner
-├── CMakeLists.txt            # scikit-build-core CMake build + optional CLI tools
-├── sync_headers.py           # Syncs ../include and CLI sources for sdist builds
-├── pyproject.toml
-└── README.md
-```
 
 ## Known Limitations
 
@@ -623,7 +653,8 @@ python/
   `parquet_to_bcsv(null_policy=...)` (`reject` default, `nan`, `zero`).
   `write_from_arrow()`, `write_polars()` and `Writer.write_batch()` refuse nulls
   in integer and bool columns; in float columns they become NaN, in string
-  columns the empty string.
+  columns the empty string. `write_from_arrow(table, filename, null_policy=...)`
+  takes the policies of `parquet_to_bcsv` instead: `reject`, `nan`, `zero`.
 
 - **Integer and bool columns store a value exactly or raise.** Every writer
   refuses a value the column cannot hold (300 or 3.9 in INT8, -1 in UINT8, 2 in
@@ -647,7 +678,8 @@ python/
 - **C++ Standard**: C++20
 - **Dependencies**:
   - numpy >= 1.19.0 (required)
-  - pandas >= 1.0.0 (optional — `pip install pybcsv[pandas]`)
+  - optional: pandas >= 2.0 (`pybcsv[pandas]`), pyarrow >= 12 (`pybcsv[arrow]`),
+    polars >= 0.20 (`pybcsv[polars]`)
 
 ## License
 
@@ -655,20 +687,7 @@ MIT — see [LICENSE](LICENSE) for details.
 
 ## Publishing
 
-Releases are tag-driven and use
-[Trusted Publishing (OIDC)](https://docs.pypi.org/trusted-publishers/) — no API tokens.
-A `vX.Y.Z` tag builds and tests the sdist and all wheels (cibuildwheel,
-`build-and-publish.yml`) and uploads them to TestPyPI; the Release Ship workflow
-(`release-publish.yml`) uploads the same files to PyPI once the Python, C# and Unity
-package builds for that tag are all green.
-
-To check a TestPyPI build by hand:
-
-```bash
-# in a fresh virtualenv
-python -m venv venv && source venv/bin/activate
-pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple pybcsv
-python -c "import pybcsv; print(pybcsv.__version__)"
-```
-
-If the import and version check succeed the wheel is good for release.
+Releases are tag-driven, see [VERSIONING.md](../VERSIONING.md#releasing): a
+`vX.Y.Z` tag builds and tests the sdist and all wheels and uploads them to
+TestPyPI; the release workflow uploads the same files to PyPI once the Python, C#
+and Unity builds of the tag are all green.

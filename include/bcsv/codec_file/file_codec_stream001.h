@@ -85,7 +85,7 @@ public:
         os.write(reinterpret_cast<const char*>(&hash), sizeof(hash));
     }
 
-    void finalize(std::ostream& /*os*/, uint64_t /*totalRows*/) {
+    void finalize(std::ostream& /*os*/, uint64_t /*totalRows*/, const ByteBuffer& /*footerSection*/ = {}) {
         // Stream codecs have no footer.
     }
 

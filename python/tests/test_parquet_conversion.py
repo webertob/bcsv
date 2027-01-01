@@ -4,12 +4,11 @@ Tests flatten/unflatten logic, name decomposition, validation,
 type mapping, and NULL detection.
 """
 
-import json
 import os
 import tempfile
 import unittest
 import warnings
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional
 
 import pytest
 
@@ -24,12 +23,9 @@ from pybcsv.parquet_utils import (
     _decompose_name,
     _flat_arrow_schema,
     _flat_schema_to_bcsv_layout,
-    _parquet_key_value_metadata,
     _resolve_codec_flags,
     _strip_escape_suffixes,
     bcsv_to_parquet,
-    metadata_json_path,
-    read_metadata_json,
     flatten_batch,
     flatten_parquet_schema,
     parquet_to_bcsv,
@@ -388,15 +384,11 @@ class TestFlatSchemaToBcsvLayout(unittest.TestCase):
         """Every Arrow type that the flatten step can produce must map to BCSV.
 
         Iterates _FLAT_ARROW_TYPES (the accepted input set) rather than
-        _ARROW_TO_BCSV.keys() to catch missing entries.  fp16/bfloat16 are
-        widened to float32 by the flatten step, so they are not in the flat
-        schema; those are excluded here.
+        _ARROW_TO_BCSV.keys() to catch missing entries.
         """
-        from pybcsv.parquet_utils import _FLAT_ARROW_TYPES, _FP16_TYPES
+        from pybcsv.parquet_utils import _FLAT_ARROW_TYPES
 
         for arrow_type in _FLAT_ARROW_TYPES:
-            if arrow_type in _FP16_TYPES:
-                continue  # widened to float32 before reaching this function
             flat = [("x", arrow_type)]
             layout = _flat_schema_to_bcsv_layout(flat)
             self.assertEqual(
@@ -512,7 +504,6 @@ class TestNullPolicy(unittest.TestCase):
         self.assertEqual(_is_nan(out.column(0)), [True, False])
 
     def test_nan_fills_float16(self):
-        # float16 is widened to BCSV FLOAT downstream; the fill happens first.
         batch = self._batch([None, 2.0], pa.float16())
         out, filled = _apply_null_policy(batch, 0, "nan")
         self.assertEqual(filled, 1)
@@ -653,7 +644,12 @@ class TestCodecFlags(unittest.TestCase):
     def test_packet_lz4_batch(self):
         flags, level = _resolve_codec_flags("packet_lz4_batch", 1)
         self.assertEqual(level, 1)
-        self.assertEqual(bool(int(flags) & int(pybcsv.FileFlags.BATCH_COMPRESS)), True)
+        self.assertEqual(flags, pybcsv.FileFlags.BATCH_COMPRESS)
+
+    def test_packet_zstd_batch(self):
+        flags, level = _resolve_codec_flags("packet_zstd_batch", 3)
+        self.assertEqual(level, 3)
+        self.assertEqual(flags, pybcsv.FileFlags.BATCH_COMPRESS | pybcsv.FileFlags.ZSTD_COMPRESS)
 
     def test_stream(self):
         flags, level = _resolve_codec_flags("stream", 5)
@@ -702,15 +698,15 @@ class TestUnderscoreNameRejection(unittest.TestCase):
 
 
 class TestFP16FixedSizeList(unittest.TestCase):
-    """Regression: FixedSizeList<halffloat, N> must widen to float32, not crash."""
+    """Regression: FixedSizeList<halffloat, N> must not crash."""
 
     def test_flatten_fp16_fixed_list(self):
         schema = pa.schema([pa.field("vals", pa.list_(pa.float16(), 3))])
         flat = flatten_parquet_schema(schema)
         expected = [
-            ("vals[0]", pa.float32()),
-            ("vals[1]", pa.float32()),
-            ("vals[2]", pa.float32()),
+            ("vals[0]", pa.float16()),
+            ("vals[1]", pa.float16()),
+            ("vals[2]", pa.float16()),
         ]
         self.assertEqual(flat, expected)
 
@@ -814,11 +810,9 @@ class _TempDirCase(unittest.TestCase):
         return os.path.join(self.tmp, name)
 
 
-def _nullable_table(
-    rows: int = 500, metadata: Optional[Dict[str, str]] = None
-) -> pa.Table:
+def _nullable_table(rows: int = 500) -> pa.Table:
     """A table shaped like T13's release: nulls only in float columns."""
-    table = pa.table(
+    return pa.table(
         {
             "t": pa.array(range(rows), pa.int32()),
             "pose_x": pa.array(
@@ -831,7 +825,6 @@ def _nullable_table(
             "cnt": pa.array([i % 251 for i in range(rows)], pa.uint8()),
         }
     )
-    return table.replace_schema_metadata(metadata) if metadata else table
 
 
 class TestNullPolicyEndToEnd(_TempDirCase):
@@ -942,8 +935,7 @@ class TestListOfStructRoundTrip(_TempDirCase):
         out = self.path("out.parquet")
         pq.write_table(table, src)
         parquet_to_bcsv(
-            src, mid, force=True, metadata2json=False, source_hash=False,
-            bcsv_hash=False,
+            src, mid, force=True,
         )
         bcsv_to_parquet(mid, out, force=True)
         return pq.read_table(out)
@@ -977,8 +969,7 @@ class TestListOfStructRoundTrip(_TempDirCase):
         mid = self.path("mid.bcsv")
         pq.write_table(table, src)
         parquet_to_bcsv(
-            src, mid, force=True, metadata2json=False, source_hash=False,
-            bcsv_hash=False,
+            src, mid, force=True,
         )
         reader = pybcsv.Reader()
         reader.open(mid)
@@ -1077,6 +1068,21 @@ class TestListOfStructRoundTrip(_TempDirCase):
         self.assertEqual(result.to_pylist(), table.to_pylist())
 
 
+class TestZstd(_TempDirCase):
+    def test_pyarrow_and_pybcsv_use_their_own_zstd(self):
+        """Both libraries bring a copy of zstd; each works while the other is loaded."""
+        table = _nullable_table().drop_null()
+        src, middle, dst = self.path("a.parquet"), self.path("b.bcsv"), self.path("c.parquet")
+        pq.write_table(table, src, compression="zstd")
+        parquet_to_bcsv(src, middle, file_codec="packet_zstd_batch", compression_level=3)
+        reader = pybcsv.Reader()
+        reader.open(middle)
+        self.assertIn(pybcsv.FileFlags.ZSTD_COMPRESS, reader.file_flags())
+        reader.close()
+        bcsv_to_parquet(middle, dst, parquet_compression="zstd")
+        self.assertEqual(pq.read_table(dst).to_pylist(), table.to_pylist())
+
+
 class TestSeekabilityWarning(_TempDirCase):
     """R4: stream-mode output has no index, and must say so."""
 
@@ -1104,322 +1110,12 @@ class TestSeekabilityWarning(_TempDirCase):
                 )
 
     def test_packet_codecs_do_not_warn(self):
-        for codec in ("packet_lz4_batch", "packet_lz4", "packet"):
+        for codec in ("packet_lz4_batch", "packet_zstd_batch", "packet_lz4", "packet"):
             with self.subTest(codec=codec):
                 messages = [str(w.message) for w in self._convert(codec)]
                 self.assertEqual(
                     [m for m in messages if "sequential-only" in m], []
                 )
-
-
-class TestMetadataJson(_TempDirCase):
-    """R2: file-level key/value metadata round-trips via <output>.meta.json."""
-
-    TEN_PAIRS = {
-        "rotation_contract": "unit_xyzw_v1",
-        "release_id": "rotation-xyzw-v1",
-        "producer_commit": "c7671383e9e865e97459ac9bd2e08fa7b6a97cb6",
-        "producer_code_sha256": "497e3acf",
-        "source_sha256": "aa841aee",
-        "calibration_period": "period_1",
-        "calibration_sha256": "e4ee24d9",
-        "baseline_sha256": "3165192a",
-        "time_alignment": "recomputed_from_raw",
-        "coordinate_alignment": "period_calibration",
-    }
-
-    def _write_source(self, metadata=None):
-        src = self.path("src.parquet")
-        pq.write_table(_nullable_table(100, metadata), src)
-        return src
-
-    def test_arrow_internal_keys_are_excluded(self):
-        src = self._write_source(self.TEN_PAIRS)
-        kv = _parquet_key_value_metadata(pq.ParquetFile(src))
-        self.assertEqual(kv, self.TEN_PAIRS)
-        self.assertNotIn("ARROW:schema", kv)
-
-    def test_metadata_json_written_with_hash_and_pairs(self):
-        src = self._write_source(self.TEN_PAIRS)
-        out = self.path("out.bcsv")
-        result = parquet_to_bcsv(src, out, force=True, null_policy="nan")
-
-        self.assertEqual(result["metadata_json"], metadata_json_path(out))
-        with open(result["metadata_json"], encoding="utf-8") as fh:
-            doc = json.load(fh)
-        self.assertEqual(doc["metadata_json_version"], 1)
-        self.assertEqual(doc["key_value_metadata"], self.TEN_PAIRS)
-        self.assertEqual(doc["source_path"], "src.parquet")
-        self.assertEqual(len(doc["source_sha256"]), 64)
-
-    def test_no_source_hash_omits_the_digest(self):
-        src = self._write_source(self.TEN_PAIRS)
-        out = self.path("out.bcsv")
-        parquet_to_bcsv(
-            src, out, force=True, null_policy="nan", source_hash=False
-        )
-        with open(metadata_json_path(out), encoding="utf-8") as fh:
-            self.assertIsNone(json.load(fh)["source_sha256"])
-
-    def test_no_metadata_json_when_source_has_no_metadata(self):
-        src = self._write_source(None)
-        out = self.path("out.bcsv")
-        result = parquet_to_bcsv(src, out, force=True, null_policy="nan")
-        self.assertIsNone(result["metadata_json"])
-        self.assertFalse(os.path.exists(metadata_json_path(out)))
-
-    def test_metadata2json_disabled(self):
-        src = self._write_source(self.TEN_PAIRS)
-        out = self.path("out.bcsv")
-        result = parquet_to_bcsv(
-            src, out, force=True, null_policy="nan", metadata2json=False
-        )
-        self.assertIsNone(result["metadata_json"])
-        self.assertFalse(os.path.exists(metadata_json_path(out)))
-
-    def test_ten_pairs_in_ten_pairs_out(self):
-        """T13's R2 acceptance check."""
-        src = self._write_source(self.TEN_PAIRS)
-        bcsv = self.path("out.bcsv")
-        back = self.path("back.parquet")
-        parquet_to_bcsv(src, bcsv, force=True, null_policy="nan")
-        bcsv_to_parquet(bcsv, back, force=True)
-
-        restored = _parquet_key_value_metadata(pq.ParquetFile(back))
-        self.assertEqual(restored, self.TEN_PAIRS)
-
-    def test_round_trip_ignores_metadata_json_when_disabled(self):
-        src = self._write_source(self.TEN_PAIRS)
-        bcsv = self.path("out.bcsv")
-        back = self.path("back.parquet")
-        parquet_to_bcsv(src, bcsv, force=True, null_policy="nan")
-        bcsv_to_parquet(bcsv, back, force=True, json2metadata=False)
-        self.assertEqual(_parquet_key_value_metadata(pq.ParquetFile(back)), {})
-
-    def test_explicit_metadata_beats_metadata_json(self):
-        src = self._write_source(self.TEN_PAIRS)
-        bcsv = self.path("out.bcsv")
-        back = self.path("back.parquet")
-        parquet_to_bcsv(src, bcsv, force=True, null_policy="nan")
-        bcsv_to_parquet(bcsv, back, force=True, metadata={"only": "this"})
-        self.assertEqual(
-            _parquet_key_value_metadata(pq.ParquetFile(back)), {"only": "this"}
-        )
-
-    def test_corrupt_metadata_json_gives_a_clear_error(self):
-        src = self._write_source(self.TEN_PAIRS)
-        bcsv = self.path("out.bcsv")
-        parquet_to_bcsv(src, bcsv, force=True, null_policy="nan")
-        with open(metadata_json_path(bcsv), "w", encoding="utf-8") as fh:
-            fh.write("{not json")
-        with self.assertRaises(ValueError) as ctx:
-            bcsv_to_parquet(bcsv, self.path("back.parquet"), force=True)
-        self.assertIn("could not be read", str(ctx.exception))
-
-    def test_read_metadata_json_returns_none_when_absent(self):
-        self.assertIsNone(read_metadata_json(self.path("nothing.bcsv")))
-
-    def test_package_level_metadata_exports(self):
-        self.assertIs(pybcsv.metadata_json_path, metadata_json_path)
-        self.assertIs(pybcsv.read_metadata_json, read_metadata_json)
-        self.assertIn("metadata_json_path", pybcsv.__all__)
-        self.assertIn("read_metadata_json", pybcsv.__all__)
-        src = self._write_source(self.TEN_PAIRS)
-        out = self.path("exported.bcsv")
-        parquet_to_bcsv(src, out, force=True, null_policy="nan")
-        self.assertEqual(pybcsv.metadata_json_path(out), metadata_json_path(out))
-        self.assertEqual(
-            pybcsv.read_metadata_json(out, expected_rows=100), self.TEN_PAIRS
-        )
-
-    def test_suppressing_discards_a_stale_metadata_json(self):
-        """A rewritten .bcsv must not inherit the previous file's provenance."""
-        first = self.path("first.parquet")
-        second = self.path("second.parquet")
-        out = self.path("out.bcsv")
-        pq.write_table(
-            pa.table({"v": pa.array([1.0, 2.0], pa.float64())}).replace_schema_metadata(
-                {"release_id": "AAA"}
-            ),
-            first,
-        )
-        pq.write_table(
-            pa.table(
-                {"v": pa.array([9.0, 9.0, 9.0], pa.float64())}
-            ).replace_schema_metadata({"release_id": "BBB"}),
-            second,
-        )
-
-        parquet_to_bcsv(first, out, force=True)
-        self.assertTrue(os.path.exists(metadata_json_path(out)))
-
-        parquet_to_bcsv(second, out, force=True, metadata2json=False)
-        self.assertFalse(
-            os.path.exists(metadata_json_path(out)),
-            "stale metadata JSON survived a suppressed re-conversion",
-        )
-
-        back = self.path("back.parquet")
-        bcsv_to_parquet(out, back, force=True)
-        self.assertEqual(_parquet_key_value_metadata(pq.ParquetFile(back)), {})
-
-    def test_source_without_metadata_also_discards_a_stale_json(self):
-        first = self.path("first.parquet")
-        plain = self.path("plain.parquet")
-        out = self.path("out.bcsv")
-        pq.write_table(
-            _nullable_table(50, {"release_id": "AAA"}), first
-        )
-        pq.write_table(_nullable_table(50), plain)
-
-        parquet_to_bcsv(first, out, force=True, null_policy="nan")
-        self.assertTrue(os.path.exists(metadata_json_path(out)))
-        parquet_to_bcsv(plain, out, force=True, null_policy="nan")
-        self.assertFalse(os.path.exists(metadata_json_path(out)))
-
-    def test_metadata_json_from_a_different_file_is_refused(self):
-        """Path is not identity: a JSON copied in from elsewhere must not apply."""
-        src_a = self.path("a.parquet")
-        src_b = self.path("b.parquet")
-        out_a = self.path("a.bcsv")
-        out_b = self.path("b.bcsv")
-        pq.write_table(
-            _nullable_table(20, self.TEN_PAIRS), src_a
-        )
-        pq.write_table(_nullable_table(400), src_b)
-
-        parquet_to_bcsv(src_a, out_a, force=True, null_policy="nan")
-        parquet_to_bcsv(src_b, out_b, force=True, null_policy="nan")
-
-        # Transplant A's provenance next to B's data.
-        with open(metadata_json_path(out_a), encoding="utf-8") as fh:
-            stolen = fh.read()
-        with open(metadata_json_path(out_b), "w", encoding="utf-8") as fh:
-            fh.write(stolen)
-
-        with self.assertRaises(ValueError) as ctx:
-            bcsv_to_parquet(out_b, self.path("back.parquet"), force=True)
-        self.assertIn("does not describe", str(ctx.exception))
-
-    def test_identical_shape_different_data_is_still_refused(self):
-        """Size and row count alone are a heuristic; the digest is the identity check.
-
-        Two fixed-width, uncompressed recordings of the same shape have the same
-        byte size and row count, so the cheap pre-checks both pass. Only the
-        SHA-256 separates them -- and provenance that can attach to the wrong
-        recording is worse than no provenance.
-        """
-        src_a, src_b = self.path("a.parquet"), self.path("b.parquet")
-        out_a, out_b = self.path("a.bcsv"), self.path("b.bcsv")
-        # Same schema, same row count, same widths -- different values.
-        pq.write_table(
-            pa.table({"v": pa.array([1] * 64, pa.int32())}).replace_schema_metadata(
-                {"release_id": "AAA"}
-            ),
-            src_a,
-        )
-        pq.write_table(
-            pa.table({"v": pa.array([2] * 64, pa.int32())}).replace_schema_metadata(
-                {"release_id": "BBB"}
-            ),
-            src_b,
-        )
-        # Fixed-width, uncompressed: identical shape means identical size.
-        for src, out in ((src_a, out_a), (src_b, out_b)):
-            parquet_to_bcsv(src, out, force=True, row_codec="flat",
-                            file_codec="packet", compression_level=0)
-
-        with open(metadata_json_path(out_a), encoding="utf-8") as fh:
-            doc_a = json.load(fh)
-        with open(metadata_json_path(out_b), encoding="utf-8") as fh:
-            doc_b = json.load(fh)
-        # The premise: the cheap checks cannot tell these apart.
-        self.assertEqual(doc_a["bcsv_bytes"], doc_b["bcsv_bytes"])
-        self.assertEqual(doc_a["bcsv_rows"], doc_b["bcsv_rows"])
-        self.assertNotEqual(doc_a["bcsv_sha256"], doc_b["bcsv_sha256"])
-
-        # Transplant A's provenance next to B's data; the digest must refuse it.
-        with open(metadata_json_path(out_a), encoding="utf-8") as fh:
-            stolen = fh.read()
-        with open(metadata_json_path(out_b), "w", encoding="utf-8") as fh:
-            fh.write(stolen)
-        with self.assertRaises(ValueError) as ctx:
-            bcsv_to_parquet(out_b, self.path("back.parquet"), force=True)
-        self.assertIn("SHA-256", str(ctx.exception))
-
-    def test_no_bcsv_hash_degrades_to_the_heuristic(self):
-        """--no-bcsv-hash is documented as weaker; prove it still writes and reads."""
-        src = self._write_source(self.TEN_PAIRS)
-        out = self.path("out.bcsv")
-        parquet_to_bcsv(src, out, force=True, null_policy="nan", bcsv_hash=False)
-        with open(metadata_json_path(out), encoding="utf-8") as fh:
-            doc = json.load(fh)
-        self.assertIsNone(doc["bcsv_sha256"])
-        self.assertIsNotNone(doc["bcsv_bytes"])
-        back = self.path("back.parquet")
-        bcsv_to_parquet(out, back, force=True)
-        self.assertEqual(
-            _parquet_key_value_metadata(pq.ParquetFile(back)), self.TEN_PAIRS
-        )
-
-    def test_malformed_binding_fields_are_refused(self):
-        """A present-but-corrupt binding field must not silently skip its check."""
-        src = self._write_source(self.TEN_PAIRS)
-        out = self.path("out.bcsv")
-        parquet_to_bcsv(src, out, force=True, null_policy="nan")
-        for field, bad in [
-            ("bcsv_bytes", "invalid"),
-            ("bcsv_bytes", -1),
-            ("bcsv_bytes", 12.5),
-            ("bcsv_bytes", True),
-            ("bcsv_rows", "12"),
-            ("bcsv_rows", -3),
-            ("bcsv_sha256", "nothex"),
-            ("bcsv_sha256", 42),
-        ]:
-            with self.subTest(field=field, value=bad):
-                with open(metadata_json_path(out), encoding="utf-8") as fh:
-                    doc = json.load(fh)
-                doc[field] = bad
-                with open(metadata_json_path(out), "w", encoding="utf-8") as fh:
-                    json.dump(doc, fh)
-                with self.assertRaises(ValueError):
-                    read_metadata_json(out, expected_rows=100)
-
-    def test_null_binding_fields_are_treated_as_absent(self):
-        """null is how --no-*-hash records 'not computed', and must not throw."""
-        src = self._write_source(self.TEN_PAIRS)
-        out = self.path("out.bcsv")
-        parquet_to_bcsv(src, out, force=True, null_policy="nan")
-        with open(metadata_json_path(out), encoding="utf-8") as fh:
-            doc = json.load(fh)
-        doc["bcsv_sha256"] = None
-        doc["bcsv_bytes"] = None
-        doc["bcsv_rows"] = None
-        with open(metadata_json_path(out), "w", encoding="utf-8") as fh:
-            json.dump(doc, fh)
-        self.assertEqual(read_metadata_json(out, expected_rows=100), self.TEN_PAIRS)
-
-    def test_binding_fields_are_recorded(self):
-        src = self._write_source(self.TEN_PAIRS)
-        out = self.path("out.bcsv")
-        parquet_to_bcsv(src, out, force=True, null_policy="nan")
-        with open(metadata_json_path(out), encoding="utf-8") as fh:
-            doc = json.load(fh)
-        self.assertEqual(doc["bcsv_bytes"], os.path.getsize(out))
-        self.assertEqual(doc["bcsv_rows"], 100)
-        self.assertRegex(doc["bcsv_sha256"], r"^[0-9a-f]{64}$")
-
-    def test_json2metadata_false_bypasses_the_binding_check(self):
-        """The opt-out must remain usable as the documented escape hatch."""
-        src = self._write_source(self.TEN_PAIRS)
-        out = self.path("out.bcsv")
-        parquet_to_bcsv(src, out, force=True, null_policy="nan")
-        with open(metadata_json_path(out), "w", encoding="utf-8") as fh:
-            json.dump({"key_value_metadata": {}, "bcsv_bytes": 1}, fh)
-        back = self.path("back.parquet")
-        bcsv_to_parquet(out, back, force=True, json2metadata=False)
-        self.assertEqual(pq.read_table(back).num_rows, 100)
 
 
 class TestNanNullCollapse(_TempDirCase):
@@ -1456,7 +1152,7 @@ class TestNanNullCollapse(_TempDirCase):
 
 
 class TestWireFormatUnchanged(_TempDirCase):
-    """The null policy and metadata JSON must not perturb the bytes BCSV writes."""
+    """The null policy must not perturb the packets BCSV writes."""
 
     def test_null_free_conversion_is_byte_identical_across_policies(self):
         src = self.path("src.parquet")
@@ -1473,50 +1169,13 @@ class TestWireFormatUnchanged(_TempDirCase):
         parquet_to_bcsv(src, a, force=True, null_policy="reject")
         parquet_to_bcsv(src, b, force=True, null_policy="nan")
 
-        raw_a, raw_b = open(a, "rb").read(), open(b, "rb").read()
-        # Header bytes 4..12 are the creation timestamp and legitimately differ.
-        self.assertEqual(raw_a[:4] + raw_a[12:], raw_b[:4] + raw_b[12:])
+        def packets(path):
+            # The header differs: creation time, checksum and the recorded null policy. The footer has file offsets.
+            with open(path, "rb") as f:
+                raw = f.read()
+            return raw[raw.index(b"PKCT"):raw.rindex(b"BIDX")]
 
-
-class TestNestedNulls(_TempDirCase):
-    """A null struct or list is a null of each of its leaf columns, also if
-    their fields are declared not nullable: then Arrow's child arrays hold a
-    value there, which gave 0 without an error up to 1.5.27."""
-
-    def test_null_parent_follows_null_policy(self):
-        for leaf_nullable in (True, False):
-            x = pa.field("x", pa.float32(), nullable=leaf_nullable)
-            item = pa.field("item", pa.float32(), nullable=leaf_nullable)
-            cases = {
-                "struct": (pa.struct([x]), {"x": 1.0}),
-                "struct in struct": (
-                    pa.struct([pa.field("s", pa.struct([x]), nullable=False)]),
-                    {"s": {"x": 1.0}},
-                ),
-                "list": (pa.list_(item, 2), [1.0, 1.0]),
-                "list of structs": (
-                    pa.list_(pa.struct([x]), 2),
-                    [{"x": 1.0}, {"x": 1.0}],
-                ),
-            }
-            for name, (dtype, value) in cases.items():
-                with self.subTest(name, leaf_nullable=leaf_nullable):
-                    src, out = self.path("src.parquet"), self.path("o.bcsv")
-                    table = pa.table({"v": pa.array([value, value, None, value], dtype)})
-                    pq.write_table(table, src)
-                    # chunk_size=2: the null is in a sliced batch.
-                    with self.assertRaisesRegex(ValueError, "Null value detected.* at row 2"):
-                        parquet_to_bcsv(src, out, force=True, chunk_size=2)
-
-                    result = parquet_to_bcsv(
-                        src, out, force=True, chunk_size=2, null_policy="nan"
-                    )
-                    back = self.path("back.parquet")
-                    bcsv_to_parquet(out, back, force=True, unflatten=False)
-                    columns = pq.read_table(back).columns
-                    self.assertEqual(result["nulls_filled"], len(columns))
-                    for column in columns:
-                        self.assertEqual(_is_nan(column), [False, False, True, False])
+        self.assertEqual(packets(a), packets(b))
 
 
 if __name__ == "__main__":

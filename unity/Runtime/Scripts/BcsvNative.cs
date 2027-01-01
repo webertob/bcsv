@@ -20,7 +20,13 @@ namespace BCSV
         Int64  = 8,
         Float  = 9,
         Double = 10,
-        String = 11
+        String = 11,
+        /// <summary>IEEE binary16. Since 1.6.</summary>
+        Float16     = 12,
+        /// <summary>OCP 8-bit float without infinity. Since 1.6.</summary>
+        Float8E4M3  = 13,
+        /// <summary>OCP 8-bit float with infinity. Since 1.6.</summary>
+        Float8E5M2  = 14
     }
 
     [System.Flags]
@@ -47,12 +53,46 @@ namespace BCSV
         /// <see cref="BcsvWriter"/> constructor.
         /// </summary>
         DeltaEncoding  = 1 << 4,
+        /// <summary>Column names and types are compressed. <b>Output-only</b>, set by the writer. Since 1.6.</summary>
+        SchemaSection  = 1 << 5,
+        /// <summary>
+        /// Delta row codec in which idle columns cost nothing. <b>Output-only</b>, on the
+        /// same terms as <see cref="ZeroOrderHold"/> — pass <c>"delta_sparse"</c> to the
+        /// <see cref="BcsvWriter"/> constructor. Since 1.6.
+        /// </summary>
+        DeltaSparse    = 1 << 6,
+        /// <summary>With <see cref="BatchCompress"/>: compress with zstd instead of LZ4. Since 1.6.</summary>
+        ZstdCompress   = 1 << 7,
+        /// <summary>The header has metadata. <b>Output-only</b>, set by the writer. Since 1.6.</summary>
+        HeaderMetadata = 1 << 8,
     }
 
     public enum SamplerMode
     {
         Truncate = 0,
         Expand   = 1,
+    }
+
+    /// <summary>Which programs can read the output of <see cref="BcsvFile.Convert"/>.</summary>
+    public enum BcsvFormat
+    {
+        /// <summary>bcsv 1.6 and later.</summary>
+        V1_6 = 0,
+        /// <summary>Every program of bcsv 1.5, too.</summary>
+        V1_5 = 1,
+    }
+
+    // Type of a metadata value: the type code in the file.
+    internal enum BcsvMetaType
+    {
+        Null   = 0,
+        Bool   = 1,
+        Int64  = 2,
+        UInt64 = 3,
+        Double = 4,
+        String = 5,
+        Json   = 6,
+        Bytes  = 7,
     }
 
     [Preserve]
@@ -209,14 +249,9 @@ namespace BCSV
         internal static extern int bcsv_reader_file_flags(nint reader);
 
         // ── Writer ─────────────────────────────────────────────────────
-        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern nint bcsv_writer_create(nint layout);
-
-        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern nint bcsv_writer_create_zoh(nint layout);
-
-        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern nint bcsv_writer_create_delta(nint layout);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+        internal static extern nint bcsv_writer_create_ex(nint layout,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string rowCodec);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         internal static extern void bcsv_writer_destroy(nint writer);
@@ -335,6 +370,12 @@ namespace BCSV
         internal static extern double bcsv_row_get_double(nint row, int col);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern float bcsv_row_get_float16(nint row, int col);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern float bcsv_row_get_float8(nint row, int col);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         internal static extern IntPtr bcsv_row_get_string(nint row, int col);
 
         // Checked scalar getters: strict type match (see bcsv_c_api.h, ADR-0006).
@@ -385,6 +426,14 @@ namespace BCSV
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_row_try_get_float16(nint row, int col, out float value);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_row_try_get_float8(nint row, int col, out float value);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.U1)]
         internal static extern bool bcsv_row_try_get_string(nint row, int col, out IntPtr value);
 
         // Scalar setters
@@ -420,6 +469,12 @@ namespace BCSV
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         internal static extern void bcsv_row_set_double(nint row, int col, double value);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void bcsv_row_set_float16(nint row, int col, float value);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void bcsv_row_set_float8(nint row, int col, float value);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
         internal static extern void bcsv_row_set_string(nint row, int col,
@@ -635,6 +690,133 @@ namespace BCSV
         internal static extern bool bcsv_writer_write_columns(nint writer, IntPtr[] bufs,
             nuint numCols, nuint numRows);
 
+        // ── Metadata, convert (1.6) ────────────────────────────────────────
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern nint bcsv_metadata_create();
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void bcsv_metadata_destroy(nint metadata);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern nuint bcsv_metadata_count(nint metadata);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern IntPtr bcsv_metadata_key(nint metadata, nuint index, out nuint len);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern BcsvMetaType bcsv_metadata_type(nint metadata, nuint index);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_metadata_get_bool(nint metadata, nuint index,
+            [MarshalAs(UnmanagedType.U1)] out bool value);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_metadata_get_int64(nint metadata, nuint index, out long value);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_metadata_get_uint64(nint metadata, nuint index, out ulong value);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_metadata_get_double(nint metadata, nuint index, out double value);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern IntPtr bcsv_metadata_get_data(nint metadata, nuint index, out nuint len);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_metadata_set_null(nint metadata, byte[] key, nuint keyLen);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_metadata_set_bool(nint metadata, byte[] key, nuint keyLen,
+            [MarshalAs(UnmanagedType.U1)] bool value);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_metadata_set_int64(nint metadata, byte[] key, nuint keyLen, long value);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_metadata_set_uint64(nint metadata, byte[] key, nuint keyLen, ulong value);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_metadata_set_double(nint metadata, byte[] key, nuint keyLen, double value);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_metadata_set_data(nint metadata, byte[] key, nuint keyLen,
+            BcsvMetaType type, byte[] data, nuint len);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_metadata_select_columns(nint metadata, nuint[] sources, nuint count);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_reader_has_footer(nint reader);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern ulong bcsv_reader_creation_time(nint reader);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern nint bcsv_reader_copy_metadata(nint reader);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern nint bcsv_reader_copy_header_metadata(nint reader);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern nint bcsv_reader_copy_footer_metadata(nint reader);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_writer_set_metadata(nint writer, nint metadata);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_writer_set_footer_metadata(nint writer, nint metadata);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_writer_set_creation_time(nint writer, ulong epochSeconds);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern nuint bcsv_csv_reader_parse_error_count(nint reader);
+
+        // bcsv_convert_options_t and bcsv_convert_report_t; a C bool is one byte.
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct ConvertOptions
+        {
+            public nuint struct_size;
+            public IntPtr row_codec, file_codec;
+            public nint header_metadata, footer_metadata;
+            public BcsvFormat target;
+            public int compression_level, block_size_kb;
+            public byte drop_metadata, widen_small_floats, salvage, overwrite;
+            public IntPtr creation_time;   // const uint64_t*
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct ConvertReport
+        {
+            public nuint struct_size;
+            public ulong rows;
+            public IntPtr changes;
+            public nuint change_count;
+            public byte packets_copied;
+        }
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool bcsv_convert_file(
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string inFilename,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string outFilename,
+            ref ConvertOptions options, ref ConvertReport report);
+
         // ── Helpers ────────────────────────────────────────────────────
         internal static string PtrToStringUtf8(IntPtr ptr)
         {
@@ -651,6 +833,17 @@ namespace BCSV
             int length = 0;
             while (bytes[length] != 0) length++;
             return System.Text.Encoding.UTF8.GetString(bytes, length);
+        }
+
+        /// <summary>Filename helper: C API returns wchar_t* on Windows, char* elsewhere.</summary>
+        internal static string PtrToStringAuto(IntPtr ptr)
+        {
+            if (ptr == IntPtr.Zero) return string.Empty;
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+            return Marshal.PtrToStringUni(ptr) ?? string.Empty;
+#else
+            return PtrToStringUtf8(ptr);
+#endif
         }
 
         internal static void ThrowIfError(string context)
@@ -693,31 +886,4 @@ namespace BCSV
         }
     }
 
-    /// <summary>
-    /// Cross-platform filename handling. Windows returns wchar_t*, POSIX returns char*.
-    /// </summary>
-    internal static class FilenameHelper
-    {
-        internal static string GetReaderFilename(nint reader)
-        {
-            IntPtr ptr = NativeMethods.bcsv_reader_filename(reader);
-            if (ptr == IntPtr.Zero) return null;
-#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
-            return Marshal.PtrToStringUni(ptr);
-#else
-            return NativeMethods.PtrToStringUtf8(ptr);
-#endif
-        }
-
-        internal static string GetWriterFilename(nint writer)
-        {
-            IntPtr ptr = NativeMethods.bcsv_writer_filename(writer);
-            if (ptr == IntPtr.Zero) return null;
-#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
-            return Marshal.PtrToStringUni(ptr);
-#else
-            return NativeMethods.PtrToStringUtf8(ptr);
-#endif
-        }
-    }
 }

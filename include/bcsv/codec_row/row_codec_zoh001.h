@@ -38,8 +38,6 @@
  *
  * Template parameters:
  *   LayoutType     — bcsv::Layout (dynamic) or bcsv::LayoutStatic<Ts...>
- *
- * @see ITEM_11_PLAN.md for architecture and design rationale.
  */
 
 #include "../definitions.h"
@@ -213,7 +211,6 @@ public:
     static constexpr size_t COLUMN_COUNT = sizeof...(ColumnTypes);
     static constexpr size_t BOOL_COUNT   = LayoutType::COLUMN_COUNT_BOOL;
     static constexpr size_t STRING_COUNT = LayoutType::COLUMN_COUNT_STRINGS;
-    static constexpr size_t SCALAR_COUNT = COLUMN_COUNT - BOOL_COUNT - STRING_COUNT;
 
     // Wire header: columnCount bits = BOOL values + change flags
     static constexpr size_t ROW_HEADER_SIZE = (COLUMN_COUNT + 7) / 8;
@@ -236,7 +233,7 @@ public:
         for (uint8_t ct = static_cast<uint8_t>(ColumnType::UINT8);
              ct <= static_cast<uint8_t>(ColumnType::STRING); ++ct) {
             for (size_t i = 0; i < COLUMN_COUNT; ++i) {
-                if (static_cast<uint8_t>(types[i]) == ct) r[i] = nonBoolIdx++;
+                if (detail::storageType(types[i]) == ColumnType{ct}) r[i] = nonBoolIdx++;
             }
         }
         return r;
@@ -251,7 +248,7 @@ public:
         for (uint8_t ct = static_cast<uint8_t>(ColumnType::UINT8);
              ct <= static_cast<uint8_t>(ColumnType::STRING); ++ct) {
             for (size_t i = 0; i < COLUMN_COUNT; ++i) {
-                if (static_cast<uint8_t>(types[i]) == ct) r[idx++] = i;
+                if (detail::storageType(types[i]) == ColumnType{ct}) r[idx++] = i;
             }
         }
         return r;

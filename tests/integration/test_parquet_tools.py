@@ -188,7 +188,7 @@ class TestCodecs:
 
     def test_row_codecs(self, tmp_path):
         pq_path = tmp_path / "c4.parquet"
-        for codec in ("delta", "zoh", "flat"):
+        for codec in ("delta", "delta_sparse", "zoh", "flat"):
             bcsv_path = tmp_path / f"r_{codec}.bcsv"
             pq.write_table(_flat_table(5), str(pq_path))
             result = parquet_to_bcsv(
@@ -449,8 +449,8 @@ class TestColumnSubsetUnflatten:
         assert "location" in [rt.schema.field(i).name for i in range(len(rt.schema))]
 
 
-class TestFP16Widening:
-    """Regression: float16 columns must be widened to float32 without data loss."""
+class TestFP16:
+    """Regression: float16 columns must round-trip without data loss."""
 
     def test_fp16_roundtrip_values(self, tmp_path):
         original = [1.5, 2.5, 3.75]
@@ -542,7 +542,7 @@ class TestUnderscoreRejection:
 
 
 class TestFP16FixedSizeListRoundtrip:
-    """Regression: FixedSizeList<halffloat, N> widens to float32."""
+    """Regression: FixedSizeList<halffloat, N> round-trips."""
 
     def test_fp16_list_roundtrip(self, tmp_path):
         values = [float(i) for i in range(9)]

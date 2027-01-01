@@ -11,10 +11,7 @@
 
 /**
  * @file reader.hpp
- * @brief Binary CSV (BCSV) Library - Reader implementations for v1.3.0
- * 
- * This file contains the template implementations for the Reader class.
- * Supports v1.3.0 streaming LZ4 compression with VLE-encoded payloads.
+ * @brief Binary CSV (BCSV) Library - implementations of Reader and ReaderDirectAccess
  */
 
 #include "bcsv/file_footer.h"
@@ -64,18 +61,22 @@ namespace bcsv {
      */
     template<LayoutConcept LayoutType>
     void Reader<LayoutType>::close() {
-        if(!isOpen()) {
-            return;
-        }
+        if (isOpen()) release();
+    }
 
+    template<LayoutConcept LayoutType>
+    void Reader<LayoutType>::release() {
         file_path_.clear();
         // Shut down codecs BEFORE closing the stream.  The batch file codec
         // owns a background thread that may still be reading from stream_;
         // closing the stream first would cause a use-after-close SIGSEGV.
-        // (Writer::close() already has the correct ordering.)   [LIB-4 fix]
+        // (Writer::close() already has the correct ordering.)
         file_codec_.destroy();
         row_codec_.destroy();  // Deletes inner codec; inner codec's destructor releases the structural lock
         stream_.close();
+        file_header_.setMetadata({});
+        file_footer_.clear();
+        has_footer_ = false;
         row_pos_ = 0;
         row_.clear();
     }
@@ -87,6 +88,14 @@ namespace bcsv {
      */
     template<LayoutConcept LayoutType>
     bool Reader<LayoutType>::open(const FilePath& filepath) {
+        const bool opened = openFile(filepath);
+        // Checked, and of no more use here: a file with many small packets has a large index.
+        if (opened) file_footer_.setIndex({}, file_footer_.rowCount());
+        return opened;
+    }
+
+    template<LayoutConcept LayoutType>
+    bool Reader<LayoutType>::openFile(const FilePath& filepath) {
         err_msg_.clear();
         if(isOpen()) {
             err_msg_ = "Warning: File is already open: " + file_path_.string();
@@ -137,10 +146,16 @@ namespace bcsv {
                                              : err_msg_);
             }
 
+            // Before the file codec, which may use the stream in its own thread.
+            if (!file_header_.hasFlag(FileFlags::STREAM_MODE)) {
+                has_footer_ = file_footer_.read(stream_, file_header_.headerSize());
+                stream_.clear();
+                stream_.seekg(static_cast<std::streamoff>(file_header_.headerSize()));
+            }
+
             // Initialize file-level codec (framing, decompression, checksums)
             // setupRead also opens the first packet for packet-based codecs.
-            file_codec_.select(file_header_.versionMinor(),
-                               compressionLevel(), file_header_.getFlags());
+            file_codec_.select(compressionLevel(), file_header_.getFlags());
             row_pos_ = 0;
             missing_rows_ = 0;
             position_moved_ = false;
@@ -149,12 +164,7 @@ namespace bcsv {
 
         } catch (const std::exception& ex) {
             err_msg_ = ex.what();
-            file_codec_.destroy();
-            row_codec_.destroy();
-            if (stream_.is_open()) {
-                stream_.close();
-            }
-            file_path_.clear();
+            release();
             return false;
         }
         return true;
@@ -176,11 +186,7 @@ namespace bcsv {
             
             row_ = RowType(layout);
 
-            // Initialize codec dispatch — version-gated codec selection.
-            // Uses file minor version + flags to select the correct codec
-            // for backward compatibility.  See resolveRowCodecId().
-            row_codec_.selectCodec(file_header_.versionMinor(),
-                                   file_header_.getFlags(), row_.layout());
+            row_codec_.selectCodec(file_header_.getFlags(), row_.layout());
 
             return true;
             
@@ -274,10 +280,10 @@ namespace bcsv {
             startPacket();
         }
 
-        // Deserialize row via row codec (Item 11)
+        // Deserialize row via row codec
         row_codec_.deserialize(rowRawData, row_);
         row_pos_++;
-        return true;        
+        return true;
     } catch (...) {
         row_failed_ = true;
         throw;
@@ -330,14 +336,9 @@ namespace bcsv {
     /// up to 1.5.24 wrote such footers.)
     template<LayoutConcept LayoutType>
     void Reader<LayoutType>::endOfData() {
-        if (!row_failed_ && !file_header_.hasFlag(FileFlags::STREAM_MODE)) {
-            FileFooter footer;
-            file_codec_.waitForStream();
-            stream_.clear();
-            if (footer.read(stream_) && footer.rowCount() > row_pos_ + missing_rows_) {
-                throw std::runtime_error("Error: The data end after row " + std::to_string(row_pos_ + missing_rows_)
-                    + ", the file footer says " + std::to_string(footer.rowCount()) + " rows: packets are missing");
-            }
+        if (!row_failed_ && has_footer_ && file_footer_.rowCount() > row_pos_ + missing_rows_) {
+            throw std::runtime_error("Error: The data end after row " + std::to_string(row_pos_ + missing_rows_)
+                + ", the file footer says " + std::to_string(file_footer_.rowCount()) + " rows: packets are missing");
         }
         setEndMessage();
     }
@@ -361,7 +362,6 @@ namespace bcsv {
     void ReaderDirectAccess<LayoutType>::close() {
         Base::close();
         da_row_codec_.destroy();
-        file_footer_.clear();
         cached_rows_.clear();
         cut_packet_idx_ = SIZE_MAX;
         cached_packet_idx_ = SIZE_MAX;
@@ -374,103 +374,40 @@ namespace bcsv {
     template<LayoutConcept LayoutType>
     bool ReaderDirectAccess<LayoutType>::open(const FilePath& filepath, bool rebuildFooter ) {
         // open file as normal
-        if(!Base::open(filepath))
+        if(!Base::openFile(filepath))
             return false;
-
-        std::streampos originalPos = Base::stream_.tellg();
 
         // Initialize a separate row codec for direct-access deserialization
-        da_row_codec_.selectCodec(Base::file_header_.versionMinor(),
-                                  Base::file_header_.getFlags(), Base::row_.layout());
+        da_row_codec_.selectCodec(Base::file_header_.getFlags(), Base::row_.layout());
 
-        // additionally read file footer
-        try {
-            Base::stream_.clear();   // the end of the file may have been reached already
-            bool footerValid = file_footer_.read(Base::stream_);
-            // A NO_FILE_INDEX footer is valid (row_count > 0, empty index): the
-            // file opens, rowCount() and readNext() need no index, and the first
-            // read(index) builds it (see buildMissingIndex()).  With
-            // rebuildFooter=true it is built here instead.
-            const bool needsRebuild = footerValid && file_footer_.needsIndexRebuild();
-            std::string footerProblem;
-
-            // Validate byte offsets against the actual file layout: every
-            // packet must start after the FileHeader and leave room for a
-            // PacketHeader before the footer.  FileFooter::read validated the
-            // structural ordering; this adds the file-size-relative bounds.
-            if (footerValid && !needsRebuild && !file_footer_.packetIndex().empty()) {
-                const auto& index = file_footer_.packetIndex();
-                std::error_code ec;
-                const uint64_t fileSize = std::filesystem::file_size(Base::file_path_, ec);
-                if (ec) {
-                    footerValid = false;
-                    footerProblem = "cannot determine file size";
-                } else {
-                    const uint64_t headerSize = FileHeader::getBinarySize(Base::layout());
-                    const uint64_t footerSize = file_footer_.encodedSize();
-                    if (footerSize > fileSize || headerSize > fileSize - footerSize) {
-                        footerValid = false;
-                        footerProblem = "file footer larger than packet region";
-                    } else {
-                        const uint64_t footerStart = fileSize - footerSize;
-                        for (const auto& entry : index) {
-                            if (entry.byte_offset < headerSize ||
-                                entry.byte_offset > footerStart ||
-                                footerStart - entry.byte_offset < sizeof(PacketHeader)) {
-                                footerValid = false;
-                                footerProblem =
-                                    "FileFooter packet index offset is outside the packet region";
-                                break;
-                            }
-
-                        }
-                    }
-                }
-            }
-
-            // No footer at all is normal: an interrupted file, or stream mode.
-            const bool noFooter = !footerValid && footerProblem.empty();
-            if (noFooter && indexInterruptedFile()) {
-                // done
-            } else if (!footerValid || (needsRebuild && rebuildFooter)) {
-                if (!rebuildFooter) {
-                    Base::err_msg_ = footerProblem.empty()
-                        ? "Error: FileFooter missing or invalid, and the data is damaged after row " +
-                          std::to_string(file_footer_.rowCount()) +
-                          " (use rebuildFooter=true to read the rows before)"
-                        : "Error: FileFooter invalid (" + footerProblem +
-                          "; use rebuildFooter=true to reconstruct)";
-                    if constexpr (DEBUG_OUTPUTS) {
-                        std::cerr << Base::err_msg_ << "\n";
-                    }
-                    close();   // a failed open leaves nothing open (a retry with rebuild must work)
-                    return false;
-                } else {
-                    Base::err_msg_ = needsRebuild
-                        ? "Warning: FileFooter has no packet index, attempting to rebuild index"
-                        : "Warning: FileFooter missing or invalid, attempting to rebuild index";
-                    if constexpr (DEBUG_OUTPUTS) {
-                        std::cerr << Base::err_msg_ << "\n";
-                    }
-                    buildFileFooter();
-                    Base::err_msg_.clear();  // Clear warning after successful rebuild
-                }
-            }
-        } catch (const std::exception& ex) {
-            Base::err_msg_ = std::string("Error: Exception reading FileFooter: ") + ex.what();
-            if constexpr (DEBUG_OUTPUTS) {
-                std::cerr << Base::err_msg_ << std::endl;
-            }
-            close();
-            return false;
+        // The footer of a NO_FILE_INDEX file is valid (row_count > 0, empty index): the
+        // file opens, rowCount() and readNext() need no index, and the first read(index)
+        // builds it (see buildMissingIndex()).  With rebuildFooter=true it is built here instead.
+        if (Base::hasFooter() && !(rebuildFooter && file_footer_.needsIndexRebuild())) {
+            return true;
         }
-
-        // restore original position after reader::open(), as expected by the
-        // default reader (i.e. ::readNext()); a failed footer read or the
-        // rebuild may have left eof/fail set.
-        Base::stream_.clear();
-        Base::stream_.seekg(originalPos);
-        return true;
+        // The batch codec may already be reading ahead in its own thread.
+        Base::file_codec_.waitForStream();
+        Base::stream_.clear();   // the end of the file may have been reached already
+        const std::streampos originalPos = Base::stream_.tellg();
+        try {
+            // No footer at all is normal: an interrupted file, or stream mode.
+            if (buildFileFooter() || rebuildFooter) {
+                // Back to where readNext() expects the stream; the scan may have left eof/fail set.
+                Base::stream_.clear();
+                Base::stream_.seekg(originalPos);
+                return true;
+            }
+            Base::err_msg_ = "Error: FileFooter missing or invalid, and the data is damaged after row " +
+                             std::to_string(file_footer_.rowCount()) + " (use rebuildFooter=true to read the rows before)";
+        } catch (const std::exception& ex) {
+            Base::err_msg_ = std::string("Error: Exception rebuilding FileFooter: ") + ex.what();
+        }
+        if constexpr (DEBUG_OUTPUTS) {
+            std::cerr << Base::err_msg_ << "\n";
+        }
+        close();   // a failed open leaves nothing open (a retry with rebuild must work)
+        return false;
     }
 
     /**
@@ -634,7 +571,7 @@ namespace bcsv {
             }
 
             if (rowRawData.data() == ZOH_REPEAT_SENTINEL.data()) {
-                cached_rows_.emplace_back();  // Empty = ZoH sentinel
+                cached_rows_.emplace_back();  // Empty = ZoH sentinel; if there is nothing to repeat, reading this row fails
             } else {
                 cached_rows_.emplace_back(rowRawData.begin(), rowRawData.end());
             }
@@ -672,7 +609,7 @@ namespace bcsv {
      * @brief Deserialize a row from the in-memory packet cache.
      *
      * For stateless codecs (Flat001): directly deserializes the target row.
-     * For stateful codecs (ZoH001/Delta002): maintains a decode watermark
+     * For stateful codecs (ZoH001 and the delta codecs): maintains a decode watermark
      * within the packet.  Forward reads continue from the watermark;
      * backward reads (or first access) reset the codec and decode from
      * the beginning of the packet.  Same-row re-reads return the cached
@@ -710,7 +647,7 @@ namespace bcsv {
             return true;
         }
 
-        // ── Stateful codec path (ZoH001 / Delta002) ────────────────────
+        // ── Stateful codec path (ZoH001, Delta002/003) ──────────────────
         // Same-row re-read: return cached row_ unchanged
         if (rowInPacket == cached_decode_pos_) {
             Base::row_pos_ = index;
@@ -763,25 +700,28 @@ namespace bcsv {
     }
 
     /**
-     * @brief Index a file that has no footer: rowCount() and read() then know the
-     *        rows that readNext() delivers.
+     * @brief Index a file without a footer or without an index, by walking it once:
+     *        rowCount() and read() then know the rows that readNext() delivers.
      *
-     * That is the complete packets, and the complete rows of a packet that the
-     * end of the file cuts (none in a cut batch packet, which is one block).
+     * That is the complete packets (see codec_file/packet_scan.h), and the complete
+     * rows of a packet that the end of the file cuts (none in a cut batch packet,
+     * which is one block). In a stream-mode file, which never has a footer, the
+     * rows are counted; it has no packets to index, so read(index) cannot work.
      * @return false if the file is damaged rather than interrupted (see
      *         codec_file/file_end.h). The index then ends before the damage.
      */
     template<LayoutConcept LayoutType>
-    bool ReaderDirectAccess<LayoutType>::indexInterruptedFile() {
-        const uint64_t dataStart = FileHeader::getBinarySize(Base::layout());
+    bool ReaderDirectAccess<LayoutType>::buildFileFooter() {
+        // The failed footer read may have left eof/fail set, which both scans clear.
+        const uint64_t dataStart = Base::file_header_.headerSize();
         if (Base::file_header_.hasFlag(FileFlags::STREAM_MODE)) {
-            const StreamScan scan = scanStreamRows(Base::stream_, Base::file_header_, dataStart,
-                                                   detail::dataColumnCount(Base::layout()));
-            file_footer_ = FileFooter(PacketIndex{}, scan.rows);
+            const auto scan = detail::scanStreamRows(Base::stream_, Base::file_header_, dataStart,
+                                                     detail::dataColumnCount(Base::layout()));
+            file_footer_.setIndex({}, scan.rows);
             return !scan.damaged;
         }
-        PacketScanReport report = scanPackets(Base::stream_, Base::file_header_, dataStart,
-                                              /*verifyAll=*/false);
+        auto report = detail::scanPackets(Base::stream_, Base::file_header_, dataStart,
+                                          /*verifyAll=*/false);
         if (!report.error.empty()) {
             throw std::runtime_error(report.error);
         }
@@ -789,92 +729,19 @@ namespace bcsv {
         bool intact = true;
         uint64_t cutRows = 0;
         if (report.has_tail) {
-            intact = report.tail.truncated && countCutPacketRows(report.tail_offset, dataStart, cutRows);
+            const auto walk = detail::walkCutPacket(Base::stream_, Base::file_header_, Base::layout(), report);
+            intact  = walk.intact;
+            cutRows = walk.rows;
         } else {
-            intact = detail::packetsEndAt(Base::stream_, report.end);
+            intact = detail::packetsEndAt(Base::stream_, report.end, dataStart);
         }
         if (intact && cutRows > 0) {
             cut_packet_idx_ = report.index.size();
             report.index.emplace_back(report.tail_offset, report.rows);
             report.rows += cutRows;
         }
-        file_footer_ = FileFooter(std::move(report.index), report.rows);
+        file_footer_.setIndex(std::move(report.index), report.rows);
         return intact;
-    }
-
-    /// Rows that readNext() delivers from the packet in which the file ends, by
-    /// reading it the same way with codecs of its own. False if it is damaged.
-    template<LayoutConcept LayoutType>
-    bool ReaderDirectAccess<LayoutType>::countCutPacketRows(uint64_t packetOffset, uint64_t firstPacketOffset,
-                                                            uint64_t& rows) {
-        const bool hasData = detail::dataColumnCount(Base::layout()) > 0;
-        const bool zoh = Base::file_header_.hasFlag(FileFlags::ZERO_ORDER_HOLD);
-        std::istream& stream = Base::stream_;
-        PacketHeader header;
-        if (!detail::readPacketHeaderAt(stream, packetOffset, UINT64_MAX, header)) return false;
-        stream.seekg(0, std::ios::end);
-        stream.setstate(std::ios::eofbit);
-        if (!detail::fileEndsInPacket(stream, packetOffset, header.first_row_index, firstPacketOffset)) return false;
-
-        FileCodecDispatch codec;
-        codec.select(Base::file_header_.versionMinor(), Base::compressionLevel(), Base::fileFlags());
-        RowType row(Base::layout());
-        da_row_codec_.reset();
-        bool intact = true;
-        rows = 0;
-        try {
-            stream.clear();
-            stream.seekg(static_cast<std::streamoff>(packetOffset));
-            codec.setupRead(stream, Base::file_header_);
-            while (true) {
-                const auto raw = codec.readRow(stream);
-                if (raw.data() == EOF_SENTINEL.data()) break;
-                if (raw.data() != ZOH_REPEAT_SENTINEL.data()) {
-                    da_row_codec_.deserialize(raw, row);
-                } else if (hasData && (!zoh || rows == 0)) {
-                    intact = false;
-                    break;
-                }
-                ++rows;
-            }
-        } catch (const std::bad_alloc&) {
-            throw;
-        } catch (const std::exception&) {
-            intact = false;
-        }
-        da_row_codec_.reset();
-        return intact;
-    }
-
-    /**
-     * @brief Rebuild the file index of a file without a (valid) footer.
-     *
-     * Indexes the complete packets scanPackets() finds by walking the packet
-     * framing (see codec_file/packet_scan.h): a packet cut by a crash or
-     * damaged is not indexed, nor is anything after it, so rowCount() is the
-     * number of rows in complete packets. In a stream-mode file, which never has
-     * a footer, the rows are counted. Bounded by the file: every step
-     * moves forward and nothing is allocated beyond what the file holds.
-     */
-    template<LayoutConcept LayoutType>
-    void ReaderDirectAccess<LayoutType>::buildFileFooter() {
-        // open() restores the read position afterwards; the failed footer
-        // read may have left eof/fail set, which both scans clear.
-        if (Base::file_header_.hasFlag(FileFlags::STREAM_MODE)) {
-            // No packets, so no index: rowCount() and readNext() work, read(index) cannot.
-            const StreamScan scan = scanStreamRows(Base::stream_, Base::file_header_,
-                                                   Base::file_header_.getBinarySize(Base::layout()),
-                                                   detail::dataColumnCount(Base::layout()));
-            file_footer_ = FileFooter(PacketIndex{}, scan.rows);
-            return;
-        }
-        PacketScanReport report = scanPackets(Base::stream_, Base::file_header_,
-                                              Base::file_header_.getBinarySize(Base::layout()),
-                                              /*verifyAll=*/false);
-        if (!report.error.empty()) {
-            throw std::runtime_error(report.error);
-        }
-        file_footer_ = FileFooter(std::move(report.index), report.rows);
     }
 
     /// Build the packet index of a file written with NO_FILE_INDEX, by walking its
@@ -887,7 +754,6 @@ namespace bcsv {
             return false;
         }
         const uint64_t expectedRows = file_footer_.rowCount();
-        const FileFooter minimalFooter = file_footer_;
         // After readNext() the batch codec may be reading ahead on this stream.
         Base::file_codec_.waitForStream();
         Base::stream_.clear();
@@ -909,7 +775,7 @@ namespace bcsv {
         if (problem.empty()) {
             return true;
         }
-        file_footer_ = minimalFooter;
+        file_footer_.setIndex({}, expectedRows);
         Base::err_msg_ = "Error: Cannot build the packet index: " + problem;
         if constexpr (DEBUG_OUTPUTS) {
             std::cerr << Base::err_msg_ << "\n";

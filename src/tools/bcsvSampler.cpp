@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <chrono>
 #include <iomanip>
+#include <numeric>
 #include <stdexcept>
 #include <bcsv/bcsv.h>
 #include <bcsv/sampler/sampler.h>
@@ -74,6 +75,30 @@ static void printCompileError(const std::string& label,
     }
 
     std::cerr << "  " << cr.error_msg << "\n";
+}
+
+/// For each output column the source column that it copies, or SIZE_MAX if it
+/// is computed. `selection` has compiled; empty means all columns.
+static std::vector<size_t> selectionSources(const std::string& selection,
+                                            const bcsv::Layout& source) {
+    std::vector<size_t> all(source.columnCount());
+    std::iota(all.begin(), all.end(), size_t{0});
+    if (selection.empty())
+        return all;
+
+    std::vector<size_t> sources;
+    const auto parsed = bcsv::SamplerParser::parseSelection(selection);
+    for (const auto& item : parsed.selection.items) {
+        if (item->is_row_ref() || (item->is_cell_ref() && item->as_cell_ref().is_wildcard)) {
+            sources.insert(sources.end(), all.begin(), all.end());
+        } else if (item->is_cell_ref()) {
+            const auto& cell = item->as_cell_ref();
+            sources.push_back(cell.is_name ? source.columnIndex(cell.col_name) : cell.col_index);
+        } else {
+            sources.push_back(SIZE_MAX);
+        }
+    }
+    return sources;
 }
 
 // ── Main ────────────────────────────────────────────────────────────
@@ -131,8 +156,8 @@ int main(int argc, char* argv[]) {
         }
 
         // Opening the output would truncate the file that is being read.
-        if (std::error_code ec; !cfg.disassemble
-            && std::filesystem::equivalent(cfg.input_file, cfg.output_file, ec)) {
+        if (std::error_code ec; !cfg.disassemble &&
+            std::filesystem::equivalent(cfg.input_file, cfg.output_file, ec)) {
             std::cerr << "Error: OUTPUT_FILE is the input file: " << cfg.output_file << "\n";
             return 1;
         }
@@ -154,7 +179,7 @@ int main(int argc, char* argv[]) {
             return 1;
         }
 
-        bcsv_cli::noteIfInterrupted(cfg.input_file, reader.fileFlags());
+        bcsv_cli::noteIfInterrupted(cfg.input_file, reader);
 
         const auto& src_layout = reader.layout();
 
@@ -215,13 +240,19 @@ int main(int argc, char* argv[]) {
 
         // ── Build FileFlags ─────────────────────────────────────────
         auto codec_settings = bcsv_cli::resolveCodecFlags(
-            cfg.file_codec, cfg.row_codec, cfg.compression_level);
+            cfg.file_codec, cfg.compression_level);
 
         // ── Write via lambda (selects Writer variant) ────────────────
         auto start_time = std::chrono::steady_clock::now();
         size_t rows_out = 0;
 
+        // Attributes follow their column. Rows are dropped, so a count of
+        // filled nulls would be wrong.
+        const auto sources = selectionSources(cfg.selection, src_layout);
+        const bool stream = (codec_settings.flags & bcsv::FileFlags::STREAM_MODE) != bcsv::FileFlags::NONE;
+
         auto do_write = [&](auto& writer) {
+            bcsv_cli::copyMetadata(reader, writer, sources, stream, "nulls_filled");
             if (!writer.open(cfg.output_file, cfg.overwrite,
                              codec_settings.comp_level,
                              cfg.block_size_kb, codec_settings.flags)) {
@@ -254,7 +285,7 @@ int main(int argc, char* argv[]) {
             }
         };
 
-        bcsv_cli::withWriter(out_layout, cfg.row_codec, do_write);
+        bcsv::visitWriter(out_layout, bcsv::rowCodecId(cfg.row_codec), do_write);
 
         auto end_time = std::chrono::steady_clock::now();
         auto duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(

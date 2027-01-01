@@ -446,6 +446,21 @@ static size_t write_flushed_file(const char* path, bool async) {
     return n;
 }
 
+/* Offset of the first packet, which follows the header; -1 if there is none. */
+static long first_packet(FILE* f) {
+    int c, matched = 0;
+    rewind(f);
+    while ((c = fgetc(f)) != EOF) {
+        matched = c == "PKCT"[matched] ? matched + 1 : c == 'P';
+        if (matched == 4) {
+            const long at = ftell(f) - 4;
+            rewind(f);
+            return at;
+        }
+    }
+    return -1;
+}
+
 void test_writer_flush_async(void) {
     TEST_START("Writer flush_async Tests");
     char sync_path[640];
@@ -459,9 +474,12 @@ void test_writer_flush_async(void) {
     FILE* b = fopen(async_path, "rb");
     bool same = (a != NULL && b != NULL);
     long pos = 0;
+    const long packet = same ? first_packet(a) : -1;
+    if (same) rewind(b);
     while (same) {
         int ca = fgetc(a), cb = fgetc(b);
-        if (pos < 4 || pos >= 12) same = (ca == cb);   /* bytes 4..11: creation time */
+        /* Not bytes 4..11, the creation time, and not the checksum at the end of the header. */
+        if ((pos < 4 || pos >= 12) && (pos < packet - 4 || pos >= packet)) same = (ca == cb);
         if (ca == EOF || cb == EOF) { same = same && ca == cb; break; }
         pos++;
     }

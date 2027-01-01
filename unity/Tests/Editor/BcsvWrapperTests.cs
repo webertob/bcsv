@@ -218,6 +218,94 @@ namespace BCSV.Tests
             }
         }
 
+        [Test]
+        public void SmallFloatsRoundTrip([Values("flat", "zoh", "delta", "delta_sparse")] string rowCodec)
+        {
+            string path = TmpFile("small_floats.bcsv");
+            using (var layout = new BcsvLayout())
+            {
+                layout.AddColumn("h", ColumnType.Float16)
+                      .AddColumn("a", ColumnType.Float8E4M3)
+                      .AddColumn("b", ColumnType.Float8E5M2);
+                using (var writer = new BcsvWriter(layout, rowCodec))
+                {
+                    writer.Open(path);
+                    writer.Row.SetFloat16(0, 0.1f);
+                    writer.Row.SetFloat8(1, 1e6f);
+                    writer.Row.SetFloat8(2, -0.25f);
+                    writer.WriteRow();
+                }
+            }
+            using (var reader = new BcsvReader())
+            {
+                reader.Open(path);
+                Assert.IsTrue(reader.ReadNext());
+                Assert.AreEqual(0.0999755859375f, reader.Row.GetFloat16(0));
+                Assert.IsTrue(float.IsNaN(reader.Row.GetFloat8(1)));
+                Assert.AreEqual(-0.25f, reader.Row.GetFloat8(2));
+                Assert.AreEqual(-0.25, reader.Row.GetDouble(2));
+                Assert.Throws<BcsvException>(() => reader.Row.GetFloat8(0));
+            }
+            using (var data = BcsvColumns.ReadColumns(path))
+            {
+                Assert.AreEqual(new ushort[] { 0x2E66 }, data.GetColumn<ushort>(0));
+                Assert.AreEqual(new byte[] { 0x7F }, data.GetColumn<byte>(1));
+            }
+        }
+
+        [Test]
+        public void UnknownColumnTypeIsRefused()
+        {
+            using (var layout = TwoColumns())
+            {
+                Assert.Throws<BcsvException>(() => layout.AddColumn("x", (ColumnType)15));
+                Assert.Throws<BcsvException>(() => layout.SetColumnType(0, (ColumnType)15));
+                Assert.AreEqual(2, layout.ColumnCount);
+            }
+        }
+
+        [Test]
+        public void ZstdRoundTrip()
+        {
+            string path = TmpFile("zstd.bcsv");
+            const FileFlags zstd = FileFlags.BatchCompress | FileFlags.ZstdCompress;
+            using (var layout = TwoColumns())
+            using (var writer = new BcsvWriter(layout))
+            {
+                writer.Open(path, compression: 3, flags: zstd);
+                WriteRows(writer, 50);
+            }
+            using (var reader = new BcsvReader())
+            {
+                reader.Open(path);
+                Assert.AreEqual(zstd | FileFlags.DeltaEncoding, reader.FileFlags);
+                Assert.IsTrue(reader.Read(41));
+                Assert.AreEqual(41, reader.Row.GetInt32(0));
+            }
+        }
+
+        [Test]
+        public void DeltaSparseRoundTrip()
+        {
+            string path = TmpFile("delta_sparse.bcsv");
+            using (var layout = TwoColumns())
+            {
+                using (var writer = new BcsvWriter(layout, "delta_sparse"))
+                {
+                    writer.Open(path);
+                    WriteRows(writer, 50);
+                }
+                Assert.Throws<ArgumentException>(() => new BcsvWriter(layout, "Delta"));
+            }
+            using (var reader = new BcsvReader())
+            {
+                reader.Open(path);
+                Assert.AreEqual(FileFlags.BatchCompress | FileFlags.DeltaSparse, reader.FileFlags);
+                Assert.IsTrue(reader.Read(41));
+                Assert.AreEqual(41, reader.Row.GetInt32(0));
+            }
+        }
+
         /// <summary>A recording whose writer was never closed is no error.</summary>
         [Test]
         public void AnInterruptedRecordingIsReadUpToItsLastCompleteRow()

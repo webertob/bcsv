@@ -215,7 +215,8 @@ int main(int argc, char* argv[]) {
         }
 
         // Opening the output would truncate the file that is being read.
-        if (std::error_code ec; std::filesystem::equivalent(config.input_file, config.output_file, ec)) {
+        if (std::error_code ec;
+            std::filesystem::equivalent(config.input_file, config.output_file, ec)) {
             throw std::runtime_error("Output file is the input file: " + config.output_file);
         }
 
@@ -226,8 +227,11 @@ int main(int argc, char* argv[]) {
         // else a plain Reader, so that the file is not walked twice.
         bcsv::ReaderDirectAccess<bcsv::Layout> da_reader;
         bcsv::Reader<bcsv::Layout> seq_reader;
-        bool has_direct_access = bcsv_cli::hasFooter(config.input_file)
-                                    && da_reader.open(config.input_file);
+        if (!seq_reader.open(config.input_file)) {
+            throw std::runtime_error("Cannot open BCSV file: " + config.input_file +
+                                     " (" + seq_reader.getErrorMsg() + ")");
+        }
+        const bool has_direct_access = seq_reader.hasFooter() && da_reader.open(config.input_file);
 
         // Obtain a reference to the reader we'll actually use for sequential I/O.
         // Both Reader and ReaderDirectAccess expose readNext() / row() / layout().
@@ -235,17 +239,13 @@ int main(int argc, char* argv[]) {
                             ? static_cast<bcsv::Reader<bcsv::Layout>&>(da_reader)
                             : seq_reader;
 
-        if (!has_direct_access) {
-            if (!seq_reader.open(config.input_file)) {
-                throw std::runtime_error("Cannot open BCSV file: " + config.input_file +
-                                         " (" + seq_reader.getErrorMsg() + ")");
-            }
-            if (config.verbose) {
-                std::cerr << "Using sequential reader (no file footer)" << std::endl;
-            }
+        if (has_direct_access) {
+            seq_reader.close();
+        } else if (config.verbose) {
+            std::cerr << "Using sequential reader (no file footer)" << std::endl;
         }
         
-        bcsv_cli::noteIfInterrupted(config.input_file, reader.fileFlags());
+        bcsv_cli::noteIfInterrupted(config.input_file, reader);
 
         const auto& layout = reader.layout();
 

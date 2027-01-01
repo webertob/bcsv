@@ -76,7 +76,7 @@ int main(int argc, char* argv[]) {
             return 1;
         }
 
-        bcsv_cli::noteIfInterrupted(config.input_file, reader.fileFlags());
+        bcsv_cli::noteIfInterrupted(config.input_file, reader);
 
         const auto& layout = reader.layout();
         if (config.verbose) {

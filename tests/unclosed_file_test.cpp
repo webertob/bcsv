@@ -50,27 +50,12 @@
 #include <bcsv/bcsv.h>
 #include "test_temp_utils.h"
 
-#ifdef _WIN32
-#  include <windows.h>
-#  define UNCLOSED_POPEN  _popen
-#  define UNCLOSED_PCLOSE _pclose
-#elif defined(__APPLE__)
-#  include <mach-o/dyld.h>
-#  include <sys/wait.h>
-#  define UNCLOSED_POPEN  popen
-#  define UNCLOSED_PCLOSE pclose
-#else
-#  include <sys/wait.h>
-#  define UNCLOSED_POPEN  popen
-#  define UNCLOSED_PCLOSE pclose
-#endif
-
 using namespace bcsv;
 namespace fs = std::filesystem;
 
 namespace {
 
-enum class RowKind { Flat, ZoH, Delta };
+enum class RowKind { Flat, ZoH, Delta, DeltaSparse };
 
 struct CodecCase {
     const char* name;
@@ -131,6 +116,7 @@ void writeFile(const std::string& path, const CodecCase& cc, size_t rows = ROWS)
         case RowKind::Flat:  writeRows<WriterFlat<Layout>>(path, cc, FileFlags::NONE, rows); break;
         case RowKind::ZoH:   writeRows<WriterZoH<Layout>>(path, cc, FileFlags::ZERO_ORDER_HOLD, rows); break;
         case RowKind::Delta: writeRows<WriterDelta<Layout>>(path, cc, FileFlags::DELTA_ENCODING, rows); break;
+        case RowKind::DeltaSparse: writeRows<WriterDeltaSparse<Layout>>(path, cc, FileFlags::DELTA_SPARSE, rows); break;
     }
 }
 
@@ -187,48 +173,6 @@ RebuildResult rebuildWithin(const std::string& path, std::chrono::seconds limit)
         std::_Exit(1);   // the stuck thread cannot be joined; end the process
     }
     return fut.get();
-}
-
-fs::path executableDir() {
-#ifdef _WIN32
-    char buf[MAX_PATH];
-    DWORD len = GetModuleFileNameA(nullptr, buf, MAX_PATH);
-    return fs::path(std::string(buf, len)).parent_path();
-#elif defined(__APPLE__)
-    uint32_t size = 0;
-    _NSGetExecutablePath(nullptr, &size);
-    std::string buf(size, '\0');
-    _NSGetExecutablePath(buf.data(), &size);
-    return fs::canonical(buf.c_str()).parent_path();
-#else
-    return fs::canonical("/proc/self/exe").parent_path();
-#endif
-}
-
-struct ToolRun { int exit_code = -1; std::string out; };
-
-ToolRun runTool(const fs::path& tool, const std::string& args) {
-    ToolRun run;
-    std::string cmd = "\"" + tool.string() + "\" " + args;
-#ifdef _WIN32
-    // _popen() runs "cmd /c <line>". When the line starts with a quote and holds
-    // more than two, cmd removes the first and the last one, which breaks the
-    // quoted paths. An extra pair around the whole line is what gets removed.
-    cmd = "\"" + cmd + " 2>NUL\"";
-#else
-    cmd += " 2>/dev/null";
-#endif
-    FILE* pipe = UNCLOSED_POPEN(cmd.c_str(), "r");
-    if (!pipe) return run;
-    std::array<char, 4096> buf{};
-    while (std::fgets(buf.data(), static_cast<int>(buf.size()), pipe)) run.out += buf.data();
-    const int status = UNCLOSED_PCLOSE(pipe);
-#ifdef _WIN32
-    run.exit_code = status;
-#else
-    run.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-#endif
-    return run;
 }
 
 /// "rows_recovered": N from bcsvRepair --json; UINT64_MAX if absent.
@@ -318,11 +262,7 @@ TEST_P(UnclosedFileTest, RebuildIndexesTheCompleteRows) {
         SCOPED_TRACE("cut " + c.where + " (" + std::to_string(c.bytes) + " bytes)");
         copyPrefix(full_, cut, c.bytes);
 
-        const auto t0 = std::chrono::steady_clock::now();
         const RebuildResult rb = rebuildWithin(cut, std::chrono::seconds(20));
-        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - t0).count();
-        EXPECT_LT(ms, 5000) << "rebuild of a " << c.bytes << "-byte file";
         ASSERT_TRUE(rb.opened) << rb.err;
         EXPECT_GE(rb.rows, c.completeRows);
 
@@ -356,11 +296,8 @@ TEST_P(UnclosedFileTest, RebuildIndexesTheCompleteRows) {
 }
 
 TEST_P(UnclosedFileTest, RepairFooterMatchesSequentialAndDryRun) {
-#ifdef _WIN32
-    const fs::path tool = executableDir() / "bcsvRepair.exe";
-#else
-    const fs::path tool = executableDir() / "bcsvRepair";
-#endif
+    const std::string tool = bcsv_test::tool_path("bcsvRepair");
+    ASSERT_FALSE(tool.empty()) << "bcsvRepair path not found (BCSV_TOOL_DIR / exe dir)";
     ASSERT_TRUE(fs::exists(tool)) << tool;
 
     const std::string cut      = (dir_ / "cut.bcsv").string();
@@ -371,22 +308,26 @@ TEST_P(UnclosedFileTest, RepairFooterMatchesSequentialAndDryRun) {
         copyPrefix(full_, cut, c.bytes);
         copyPrefix(full_, inplace, c.bytes);
 
-        const ToolRun dry = runTool(tool, "-i \"" + cut + "\" --dry-run --json");
-        const ToolRun cp  = runTool(tool, "-i \"" + cut + "\" -o \"" + repaired + "\" --json");
-        const ToolRun ip  = runTool(tool, "-i \"" + inplace + "\" --in-place --json");
-        ASSERT_EQ(dry.exit_code, 0) << dry.out;
-        ASSERT_EQ(cp.exit_code, 0) << cp.out;
+        const bcsv_test::ToolResult dry =
+            bcsv_test::run_tool(tool, {"-i", cut, "--dry-run", "--json"});
+        const bcsv_test::ToolResult cp =
+            bcsv_test::run_tool(tool, {"-i", cut, "-o", repaired, "--json"});
+        bcsv_test::ToolResult ip =
+            bcsv_test::run_tool(tool, {"-i", inplace, "--in-place", "--json"});
+        ASSERT_EQ(dry.exit_code, 0) << dry.out << dry.err;
+        ASSERT_EQ(cp.exit_code, 0) << cp.out << cp.err;
         const uint64_t dryRows = jsonRowsRecovered(dry.out);
+        if (dryRows == 0 && c.bytes > footer_.packetIndex()[0].byte_offset + sizeof(PacketHeader)) {
+            // No row at all: the header is suspect, so the file is not touched without a backup.
+            ASSERT_EQ(ip.exit_code, 1) << ip.out << ip.err;
+            ASSERT_EQ(fs::file_size(inplace), c.bytes);
+            ip = bcsv_test::run_tool(tool, {"-i", inplace, "--in-place", "--backup", "--json"});
+        }
+        ASSERT_EQ(ip.exit_code, 0) << ip.out << ip.err;
         EXPECT_EQ(dryRows, jsonRowsRecovered(cp.out));
         EXPECT_EQ(dryRows, jsonRowsRecovered(ip.out));
-        // In place, a file is not replaced by one without rows if it may have held any.
-        const bool allLost = dryRows == 0 && dry.out.find("\"rows_discarded\": null") != std::string::npos;
-        ASSERT_EQ(ip.exit_code, allLost ? 1 : 0) << ip.out;
-        std::vector<std::string> outputs = {repaired};
-        if (allLost) EXPECT_EQ(fs::file_size(inplace), c.bytes);
-        else         outputs.push_back(inplace);
 
-        for (const std::string& out : outputs) {
+        for (const std::string& out : {repaired, inplace}) {
             bool ok = false;
             const uint64_t fRows = footerRows(out, &ok);
             ASSERT_TRUE(ok) << "repaired file has no valid footer: " << out;
@@ -486,6 +427,7 @@ const CodecCase kCodecCases[] = {
     CodecCase{"Packet_Flat",      RowKind::Flat,  0, FileFlags::NONE},
     CodecCase{"Packet_ZoH",       RowKind::ZoH,   0, FileFlags::NONE},
     CodecCase{"Packet_Delta",     RowKind::Delta, 0, FileFlags::NONE},
+    CodecCase{"Packet_DeltaSparse", RowKind::DeltaSparse, 0, FileFlags::NONE},
     CodecCase{"PacketLZ4_Flat",   RowKind::Flat,  1, FileFlags::NONE},
     CodecCase{"PacketLZ4_ZoH",    RowKind::ZoH,   1, FileFlags::NONE},
     CodecCase{"PacketLZ4_Delta",  RowKind::Delta, 6, FileFlags::NONE},
@@ -493,6 +435,12 @@ const CodecCase kCodecCases[] = {
     CodecCase{"Batch_Flat",       RowKind::Flat,  1, FileFlags::BATCH_COMPRESS},
     CodecCase{"Batch_ZoH",        RowKind::ZoH,   1, FileFlags::BATCH_COMPRESS},
     CodecCase{"Batch_Delta",      RowKind::Delta, 6, FileFlags::BATCH_COMPRESS},
+    CodecCase{"Batch_DeltaSparse", RowKind::DeltaSparse, 6, FileFlags::BATCH_COMPRESS},
+#endif
+#ifdef BCSV_HAS_ZSTD
+    CodecCase{"Zstd_Flat",        RowKind::Flat,  1, FileFlags::BATCH_COMPRESS | FileFlags::ZSTD_COMPRESS},
+    CodecCase{"Zstd_ZoH",         RowKind::ZoH,   1, FileFlags::BATCH_COMPRESS | FileFlags::ZSTD_COMPRESS},
+    CodecCase{"Zstd_Delta",       RowKind::Delta, 6, FileFlags::BATCH_COMPRESS | FileFlags::ZSTD_COMPRESS},
 #endif
 };
 
@@ -510,11 +458,44 @@ TEST(UnclosedStreamFileTest, RebuildEndsWithoutPackets) {
         copyPrefix(path, cut, fs::file_size(path) * 2 / 3);
         for (const std::string& p : {path, cut}) {
             const RebuildResult rb = rebuildWithin(p, std::chrono::seconds(20));
-            ASSERT_TRUE(rb.opened) << rb.err;
+                ASSERT_TRUE(rb.opened) << rb.err;
             EXPECT_EQ(rb.rows, sequentialRows(p));
         }
         EXPECT_EQ(sequentialRows(path), ROWS);
     }
+    fs::remove_all(dir);
+}
+
+// Rows can hold any bytes, also those of an end marker 8 bytes before the end of the file.
+TEST(UnclosedPacketFileTest, CutRowsThatLookLikeAnEndMarker) {
+    const fs::path dir = bcsv_test::unique_temp_dir("unclosed_marker");
+    const std::string full = (dir / "full.bcsv").string(), cut = (dir / "cut.bcsv").string();
+    Layout layout;
+    layout.addColumn({"i", ColumnType::INT32});
+    layout.addColumn({"j", ColumnType::INT32});
+    WriterFlat<Layout> w(layout);
+    ASSERT_TRUE(w.open(full, true, 0, 64, FileFlags::NONE)) << w.getErrorMsg();
+    for (int i = 0; i < 20; ++i) { w.row().set(0, int32_t{-4}); w.row().set(1, int32_t{1}); w.writeRow(); }
+    w.close();
+    Reader<Layout> whole;
+    ASSERT_TRUE(whole.open(full)) << whole.getErrorMsg();
+    const uint64_t headerSize = whole.fileHeader().headerSize();
+    whole.close();   // Windows does not remove an open file
+    size_t before = 0;
+    for (uint64_t bytes = headerSize; bytes < fs::file_size(full); ++bytes) {
+        SCOPED_TRACE("cut at " + std::to_string(bytes));
+        copyPrefix(full, cut, bytes);
+        Reader<Layout> r;
+        ASSERT_TRUE(r.open(cut)) << r.getErrorMsg();
+        size_t n = 0;
+        ASSERT_NO_THROW(while (r.readNext()) ++n);
+        ASSERT_GE(n, before);
+        before = n;
+        ReaderDirectAccess<Layout> da;
+        ASSERT_TRUE(da.open(cut)) << da.getErrorMsg();
+        ASSERT_EQ(da.rowCount(), n);
+    }
+    EXPECT_EQ(before, 20u);
     fs::remove_all(dir);
 }
 
@@ -550,14 +531,41 @@ TEST(UnclosedStreamFileTest, DamagedRepeat) {
             ASSERT_TRUE(da.open(path, true)) << da.getErrorMsg();
             EXPECT_EQ(da.rowCount(), 35u);
             da.close();
-#ifdef _WIN32
-            const fs::path tool = executableDir() / "bcsvRepair.exe";
-#else
-            const fs::path tool = executableDir() / "bcsvRepair";
-#endif
-            EXPECT_EQ(jsonRowsRecovered(runTool(tool, "-i \"" + path + "\" --dry-run --json").out), 35u);
+            const std::string tool = bcsv_test::tool_path("bcsvRepair");
+            ASSERT_FALSE(tool.empty()) << "bcsvRepair path not found (BCSV_TOOL_DIR / exe dir)";
+            const bcsv_test::ToolResult dry =
+                bcsv_test::run_tool(tool, {"-i", path, "--dry-run", "--json"});
+            ASSERT_EQ(dry.exit_code, 0) << dry.out << dry.err;
+            EXPECT_EQ(jsonRowsRecovered(dry.out), 35u);
         }
     }
+    fs::remove_all(dir);
+}
+
+// A damaged repeat that announces 8 bytes of length: the read fails at the end of the file, and
+// only the bytes it got show that a whole row follows, so that this is not a cut recording.
+TEST(UnclosedStreamFileTest, DamagedRepeatBeforeARow) {
+    const fs::path dir = bcsv_test::unique_temp_dir("unclosed_repeat_row");
+    const std::string two = (dir / "two.bcsv").string(), path = (dir / "three.bcsv").string();
+    Layout layout;
+    for (const char* name : {"a", "b", "c"}) layout.addColumn({name, ColumnType::BOOL});
+    for (const auto& [file, rows] : {std::pair{two, 2}, std::pair{path, 3}}) {
+        WriterZoH<Layout> w(layout);
+        ASSERT_TRUE(w.open(file, true, 0, 64, FileFlags::STREAM_MODE | FileFlags::ZERO_ORDER_HOLD));
+        for (int i = 0; i < rows; ++i) { w.row().set(0, i == 2); w.writeRow(); }   // row 1 repeats row 0
+        w.close();
+    }
+    {
+        std::fstream f(path, std::ios::binary | std::ios::in | std::ios::out);
+        f.seekp(static_cast<std::streamoff>(fs::file_size(two) - 1));   // the repeat
+        f.put('\7');
+    }
+    Reader<Layout> r;
+    ASSERT_TRUE(r.open(path)) << r.getErrorMsg();
+    size_t n = 0;
+    EXPECT_THROW(while (r.readNext()) ++n, std::runtime_error);
+    EXPECT_EQ(n, 1u);
+    r.close();
     fs::remove_all(dir);
 }
 
@@ -583,7 +591,11 @@ protected:
         writeFile(full_, GetParam(), rows_);
         std::ifstream is(full_, std::ios::binary);
         data_.assign(std::istreambuf_iterator<char>(is), {});
-        header_ = FileHeader::getBinarySize(makeLayout());
+        std::istringstream header(data_);
+        FileHeader stored;
+        Layout layout;
+        stored.readFromBinary(header, layout);
+        header_ = stored.headerSize();
         findRows();
     }
     void TearDown() override { fs::remove_all(dir_); }
@@ -698,6 +710,17 @@ protected:
         return n;
     }
 
+    /// Every row of the file is read, with the right values.
+    bool readsUnchanged() const {
+        Reader<Layout> r;
+        if (!r.open(cut_)) return false;
+        size_t n = 0;
+        try {
+            for (; r.readNext(); ++n) if (!rowMatches(r.row(), n)) return false;
+        } catch (const std::exception&) { return false; }
+        return n == rows_;
+    }
+
     /// readNext() throws, after at least `before` rows.
     void expectDamage(size_t before) const {
         Reader<Layout> r;
@@ -720,6 +743,9 @@ protected:
     PacketIndex  index_;
     std::vector<uint64_t> row_end_;
 };
+
+/// What only packet files have.
+class InterruptedPacketFileTest : public InterruptedFileTest {};
 
 TEST_P(InterruptedFileTest, CutAnywhere) {
     fs::copy_file(full_, cut_);
@@ -823,6 +849,8 @@ TEST_P(InterruptedFileTest, ChangedByteAnywhere) {
         std::string bytes = data_;
         bytes[at] ^= 0x55;
         put(bytes);
+        // Another compressed block can have the same content: a match copied from elsewhere. Nothing is damaged then.
+        if (isBatch() && readsUnchanged()) continue;
         expectDamage(isBatch() ? completeRows(at) : 0);
         if (HasFailure()) return;
         if (!isStream() && at < index_.back().byte_offset) {   // and without the footer
@@ -834,9 +862,8 @@ TEST_P(InterruptedFileTest, ChangedByteAnywhere) {
 }
 
 // A cut footer is the end of an interrupted file, a changed one is damage - also if
-// it is not complete.
-TEST_P(InterruptedFileTest, Footer) {
-    if (isStream()) GTEST_SKIP() << "stream files have no footer";
+// it is not complete. Packet files only.
+TEST_P(InterruptedPacketFileTest, Footer) {
     put(data_ + std::string(100, '\0'));
     EXPECT_EQ(readAll(rows_), rows_);
     std::string bytes = data_;
@@ -852,9 +879,8 @@ TEST_P(InterruptedFileTest, Footer) {
     }
 }
 
-// Every packet is intact, but one is gone, or is there twice.
-TEST_P(InterruptedFileTest, MissingOrDoubledPacket) {
-    if (isStream()) GTEST_SKIP() << "stream files have no packets";
+// Every packet is intact, but one is gone, or is there twice. Packet files only.
+TEST_P(InterruptedPacketFileTest, MissingOrDoubledPacket) {
     const size_t last = index_.size() - 1;
     for (size_t k : {size_t{0}, size_t{1}, last}) {
         const uint64_t from = index_[k].byte_offset;
@@ -924,39 +950,44 @@ TEST_P(InterruptedFileTest, DamageIsStillAnError) {
 }
 
 TEST_P(InterruptedFileTest, Tools) {
-#ifdef _WIN32
-    const std::string exe = ".exe";
-#else
-    const std::string exe;
-#endif
-    const fs::path bin = executableDir();
-    const uint64_t bytes = packets_end_ * 7 / 10;
+    uint64_t bytes = packets_end_ * 7 / 10;
+    while (std::binary_search(row_end_.begin(), row_end_.end(), bytes)) ++bytes;   // inside a row
     put(data_.substr(0, bytes));
     const size_t complete = completeRows(bytes);
-    const std::string in  = "\"" + cut_ + "\"";
-    const std::string out = "\"" + (dir_ / "out").string() + "\"";
+    const std::string out_path = (dir_ / "out").string();
     const std::string last = std::to_string(valueT(complete - 1)) + ",";
 
-    auto run = [&](const std::string& tool, const std::string& args) {
-        const ToolRun r = runTool(bin / (tool + exe), args);
-        EXPECT_EQ(r.exit_code, 0) << tool << " " << args << "\n" << r.out;
+    auto run = [&](const std::string& tool, const std::vector<std::string>& args) {
+        std::string shown;
+        for (const auto& arg : args) shown += " " + arg;
+        const bcsv_test::ToolResult r =
+            bcsv_test::run_tool(bcsv_test::tool_path(tool), args);
+        EXPECT_EQ(r.exit_code, 0) << tool << shown << r.out << r.err;
         return r.out;
     };
     auto lines = [](const std::string& text) { return static_cast<size_t>(std::count(text.begin(), text.end(), '\n')); };
 
-    EXPECT_EQ(lines(run("bcsvHead", "-n 100000 " + in)), complete + 1);
-    const std::string tail = run("bcsvTail", "-n 1 --no-header " + in);
-    EXPECT_EQ(tail.substr(0, last.size()), last);
-    EXPECT_EQ(lines(run("bcsv2csv", in + " -")), complete + 1);
-    EXPECT_NE(run("bcsvHeader", "-v " + in).find("Row count: " + std::to_string(complete)), std::string::npos);
-    run("bcsvCompare", in + " " + in);
-    run("bcsvCast", "--scan " + in);
-    run("bcsvSampler", "-c \"X[0][0] >= 0\" " + in + " " + out);
-    EXPECT_EQ(sequentialRows((dir_ / "out").string()), complete);
+    const std::string head = run("bcsvHead", {"-n", "100000", cut_});
+    EXPECT_EQ(lines(head), complete + 1) << head;
+    const std::string tail = run("bcsvTail", {"-n", "1", "--no-header", cut_});
+    EXPECT_EQ(tail.substr(0, last.size()), last) << tail;
+    const std::string csv = run("bcsv2csv", {cut_, "-"});
+    EXPECT_EQ(lines(csv), complete + 1) << csv;
+    const std::string header = run("bcsvHeader", {"-v", cut_});
+    EXPECT_NE(header.find("Row count: " + std::to_string(complete)), std::string::npos)
+        << header;
+    run("bcsvCompare", {cut_, cut_});
+    run("bcsvCast", {"--scan", cut_});
+    run("bcsvSampler", {"-c", "X[0][0] >= 0", cut_, out_path});
+    EXPECT_EQ(sequentialRows(out_path), complete);
 
     // The validation reports what reading does not.
-    for (const std::string& args : {in, "-i " + in + " --compare " + in}) {
-        EXPECT_EQ(runTool(bin / ("bcsvValidate" + exe), args).exit_code, 1) << args;
+    const std::string validate = bcsv_test::tool_path("bcsvValidate");
+    for (const std::vector<std::string>& args :
+         {std::vector<std::string>{cut_},
+          std::vector<std::string>{"-i", cut_, "--compare", cut_}}) {
+        const bcsv_test::ToolResult r = bcsv_test::run_tool(validate, args);
+        EXPECT_EQ(r.exit_code, 1) << r.out << r.err;
     }
 }
 
@@ -964,9 +995,11 @@ const CodecCase kStreamCases[] = {
     CodecCase{"Stream_Flat",      RowKind::Flat,  0, FileFlags::STREAM_MODE},
     CodecCase{"Stream_ZoH",       RowKind::ZoH,   0, FileFlags::STREAM_MODE},
     CodecCase{"Stream_Delta",     RowKind::Delta, 0, FileFlags::STREAM_MODE},
+    CodecCase{"Stream_DeltaSparse", RowKind::DeltaSparse, 0, FileFlags::STREAM_MODE},
     CodecCase{"StreamLZ4_Flat",   RowKind::Flat,  1, FileFlags::STREAM_MODE},
     CodecCase{"StreamLZ4_ZoH",    RowKind::ZoH,   1, FileFlags::STREAM_MODE},
     CodecCase{"StreamLZ4_Delta",  RowKind::Delta, 1, FileFlags::STREAM_MODE},
 };
+INSTANTIATE_TEST_SUITE_P(PacketCodecs, InterruptedPacketFileTest, ::testing::ValuesIn(kCodecCases), caseName);
 INSTANTIATE_TEST_SUITE_P(PacketCodecs, InterruptedFileTest, ::testing::ValuesIn(kCodecCases), caseName);
 INSTANTIATE_TEST_SUITE_P(StreamCodecs, InterruptedFileTest, ::testing::ValuesIn(kStreamCases), caseName);

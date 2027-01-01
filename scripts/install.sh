@@ -92,8 +92,8 @@ if [[ $UNINSTALL -eq 1 ]]; then
     # lib/cmake, share/doc) are left alone even when they end up empty: they
     # belong to the system or the user, not to this package.
     own_dirs=()
-    for dir in include/bcsv include/lz4-1.10.0 include/xxHash-0.8.3 \
-               lib/cmake/bcsv share/doc/bcsv; do
+    for dir in include/bcsv include/lz4-1.10.0 include/zstd-1.6.0 \
+               include/xxHash-0.8.3 lib/cmake/bcsv share/doc/bcsv; do
         if [[ -d "$PREFIX/$dir" ]]; then
             own_dirs+=("$PREFIX/$dir")
         fi
@@ -184,7 +184,7 @@ echo ""
 echo "CLI tools installed to $PREFIX/bin:"
 for tool in csv2bcsv bcsv2csv bcsvHead bcsvTail bcsvHeader \
             bcsvSampler bcsvGenerator bcsvValidate bcsvRepair \
-            bcsvCast bcsvCompare; do
+            bcsvCast bcsvCompare bcsvConvert; do
     if [[ -x "$PREFIX/bin/$tool" ]]; then
         echo "  $tool  $PREFIX/bin/$tool"
     else

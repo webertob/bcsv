@@ -16,7 +16,6 @@
 #include <sstream>
 #include <string>
 #include "bcsv/bcsv.h"
-#include "bcsv/bcsv.hpp"
 
 using namespace bcsv;
 

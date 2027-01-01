@@ -11,12 +11,14 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 #include <nanobind/stl/optional.h>
+#include <nanobind/stl/filesystem.h>
 #include <nanobind/ndarray.h>
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <ctime>
 #include <limits>
 #include <optional>
 #include <utility>
@@ -64,8 +66,8 @@ struct ArrowArray {
 } // extern "C"
 
 // ── Type dispatch macro ────────────────────────────────────────────────
-// Expands a per-type ACTION(CppType, EnumValue) for all 11 numeric/bool types.
-// STRING is intentionally excluded — it needs special handling at each call site.
+// Expands a per-type ACTION(CppType, EnumValue) for all types but STRING.
+// STRING needs special handling at each call site.
 #define BCSV_FOR_EACH_NUMERIC_TYPE(ACTION)     \
     ACTION(bool, bcsv::ColumnType::BOOL)       \
     ACTION(int8_t, bcsv::ColumnType::INT8)     \
@@ -77,9 +79,26 @@ struct ArrowArray {
     ACTION(uint32_t, bcsv::ColumnType::UINT32) \
     ACTION(uint64_t, bcsv::ColumnType::UINT64) \
     ACTION(float, bcsv::ColumnType::FLOAT)     \
-    ACTION(double, bcsv::ColumnType::DOUBLE)
+    ACTION(double, bcsv::ColumnType::DOUBLE)   \
+    ACTION(bcsv::float16, bcsv::ColumnType::FLOAT16)         \
+    ACTION(bcsv::float8_e4m3, bcsv::ColumnType::FLOAT8_E4M3) \
+    ACTION(bcsv::float8_e5m2, bcsv::ColumnType::FLOAT8_E5M2)
 
 namespace {
+
+    constexpr size_t COLUMN_TYPES = std::variant_size_v<bcsv::ValueType>;
+
+    /// What numpy and Arrow buffers hold for a column of type T. They have no 8-bit float;
+    /// float holds one exactly.
+    template<typename T>
+    using BufferItem = std::conditional_t<bcsv::detail::is_small_float_v<T> && sizeof(T) == 1, float, T>;
+
+    /// True if `stored`, made from the number d, is infinity or NaN because d was too large.
+    template<typename T>
+    bool is_too_large(double d, T stored) noexcept {
+        const double s = static_cast<double>(stored);
+        return !std::isfinite(s) && s != d && !std::isnan(d);
+    }
 
     // ── Row → Python helpers ───────────────────────────────────────────
 
@@ -88,7 +107,11 @@ namespace {
         const RowType& row, size_t col, bcsv::ColumnType ct) {
         switch (ct) {
 #define X(T, E) \
-    case E: return nb::cast(row.template get<T>(col));
+    case E:                                                                      \
+        if constexpr (bcsv::detail::is_small_float_v<T>)                         \
+            return nb::cast(static_cast<float>(row.template get<T>(col)));       \
+        else                                                                     \
+            return nb::cast(row.template get<T>(col));
             BCSV_FOR_EACH_NUMERIC_TYPE(X)
 #undef X
             case bcsv::ColumnType::STRING:
@@ -116,10 +139,8 @@ namespace {
         return "Column '" + name + "' (" + type + ")";
     }
 
-    // FLOAT and DOUBLE columns; integer and BOOL columns go through
-    // exact_scalar(). target_type is a string literal (the C++ type name, for
-    // error messages).
-    double convert_float(const nb::object& value, const char* target_type) {
+    // Floating-point columns; integer and BOOL columns go through exact_scalar().
+    double convert_float(const nb::object& value, bcsv::ColumnType ct) {
         try {
             return nb::cast<double>(value);
         } catch (const nb::cast_error&) {
@@ -134,12 +155,12 @@ namespace {
                         throw std::invalid_argument(s);      // "2.5abc", "1,5"
                     return d;
                 } catch (const std::out_of_range&) {
-                    throw std::runtime_error(std::string("Value out of range for ") + target_type + ": " + s);
+                    throw std::runtime_error("Value out of range for " + std::string(bcsv::toString(ct)) + ": " + s);
                 } catch (const std::invalid_argument&) {
-                    throw std::runtime_error(std::string("Invalid numeric string for ") + target_type + ": " + s);
+                    throw std::runtime_error("Invalid numeric string for " + std::string(bcsv::toString(ct)) + ": " + s);
                 }
             }
-            throw std::runtime_error(std::string("Cannot convert to ") + target_type);
+            throw std::runtime_error("Cannot convert to " + std::string(bcsv::toString(ct)));
         }
     }
 
@@ -167,7 +188,7 @@ namespace {
             if (o == Py_True)  { out = true;  return true; }
             if (o == Py_False) { out = false; return true; }
             return false;
-        } else if constexpr (std::is_floating_point_v<T>) {
+        } else if constexpr (bcsv::detail::is_float_v<T>) {
             // load_f64/load_f32 under convert: PyFloat_AsDouble, then (T).
             // For an exact int that is int.__float__ == PyLong_AsDouble.
             double d;
@@ -184,7 +205,7 @@ namespace {
                 return false;
             }
             out = static_cast<T>(d);
-            return std::is_same_v<T, double> || !std::isinf(out) || std::isinf(d);   // else: too large
+            return !is_too_large(d, out);
         } else {
             // nanobind's load_int_exact: accept iff the value fits T.
             // Values outside long long (incl. uint64 >= 2**63) fall back.
@@ -208,8 +229,7 @@ namespace {
     // ── Values a column cannot hold: an error, never another value ─────
 
     constexpr bool is_exact_type(bcsv::ColumnType ct) noexcept {
-        return ct != bcsv::ColumnType::FLOAT && ct != bcsv::ColumnType::DOUBLE &&
-               ct != bcsv::ColumnType::STRING;
+        return ct <= bcsv::ColumnType::INT64;   // BOOL and the integers
     }
 
     [[noreturn]] void raise_not_storable(const std::string& name, bcsv::ColumnType ct,
@@ -322,9 +342,9 @@ namespace {
             if (!v) raise_not_storable(row.layout().columnName(col), ct, value); \
             row.set(col, *v);                                                    \
         } else {                                                                 \
-            const double d = convert_float(value, #T);                           \
+            const double d = convert_float(value, ct);                           \
             const T      v = static_cast<T>(d);                                  \
-            if (std::isinf(v) && !std::isinf(d))                                 \
+            if (is_too_large(d, v))                                              \
                 raise_not_storable(row.layout().columnName(col), ct, value);     \
             row.set(col, v);                                                     \
         }                                                                        \
@@ -404,7 +424,8 @@ namespace {
         using FlatWriter    = bcsv::WriterFlat<bcsv::Layout>;
         using ZoHWriter     = bcsv::WriterZoH<bcsv::Layout>;
         using DeltaWriter   = bcsv::WriterDelta<bcsv::Layout>;
-        using WriterVariant = std::variant<FlatWriter, ZoHWriter, DeltaWriter>;
+        using DeltaSparseWriter = bcsv::WriterDeltaSparse<bcsv::Layout>;
+        using WriterVariant = std::variant<FlatWriter, ZoHWriter, DeltaWriter, DeltaSparseWriter>;
 
         std::optional<WriterVariant>      writer_;
         std::optional<OptimizedRowWriter> cached_row_writer;
@@ -418,9 +439,11 @@ namespace {
                 writer_.emplace(std::in_place_type<ZoHWriter>, layout);
             else if (row_codec == "delta")
                 writer_.emplace(std::in_place_type<DeltaWriter>, layout);
+            else if (row_codec == "delta_sparse")
+                writer_.emplace(std::in_place_type<DeltaSparseWriter>, layout);
             else
                 throw std::runtime_error("Unknown row codec: '" + row_codec +
-                                         "'. Use 'flat', 'zoh', or 'delta'.");
+                                         "'. Use 'delta', 'delta_sparse', 'zoh', or 'flat'.");
         }
 
         template<typename F>
@@ -457,6 +480,9 @@ namespace {
             case bcsv::ColumnType::UINT64: return np.attr("dtype")("uint64");
             case bcsv::ColumnType::FLOAT: return np.attr("dtype")("float32");
             case bcsv::ColumnType::DOUBLE: return np.attr("dtype")("float64");
+            case bcsv::ColumnType::FLOAT16: return np.attr("dtype")("float16");
+            case bcsv::ColumnType::FLOAT8_E4M3:
+            case bcsv::ColumnType::FLOAT8_E5M2: return np.attr("dtype")("float32");
             default: return np.attr("dtype")("object");
         }
     }
@@ -583,7 +609,7 @@ namespace {
         return arr;
     }
 
-    /// FLOAT and DOUBLE: as numpy converts, but a finite value must stay finite.
+    /// FLOAT, DOUBLE and FLOAT16: as numpy converts, but a finite value must stay finite.
     template<typename T>
     nb::object to_float_array(const nb::object& np, const nb::object& data, const nb::object& dtype,
                               bcsv::ColumnType ct, const std::string& name) {
@@ -591,7 +617,7 @@ namespace {
         if (nb::hasattr(data, "dtype") && data.attr("dtype").is(dtype)) return arr;
         const T*     p = reinterpret_cast<const T*>(nb::cast<intptr_t>(arr.attr("ctypes").attr("data")));
         const size_t n = nb::cast<size_t>(arr.attr("size"));
-        const auto is_inf = [](T v) { return std::isinf(v); };
+        const auto is_inf = [](T v) { return std::isinf(static_cast<double>(v)); };
         size_t i = static_cast<size_t>(std::find_if(p, p + n, is_inf) - p);
         if (i == n) return arr;
 
@@ -607,19 +633,35 @@ namespace {
             raise_not_storable(name, ct, src[nb::int_(i)].attr("item")(), i);
         }
         for (; i < n; ++i) {
-            if (!std::isinf(p[i])) continue;
+            if (!is_inf(p[i])) continue;
             const nb::object v = src[nb::int_(i)];
             bool was_inf;
             if (nb::isinstance<nb::str>(v) || nb::isinstance<nb::bytes>(v)) {
                 // "inf", "-Infinity"; not "1e999"
                 was_inf = nb::cast<bool>(nb::str(v).attr("lower")().attr("__contains__")("inf"));
             } else {
-                was_inf = PyObject_RichCompareBool(v.ptr(), nb::float_(p[i]).ptr(), Py_EQ) == 1;
+                was_inf = PyObject_RichCompareBool(v.ptr(), nb::float_(static_cast<double>(p[i])).ptr(), Py_EQ) == 1;
                 PyErr_Clear();
             }
             if (!was_inf) raise_not_storable(name, ct, v, i);
         }
         return arr;
+    }
+
+    /// FLOAT8 columns, which numpy cannot hold: an array of the raw bits, one byte per value.
+    template<typename T>
+    nb::object to_float8_array(const nb::object& np, const nb::object& data,
+                               bcsv::ColumnType ct, const std::string& name) {
+        const nb::object wide = to_float_array<double>(np, data, np.attr("dtype")("float64"), ct, name);
+        const size_t     n    = nb::cast<size_t>(wide.attr("size"));
+        nb::object       bits = np.attr("empty")(n, "dtype"_a = "uint8");
+        const double* src = reinterpret_cast<const double*>(nb::cast<intptr_t>(wide.attr("ctypes").attr("data")));
+        T*            dst = reinterpret_cast<T*>(nb::cast<intptr_t>(bits.attr("ctypes").attr("data")));
+        for (size_t i = 0; i < n; ++i) {
+            dst[i] = static_cast<T>(src[i]);
+            if (is_too_large(src[i], dst[i])) raise_not_storable(name, ct, nb::float_(src[i]), i);
+        }
+        return bits;
     }
 
     /// Column data as a contiguous numpy array of the column's type. numpy
@@ -633,6 +675,8 @@ namespace {
             case E:                                                     \
                 if constexpr (std::is_integral_v<T>)                    \
                     return to_exact_array<T>(np, data, dtype, ct, name);\
+                else if constexpr (!std::is_same_v<BufferItem<T>, T>)   \
+                    return to_float8_array<T>(np, data, ct, name);      \
                 else                                                    \
                     return to_float_array<T>(np, data, dtype, ct, name);
             BCSV_FOR_EACH_NUMERIC_TYPE(X)
@@ -661,7 +705,7 @@ namespace {
     /// from the buffer protocol. The arrays are the same np.empty() arrays.
     class NumpyColumnAllocator {
         nb::object                  empty_;
-        std::array<nb::object, 12>  dtypes_{};
+        std::array<nb::object, COLUMN_TYPES> dtypes_{};
 
     public:
         NumpyColumnAllocator() : empty_(nb::module_::import_("numpy").attr("empty")) {}
@@ -700,7 +744,7 @@ namespace {
         };
         /// Indexed by static_cast<size_t>(ColumnType); STRING is left empty and
         /// handled by the caller, which owns the string storage.
-        std::array<std::vector<Entry>, 12> by_type{};
+        std::array<std::vector<Entry>, COLUMN_TYPES> by_type{};
 
         void add(bcsv::ColumnType ct, size_t src, void* dst) {
             by_type[static_cast<size_t>(ct)].push_back(Entry{src, dst});
@@ -712,7 +756,7 @@ namespace {
                                              const RowType& row, size_t row_idx) {
 #define X(T, E)                                                              \
         for (const auto& e : plan.by_type[static_cast<size_t>(E)])           \
-            static_cast<T*>(e.dst)[row_idx] = row.template get<T>(e.src);
+            static_cast<BufferItem<T>*>(e.dst)[row_idx] = static_cast<BufferItem<T>>(row.template get<T>(e.src));
         BCSV_FOR_EACH_NUMERIC_TYPE(X)
 #undef X
     }
@@ -723,7 +767,7 @@ namespace {
             size_t      dst;   ///< column index in the destination row
             const void* src;   ///< base of that column's input buffer
         };
-        std::array<std::vector<Entry>, 12> by_type{};
+        std::array<std::vector<Entry>, COLUMN_TYPES> by_type{};
 
         void add(bcsv::ColumnType ct, size_t dst, const void* src) {
             by_type[static_cast<size_t>(ct)].push_back(Entry{dst, src});
@@ -740,6 +784,202 @@ namespace {
 #undef X
     }
 
+    // ── Metadata ⇄ dict ────────────────────────────────────────────────
+
+    using DaReader = bcsv::ReaderDirectAccess<bcsv::Layout>;
+
+    std::string to_utf8(nb::handle text) {
+        Py_ssize_t  size = 0;
+        const char* data = PyUnicode_AsUTF8AndSize(text.ptr(), &size);
+        if (!data) throw nb::python_error();                       // lone surrogates
+        return std::string(data, static_cast<size_t>(size));
+    }
+
+    /// One value of a metadata dict. What would read back as another value raises.
+    bcsv::MetadataValue to_metadata_value(const std::string& key, nb::object value) {
+        // A numpy number or bool stands for the Python one; a datetime64 does not.
+        if (nb::hasattr(value, "dtype") && nb::hasattr(value, "item") && nb::cast<size_t>(value.attr("ndim")) == 0 &&
+            nb::cast<std::string>(value.attr("dtype").attr("kind")).find_first_of("biuf") == 0)
+            value = value.attr("item")();
+
+        PyObject* o = value.ptr();
+        if (value.is_none()) return std::monostate{};
+        if (PyBool_Check(o)) return o == Py_True;
+        if (PyLong_Check(o)) {
+            // The one registered UINT64 attribute; a Python int does not say which it is.
+            const bool unsigned_key = key.starts_with("bcsv.col.") && key.ends_with(".nulls_filled");
+            int overflow = 0;
+            const long long v = PyLong_AsLongLongAndOverflow(o, &overflow);
+            if (overflow == 0 && !(unsigned_key && v >= 0)) return static_cast<int64_t>(v);
+            const unsigned long long u = PyLong_AsUnsignedLongLong(o);
+            if (PyErr_Occurred()) {
+                PyErr_Clear();
+                throw nb::value_error(("Metadata '" + key + "': the integer is out of range").c_str());
+            }
+            return static_cast<uint64_t>(u);
+        }
+        if (PyFloat_Check(o)) return PyFloat_AsDouble(o);
+        if (PyUnicode_Check(o)) return to_utf8(value);
+        if (PyBytes_Check(o)) {
+            const auto* data = reinterpret_cast<const std::byte*>(PyBytes_AsString(o));
+            return std::vector<std::byte>(data, data + PyBytes_Size(o));
+        }
+        if (PyDict_Check(o) || PyList_Check(o)) {
+            const nb::object json = nb::module_::import_("json");
+            const nb::object text = json.attr("dumps")(value, "ensure_ascii"_a = false, "allow_nan"_a = false,
+                                                       "separators"_a = nb::make_tuple(",", ":"));
+            if (!json.attr("loads")(text).equal(value))        // {1: 2} would come back as {"1": 2}
+                throw nb::value_error(("Metadata '" + key + "': JSON cannot hold this value unchanged "
+                                       "(keys must be str, sequences lists)").c_str());
+            return bcsv::Json{to_utf8(text)};
+        }
+        throw nb::type_error(("Metadata '" + key + "': a value must be None, bool, int, float, str, "
+                              "bytes, dict or list").c_str());
+    }
+
+    nb::object from_metadata_value(const std::string& key, const bcsv::MetadataValue& value) {
+        return std::visit([&](const auto& v) -> nb::object {
+            using T = std::decay_t<decltype(v)>;
+            if constexpr (std::is_same_v<T, std::monostate>) {
+                return nb::none();
+            } else if constexpr (std::is_same_v<T, bcsv::Json>) {
+                try {
+                    return nb::module_::import_("json").attr("loads")(nb::cast(v.text));
+                } catch (nb::python_error& e) {                 // the library does not check the text
+                    e.value().attr("add_note")("in metadata '" + key + "'");
+                    throw;
+                }
+            } else if constexpr (std::is_same_v<T, std::vector<std::byte>>) {
+                return nb::bytes(reinterpret_cast<const char*>(v.data()), v.size());
+            } else {
+                return nb::cast(v);
+            }
+        }, value);
+    }
+
+    nb::dict metadata_to_dict(const bcsv::Metadata& metadata) {
+        nb::dict result;
+        for (const auto& [key, value] : metadata)
+            result[nb::cast(key)] = from_metadata_value(key, value);
+        return result;
+    }
+
+    using MetadataPairs = std::vector<bcsv::Metadata::Entry>;
+
+    void add_pairs(MetadataPairs& pairs, const nb::dict& dict) {
+        for (nb::handle item : dict.items()) {
+            const nb::object key = item[0];
+            if (!PyUnicode_Check(key.ptr())) throw nb::type_error("Metadata keys must be str");
+            std::string name = to_utf8(key);
+            bcsv::MetadataValue value = to_metadata_value(name, item[1]);
+            pairs.emplace_back(std::move(name), std::move(value));
+        }
+    }
+
+    /// Sets the pairs in key order, in which Metadata is filled in linear time.
+    void set_pairs(bcsv::Metadata& metadata, MetadataPairs pairs) {
+        std::ranges::sort(pairs, {}, &bcsv::Metadata::Entry::first);
+        const auto twice = std::ranges::adjacent_find(pairs, {}, &bcsv::Metadata::Entry::first);
+        if (twice != pairs.end())
+            throw nb::value_error(("Metadata '" + twice->first + "' is given twice").c_str());
+        for (auto& [key, value] : pairs)
+            metadata.set(std::move(key), std::move(value));
+    }
+
+    bcsv::Metadata to_metadata(const std::optional<nb::dict>& dict) {
+        bcsv::Metadata metadata;
+        if (dict) {
+            MetadataPairs pairs;
+            add_pairs(pairs, *dict);
+            set_pairs(metadata, std::move(pairs));
+        }
+        return metadata;
+    }
+
+    /// The index of a column given by name or index.
+    size_t column_ref(const bcsv::Layout& layout, nb::handle ref) {
+        if (PyUnicode_Check(ref.ptr())) {
+            const std::string name = to_utf8(ref);
+            if (!layout.hasColumn(name)) throw nb::value_error(("No column '" + name + "'").c_str());
+            return layout.columnIndex(name);
+        }
+        size_t index = 0;
+        if (PyBool_Check(ref.ptr()) || !nb::try_cast(ref, index) || index >= layout.columnCount())
+            throw nb::value_error("A column is given by its name or by its index, counted from 0");
+        return index;
+    }
+
+    /// The header metadata of Writer.open(): that of metadata_from, then the given pairs on top.
+    bcsv::Metadata header_metadata_for(const bcsv::Layout& layout,
+                                       const std::optional<nb::dict>& metadata,
+                                       const std::optional<nb::dict>& column_metadata,
+                                       const nb::object& metadata_from,
+                                       const std::optional<nb::list>& metadata_columns) {
+        bcsv::Metadata result;
+        if (!metadata_from.is_none()) {
+            const bcsv::Reader<bcsv::Layout>* source = nullptr;
+            if (nb::isinstance<DaReader>(metadata_from))
+                source = &nb::cast<const DaReader&>(metadata_from);
+            else if (!nb::try_cast(metadata_from, source))
+                throw nb::type_error("metadata_from must be a Reader or ReaderDirectAccess");
+            if (!source->isOpen()) throw nb::value_error("metadata_from: the reader is not open");
+            result = source->headerMetadata();             // as a whole: keeps unknown bcsv.* keys
+            if (metadata_columns) {
+                if (metadata_columns->size() != layout.columnCount())
+                    throw nb::value_error("metadata_columns needs one source column, or None, for each column of the writer");
+                std::vector<size_t> sources;
+                for (nb::handle ref : *metadata_columns)
+                    sources.push_back(ref.is_none() ? SIZE_MAX : column_ref(source->layout(), ref));
+                result = result.selectColumns(sources);
+            }
+        } else if (metadata_columns) {
+            throw nb::value_error("metadata_columns needs metadata_from");
+        }
+
+        MetadataPairs pairs;
+        if (metadata) add_pairs(pairs, *metadata);
+        if (column_metadata) {
+            for (nb::handle item : column_metadata->items()) {
+                const size_t column = column_ref(layout, item[0]);
+                const nb::object attributes = item[1];
+                if (!nb::isinstance<nb::dict>(attributes))
+                    throw nb::type_error("column_metadata: the attributes of a column are a dict");
+                for (nb::handle attribute : nb::borrow<nb::dict>(attributes).items()) {
+                    const nb::object name = attribute[0];
+                    if (!PyUnicode_Check(name.ptr())) throw nb::type_error("Metadata keys must be str");
+                    std::string key = bcsv::detail::columnKey(column, to_utf8(name));
+                    bcsv::MetadataValue value = to_metadata_value(key, attribute[1]);
+                    pairs.emplace_back(std::move(key), std::move(value));
+                }
+            }
+        }
+        set_pairs(result, std::move(pairs));
+        return result;
+    }
+
+    /// has_footer() and the metadata methods of both readers.
+    template<typename ReaderT, typename PyClassT>
+    void bind_file_metadata(PyClassT& cls) {
+        cls
+            .def("has_footer", [](ReaderT& r) { return r.hasFooter(); })
+            .def("metadata", [](ReaderT& r) { return metadata_to_dict(r.metadata()); })
+            .def("header_metadata", [](ReaderT& r) { return metadata_to_dict(r.headerMetadata()); })
+            .def("footer_metadata", [](ReaderT& r) { return metadata_to_dict(r.footerMetadata()); })
+            .def("column_metadata", [](ReaderT& r) {
+                const bcsv::Layout& layout = r.layout();
+                nb::dict result;
+                for (const bcsv::Metadata* metadata : {&r.headerMetadata(), &r.footerMetadata()}) {
+                    for (const auto& [key, value] : *metadata) {
+                        const auto column = bcsv::detail::parseColumnKey(key);
+                        if (!column || column->column >= layout.columnCount()) continue;
+                        nb::object attributes = result.attr("setdefault")(layout.columnName(column->column), nb::dict());
+                        attributes[nb::cast(std::string(column->attribute))] = from_metadata_value(key, value);
+                    }
+                }
+                return result;
+            });
+    }
+
     // ── Shared columnar write loop ────────────────────────────────────
     // Used by both write_columns and write_from_arrow.
 
@@ -753,10 +993,14 @@ namespace {
         const std::vector<bool>&                     is_string,
         const std::vector<bcsv::ColumnType>&         col_types,
         size_t                                       compression_level,
-        bcsv::FileFlags                              flags) {
+        bcsv::FileFlags                              flags,
+        bcsv::Metadata                               metadata,
+        std::optional<uint64_t>                      creation_time) {
         PyWriter pw(layout, row_codec);
         pw.visit([&](auto& w) {
             nb::gil_scoped_release release;
+            w.setMetadata(std::move(metadata));      // refused before the file is touched
+            if (creation_time) w.setCreationTime(*creation_time);
             if (!w.open(filename, true, compression_level, bcsv::DEFAULT_PACKET_SIZE_KB, flags))
                 throw std::runtime_error("Failed to open file for writing: " + filename);
             ColumnStorePlan plan;
@@ -796,8 +1040,8 @@ namespace {
 
     /// readNext(), where false means the end of the data and nothing else. For a
     /// Reader it may run without the GIL. A CsvReader reads a cell that is not a
-    /// value of its column's type as 0 or False and only notes it in error_msg():
-    /// warn, once per file.
+    /// value of its column's type as 0 or False, skips a line with the wrong number
+    /// of cells, and only notes it in error_msg(): warn, once per file.
     template<typename ReaderT>
     bool next_row(ReaderT& r) {
         bool ok;
@@ -805,8 +1049,8 @@ namespace {
             const size_t errors = r.parseErrorCount();
             ok = r.readNext();
             if (errors == 0 && r.parseErrorCount() != 0) {
-                const std::string msg = r.getErrorMsg() + ". Such cells are read as 0 or False; "
-                                        "this warning is given once per file.";
+                const std::string msg = r.getErrorMsg() + ". Such cells are read as 0 or False, such lines "
+                                        "are skipped; this warning is given once per file.";
                 if (PyErr_WarnEx(PyExc_UserWarning, msg.c_str(), 1) != 0) throw nb::python_error();
             }
         } else {
@@ -814,6 +1058,16 @@ namespace {
         }
         if (!ok) require_clean_end(r);
         return ok;
+    }
+
+    /// open() of a reader, which throws why it failed, and for which file. To call with the GIL held.
+    template<typename ReaderT, typename... Args>
+    void open_reader(ReaderT& r, const std::string& filename, Args... args) {
+        bool success;
+        { nb::gil_scoped_release release; success = r.open(filename, args...); }
+        if (success) return;
+        const std::string reason = r.getErrorMsg();
+        throw std::runtime_error((reason.empty() ? "Failed to open file" : reason) + " (file: " + filename + ")");
     }
 
     /// The Sampler of the Python API: knows its reader, so that next() can tell
@@ -912,25 +1166,16 @@ namespace {
             case bcsv::ColumnType::FLOAT: return "f";
             case bcsv::ColumnType::DOUBLE: return "g";
             case bcsv::ColumnType::STRING: return "u"; // utf-8
+            case bcsv::ColumnType::FLOAT16: return "e";
+            case bcsv::ColumnType::FLOAT8_E4M3:
+            case bcsv::ColumnType::FLOAT8_E5M2: return "f";
             default: throw std::runtime_error("Unsupported column type for Arrow");
         }
     }
 
-    size_t bcsv_type_byte_width(bcsv::ColumnType ct) {
-        switch (ct) {
-            case bcsv::ColumnType::BOOL: return 1; // stored as bytes before bit-packing
-            case bcsv::ColumnType::INT8: return 1;
-            case bcsv::ColumnType::INT16: return 2;
-            case bcsv::ColumnType::INT32: return 4;
-            case bcsv::ColumnType::INT64: return 8;
-            case bcsv::ColumnType::UINT8: return 1;
-            case bcsv::ColumnType::UINT16: return 2;
-            case bcsv::ColumnType::UINT32: return 4;
-            case bcsv::ColumnType::UINT64: return 8;
-            case bcsv::ColumnType::FLOAT: return 4;
-            case bcsv::ColumnType::DOUBLE: return 8;
-            default: return 0;
-        }
+    /// Bytes per value in numpy and Arrow buffers; a bool is one byte before it is packed.
+    size_t buffer_item_size(bcsv::ColumnType ct) {
+        return bcsv::visitColumnType(ct, []<typename T>() { return sizeof(BufferItem<T>); });
     }
 
     // Private data for release callbacks — owns allocated memory
@@ -1240,6 +1485,9 @@ NB_MODULE(_bcsv, m) {
         .value("FLOAT", bcsv::ColumnType::FLOAT)
         .value("DOUBLE", bcsv::ColumnType::DOUBLE)
         .value("STRING", bcsv::ColumnType::STRING)
+        .value("FLOAT16", bcsv::ColumnType::FLOAT16)
+        .value("FLOAT8_E4M3", bcsv::ColumnType::FLOAT8_E4M3)
+        .value("FLOAT8_E5M2", bcsv::ColumnType::FLOAT8_E5M2)
         .export_values();
 
     // ColumnDefinition struct
@@ -1309,15 +1557,27 @@ NB_MODULE(_bcsv, m) {
         .value("STREAM_MODE", bcsv::FileFlags::STREAM_MODE)
         .value("BATCH_COMPRESS", bcsv::FileFlags::BATCH_COMPRESS)
         .value("DELTA_ENCODING", bcsv::FileFlags::DELTA_ENCODING)
+        .value("SCHEMA_SECTION", bcsv::FileFlags::SCHEMA_SECTION)
+        .value("DELTA_SPARSE", bcsv::FileFlags::DELTA_SPARSE)
+        .value("ZSTD_COMPRESS", bcsv::FileFlags::ZSTD_COMPRESS)
+        .value("HEADER_METADATA", bcsv::FileFlags::HEADER_METADATA)
         .export_values();
 
     // Writer class - variant-based, supports runtime codec selection
     nb::class_<PyWriter>(m, "Writer")
         .def(nb::init<const bcsv::Layout&, const std::string&>(),
              nb::arg("layout"), nb::arg("row_codec") = "delta")
-        .def("open", [](PyWriter& pw, const std::string& filename, bool overwrite, size_t compression_level, size_t block_size_kb, bcsv::FileFlags flags) {
+        .def("open", [](PyWriter& pw, const std::string& filename, bool overwrite, size_t compression_level, size_t block_size_kb, bcsv::FileFlags flags,
+                        const std::optional<nb::dict>& metadata, const std::optional<nb::dict>& column_metadata,
+                        const nb::object& metadata_from, const std::optional<nb::list>& metadata_columns,
+                        std::optional<uint64_t> creation_time) {
             pw.invalidateCache();
             bool success = pw.visit([&](auto& w) {
+                if (!w.isOpen()) {      // else open() says so; the setters would only say "call before open()"
+                    // Set on every call, so that nothing of a failed open() is left.
+                    w.setMetadata(header_metadata_for(w.layout(), metadata, column_metadata, metadata_from, metadata_columns));
+                    w.setCreationTime(creation_time.value_or(static_cast<uint64_t>(std::time(nullptr))));
+                }
                 return w.open(filename, overwrite, compression_level, block_size_kb, flags);
             });
             if (!success) {
@@ -1325,7 +1585,12 @@ NB_MODULE(_bcsv, m) {
                 throw std::runtime_error("Failed to open file for writing: " + filename +
                                          (err.empty() ? "" : " (" + err + ")"));
             }
-            return success; }, nb::arg("filename"), nb::arg("overwrite") = false, nb::arg("compression_level") = bcsv::DEFAULT_COMPRESSION_LEVEL, nb::arg("block_size_kb") = bcsv::DEFAULT_PACKET_SIZE_KB, nb::arg("flags") = DEFAULT_FILE_FLAGS)
+            return success; }, nb::arg("filename"), nb::arg("overwrite") = false, nb::arg("compression_level") = bcsv::DEFAULT_COMPRESSION_LEVEL, nb::arg("block_size_kb") = bcsv::DEFAULT_PACKET_SIZE_KB, nb::arg("flags") = DEFAULT_FILE_FLAGS,
+             nb::kw_only(), nb::arg("metadata") = nb::none(), nb::arg("column_metadata") = nb::none(), nb::arg("metadata_from") = nb::none(),
+             nb::arg("metadata_columns") = nb::none(), nb::arg("creation_time") = nb::none())
+        .def("set_footer_metadata", [](PyWriter& pw, const nb::dict& metadata) {
+            bcsv::Metadata footer = to_metadata(metadata);
+            pw.visit([&](auto& w) { w.setFooterMetadata(std::move(footer)); }); }, nb::arg("metadata"))
         .def("write_row", [](PyWriter& pw, const nb::list& values) {
             const auto& layout = pw.visit([](auto& w) -> const bcsv::Layout& { return w.layout(); });
             if (values.size() != layout.columnCount())
@@ -1448,14 +1713,8 @@ NB_MODULE(_bcsv, m) {
     auto reader_cls = nb::class_<ReaderT>(m, "Reader")
                           .def(nb::init<>())
                           .def("open", [](ReaderT& reader, const std::string& filename) {
-            bool success;
-            { nb::gil_scoped_release release; success = reader.open(filename); }
-            if (!success) {
-                std::string error = reader.getErrorMsg();
-                if (error.empty()) error = "Failed to open file for reading: " + filename;
-                throw std::runtime_error(error);
-            }
-            return success; }, nb::arg("filename"))
+            open_reader(reader, filename);
+            return true; }, nb::arg("filename"))
                           .def("layout", &ReaderT::layout, nb::rv_policy::reference_internal)
                           .def("read_next", [](ReaderT& r) {
             nb::gil_scoped_release release;
@@ -1559,6 +1818,7 @@ NB_MODULE(_bcsv, m) {
             }
             return result; }, nb::arg("batch_size") = 10000, "Read up to batch_size rows into a dict of numpy arrays/lists. Returns None at EOF.");
     bind_reader_iteration<ReaderT>(reader_cls);
+    bind_file_metadata<ReaderT>(reader_cls);
     reader_cls.def("__repr__", [](ReaderT& r) {
         bool   open = r.isOpen();
         size_t pos  = r.rowPos();
@@ -1615,23 +1875,20 @@ NB_MODULE(_bcsv, m) {
                               .def("layout", &CsvReaderT::layout, nb::rv_policy::reference_internal)
                               .def("delimiter", &CsvReaderT::delimiter)
                               .def("decimal_separator", &CsvReaderT::decimalSeparator)
-                              .def("error_msg", &CsvReaderT::getErrorMsg);
+                              .def("error_msg", &CsvReaderT::getErrorMsg)
+                              .def("parse_error_count", &CsvReaderT::parseErrorCount);
     bind_reader_iteration<CsvReaderT>(csv_reader_cls);
 
     // ── ReaderDirectAccess binding ─────────────────────────────────────
 
     using DaReaderT = bcsv::ReaderDirectAccess<bcsv::Layout>;
-    nb::class_<DaReaderT>(m, "ReaderDirectAccess")
+    auto da_reader_cls = nb::class_<DaReaderT>(m, "ReaderDirectAccess");
+    bind_file_metadata<DaReaderT>(da_reader_cls);
+    da_reader_cls
         .def(nb::init<>())
         .def("open", [](DaReaderT& r, const std::string& filename, bool rebuild_footer) {
-            bool success;
-            { nb::gil_scoped_release release; success = r.open(filename, rebuild_footer); }
-            if (!success) {
-                std::string err = r.getErrorMsg();
-                if (err.empty()) err = "Failed to open file: " + filename;
-                throw std::runtime_error(err);
-            }
-            return success; }, nb::arg("filename"), nb::arg("rebuild_footer") = false)
+            open_reader(r, filename, rebuild_footer);
+            return true; }, nb::arg("filename"), nb::arg("rebuild_footer") = false)
         .def("read", [](DaReaderT& r, size_t index) {
             bool success;
             { nb::gil_scoped_release release; success = r.read(index); }
@@ -1681,7 +1938,7 @@ NB_MODULE(_bcsv, m) {
                     }
                 }
 
-                // Buffers for the rows that are there: the default batch_size is much for many columns.
+                // The buffers are for the rows that are there: 512,000 by default is much for many columns.
                 batch_size = std::min(batch_size, r.rowCount() - std::min(start_row, r.rowCount()));
 
                 size_t out_cols = col_names.size();
@@ -1691,7 +1948,7 @@ NB_MODULE(_bcsv, m) {
                     if (col_types[c] == bcsv::ColumnType::STRING)
                         string_bufs[c].reserve(batch_size);
                     else
-                        numeric_bufs[c].resize(batch_size * bcsv_type_byte_width(col_types[c]));
+                        numeric_bufs[c].resize(batch_size * buffer_item_size(col_types[c]));
                 }
 
                 // Bucket the numeric columns by type once, so the row loop below
@@ -1726,7 +1983,7 @@ NB_MODULE(_bcsv, m) {
                 if (actual < batch_size) {
                     for (size_t c = 0; c < out_cols; ++c)
                         if (col_types[c] != bcsv::ColumnType::STRING)
-                            numeric_bufs[c].resize(actual * bcsv_type_byte_width(col_types[c]));
+                            numeric_bufs[c].resize(actual * buffer_item_size(col_types[c]));
                 }
 
                 nb::object pa = nb::module_::import_("pyarrow");
@@ -1822,12 +2079,7 @@ NB_MODULE(_bcsv, m) {
     m.def("read_columns", [](const std::string& filename) -> nb::dict {
         // Phase 1: Single open via ReaderDirectAccess for count + sequential read
         bcsv::ReaderDirectAccess<bcsv::Layout> reader;
-        {
-            nb::gil_scoped_release release;
-            if (!reader.open(filename, true)) {
-                throw std::runtime_error("Failed to open file: " + filename);
-            }
-        }
+        open_reader(reader, filename, true);
         const size_t num_rows = reader.rowCount();
         const auto& layout = reader.layout();
         const size_t num_cols = layout.columnCount();
@@ -1879,7 +2131,7 @@ NB_MODULE(_bcsv, m) {
                 if (is_string[c]) continue;
                 void* buf = nullptr;
                 nb::object arr = alloc.alloc(col_types[c], capacity, buf);
-                std::memcpy(buf, bufs[c], rows_held * bcsv_type_byte_width(col_types[c]));
+                std::memcpy(buf, bufs[c], rows_held * buffer_item_size(col_types[c]));
                 arrays[c] = std::move(arr);
                 bufs[c]   = buf;
                 plan.add(col_types[c], c, buf);
@@ -1923,7 +2175,7 @@ NB_MODULE(_bcsv, m) {
 
     // ── Columnar I/O: write_columns ────────────────────────────────────
 
-    m.def("write_columns", [](const std::string& filename, const nb::dict& columns, const nb::list& col_order, const nb::list& col_types_py, const std::string& row_codec, size_t compression_level, bcsv::FileFlags flags) {
+    m.def("write_columns", [](const std::string& filename, const nb::dict& columns, const nb::list& col_order, const nb::list& col_types_py, const std::string& row_codec, size_t compression_level, bcsv::FileFlags flags, const std::optional<nb::dict>& metadata, std::optional<uint64_t> creation_time) {
         // Build layout
         const size_t num_cols = col_order.size();
         if (num_cols == 0)
@@ -1978,11 +2230,11 @@ NB_MODULE(_bcsv, m) {
         // Write via shared helper
         write_columnar_core(layout, row_codec, filename, num_rows, num_cols,
                             bufs, string_cols, is_string, col_types,
-                            compression_level, flags); }, nb::arg("filename"), nb::arg("columns"), nb::arg("col_order"), nb::arg("col_types"), nb::arg("row_codec") = "delta", nb::arg("compression_level") = bcsv::DEFAULT_COMPRESSION_LEVEL, nb::arg("flags") = DEFAULT_FILE_FLAGS, "Write a dict of numpy arrays/lists to a BCSV file");
+                            compression_level, flags, to_metadata(metadata), creation_time); }, nb::arg("filename"), nb::arg("columns"), nb::arg("col_order"), nb::arg("col_types"), nb::arg("row_codec") = "delta", nb::arg("compression_level") = bcsv::DEFAULT_COMPRESSION_LEVEL, nb::arg("flags") = DEFAULT_FILE_FLAGS, nb::kw_only(), nb::arg("metadata") = nb::none(), nb::arg("creation_time") = nb::none(), "Write a dict of numpy arrays/lists to a BCSV file");
 
     // ── Arrow C Data Interface: read_to_arrow ──────────────────────────
 
-    m.def("read_to_arrow", [](const std::string& filename, const std::optional<nb::list>& columns, int64_t chunk_size) -> nb::object {
+    m.def("read_to_arrow", [](const std::string& filename, const std::optional<nb::list>& columns, int64_t chunk_size, bool dictionary) -> nb::object {
         // Import pyarrow (optional dependency)
         nb::object pa;
         try {
@@ -1994,11 +2246,7 @@ NB_MODULE(_bcsv, m) {
 
         // Open the file
         bcsv::ReaderDirectAccess<bcsv::Layout> reader;
-        {
-            nb::gil_scoped_release release;
-            if (!reader.open(filename, true))
-                throw std::runtime_error("Failed to open file: " + filename);
-        }
+        open_reader(reader, filename, true);
         const size_t total_rows = reader.rowCount();
         const auto& layout = reader.layout();
         const size_t num_cols = layout.columnCount();
@@ -2029,6 +2277,14 @@ NB_MODULE(_bcsv, m) {
         }
         const size_t out_cols = col_indices.size();
 
+        auto finish = [&](nb::object table) {
+            for (size_t c = 0; dictionary && c < out_cols; ++c) {
+                if (col_types[c] == bcsv::ColumnType::STRING)
+                    table = table.attr("set_column")(c, col_names[c], table.attr("column")(c).attr("dictionary_encode")());
+            }
+            return table;
+        };
+
         // Read data — either chunked or full. The rows are what the packets
         // hold, i.e. what the sequential Reader delivers; the footer's row
         // count (total_rows) only sizes buffers. A footer that disagrees with
@@ -2058,7 +2314,7 @@ NB_MODULE(_bcsv, m) {
                     if (col_types[c] == bcsv::ColumnType::STRING)
                         string_bufs[c].reserve(batch_rows);
                     else
-                        numeric_bufs[c].resize(batch_rows * bcsv_type_byte_width(col_types[c]));
+                        numeric_bufs[c].resize(batch_rows * buffer_item_size(col_types[c]));
                 }
 
                 // Bucket the numeric columns by type once (see ColumnFillPlan).
@@ -2089,7 +2345,7 @@ NB_MODULE(_bcsv, m) {
                 if (actual_rows < batch_rows) {
                     for (size_t c = 0; c < out_cols; ++c) {
                         if (col_types[c] != bcsv::ColumnType::STRING)
-                            numeric_bufs[c].resize(actual_rows * bcsv_type_byte_width(col_types[c]));
+                            numeric_bufs[c].resize(actual_rows * buffer_item_size(col_types[c]));
                     }
                 }
 
@@ -2099,7 +2355,7 @@ NB_MODULE(_bcsv, m) {
             reader.close();
 
             // Return a pyarrow.Table from chunks
-            return pa.attr("Table").attr("from_batches")(batches);
+            return finish(pa.attr("Table").attr("from_batches")(batches));
         } else {
             // Full read: single RecordBatch
             size_t capacity = total_rows;
@@ -2109,7 +2365,7 @@ NB_MODULE(_bcsv, m) {
                 if (col_types[c] == bcsv::ColumnType::STRING)
                     string_bufs[c].reserve(capacity);
                 else
-                    numeric_bufs[c].resize(capacity * bcsv_type_byte_width(col_types[c]));
+                    numeric_bufs[c].resize(capacity * buffer_item_size(col_types[c]));
             }
 
             // Bucket the numeric columns by type once (see ColumnFillPlan).
@@ -2134,7 +2390,7 @@ NB_MODULE(_bcsv, m) {
                 capacity = std::max<size_t>(2 * capacity, 1024);
                 for (size_t c = 0; c < out_cols; ++c) {
                     if (col_types[c] != bcsv::ColumnType::STRING)
-                        numeric_bufs[c].resize(capacity * bcsv_type_byte_width(col_types[c]));
+                        numeric_bufs[c].resize(capacity * buffer_item_size(col_types[c]));
                 }
                 build_plan();
             };
@@ -2157,18 +2413,30 @@ NB_MODULE(_bcsv, m) {
             if (row_idx < capacity) {
                 for (size_t c = 0; c < out_cols; ++c) {
                     if (col_types[c] != bcsv::ColumnType::STRING)
-                        numeric_bufs[c].resize(row_idx * bcsv_type_byte_width(col_types[c]));
+                        numeric_bufs[c].resize(row_idx * buffer_item_size(col_types[c]));
                 }
             }
 
             nb::object batch = build_arrow_record_batch(pa, out_cols, col_names, col_types, row_idx, numeric_bufs, string_bufs);
-            return pa.attr("Table").attr("from_batches")(nb::make_tuple(batch));
-        } }, nb::arg("filename"), nb::arg("columns") = nb::none(), nb::arg("chunk_size") = 0, "Read a BCSV file into a pyarrow.Table via Arrow C Data Interface (zero-copy).\n"
-                                                                                                                                                                                                                           "Set chunk_size > 0 for chunked reading (returns Table from multiple batches).");
+            return finish(pa.attr("Table").attr("from_batches")(nb::make_tuple(batch)));
+        } }, nb::arg("filename"), nb::arg("columns") = nb::none(), nb::arg("chunk_size") = 0, nb::kw_only(), nb::arg("dictionary") = false, "Read a BCSV file into a pyarrow.Table via Arrow C Data Interface (zero-copy).\n"
+        "Set chunk_size > 0 for chunked reading (returns Table from multiple batches).\n"
+        "dictionary=True returns string columns dictionary-encoded.");
 
     // ── Arrow C Data Interface: write_from_arrow ───────────────────────
 
-    m.def("write_from_arrow", [](const std::string& filename, nb::object table, const std::string& row_codec, size_t compression_level, bcsv::FileFlags flags) {
+    m.def("write_from_arrow", [](nb::object table, nb::object filename, const std::string& row_codec, size_t compression_level, bcsv::FileFlags flags, const std::optional<std::string>& null_policy, const std::optional<nb::dict>& metadata, std::optional<uint64_t> creation_time) {
+        // The argument order of 1.5, told apart by type: no table is a str.
+        if (nb::isinstance<nb::str>(table)) {
+            if (PyErr_WarnEx(PyExc_DeprecationWarning, "write_from_arrow(filename, table) is deprecated; "
+                             "use write_from_arrow(table, filename)", 1) != 0)
+                throw nb::python_error();
+            std::swap(table, filename);
+        }
+        std::string path;
+        if (!nb::try_cast(filename, path))
+            throw nb::type_error("write_from_arrow: filename must be a str");
+
         // Import pyarrow
         nb::object pa;
         try {
@@ -2209,6 +2477,7 @@ NB_MODULE(_bcsv, m) {
             else if (type_str == "uint64") col_types[i] = bcsv::ColumnType::UINT64;
             else if (type_str == "float") col_types[i] = bcsv::ColumnType::FLOAT;
             else if (type_str == "double") col_types[i] = bcsv::ColumnType::DOUBLE;
+            else if (type_str == "halffloat") col_types[i] = bcsv::ColumnType::FLOAT16;
             else if (type_str == "string" || type_str == "utf8" ||
                      type_str == "large_string" || type_str == "large_utf8")
                 col_types[i] = bcsv::ColumnType::STRING;
@@ -2218,6 +2487,12 @@ NB_MODULE(_bcsv, m) {
 
             layout.addColumn({col_names[i], col_types[i]});
         }
+
+        // Without a policy, nulls are left to the conversion below: refused in
+        // integer and bool columns, NaN and "" in float and string columns.
+        if (null_policy)      // parquet_to_bcsv()'s rules, so they exist once
+            table = nb::module_::import_("pybcsv.parquet_utils")
+                        .attr("_apply_null_policy")(table, 0, *null_policy)[nb::int_(0)];
 
         // Convert Arrow columns to numpy/Python data via pyarrow
         // For numeric columns, use .to_numpy(zero_copy_only=False)
@@ -2250,9 +2525,54 @@ NB_MODULE(_bcsv, m) {
         }
 
         // Write via shared helper
-        write_columnar_core(layout, row_codec, filename,
+        write_columnar_core(layout, row_codec, path,
                             static_cast<size_t>(num_rows),
                             static_cast<size_t>(num_cols),
                             bufs, string_cols, is_string, col_types,
-                             compression_level, flags); }, nb::arg("filename"), nb::arg("table"), nb::arg("row_codec") = "delta", nb::arg("compression_level") = bcsv::DEFAULT_COMPRESSION_LEVEL, nb::arg("flags") = DEFAULT_FILE_FLAGS, "Write a pyarrow Table/RecordBatch to a BCSV file");
+                             compression_level, flags, to_metadata(metadata), creation_time); }, nb::arg("table"), nb::arg("filename"), nb::arg("row_codec") = "delta", nb::arg("compression_level") = bcsv::DEFAULT_COMPRESSION_LEVEL, nb::arg("flags") = DEFAULT_FILE_FLAGS, nb::arg("null_policy") = nb::none(), nb::kw_only(), nb::arg("metadata") = nb::none(), nb::arg("creation_time") = nb::none(), "Write a pyarrow Table/RecordBatch to a BCSV file.\n"
+        "null_policy: 'reject', 'nan' or 'zero' as in parquet_to_bcsv(). None: nulls are refused in\n"
+        "integer and bool columns, and written as NaN and \"\" in float and string columns.");
+
+    // ── convert_file ───────────────────────────────────────────────────
+
+    m.def("convert_file", [](const std::filesystem::path& src, const std::filesystem::path& dst, const std::string& to,
+                             const std::optional<std::string>& row_codec, const std::optional<std::string>& file_codec,
+                             std::optional<int> compression_level, std::optional<int> block_size_kb,
+                             const std::optional<nb::dict>& metadata, const std::optional<nb::dict>& footer_metadata,
+                             bool drop_metadata, bool widen_small_floats, bool salvage, bool overwrite,
+                             std::optional<uint64_t> creation_time) {
+            bcsv::ConvertOptions options;
+            if (to == "1.5") options.target = bcsv::FormatTarget::V1_5;
+            else if (to != "1.6") throw nb::value_error(("to must be \"1.6\" or \"1.5\", not \"" + to + "\"").c_str());
+            options.row_codec          = row_codec.value_or("");
+            options.file_codec         = file_codec.value_or("");
+            options.compression_level  = compression_level;
+            options.block_size_kb      = block_size_kb;
+            if (metadata) options.header_metadata = to_metadata(metadata);
+            if (footer_metadata) options.footer_metadata = to_metadata(footer_metadata);
+            options.drop_metadata      = drop_metadata;
+            options.widen_small_floats = widen_small_floats;
+            options.salvage            = salvage;
+            options.overwrite          = overwrite;
+            options.creation_time      = creation_time;
+
+            bcsv::ConvertReport report;
+            {
+                nb::gil_scoped_release release;
+                report = bcsv::convertFile(src, dst, options);
+            }
+            nb::dict result;
+            result["rows"]           = report.rows;
+            result["packets_copied"] = report.packets_copied;
+            result["changes"]        = report.changes;
+            return result;
+        }, nb::arg("src"), nb::arg("dst"), nb::kw_only(), nb::arg("to") = "1.6",
+        nb::arg("row_codec") = nb::none(), nb::arg("file_codec") = nb::none(),
+        nb::arg("compression_level") = nb::none(), nb::arg("block_size_kb") = nb::none(),
+        nb::arg("metadata") = nb::none(), nb::arg("footer_metadata") = nb::none(),
+        nb::arg("drop_metadata") = false, nb::arg("widen_small_floats") = false,
+        nb::arg("salvage") = false, nb::arg("overwrite") = false, nb::arg("creation_time") = nb::none(),
+        "Write a BCSV file of any readable version again, as a file of 1.6 or, with to=\"1.5\", as one that\n"
+        "every program of bcsv 1.5 can read. metadata and footer_metadata are merged into those of the input;\n"
+        "drop_metadata leaves those of the input out. Returns {'rows', 'packets_copied', 'changes'}.");
 }

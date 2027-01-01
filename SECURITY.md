@@ -18,7 +18,8 @@ If you discover a security vulnerability in BCSV, please report it responsibly:
 
 | Version | Supported          |
 |---------|--------------------|
-| 1.5.x   | ✅ Active          |
+| 1.6.x   | ✅ Active          |
+| 1.5.x   | ⚠️ Bug and security fixes |
 | 1.4.x   | ⚠️ Security fixes only |
 | < 1.4   | ❌ End of life     |
 

@@ -72,7 +72,9 @@ def _get_bcsv_type_from_pandas_dtype(dtype) -> ColumnType:
             # Default to INT64 for other integer types
             return ColumnType.INT64
     elif pd.api.types.is_float_dtype(dtype):
-        if dtype == np.float32:
+        if getattr(dtype, "numpy_dtype", dtype) == np.float16:   # also Arrow-backed
+            return ColumnType.FLOAT16
+        elif dtype == np.float32:
             return ColumnType.FLOAT
         else:
             return ColumnType.DOUBLE
@@ -99,6 +101,9 @@ def _get_pandas_dtype_from_bcsv_type(col_type: ColumnType) -> Union[str, np.dtyp
         ColumnType.FLOAT: np.float32,
         ColumnType.DOUBLE: np.float64,
         ColumnType.STRING: str,
+        ColumnType.FLOAT16: np.float16,
+        ColumnType.FLOAT8_E4M3: np.float32,
+        ColumnType.FLOAT8_E5M2: np.float32,
     }
     return type_mapping.get(col_type, str)
 
@@ -109,7 +114,9 @@ def write_dataframe(df,
                     row_codec: str = "delta",
                     type_hints: Optional[Dict[str, ColumnType]] = None,
                     strict: bool = False,
-                    nan_policy: str = "preserve") -> None:
+                    nan_policy: str = "preserve",
+                    metadata: Optional[Dict[str, Any]] = None,
+                    creation_time: Optional[int] = None) -> None:
     """
     Write a pandas DataFrame to a BCSV file via the C++ columnar path.
 
@@ -119,9 +126,9 @@ def write_dataframe(df,
     Args:
         df: The pandas DataFrame to write
         filename: Output BCSV filename (str or pathlib.Path)
-        compression_level: Compression level (0=no compression, 1-9=LZ4; 6+ selects
+        compression_level: Compression level (0=no compression, 1-9 of the file codec; 6+ selects
             LZ4HC on the default batch codec, default: 6)
-        row_codec: Row codec to use ('flat', 'zoh', or 'delta', default: 'delta')
+        row_codec: Row codec to use ('delta', 'delta_sparse', 'zoh', or 'flat', default: 'delta')
         type_hints: Optional dictionary mapping column names to specific BCSV types
         strict: If True, raise ValueError when any column contains NaN/None
                 values (equivalent to nan_policy="raise"; kept for backward
@@ -135,6 +142,8 @@ def write_dataframe(df,
               replaced with zero/False/empty-string (float NaN becomes 0.0),
               with a warning.
             - "raise": raise ValueError when any column contains NaN/None.
+        metadata: Pairs for the file header, as for Writer.open().
+        creation_time: Seconds since 1970, 0 = unknown, as for Writer.open(); None: now.
 
     Note: pandas cannot distinguish float NaN from missing (None becomes NaN
     in float columns), so with "preserve" both are written as NaN. Reading
@@ -178,7 +187,8 @@ def write_dataframe(df,
         col_types.append(ct)
 
         col = df[col_name]
-        is_float_col = ct in (ColumnType.FLOAT, ColumnType.DOUBLE)
+        is_float_col = ct in (ColumnType.FLOAT, ColumnType.DOUBLE, ColumnType.FLOAT16,
+                              ColumnType.FLOAT8_E4M3, ColumnType.FLOAT8_E5M2)
 
         if col.isna().any():
             if is_float_col and nan_policy == "preserve":
@@ -215,7 +225,7 @@ def write_dataframe(df,
             columns[col_name] = np.ascontiguousarray(col.values)
 
     _write_columns(filename, columns, col_order, col_types,
-                   row_codec, compression_level)
+                   row_codec, compression_level, metadata=metadata, creation_time=creation_time)
 
 
 def _widen_to_inferred_types(table):
@@ -436,6 +446,7 @@ def from_csv(csv_filename: str,
             bcsv_filename: str,
             compression_level: int = DEFAULT_COMPRESSION_LEVEL,
             type_hints: Optional[Dict[str, ColumnType]] = None,
+            creation_time: Optional[int] = None,
             **csv_kwargs) -> None:
     """
     Convert a CSV file to BCSV format.
@@ -443,9 +454,10 @@ def from_csv(csv_filename: str,
     Args:
         csv_filename: Input CSV file (str or pathlib.Path)
         bcsv_filename: Output BCSV file (str or pathlib.Path)
-        compression_level: Compression level (0=no compression, 1-9=LZ4; 6+ selects
+        compression_level: Compression level (0=no compression, 1-9 of the file codec; 6+ selects
             LZ4HC on the default batch codec, default: 6)
         type_hints: Optional dictionary mapping column names to specific BCSV types
+        creation_time: Seconds since 1970, 0 = unknown, as for Writer.open(); None: now.
         **csv_kwargs: Additional arguments passed to pandas.read_csv()
 
     A STRING column (hinted, or found to be text) holds the text of the file:
@@ -473,4 +485,5 @@ def from_csv(csv_filename: str,
     df = pd.read_csv(csv_filename, **csv_params)
     if _CELL_OPTIONS.issuperset(csv_params) and os.path.isfile(os.path.expanduser(csv_filename)):
         _restore_texts(df, csv_filename, csv_params, type_hints or {})
-    write_dataframe(df, bcsv_filename, compression_level=compression_level, type_hints=type_hints)
+    write_dataframe(df, bcsv_filename, compression_level=compression_level, type_hints=type_hints,
+                    creation_time=creation_time)

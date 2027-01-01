@@ -23,6 +23,7 @@
  */
 
 #include "bench_temp_dir.hpp"
+#include "json_escape.h"
 
 #include <bcsv/bcsv.h>
 
@@ -100,32 +101,6 @@ private:
     std::chrono::steady_clock::time_point start_{};
     std::chrono::steady_clock::time_point end_{};
 };
-
-// ============================================================================
-// JSON helpers
-// ============================================================================
-
-/// Escape a string for safe embedding in a JSON value.
-inline std::string jsonEscape(const std::string& s) {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
-        switch (c) {
-            case '"':  out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n";  break;
-            case '\r': out += "\\r";  break;
-            case '\t': out += "\\t";  break;
-            default:
-                if (static_cast<unsigned char>(c) < 0x20)
-                    { char buf[8]; std::snprintf(buf, sizeof(buf), "\\u%04x", c); out += buf; }
-                else
-                    out += c;
-                break;
-        }
-    }
-    return out;
-}
 
 // ============================================================================
 // PlatformInfo — captures host and build environment
@@ -284,7 +259,7 @@ struct BenchmarkResult {
            << "      \"compression_ratio\": " << std::setprecision(4) << compression_ratio << ",\n"
            << "      \"validation_passed\": " << (validation_passed ? "true" : "false");
         if (!validation_error.empty()) {
-            ss << ",\n      \"validation_error\": \"" << jsonEscape(validation_error) << "\"";
+            ss << ",\n      \"validation_error\": \"" << bcsv_shared::jsonEscape(validation_error) << "\"";
         }
         ss << "\n    }";
         return ss.str();
@@ -373,6 +348,8 @@ public:
                 appendToChars(static_cast<unsigned>(value));
             } else if constexpr (std::is_same_v<T, std::string>) {
                 appendString(value);
+            } else if constexpr (!std::is_arithmetic_v<T>) {
+                appendToChars(static_cast<float>(value));   // small floats (since 1.6)
             } else {
                 // All other numeric types (int16..uint64, float, double)
                 appendToChars(value);

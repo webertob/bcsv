@@ -319,7 +319,7 @@ class TestValidateIncomplete:
     the structure check then passed with exit code 0.
     """
 
-    @pytest.mark.parametrize("codec", ["packet", "packet_lz4", "packet_lz4_batch",
+    @pytest.mark.parametrize("codec", ["packet", "packet_lz4", "packet_lz4_batch", "packet_zstd_batch",
                                        "stream", "stream_lz4"])
     def test_every_cut_is_reported(self, tools, tmp_path, codec):
         import json
@@ -351,7 +351,7 @@ class TestValidateIncomplete:
             assert complete_rows == []
 
     @pytest.mark.parametrize("file_codec", ["stream", "stream_lz4"])
-    @pytest.mark.parametrize("row_codec", ["flat", "zoh", "delta"])
+    @pytest.mark.parametrize("row_codec", ["flat", "zoh", "delta", "delta_sparse"])
     @pytest.mark.parametrize("rows", [1, 3000])
     def test_healthy_stream_file_passes(self, tools, tmp_path, file_codec, row_codec, rows):
         """Stream files never have a footer: that alone is no damage."""
@@ -398,11 +398,13 @@ class TestDefects1528:
         assert r.returncode == 1
 
     def test_creation_time_beyond_the_clock(self, tools, tmp_path, validate_data):
-        data = bytearray(validate_data["small_bcsv"].read_bytes())
+        old = tmp_path / "old.bcsv"   # a 1.5 header has no checksum that the patch would break
+        run_tool(tools["bcsvConvert"], "--to", "1.5", validate_data["small_bcsv"], old)
+        data = bytearray(old.read_bytes())
         path = tmp_path / "time.bcsv"
         for seconds, text in ((10413792000, "2300-01-01 00:00:00 UTC"),
                               (253402300799, "9999-12-31 23:59:59 UTC"),
-                              (2**47, "invalid"), (2**64 - 1, "invalid")):
+                              (2**47, "(out of range)"), (2**64 - 1, "(out of range)")):
             data[4:12] = seconds.to_bytes(8, "little")
             path.write_bytes(data)
             r = run_tool(tools["bcsvValidate"], "-i", path)

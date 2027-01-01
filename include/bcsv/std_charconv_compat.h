@@ -238,7 +238,7 @@ namespace bcsv::compat {
             return {end, std::errc{}};
         }
 
-        /// float format via snprintf — shortest round-trip representation.
+        /// float format via snprintf: round-trips; may use more digits than std::to_chars.
         inline std::to_chars_result to_chars(char* first, char* last, float value) {
             auto bufSize = static_cast<size_t>(last - first);
             // Try digits10 first (6 digits); if round-trip fails, use max_digits10 (9).
@@ -258,7 +258,7 @@ namespace bcsv::compat {
             return {first + n, std::errc{}};
         }
 
-        /// double format via snprintf — shortest round-trip representation.
+        /// double format via snprintf: round-trips; may use more digits than std::to_chars.
         inline std::to_chars_result to_chars(char* first, char* last, double value) {
             auto bufSize = static_cast<size_t>(last - first);
             // Try digits10 first (15 digits); if round-trip fails, use max_digits10 (17).

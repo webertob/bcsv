@@ -19,10 +19,11 @@
  *
  * Design:
  *   - State-machine CSV line splitter (handles quoted fields, embedded delimiters)
- *   - std::from_chars() for all numeric types (no locale, no virtual dispatch)
+ *   - Typed cells follow the rules in csv_cell.h; a cell that does not fit its column
+ *     is stored as 0/false and counted by parseErrorCount()
  *   - Configurable delimiter (default ',') and decimal separator (default '.')
  *   - Auto-reads the header line on open() and validates against the Layout
- *   - Preserves leading/trailing whitespace in string fields (Item 12.b)
+ *   - Preserves leading/trailing whitespace in string fields
  *   - Header-only implementation (csv_reader.hpp)
  *
  * Usage:
@@ -69,7 +70,7 @@ namespace bcsv {
         RowType                 row_;                 // current row, parsed data
         size_t                  row_pos_ = 0;         // 0-based row index (data rows, not header)
         size_t                  file_line_ = 0;       // 1-based raw line counter (including header, blanks)
-        size_t                  parse_error_count_ = 0; // cells that failed typed parsing since open()
+        size_t                  parse_error_count_ = 0; // bad cells and skipped lines since open()
 
         char                    delimiter_ = ',';     // field delimiter
         char                    decimal_sep_ = '.';   // decimal separator for float/double
@@ -85,7 +86,7 @@ namespace bcsv {
         // Reusable buffers to minimize allocations
         std::string             line_buf_;            // current line being parsed
         std::vector<std::string_view> cells_;         // split cells (views into line_buf_)
-        std::string             str_buf_;             // temporary string buffer for unquoting
+        std::string             str_buf_;             // scratch buffer of the cell parser
 
     public:
         CsvReader() = delete;
@@ -103,6 +104,8 @@ namespace bcsv {
         bool                    readNextRaw();
         const RowType&          row() const                     { return row_; }
         const std::vector<std::string_view>& rawCells() const   { return cells_; }
+        /// Errors since open(): cells that did not fit their column type (stored as 0/false)
+        /// and lines with the wrong number of cells (skipped, one error per line)
         size_t                  parseErrorCount() const         { return parse_error_count_; }
         size_t                  rowPos() const                  { return row_pos_; }
         size_t                  fileLine() const                { return file_line_; }
@@ -122,7 +125,7 @@ namespace bcsv {
         bool                    readHeader();
         void                    splitLine(const std::string& line);
         bool                    parseCells();
-        void                    noteParseError(const char* type_name, size_t column);
+        void                    noteParseError(ColumnType type, size_t column);
     };
 
 } // namespace bcsv

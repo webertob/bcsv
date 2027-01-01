@@ -25,7 +25,6 @@
 
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -68,11 +67,9 @@ void fillRow(bcsv::Row& r, uint64_t i) {
     r.set(5, "mode-" + std::to_string(i / 2500));
 }
 
-std::vector<char> readMasked(const fs::path& p) {
+std::vector<char> readFile(const fs::path& p) {
     std::ifstream f(p, std::ios::binary);
-    std::vector<char> b{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
-    if (b.size() >= 12) std::memset(b.data() + 4, 0, 8);    // creation time
-    return b;
+    return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
 }
 
 uint64_t countRows(const fs::path& p) {
@@ -91,6 +88,7 @@ void expectSameBytes(const fs::path& dir, size_t level, FileFlags flags) {
     const auto layout = makeLayout();
     auto write = [&](const fs::path& p, bool async) {
         bcsv::Writer<bcsv::Layout, Codec> w(layout);
+        w.setCreationTime(0);
         ASSERT_TRUE(w.open(p, true, level, 64, flags)) << w.getErrorMsg();
         auto flush = [&] { async ? w.flushAsync() : w.flush(); };
         flush();
@@ -104,8 +102,8 @@ void expectSameBytes(const fs::path& dir, size_t level, FileFlags flags) {
     };
     write(dir / "sync.bcsv", false);
     write(dir / "async.bcsv", true);
-    const auto a = readMasked(dir / "sync.bcsv");
-    const auto b = readMasked(dir / "async.bcsv");
+    const auto a = readFile(dir / "sync.bcsv");
+    const auto b = readFile(dir / "async.bcsv");
     EXPECT_EQ(a.size(), b.size());
     EXPECT_TRUE(a == b) << "flushAsync() wrote a different file than flush()";
     EXPECT_EQ(countRows(dir / "async.bcsv"), 20000u);
@@ -116,6 +114,9 @@ TEST_F(FlushAsyncTest, SameBytesDeltaBatchLevel1) {
 }
 TEST_F(FlushAsyncTest, SameBytesDeltaBatchLevel6) {
     expectSameBytes<bcsv::RowCodecDelta002<bcsv::Layout>>(dir_, 6, FileFlags::BATCH_COMPRESS);
+}
+TEST_F(FlushAsyncTest, SameBytesDeltaSparseBatch) {
+    expectSameBytes<bcsv::RowCodecDelta003<bcsv::Layout>>(dir_, 1, FileFlags::BATCH_COMPRESS);
 }
 TEST_F(FlushAsyncTest, SameBytesZoHBatch) {
     expectSameBytes<bcsv::RowCodecZoH001<bcsv::Layout>>(dir_, 1, FileFlags::BATCH_COMPRESS);
@@ -190,7 +191,7 @@ TEST_F(FlushAsyncTest, BackgroundWriteFailureIsReported) {
         w.flush();
     } catch (const std::exception& e) {
         threw = true;
-        EXPECT_NE(std::string(e.what()).find("FileCodecPacketLZ4Batch001"), std::string::npos) << e.what();
+        EXPECT_NE(std::string(e.what()).find("FileCodecPacketBatch001"), std::string::npos) << e.what();
     }
     EXPECT_TRUE(threw) << "a failed background write went unreported";
     try { w.close(); } catch (const std::exception&) {}

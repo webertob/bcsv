@@ -25,6 +25,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstring>
+#include <ctime>
 #include <exception>
 #include <fstream>
 #include <sstream>
@@ -57,6 +58,7 @@ namespace bcsv {
     template<LayoutConcept LayoutType, typename CodecType>
     void Writer<LayoutType, CodecType>::close() {
         if (!stream_.is_open()) {
+            forgetSettings();   // of an open() that failed
             return;
         }
 
@@ -66,7 +68,9 @@ namespace bcsv {
         std::exception_ptr finalize_error;
         if (file_codec_.isSetup()) {
             try {
-                file_codec_.finalize(stream_, row_cnt_);
+                ByteBuffer footerSection;
+                detail::appendMetadataSection(footer_metadata_, footerSection);
+                file_codec_.finalize(stream_, row_cnt_, footerSection);
             } catch (const std::exception& ex) {
                 finalize_error = std::current_exception();
                 err_msg_ = std::string("Error: file finalization failed: ") + ex.what();
@@ -93,6 +97,7 @@ namespace bcsv {
         row_codec_ = CodecType();  // Move-assign default; old codec's destructor releases the structural lock
         file_codec_.destroy();
         file_path_.clear();
+        forgetSettings();
         row_cnt_ = 0;
 
         if (finalize_error) {
@@ -101,6 +106,13 @@ namespace bcsv {
         if (flush_error) {
             throw std::runtime_error(err_msg_);
         }
+    }
+
+    template<LayoutConcept LayoutType, typename CodecType>
+    void Writer<LayoutType, CodecType>::forgetSettings() {
+        file_header_.setMetadata({});
+        footer_metadata_ = {};
+        creation_time_.reset();
     }
 
     /// @brief Flush all buffered data to disk in a crash-recoverable state.
@@ -149,6 +161,28 @@ namespace bcsv {
         }
     }
 
+    template<LayoutConcept LayoutType, typename CodecType>
+    void Writer<LayoutType, CodecType>::setMetadata(Metadata metadata) {
+        if (isOpen()) throw std::logic_error("Writer::setMetadata: the header is already written; call it before open()");
+        metadata.requireStorable(footer_metadata_, layout().columnCount());
+        file_header_.setMetadata(std::move(metadata));
+    }
+
+    template<LayoutConcept LayoutType, typename CodecType>
+    void Writer<LayoutType, CodecType>::setFooterMetadata(Metadata metadata) {
+        if (isOpen() && file_header_.hasFlag(FileFlags::STREAM_MODE) && !metadata.empty()) {
+            throw std::logic_error("Writer::setFooterMetadata: a stream-mode file has no footer");
+        }
+        metadata.requireStorable(file_header_.metadata(), layout().columnCount());
+        footer_metadata_ = std::move(metadata);
+    }
+
+    template<LayoutConcept LayoutType, typename CodecType>
+    void Writer<LayoutType, CodecType>::setCreationTime(uint64_t epochSeconds) {
+        if (isOpen()) throw std::logic_error("Writer::setCreationTime: the header is already written; call it before open()");
+        creation_time_ = epochSeconds;
+    }
+
      /**
      * @brief Open a binary file for writing with comprehensive validation
      * @param filepath Path to the file (relative or absolute)
@@ -188,14 +222,22 @@ namespace bcsv {
             // e.g. 256 into 0 (raw codec) while the header clamped it to 9
             // (LZ4 codec), producing a file the reader could not read back.
             const size_t safeCompressionLevel = std::min<size_t>(compressionLevel, 9);
-            file_header_ = FileHeader(layout().columnCount(), safeCompressionLevel);
 
-            // Row-codec flags are determined by the compile-time codec type,
-            // not by the user.  Strip any row-codec flags the caller passed
-            // and let RowCodecFileFlags set the correct ones.  Bits without a
-            // meaning are not written either: a later version may define them.
-            const FileFlags safeFlags = (flags & detail::DEFINED_FILE_FLAGS & ~ROW_CODEC_FLAGS_MASK)
-                                      | RowCodecFileFlags<CodecType>::value;
+            // The row-codec flags come from the compile-time codec, not from the
+            // caller.  Any other invalid flag is an error.
+            const FileFlags safeFlags = (flags & ~detail::WRITER_OWNED_FLAGS) | RowCodecFileFlags<CodecType>::value;
+            detail::validateFlags(static_cast<uint8_t>(safeCompressionLevel), safeFlags);
+            if (detail::hasFlag(safeFlags, FileFlags::STREAM_MODE) && !footer_metadata_.empty()) {
+                throw std::runtime_error("footer metadata is set, but a stream-mode file has no footer");
+            }
+            file_codec_.select(static_cast<uint8_t>(safeCompressionLevel), safeFlags);   // throws if this build lacks it
+
+            // The header is complete before anything is touched, too. The layout can have
+            // changed since the metadata was set.
+            file_header_.metadata().requireStorable(footer_metadata_, layout().columnCount());
+            footer_metadata_.requireStorable(file_header_.metadata(), layout().columnCount());
+            file_header_.setCreationTime(creation_time_.value_or(static_cast<uint64_t>(std::time(nullptr))));
+            file_header_.setCompressionLevel(safeCompressionLevel);
             file_header_.setFlags(safeFlags);
             // Compute the packet size without overflowing blockSizeKB * 1024
             // (std::clamp would otherwise accept the wrapped small value).
@@ -205,8 +247,6 @@ namespace bcsv {
             file_header_.setPacketSize(packetSize);  // limit packet size to 64KB-1GB
             std::ostringstream header(std::ios::binary);
             file_header_.writeToBinary(header, layout());
-            file_codec_.select(static_cast<uint8_t>(version::MINOR),
-                               static_cast<uint8_t>(safeCompressionLevel), safeFlags);
             row_codec_.setup(layout());
             row_codec_.reset();
 
@@ -253,32 +293,24 @@ namespace bcsv {
             created = !existed;
             file_path_ = absolutePath;
 
-            stream_ << header.view();
-            if (!stream_.good()) {
-                throw std::runtime_error("Failed to write BCSV header to stream");
+            const std::string headerBytes = header.str();
+            if (!stream_.write(headerBytes.data(), static_cast<std::streamsize>(headerBytes.size()))) {
+                throw std::runtime_error("Failed to write BCSV header to " + absolutePath.string());
             }
             row_cnt_ = 0;
 
+            // Initialize file-level codec (framing, compression, checksums)
             file_codec_.setupWrite(stream_, file_header_);
 
             row_.clear();
             write_poisoned_ = false;
             return true;
 
-        } catch (const std::filesystem::filesystem_error& ex) {
-            if (err_msg_.empty()) {
-                err_msg_ = std::string("Filesystem error: ") + ex.what();
-            }
-            abandon();
-            if constexpr (DEBUG_OUTPUTS) {
-                std::cerr << err_msg_ << std::endl;
-            }
-            return false;
         } catch (const std::exception& ex) {
             if (err_msg_.empty()) {
                 err_msg_ = std::string("Error opening file: ") + ex.what();
             }
-            abandon();
+            abandon();   // what was set for the file stays for the next attempt
             if constexpr (DEBUG_OUTPUTS) {
                 std::cerr << err_msg_ << std::endl;
             }
@@ -342,4 +374,4 @@ namespace bcsv {
         row_cnt_++;
     }
 
-} // namespace bcsv
+} // namespace bcsv

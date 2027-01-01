@@ -33,8 +33,7 @@ A reviewer flagged this as a portability risk.
    platforms, enabling `memcpy`-based I/O and `reinterpret_cast` for header
    reads. Byte-swapping would complicate every codec implementation.
 
-4. **`ARCHITECTURE.md` NFR2** explicitly states "Little-endian file format
-   (dominant platform)" as a design choice.
+4. **[docs/FORMAT.md](../FORMAT.md)** states it as a property of the format.
 
 ## Consequences
 

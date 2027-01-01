@@ -194,11 +194,16 @@ jobs:
           git add -A
           git commit -m "UPM package v${{ steps.version.outputs.version }}"
 
-          # Force-push to the upm branch
           git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
-          git push -f origin upm
-
-          echo "Updated upm branch with v${{ steps.version.outputs.version }}"
+          # The branch follows the newest version only: a patch of an older line gets
+          # its -upm tag below and leaves the branch where it is.
+          NEWEST=$(git -C "$GITHUB_WORKSPACE" tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          if [ "${{ steps.version.outputs.tag }}" = "$NEWEST" ]; then
+            git push -f origin upm
+            echo "Updated upm branch with v${{ steps.version.outputs.version }}"
+          else
+            echo "upm branch kept: $NEWEST is newer than ${{ steps.version.outputs.tag }}"
+          fi
 
       - name: Tag upm branch
         run: |

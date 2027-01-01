@@ -226,6 +226,7 @@ public class BcsvTests : IDisposable
     [InlineData("flat")]
     [InlineData("zoh")]
     [InlineData("delta")]
+    [InlineData("delta_sparse")]
     public void WriteRead_AllCodecs(string codec)
     {
         var path = TmpFile($"codec_{codec}.bcsv");
@@ -701,7 +702,7 @@ public class BcsvTests : IDisposable
             File.WriteAllBytes(path, bytes[..size]);
             Assert.Throws<BcsvException>(() => BcsvColumns.ReadColumns(path));
             using var reader = new BcsvReader();
-            if (reader.TryOpen(path)) { while (reader.ReadNext()) { } }
+            if (reader.TryOpen(path)) Assert.Throws<BcsvException>(() => { while (reader.ReadNext()) { } });
             Assert.NotEqual("", reader.ErrorMessage);
         }
     }
@@ -842,26 +843,15 @@ public class BcsvTests : IDisposable
     /// <summary>Asserts that a header's row-codec bits say what was asked for.</summary>
     private static void AssertRowCodec(FileFlags flags, string codec)
     {
-        bool zoh   = flags.HasFlag(FileFlags.ZeroOrderHold);
-        bool delta = flags.HasFlag(FileFlags.DeltaEncoding);
-
-        switch (codec)
+        var expected = codec switch
         {
-            case "flat":
-                Assert.False(zoh,   "flat must not set the zero-order-hold bit");
-                Assert.False(delta, "flat must not set the delta bit");
-                break;
-            case "zoh":
-                Assert.True(zoh,    "zoh must set the zero-order-hold bit");
-                Assert.False(delta, "zoh must not set the delta bit");
-                break;
-            case "delta":
-                Assert.True(delta,  "delta must set the delta bit");
-                Assert.False(zoh,   "delta must not set the zero-order-hold bit");
-                break;
-            default:
-                throw new ArgumentOutOfRangeException(nameof(codec), codec, "unknown codec");
-        }
+            "flat"         => FileFlags.None,
+            "zoh"          => FileFlags.ZeroOrderHold,
+            "delta"        => FileFlags.DeltaEncoding,
+            "delta_sparse" => FileFlags.DeltaSparse,
+            _ => throw new ArgumentOutOfRangeException(nameof(codec), codec, "unknown codec"),
+        };
+        Assert.Equal(expected, flags & (FileFlags.ZeroOrderHold | FileFlags.DeltaEncoding | FileFlags.DeltaSparse));
     }
 
     /// <summary>
@@ -897,6 +887,103 @@ public class BcsvTests : IDisposable
         reader.Open(path);
         Assert.True(reader.FileFlags.HasFlag(FileFlags.ZeroOrderHold));
         Assert.False(reader.FileFlags.HasFlag(FileFlags.DeltaEncoding));
+    }
+
+    [Theory]
+    [InlineData("flat")]
+    [InlineData("zoh")]
+    [InlineData("delta")]
+    [InlineData("delta_sparse")]
+    public void SmallFloats_RoundTrip(string rowCodec)
+    {
+        var path = TmpFile("small_floats.bcsv");
+        using var layout = new BcsvLayout();
+        layout.AddColumn("h", ColumnType.Float16);
+        layout.AddColumn("a", ColumnType.Float8E4M3);
+        layout.AddColumn("b", ColumnType.Float8E5M2);
+        using (var writer = new BcsvWriter(layout, rowCodec))
+        {
+            writer.Open(path);
+            writer.Row.SetFloat16(0, 0.1f);
+            writer.Row.SetFloat8(1, 3.25f);
+            writer.Row.SetFloat8(2, -0.25f);
+            writer.WriteRow();
+            writer.Row.SetFloat16(0, 1e6f);
+            writer.Row.SetFloat8(1, 1e6f);
+            writer.Row.SetFloat8(2, 1e6f);
+            writer.WriteRow();
+        }
+        using (var reader = new BcsvReader())
+        {
+            reader.Open(path);
+            Assert.Equal(ColumnType.Float8E4M3, reader.Layout.ColumnType(1));
+            Assert.True(reader.ReadNext());
+            Assert.Equal(0.0999755859375f, reader.Row.GetFloat16(0));
+            Assert.Equal(3.25f, reader.Row.GetFloat8(1));
+            Assert.Equal(-0.25f, reader.Row.GetFloat8(2));
+            Assert.Equal(3.25, reader.Row.GetDouble(1));
+            Assert.Throws<BcsvException>(() => reader.Row.GetFloat(0));
+            Assert.Throws<BcsvException>(() => reader.Row.GetFloat8(0));
+            Assert.Throws<BcsvException>(() => reader.Row.GetFloat16(1));
+            Assert.True(reader.ReadNext());
+            Assert.Equal(float.PositiveInfinity, reader.Row.GetFloat16(0));
+            Assert.Equal(float.NaN, reader.Row.GetFloat8(1));
+            Assert.Equal(float.PositiveInfinity, reader.Row.GetFloat8(2));
+        }
+
+        // Columns are the raw bits.
+        using var data = BcsvColumns.ReadColumns(path);
+        Assert.Equal(new ushort[] { 0x2E66, 0x7C00 }, data.GetColumn<ushort>(0));
+        Assert.Equal(new byte[] { 0x45, 0x7F }, data.GetColumn<byte>(1));
+        Assert.Equal(new byte[] { 0xB4, 0x7C }, data.GetColumn<byte>(2));
+        var copy = TmpFile("small_floats_copy.bcsv");
+        BcsvColumns.WriteColumns(copy, layout, new Dictionary<int, Array>
+        {
+            [0] = data.GetColumn<ushort>(0), [1] = data.GetColumn<byte>(1), [2] = data.GetColumn<byte>(2)
+        }, 2);
+        using var again = BcsvColumns.ReadColumns(copy);
+        Assert.Equal(data.GetColumn<ushort>(0), again.GetColumn<ushort>(0));
+        Assert.Equal(data.GetColumn<byte>(1), again.GetColumn<byte>(1));
+    }
+
+    [Fact]
+    public void UnknownColumnType_IsRefused()
+    {
+        using var layout = new BcsvLayout();
+        layout.AddColumn("x", ColumnType.Int32);
+        Assert.Throws<BcsvException>(() => layout.AddColumn("y", (ColumnType)15));
+        Assert.Throws<BcsvException>(() => layout.SetColumnType(0, (ColumnType)15));
+        Assert.Equal(1, layout.ColumnCount);
+        Assert.Equal(ColumnType.Int32, layout.ColumnType(0));
+    }
+
+    [Fact]
+    public void Zstd_RoundTrip()
+    {
+        var path = TmpFile("zstd.bcsv");
+        const FileFlags zstd = FileFlags.BatchCompress | FileFlags.ZstdCompress;
+        using var layout = new BcsvLayout();
+        layout.AddColumn("x", ColumnType.Int32);
+        using (var writer = new BcsvWriter(layout))
+        {
+            Assert.Throws<BcsvException>(() => writer.Open(path, compression: 0, flags: zstd));
+            Assert.False(File.Exists(path));
+            writer.Open(path, compression: 3, flags: zstd);
+            for (int i = 0; i < 1000; i++)
+            {
+                writer.Row.SetInt32(0, i * 7);
+                writer.WriteRow();
+            }
+        }
+        using var reader = new BcsvReader();
+        reader.Open(path);
+        Assert.Equal(zstd | FileFlags.DeltaEncoding, reader.FileFlags);
+        for (int i = 0; i < 1000; i++)
+        {
+            Assert.True(reader.ReadNext());
+            Assert.Equal(i * 7, reader.Row.GetInt32(0));
+        }
+        Assert.False(reader.ReadNext());
     }
 
     /// <summary>
@@ -1563,7 +1650,8 @@ public class BcsvTests : IDisposable
     public void Writer_FlushWithoutWaitWritesTheSameFile()
     {
         // Flush(wait: false) (1.5.23) closes the same packets as Flush(), so the
-        // files are identical apart from the creation time (header bytes 4..11).
+        // files are identical apart from the creation time (header bytes 4..11) and
+        // the header checksum, the 4 bytes in front of the first packet.
         using var layout = new BcsvLayout();
         layout.AddColumn("i", ColumnType.Int32);
         layout.AddColumn("x", ColumnType.Double);
@@ -1587,8 +1675,11 @@ public class BcsvTests : IDisposable
         WriteFile(TmpFile("nowait.bcsv"), false);
         var a = File.ReadAllBytes(TmpFile("wait.bcsv"));
         var b = File.ReadAllBytes(TmpFile("nowait.bcsv"));
-        Array.Clear(a, 4, 8);
-        Array.Clear(b, 4, 8);
+        foreach (var bytes in new[] { a, b })
+        {
+            Array.Clear(bytes, 4, 8);
+            Array.Clear(bytes, bytes.AsSpan().IndexOf("PKCT"u8) - 4, 4);
+        }
         Assert.Equal(a, b);
 
         using var reader = new BcsvReader();

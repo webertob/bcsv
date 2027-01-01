@@ -18,6 +18,12 @@
     <type fullname="BCSV.BcsvException" preserve="all"/>
     <type fullname="BCSV.ColumnData" preserve="all"/>
     <type fullname="BCSV.ColumnDefinition" preserve="all"/>
+    <type fullname="BCSV.BcsvMetadata" preserve="all"/>
+    <type fullname="BCSV.BcsvJson" preserve="all"/>
+    <type fullname="BCSV.BcsvFile" preserve="all"/>
+    <type fullname="BCSV.BcsvFormat" preserve="all"/>
+    <type fullname="BCSV.BcsvConvertOptions" preserve="all"/>
+    <type fullname="BCSV.BcsvConvertReport" preserve="all"/>
     <type fullname="BCSV.ColumnType" preserve="all"/>
     <type fullname="BCSV.FileFlags" preserve="all"/>
     <type fullname="BCSV.SamplerMode" preserve="all"/>

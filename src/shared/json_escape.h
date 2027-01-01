@@ -9,7 +9,7 @@
 
 #pragma once
 
-/** @file json_escape.h  JSON string escaping for the tools. */
+/** @file json_escape.h  JSON string escaping for the tools and benchmarks. */
 
 #include <cstddef>
 #include <string>
@@ -18,6 +18,7 @@
 namespace bcsv_shared {
 
 /// Well-formed UTF-8 (RFC 3629): no overlong forms, no surrogates, nothing above U+10FFFF.
+/// (A copy of bcsv::detail::isUtf8(): the benchmarks are also compiled against the headers of 1.5.)
 inline bool isUtf8(std::string_view text) noexcept {
     const auto byte = [text](size_t i) { return static_cast<unsigned char>(text[i]); };
     for (size_t i = 0; i < text.size();) {

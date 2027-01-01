@@ -107,12 +107,12 @@ inline std::optional<int> parseHandled(CLI::App& app, int argc, char** argv,
 
 /// The valid --row-codec values as a vector (for CLI::IsMember).
 inline std::vector<std::string> rowCodecChoices() {
-    return {std::begin(VALID_ROW_CODECS), std::end(VALID_ROW_CODECS)};
+    return {std::begin(bcsv::detail::ROW_CODEC_NAMES), std::end(bcsv::detail::ROW_CODEC_NAMES)};
 }
 
 /// The valid --file-codec values as a vector (for CLI::IsMember).
 inline std::vector<std::string> fileCodecChoices() {
-    return {std::begin(VALID_FILE_CODECS), std::end(VALID_FILE_CODECS)};
+    return {std::begin(bcsv::detail::FILE_CODEC_NAMES), std::end(bcsv::detail::FILE_CODEC_NAMES)};
 }
 
 /// Install the standard encoding options shared by the writer tools
@@ -126,16 +126,16 @@ inline void addCodecOptions(CLI::App&    app,
                             size_t&      block_size_kb) {
     // take_last(): the legacy linear parser let a repeated codec flag override
     // earlier occurrences (last wins) rather than erroring; preserve that.
-    app.add_option("--row-codec", row_codec, "Row codec: delta, zoh, flat")
+    app.add_option("--row-codec", row_codec, "Row codec: delta, delta_sparse, zoh, flat")
         ->check(CLI::IsMember(rowCodecChoices()))
         ->take_last()
         ->capture_default_str();
     app.add_option("--file-codec", file_codec,
-                   "File codec: packet_lz4_batch, packet_lz4, packet, stream_lz4, stream")
+                   "File codec: packet_lz4_batch, packet_zstd_batch, packet_lz4, packet, stream_lz4, stream")
         ->check(CLI::IsMember(fileCodecChoices()))
         ->take_last()
         ->capture_default_str();
-    app.add_option("--compression-level", compression_level, "LZ4 compression level")
+    app.add_option("--compression-level", compression_level, "Compression level of the file codec (0-9)")
         ->check(CLI::NonNegativeNumber)
         ->take_last()
         ->capture_default_str();

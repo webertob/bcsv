@@ -21,8 +21,6 @@
  *
  * Template parameters:
  *   LayoutType     — bcsv::Layout (dynamic) or bcsv::LayoutStatic<Ts...>
- *
- * @see ITEM_11_PLAN.md for architecture and design rationale.
  */
 
 #include "../definitions.h"
@@ -111,7 +109,7 @@ private:
     const std::vector<uint32_t>* packed_offsets_{nullptr};
     const uint32_t* offsets_ptr_{nullptr};
 
-    /// What deserialize() copies one by one: all columns but BOOL (bulk-copied) and VOID (no data).
+    /// The columns that are copied one by one: all but BOOL.
     struct Cell {
         uint32_t offset;   ///< in the row: into data_, or into strg_ for a string
         uint32_t size;     ///< in bytes, 0 for a string

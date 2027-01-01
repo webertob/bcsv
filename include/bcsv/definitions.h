@@ -11,6 +11,7 @@
 
 /* This file holds all constants and definitions used throughout the BCSV library */
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <cstddef>
 #include <array>
@@ -30,6 +31,8 @@
 // build tree at <build>/include/bcsv/version_generated.h.
 #include <bcsv/version_generated.h>
 
+#include "small_float.h"
+
 // Force-inline macro for hot-path accessors (get/set/ref/visit).
 // Without this, GCC's inlining heuristic may arbitrarily chose which
 // template instantiations to inline, causing inconsistent benchmark
@@ -40,6 +43,14 @@
     #define BCSV_ALWAYS_INLINE __attribute__((always_inline)) inline
 #else
     #define BCSV_ALWAYS_INLINE inline
+#endif
+
+// The same for a lambda, between its parameters and its body. GCC makes real calls of the
+// lambdas passed to visitColumnType(), and reading CSV files took 5 % longer (measured, GCC 15).
+#if defined(__GNUC__) || defined(__clang__)
+    #define BCSV_INLINE_LAMBDA __attribute__((always_inline))
+#else
+    #define BCSV_INLINE_LAMBDA
 #endif
 
 // Cold-path counterpiece: keeps an outlined helper OUT of the caller's inline
@@ -103,6 +114,8 @@ namespace bcsv {
             return std::bit_cast<uint32_t>(a) == std::bit_cast<uint32_t>(b);
         } else if constexpr (std::is_same_v<T, double>) {
             return std::bit_cast<uint64_t>(a) == std::bit_cast<uint64_t>(b);
+        } else if constexpr (detail::is_small_float_v<T>) {
+            return a.bits() == b.bits();
         } else {
             return a == b;
         }
@@ -127,27 +140,28 @@ namespace bcsv {
     }
 
     // Since v1.5.0, library version and wire-format version are unified.
-    // The library version (from git tags) IS the file format version.
+    // The library version (VERSION.txt) IS the file format version.
     // See VERSIONING.md for compatibility rules (A/B/C).
 
     // Constants for the binary file format
     // uint32 constants store magic as little-endian integers; char arrays hold the on-disk byte order.
-    constexpr uint32_t BCSV_MAGIC = 0x56534342;         // LE bytes: "BCSV"
-    namespace detail {
-        constexpr uint32_t BCSV_MAGIC_1_6 = 0x31534342; // LE bytes: "BCS1" - files of bcsv 1.6 and later; known here only to refuse them by version
-    }
+    constexpr uint32_t BCSV_MAGIC     = 0x56534342;     // LE bytes: "BCSV" - files up to 1.5
+    constexpr uint32_t BCSV_MAGIC_1_6 = 0x31534342;     // LE bytes: "BCS1" - files of 1.6 and later 1.x, so that older programs refuse them
+    static_assert(version::MAJOR == 1 && version::MINOR >= 6,
+                  "Magic BCS1 needs a version of at least 1.6: VERSION.txt was reset, e.g. by a merge from the 1.5 line");
     // NOTE: PCKT_MAGIC on-disk bytes read "PKCT" (K/C transposed vs the intended "PCKT").
     // Kept as-is to avoid invalidating all existing files; correct in the next breaking change.
     constexpr uint32_t PCKT_MAGIC = 0x54434B50;         // LE bytes: "PKCT"
     constexpr uint32_t FOOTER_BIDX_MAGIC = 0x58444942;  // LE bytes: "BIDX"
+    constexpr uint32_t FOOTER_BID2_MAGIC = 0x32444942;  // LE bytes: "BID2" - footer with metadata (1.6)
     constexpr uint32_t FOOTER_EIDX_MAGIC = 0x58444945;  // LE bytes: "EIDX"
-    constexpr char MAGIC_BYTES_BCSV[4] = { 'B', 'C', 'S', 'V' };
     constexpr char MAGIC_BYTES_PCKT[4] = { 'P', 'K', 'C', 'T' };  // matches LE of PCKT_MAGIC
-    constexpr char MAGIC_BYTES_FOOTER_BIDX[4] = { 'B', 'I', 'D', 'X' };
-    constexpr char MAGIC_BYTES_FOOTER_EIDX[4] = { 'E', 'I', 'D', 'X' };
+    namespace detail {
+        /// True where the packets of a file end and its footer starts.
+        constexpr bool isFooterMagic(uint32_t magic) { return magic == FOOTER_BIDX_MAGIC || magic == FOOTER_BID2_MAGIC; }
+    }
     constexpr uint32_t PCKT_TERMINATOR = 0x3FFFFFFF ;    // Marker value to indicate end of packet data (no more rows to come)
     constexpr size_t MAX_COLUMN_COUNT  = std::numeric_limits<uint16_t>::max();  // Maximum number of columns
-    constexpr size_t MAX_COLUMN_LENGTH = std::numeric_limits<uint16_t>::max();  // Maximum width of column content
     constexpr size_t MAX_STRING_LENGTH = std::numeric_limits<uint16_t>::max(); // Maximum length of string data (wire format uses uint16_t lengths)
     constexpr size_t MAX_ROW_LENGTH    = (1ULL << 24) - 2 ;                     // ~16 MB maximum row size, 4b BLE encoding (2 bits for length); safely below PCKT_TERMINATOR (0x3FFFFFFF) so a row length can never collide with the terminator marker.
     constexpr size_t MAX_HEADER_NAME_BYTES = 16 * 1024 * 1024;              // Cumulative cap on column-name bytes in a file header (hostile-input guard)
@@ -156,12 +170,14 @@ namespace bcsv {
     constexpr size_t MAX_PACKET_SIZE         = 1024 * 1024 * 1024;              // 1GB maximum packet size
 
     /**
-     * @brief Default LZ4 compression level for Writer::open().
+     * @brief Default compression level for Writer::open().
      *
-     * "Level" is not a smooth 1-9 dial — it selects between two different LZ4
+     * With ZSTD_COMPRESS it is the zstd level: 3 writes fast, 6 gives smaller files.
+     *
+     * With LZ4, "level" is not a smooth 1-9 dial — it selects between two different LZ4
      * compressors, and which one depends on the file codec:
      *
-     *   FileCodecPacketLZ4Batch001 (the default codec, whole-packet blocks)
+     *   FileCodecPacketBatch001 (the default codec, whole-packet blocks)
      *     levels 1-5 : LZ4_compress_fast, acceleration = 10 - level
      *     levels 6-9 : LZ4HC,             hc level     = level + 3
      *
@@ -174,25 +190,28 @@ namespace bcsv {
      * ratio is; 7-9 cost significantly more CPU for well under 1% further gain.
      *
      * Compression level does not affect the wire format — LZ4HC emits ordinary
-     * LZ4 blocks, and LZ4BlockDecompressor reads both without being told which.
+     * LZ4 blocks, and the decompressor reads both without being told which.
      * Only `level > 0` is meaningful to a reader (see resolveFileCodecId).
      */
     constexpr size_t DEFAULT_COMPRESSION_LEVEL = 6;
     /**
-     * @brief Feature flag bit positions (Reserved for future optional features)
-     * 
-     * Note: Core features (CHECKSUMS, ROW_INDEX, ALIGNED, COMPRESSED) are now
-     * mandatory in v1.0+ and no longer require flag bits.
+     * @brief The flags in the file header. docs/FORMAT.md 2.2 has the rules for combinations.
+     *
+     * Writer::open() takes NO_FILE_INDEX, STREAM_MODE, BATCH_COMPRESS and ZSTD_COMPRESS
+     * from the caller and sets all others itself.
      */
     enum class FileFlags : uint16_t {
-        // All bits currently reserved for future optional features
-        NONE                = 0x0000,                  ///< No special features enabled
-        ZERO_ORDER_HOLD     = 0x0001,                  ///< Bit 0: Indicates this file uses zero-order hold compression (v1.2.0, will be always-on in v1.3.0)
-        NO_FILE_INDEX       = 0x0002,                  ///< Bit 1: File has no index (sequential scan only, minimal footer) - for embedded platforms
-        STREAM_MODE         = 0x0004,                  ///< Bit 2: File uses stream mode (no packets/checksums/footer). Default (0) = packet mode.
-        BATCH_COMPRESS      = 0x0008,                  ///< Bit 3: Packet payload is batch-compressed as a single LZ4 block (async double-buffered I/O).
-        DELTA_ENCODING      = 0x0010,                  ///< Bit 4: Delta + VLE row encoding (type-grouped, combined header codes, ZoH/FoC/VLE for numerics).
-        // Bits 5-15 reserved for future use
+        NONE                = 0x0000,
+        ZERO_ORDER_HOLD     = 0x0001,   ///< Rows are ZOH001: only changed cells are stored
+        NO_FILE_INDEX       = 0x0002,   ///< The footer has no index entries (sequential scan only) - for embedded platforms
+        STREAM_MODE         = 0x0004,   ///< No packets and no footer
+        BATCH_COMPRESS      = 0x0008,   ///< Each packet is one compressed block (async double-buffered I/O)
+        DELTA_ENCODING      = 0x0010,   ///< Rows are DELTA002: delta + VLE, type-grouped
+        // Since 1.6
+        SCHEMA_SECTION      = 0x0020,   ///< Column names and types are a compressed section
+        DELTA_SPARSE        = 0x0040,   ///< Rows are DELTA003: as DELTA002, but idle columns cost nothing
+        ZSTD_COMPRESS       = 0x0080,   ///< The blocks of BATCH_COMPRESS are zstd instead of LZ4
+        HEADER_METADATA     = 0x0100,   ///< A metadata section follows the column names and types
     };
 
     // Enable bitwise operations for FileFlags
@@ -208,17 +227,46 @@ namespace bcsv {
         return static_cast<FileFlags>(~static_cast<uint16_t>(flag));
     }
 
+    namespace detail {
+        constexpr bool hasFlag(FileFlags flags, FileFlags mask) { return (flags & mask) != FileFlags::NONE; }
+    }
+
     /// Mask of flags that select the row codec.  Writer strips these from
     /// user-provided flags and sets them exclusively via RowCodecFileFlags
     /// to guarantee the file header matches the compile-time codec.
     inline constexpr FileFlags ROW_CODEC_FLAGS_MASK =
-        FileFlags::ZERO_ORDER_HOLD | FileFlags::DELTA_ENCODING;
+        FileFlags::ZERO_ORDER_HOLD | FileFlags::DELTA_ENCODING | FileFlags::DELTA_SPARSE;
 
     namespace detail {
-        /// All flags of the enum above.  Writer drops any other bit, so a new flag
-        /// must be added here too (tests/version_gate_test.cpp checks that).
+        /// Flags that Writer sets itself: it ignores them in the flags of the caller.
+        inline constexpr FileFlags WRITER_OWNED_FLAGS =
+            ROW_CODEC_FLAGS_MASK | FileFlags::SCHEMA_SECTION | FileFlags::HEADER_METADATA;
+
+        /// All flags of the enum above (tests/version_gate_test.cpp checks that).
         inline constexpr FileFlags DEFINED_FILE_FLAGS =
-            ROW_CODEC_FLAGS_MASK | FileFlags::NO_FILE_INDEX | FileFlags::STREAM_MODE | FileFlags::BATCH_COMPRESS;
+            WRITER_OWNED_FLAGS | FileFlags::NO_FILE_INDEX | FileFlags::STREAM_MODE |
+            FileFlags::BATCH_COMPRESS | FileFlags::ZSTD_COMPRESS;
+
+        /// The flags of files up to 1.5. Writers up to 1.5.26 also stored any other
+        /// bit the caller passed, so readers ignore the rest in those files.
+        inline constexpr FileFlags FILE_FLAGS_1_5 = static_cast<FileFlags>(0x001F);
+
+        /// The rules for the flags of a file with the magic BCS1 (docs/FORMAT.md 2.2),
+        /// for reading and for writing. Throws std::runtime_error.
+        inline void validateFlags(uint8_t compressionLevel, FileFlags flags) {
+            const auto fail = [&](const char* reason) {
+                char hex[8];
+                std::snprintf(hex, sizeof(hex), "0x%04X", static_cast<unsigned>(flags));
+                throw std::runtime_error(std::string("Invalid file flags ") + hex + ": " + reason);
+            };
+            if (hasFlag(flags, ~DEFINED_FILE_FLAGS))
+                fail("unknown bits");
+            if (std::popcount(static_cast<uint16_t>(flags & ROW_CODEC_FLAGS_MASK)) > 1)
+                fail("more than one row codec");
+            if (hasFlag(flags, FileFlags::ZSTD_COMPRESS) &&
+                (!hasFlag(flags, FileFlags::BATCH_COMPRESS) || hasFlag(flags, FileFlags::STREAM_MODE) || compressionLevel == 0))
+                fail("ZSTD_COMPRESS needs BATCH_COMPRESS, a compression level of at least 1 and no STREAM_MODE");
+        }
 
         /// What Writer::open() writes without flags: the batch codec, if the build has it.
 #ifdef BCSV_HAS_BATCH_CODEC
@@ -231,55 +279,30 @@ namespace bcsv {
     /**
      * @brief Identifies the row-level codec used for serialization/deserialization.
      *
-     * Each ID maps to a concrete RowCodec class.  The ID is derived from
-     * FileHeader flags and file minor version via resolveRowCodecId().
+     * Not stored in the file: resolveRowCodecId() derives it from the flags.
+     * To add a codec, follow SKILLS.md, "Adding a New Codec".
      */
     enum class RowCodecId : uint8_t {
         FLAT001,    ///< Dense flat binary: raw column data, no delta/compression
         ZOH001,     ///< Zero-Order-Hold: detects unchanged columns
         DELTA002,   ///< Delta + VLE: type-grouped, combined header codes
+        DELTA003,   ///< Delta + VLE for the active columns only, repeated strings once per packet
     };
 
-    // When adding a new RowCodecId value, this static_assert will fire.
-    // Follow the checklist in the recipe comment above resolveRowCodecId().
-    constexpr size_t ROW_CODEC_COUNT = 3;
-    static_assert(static_cast<int>(RowCodecId::DELTA002) + 1 == ROW_CODEC_COUNT,
-        "New RowCodecId added \u2014 update resolveRowCodecId(), ROW_CODEC_COUNT, "
-        "and RowCodecDispatch::setup(). See VERSIONING.md \u00a7Codec Registry.");
-
-    // \u2500\u2500 HOW TO ADD A NEW ROW CODEC \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n    // 1. Add enum value to RowCodecId (and bump ROW_CODEC_COUNT)
-    // 2. Add version threshold in resolveRowCodecId(): if (minor >= N) return new codec
-    // 3. Add case to RowCodecDispatch::setup() switch
-    // 4. Bump version::MINOR via git tag
-    // 5. See VERSIONING.md \u00a7Codec Registry for full details
-    // \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
-
-    /**
-     * @brief Derive the RowCodecId from file header fields.
-     *
-     * Uses file minor version and FileFlags to select the row codec.
-     * The fileMinor parameter enables version-gated codec selection
-     * for backward compatibility.
-     *
-     * @param fileMinor  Minor version from the file header
-     * @param flags  Feature flags from the file header
-     */
-    inline constexpr RowCodecId resolveRowCodecId([[maybe_unused]] uint8_t fileMinor,
-                                                  FileFlags flags) noexcept {
-        if ((flags & FileFlags::DELTA_ENCODING) != FileFlags::NONE)
-            return RowCodecId::DELTA002;
-        else if ((flags & FileFlags::ZERO_ORDER_HOLD) != FileFlags::NONE)
-            return RowCodecId::ZOH001;
-        else
-            return RowCodecId::FLAT001;
+    /// The row codec of a file. The flags alone decide, never the version: files of
+    /// 1.5 and 1.6 with the same flags hold the same bytes.
+    inline constexpr RowCodecId resolveRowCodecId(FileFlags flags) noexcept {
+        if (detail::hasFlag(flags, FileFlags::DELTA_SPARSE))    return RowCodecId::DELTA003;
+        if (detail::hasFlag(flags, FileFlags::DELTA_ENCODING))  return RowCodecId::DELTA002;
+        if (detail::hasFlag(flags, FileFlags::ZERO_ORDER_HOLD)) return RowCodecId::ZOH001;
+        return RowCodecId::FLAT001;
     }
 
     /**
      * @brief Identifies the file-level codec used for framing, compression and I/O.
      *
-     * Each ID maps to a concrete FileCodec class.  The ID is derived from
-     * FileHeader fields (compression_level, FileFlags::STREAM_MODE) — it is
-     * NOT stored explicitly in the file.
+     * Not stored in the file: resolveFileCodecId() derives it from the compression level and the flags.
+     * To add a codec, follow SKILLS.md, "Adding a New Codec".
      *
      * Naming: FileCodec + Structure + [Compression] + Version
      */
@@ -287,52 +310,26 @@ namespace bcsv {
         STREAM_001,             ///< Stream-Raw: no packets, no compression, per-row XXH32 checksums
         STREAM_LZ4_001,         ///< Stream-LZ4: no packets, streaming LZ4 compression, per-row XXH32 checksums
         PACKET_001,             ///< Packet-Raw: packet framing + checksums, no compression
-        PACKET_LZ4_001,         ///< Packet-LZ4-Streaming: packet framing + streaming LZ4 (v1.3.0 default)
-        PACKET_LZ4_BATCH_001,   ///< Packet-LZ4-Batch: packet framing + batch LZ4, async double-buffered I/O
+        PACKET_LZ4_001,         ///< Packet-LZ4-Streaming: packet framing + streaming LZ4
+        PACKET_LZ4_BATCH_001,   ///< Packet-LZ4-Batch: one LZ4 block per packet, async double-buffered I/O
+        PACKET_ZSTD_BATCH_001,  ///< Packet-Zstd-Batch: as PACKET_LZ4_BATCH_001, compressed with zstd
     };
 
-    // When adding a new FileCodecId value, this static_assert will fire.
-    // Follow the checklist in the recipe comment above resolveFileCodecId().
-    constexpr size_t FILE_CODEC_COUNT = 5;
-    static_assert(static_cast<int>(FileCodecId::PACKET_LZ4_BATCH_001) + 1 == FILE_CODEC_COUNT,
-        "New FileCodecId added — update resolveFileCodecId(), FILE_CODEC_COUNT, "
-        "and FileCodecDispatch::setup(). See VERSIONING.md §Codec Registry.");
-
-    // ── HOW TO ADD A NEW FILE CODEC ──────────────────────────────────
-    // 1. Add enum value to FileCodecId (and bump FILE_CODEC_COUNT)
-    // 2. Add version threshold below: if (fileMinor >= N) return new codec
-    // 3. Add case to FileCodecDispatch::setup() switch
-    // 4. Bump version::MINOR via git tag
-    // 5. See VERSIONING.md §Codec Registry for full details
-    // ─────────────────────────────────────────────────────────────────────
-
-    /**
-     * @brief Derive the FileCodecId from file header fields.
-     *
-     * Uses file minor version, compression_level and the STREAM_MODE /
-     * BATCH_COMPRESS flags to select the codec.  The fileMinor parameter
-     * enables version-gated codec selection for backward compatibility.
-     *
-     * @param fileMinor  Minor version from the file header (for version-gated dispatch)
-     * @param compressionLevel  Compression level from the file header
-     * @param flags  Feature flags from the file header
-     */
-    inline constexpr FileCodecId resolveFileCodecId([[maybe_unused]] uint8_t fileMinor,
-                                                    uint8_t compressionLevel, FileFlags flags) noexcept {
-        const bool stream = (flags & FileFlags::STREAM_MODE) != FileFlags::NONE;
+    /// The file codec of a file. As for the row codec, the version does not matter.
+    inline constexpr FileCodecId resolveFileCodecId(uint8_t compressionLevel, FileFlags flags) noexcept {
         const bool compressed = compressionLevel > 0;
-        const bool batch = (flags & FileFlags::BATCH_COMPRESS) != FileFlags::NONE;
-        if (stream) {
+        if (detail::hasFlag(flags, FileFlags::STREAM_MODE))
             return compressed ? FileCodecId::STREAM_LZ4_001 : FileCodecId::STREAM_001;
-        } else if (batch && compressed) {
-            return FileCodecId::PACKET_LZ4_BATCH_001;
-        } else {
-            return compressed ? FileCodecId::PACKET_LZ4_001 : FileCodecId::PACKET_001;
-        }
+        if (!compressed)
+            return FileCodecId::PACKET_001;
+        if (!detail::hasFlag(flags, FileFlags::BATCH_COMPRESS))
+            return FileCodecId::PACKET_LZ4_001;
+        return detail::hasFlag(flags, FileFlags::ZSTD_COMPRESS) ? FileCodecId::PACKET_ZSTD_BATCH_001
+                                                                : FileCodecId::PACKET_LZ4_BATCH_001;
     }
 
     /** Column data type enumeration (stored as uint8_t in file) 
-     * Ensure the order matches ValueType variant! As we rely on index() to match @see isType()
+     * The order matches the ValueType variant and may not change.
      */
     enum class ColumnType : uint8_t {
         BOOL,
@@ -347,10 +344,14 @@ namespace bcsv {
         FLOAT,
         DOUBLE,
         STRING,
+        // Since 1.6
+        FLOAT16,        ///< IEEE binary16
+        FLOAT8_E4M3,    ///< OCP 8-bit float without infinity
+        FLOAT8_E5M2,    ///< OCP 8-bit float with infinity
         VOID = 255
     };
     /** Variant type representing all possible column value types
-     *  Ensure the order matches ColumnType enum! As we rely on index() to match @see isType()
+     *  in the order of ColumnType.
      */
     using ValueType = std::variant< bool, 
                                     uint8_t, 
@@ -363,11 +364,10 @@ namespace bcsv {
                                     int64_t, 
                                     float, 
                                     double, 
-                                    std::string>;
-
-    inline bool isType(const ValueType& value, const ColumnType& type) {
-        return value.index() == static_cast<size_t>(type);
-    }
+                                    std::string,
+                                    float16,
+                                    float8_e4m3,
+                                    float8_e5m2>;
 
     // Helper template for static_assert
     template<typename T>
@@ -389,88 +389,55 @@ namespace bcsv {
         else if constexpr (std::is_same_v<T, double>)   return ColumnType::DOUBLE;
         else if constexpr (std::is_same_v<T, std::string>)   return ColumnType::STRING;
         else if constexpr (std::is_same_v<T, std::string_view>) return ColumnType::STRING;
+        else if constexpr (std::is_same_v<T, float16>)     return ColumnType::FLOAT16;
+        else if constexpr (std::is_same_v<T, float8_e4m3>) return ColumnType::FLOAT8_E4M3;
+        else if constexpr (std::is_same_v<T, float8_e5m2>) return ColumnType::FLOAT8_E5M2;
         else static_assert(ALWAYS_FALSE<T>, "Unsupported type");
     };
 
-    // Base template
-    template<ColumnType Type>
-    struct GetTypeT {
-        using type = void; // Invalid by default
-    };
-
-    // Specializations
-    template<> struct GetTypeT< ColumnType::BOOL   > { using type = bool;     };
-    template<> struct GetTypeT< ColumnType::UINT8  > { using type = uint8_t;  };
-    template<> struct GetTypeT< ColumnType::UINT16 > { using type = uint16_t; };
-    template<> struct GetTypeT< ColumnType::UINT32 > { using type = uint32_t; };
-    template<> struct GetTypeT< ColumnType::UINT64 > { using type = uint64_t; };
-    template<> struct GetTypeT< ColumnType::INT8   > { using type = int8_t;   };
-    template<> struct GetTypeT< ColumnType::INT16  > { using type = int16_t;  };
-    template<> struct GetTypeT< ColumnType::INT32  > { using type = int32_t;  };
-    template<> struct GetTypeT< ColumnType::INT64  > { using type = int64_t;  };
-    template<> struct GetTypeT< ColumnType::FLOAT  > { using type = float;    };
-    template<> struct GetTypeT< ColumnType::DOUBLE > { using type = double;   };
-    template<> struct GetTypeT< ColumnType::STRING > { using type = std::string; };
-
-    inline constexpr ColumnType toColumnType(const ValueType& value) {
-        return std::visit([](auto&& arg) -> ColumnType {
-            using T = std::decay_t<decltype(arg)>;
-            return toColumnType<T>();
-        }, value);
+    namespace detail {
+        [[noreturn]] inline void throwNoCppType(const char* caller, ColumnType type) {
+            throw std::runtime_error(std::string(caller) + (type == ColumnType::VOID
+                ? std::string(": a VOID column has no value")
+                : ": unknown column type " + std::to_string(static_cast<int>(type))));
+        }
     }
 
-    // Helper functions for type conversion
-    inline constexpr ColumnType toColumnType(const std::string& typeString) {
-        if (typeString == "bool")   return ColumnType::BOOL;
-        if (typeString == "uint8")  return ColumnType::UINT8;
-        if (typeString == "uint16") return ColumnType::UINT16;
-        if (typeString == "uint32") return ColumnType::UINT32;
-        if (typeString == "uint64") return ColumnType::UINT64;
-        if (typeString == "int8")   return ColumnType::INT8;
-        if (typeString == "int16")  return ColumnType::INT16;
-        if (typeString == "int32")  return ColumnType::INT32;
-        if (typeString == "int64")  return ColumnType::INT64;
-        if (typeString == "float")  return ColumnType::FLOAT;
-        if (typeString == "double") return ColumnType::DOUBLE;
-        if (typeString == "string") return ColumnType::STRING;
-        if (typeString == "void" || typeString.empty())  return ColumnType::VOID;
-        throw std::invalid_argument("Unknown type: " + typeString);  // Fail loud
+    /// Calls fn.template operator()<T>() with the C++ type of a column. Throws for VOID and unknown
+    /// types; the message starts with `caller`.
+    template<typename Fn>
+    BCSV_ALWAYS_INLINE constexpr decltype(auto) visitColumnType(ColumnType type, Fn&& fn,
+                                                                const char* caller = "visitColumnType") {
+        switch (type) {
+            case ColumnType::BOOL:   return fn.template operator()<bool>();
+            case ColumnType::UINT8:  return fn.template operator()<uint8_t>();
+            case ColumnType::UINT16: return fn.template operator()<uint16_t>();
+            case ColumnType::UINT32: return fn.template operator()<uint32_t>();
+            case ColumnType::UINT64: return fn.template operator()<uint64_t>();
+            case ColumnType::INT8:   return fn.template operator()<int8_t>();
+            case ColumnType::INT16:  return fn.template operator()<int16_t>();
+            case ColumnType::INT32:  return fn.template operator()<int32_t>();
+            case ColumnType::INT64:  return fn.template operator()<int64_t>();
+            case ColumnType::FLOAT:  return fn.template operator()<float>();
+            case ColumnType::DOUBLE: return fn.template operator()<double>();
+            case ColumnType::STRING: return fn.template operator()<std::string>();
+            case ColumnType::FLOAT16:     return fn.template operator()<float16>();
+            case ColumnType::FLOAT8_E4M3: return fn.template operator()<float8_e4m3>();
+            case ColumnType::FLOAT8_E5M2: return fn.template operator()<float8_e5m2>();
+            default: detail::throwNoCppType(caller, type);
+        }
     }
 
+    /// 1 for VOID.
     inline constexpr size_t alignOf(ColumnType type) {
-        switch (type) {
-            case ColumnType::BOOL:   return alignof(bool);
-            case ColumnType::UINT8:  return alignof(uint8_t);
-            case ColumnType::UINT16: return alignof(uint16_t);
-            case ColumnType::UINT32: return alignof(uint32_t);
-            case ColumnType::UINT64: return alignof(uint64_t);
-            case ColumnType::INT8:   return alignof(int8_t);
-            case ColumnType::INT16:  return alignof(int16_t);
-            case ColumnType::INT32:  return alignof(int32_t);
-            case ColumnType::INT64:  return alignof(int64_t);
-            case ColumnType::FLOAT:  return alignof(float);
-            case ColumnType::DOUBLE: return alignof(double);
-            case ColumnType::STRING: return alignof(std::string);
-            default: return 1; // Default to 1 for unknown types
-        }
+        if (type == ColumnType::VOID) return 1;
+        return visitColumnType(type, []<typename T>() { return alignof(T); });
     }
 
+    /// 0 for VOID.
     inline constexpr size_t sizeOf(ColumnType type) {
-        switch (type) {
-            case ColumnType::BOOL:   return sizeof(bool);
-            case ColumnType::UINT8:  return sizeof(uint8_t);
-            case ColumnType::UINT16: return sizeof(uint16_t);
-            case ColumnType::UINT32: return sizeof(uint32_t);
-            case ColumnType::UINT64: return sizeof(uint64_t);
-            case ColumnType::INT8:   return sizeof(int8_t);
-            case ColumnType::INT16:  return sizeof(int16_t);
-            case ColumnType::INT32:  return sizeof(int32_t);
-            case ColumnType::INT64:  return sizeof(int64_t);
-            case ColumnType::FLOAT:  return sizeof(float);
-            case ColumnType::DOUBLE: return sizeof(double);
-            case ColumnType::STRING: return sizeof(std::string);
-            default: return 0; // Default to 0 for unknown types
-        }
+        if (type == ColumnType::VOID) return 0;
+        return visitColumnType(type, []<typename T>() { return sizeof(T); });
     }
 
     inline constexpr std::string_view toString(ColumnType type) {
@@ -487,7 +454,30 @@ namespace bcsv {
             case ColumnType::FLOAT:  return "float";
             case ColumnType::DOUBLE: return "double";
             case ColumnType::STRING: return "string";
+            case ColumnType::FLOAT16:     return "float16";
+            case ColumnType::FLOAT8_E4M3: return "float8_e4m3";
+            case ColumnType::FLOAT8_E5M2: return "float8_e5m2";
             default: return "UNKNOWN";
+        }
+    }
+
+    namespace detail {
+        /// Every row codec stores a small float exactly like the unsigned integer of the same size.
+        constexpr ColumnType storageType(ColumnType type) {
+            switch (type) {
+                case ColumnType::FLOAT16:     return ColumnType::UINT16;
+                case ColumnType::FLOAT8_E4M3:
+                case ColumnType::FLOAT8_E5M2: return ColumnType::UINT8;
+                default:                      return type;
+            }
+        }
+
+        /// Throws std::runtime_error unless the column can have this type, in a layout or in a file with this magic.
+        inline void requireKnownType(ColumnType type, size_t column, uint32_t magic = BCSV_MAGIC_1_6) {
+            const ColumnType last = magic == BCSV_MAGIC_1_6 ? ColumnType::FLOAT8_E5M2 : ColumnType::STRING;
+            if (type <= last || type == ColumnType::VOID) return;
+            throw std::runtime_error("Invalid column type (" + std::to_string(static_cast<unsigned>(type)) +
+                                     ") at column index " + std::to_string(column));
         }
     }
 
@@ -495,130 +485,6 @@ namespace bcsv {
     inline std::ostream& operator<<(std::ostream& os, ColumnType type) {
         return os << toString(type);
     }
-
-    /**
-     * @brief Get default value for a given column data type
-     * @param type The column data type
-     * @return Default ValueType for the specified type
-     */
-    inline ValueType defaultValue(ColumnType type) {
-        switch (type) {
-            case ColumnType::BOOL:   return ValueType{bool{false}};
-            case ColumnType::UINT8:  return ValueType{uint8_t{0} };
-            case ColumnType::UINT16: return ValueType{uint16_t{0}};
-            case ColumnType::UINT32: return ValueType{uint32_t{0}};
-            case ColumnType::UINT64: return ValueType{uint64_t{0}};
-            case ColumnType::INT8:   return ValueType{int8_t{0}  };
-            case ColumnType::INT16:  return ValueType{int16_t{0} };
-            case ColumnType::INT32:  return ValueType{int32_t{0} };
-            case ColumnType::INT64:  return ValueType{int64_t{0} };
-            case ColumnType::FLOAT:  return ValueType{float{0.0f}};
-            case ColumnType::DOUBLE: return ValueType{double{0.0}};
-            case ColumnType::STRING: return ValueType{std::string{}};
-            default: throw std::runtime_error("Unknown column type");
-        }
-    }
-
-    template<typename Type>
-    constexpr Type defaultValueT() {
-        if constexpr (std::is_same_v<Type, bool>) {
-            return bool{false};
-        } else if constexpr (std::is_same_v<Type, uint8_t> ) {
-            return uint8_t{0};
-        } else if constexpr (std::is_same_v<Type, uint16_t>) {
-            return uint16_t{0};
-        } else if constexpr (std::is_same_v<Type, uint32_t>) {
-            return uint32_t{0};
-        } else if constexpr (std::is_same_v<Type, uint64_t>) {
-            return uint64_t{0};
-        } else if constexpr (std::is_same_v<Type, int8_t>  ) {
-            return int8_t{0};
-        } else if constexpr (std::is_same_v<Type, int16_t> ) {
-            return int16_t{0};
-        } else if constexpr (std::is_same_v<Type, int32_t> ) {
-            return int32_t{0};
-        } else if constexpr (std::is_same_v<Type, int64_t> ) {
-            return int64_t{0}; 
-        } else if constexpr (std::is_same_v<Type, float>   ) {
-            return float{0.0f};
-        } else if constexpr (std::is_same_v<Type, double>  ) {
-            return double{0.0};
-        } else if constexpr (std::is_same_v<Type, std::string>) {
-            return std::string{};  // Empty string
-        } else {
-            static_assert(ALWAYS_FALSE<Type>, "Unsupported type for defaultValueT");
-        }
-    }
-        
-    template<typename T>
-    constexpr uint8_t wireSizeOf() {
-        if      constexpr (std::is_same_v<T, bool>    ) return sizeof(bool);
-        else if constexpr (std::is_same_v<T, uint8_t> ) return sizeof(uint8_t);
-        else if constexpr (std::is_same_v<T, uint16_t>) return sizeof(uint16_t);
-        else if constexpr (std::is_same_v<T, uint32_t>) return sizeof(uint32_t);
-        else if constexpr (std::is_same_v<T, uint64_t>) return sizeof(uint64_t);
-        else if constexpr (std::is_same_v<T, int8_t>  ) return sizeof(int8_t);
-        else if constexpr (std::is_same_v<T, int16_t> ) return sizeof(int16_t);
-        else if constexpr (std::is_same_v<T, int32_t> ) return sizeof(int32_t);
-        else if constexpr (std::is_same_v<T, int64_t> ) return sizeof(int64_t);
-        else if constexpr (std::is_same_v<T, float>   ) return sizeof(float);
-        else if constexpr (std::is_same_v<T, double>  ) return sizeof(double);
-        else if constexpr (std::is_same_v<T, std::string>) return sizeof(uint16_t);    // wire format: uint16_t length prefix
-        else static_assert(ALWAYS_FALSE<T>, "Unsupported type");
-    }
-
-    // Helper function to get size for each column type
-    constexpr uint8_t wireSizeOf(ColumnType type) {
-        switch (type) {
-            case ColumnType::BOOL:   return sizeof(bool);
-            case ColumnType::UINT8:  return sizeof(uint8_t);
-            case ColumnType::UINT16: return sizeof(uint16_t);
-            case ColumnType::UINT32: return sizeof(uint32_t);
-            case ColumnType::UINT64: return sizeof(uint64_t);
-            case ColumnType::INT8:   return sizeof(int8_t);
-            case ColumnType::INT16:  return sizeof(int16_t);
-            case ColumnType::INT32:  return sizeof(int32_t);
-            case ColumnType::INT64:  return sizeof(int64_t);
-            case ColumnType::FLOAT:  return sizeof(float);
-            case ColumnType::DOUBLE: return sizeof(double);
-            case ColumnType::STRING: return sizeof(uint16_t);    // wire format: uint16_t length prefix
-            default: throw std::runtime_error("Unknown column type");
-        }
-    }
-
-    template<size_t candidate, typename ...T>
-    void setTupleValue(std::tuple<T...>& tuple, size_t index, const ValueType& value) {
-        if constexpr(candidate >= sizeof...(T)) {
-            throw std::out_of_range("Index out of range");
-        } else {
-            if(candidate == index) {
-                using TargetType = std::tuple_element_t<candidate, std::tuple<T...>>;
-                if (std::holds_alternative<TargetType>(value)) {
-                    std::get<candidate>(tuple) = std::get<TargetType>(value);
-                } else {
-                    throw std::runtime_error("Type mismatch in setTupleValue");
-                }
-            } else {
-                setTupleValue<candidate + 1, T...>(tuple, index, value);
-            }
-        }
-    }
-
-    template<size_t candidate, typename ...T>
-    std::variant<T...> getTupleValue(const std::tuple<T...>& tuple, size_t index) {
-        if constexpr(candidate >= sizeof...(T)) {
-            throw std::out_of_range("Index out of range");
-        } else {
-            if(candidate == index) {
-                return std::get<candidate>(tuple);
-            } else {
-                return getTupleValue<candidate + 1, T...>(tuple, index);
-            }
-        }
-    } 
-
-    // convertValueType removed — zero callers in codebase (dead code since 2026-02-25 review).
-    // Retrievable from git history if ever needed.
 
     template<typename T>
     inline T unalignedRead(const void *src) {
@@ -628,21 +494,7 @@ namespace bcsv {
         return std::bit_cast<T>(raw);
     }
 
-    template<typename T>
-    inline void unalignedWrite(void *dst, const T& value) {
-        static_assert(std::is_trivially_copyable_v<T>, "unalignedWrite requires trivially copyable type");
-        const auto raw = std::bit_cast<std::array<std::byte, sizeof(T)>>(value);
-        std::memcpy(dst, raw.data(), sizeof(T));
-    }
-
     namespace detail {
-        // Validation helper: allows templates to check if type is std::variant
-        template<typename T> struct is_variant : std::false_type {};
-        template<typename... Args> struct is_variant<std::variant<Args...>> : std::true_type {};
-
-        template<typename T>
-        inline constexpr bool is_variant_v = is_variant<T>::value;
-
         // Validation helper: Checks if T is an alternative in std::variant<Types...>
         template <typename T, typename Variant> struct is_in_variant;
 
@@ -652,24 +504,9 @@ namespace bcsv {
         template <typename T, typename Variant>
         constexpr bool is_in_variant_v = is_in_variant<T, Variant>::value;
 
-        // Helper to check if a type is supported by BCSV (primitive types only, no string)
+        /// A column type other than string.
         template<typename T>
-        struct is_primitive : std::false_type {};
-
-        template<> struct is_primitive<bool>     : std::true_type {};
-        template<> struct is_primitive<int8_t>   : std::true_type {};
-        template<> struct is_primitive<int16_t>  : std::true_type {};
-        template<> struct is_primitive<int32_t>  : std::true_type {};
-        template<> struct is_primitive<int64_t>  : std::true_type {};
-        template<> struct is_primitive<uint8_t>  : std::true_type {};
-        template<> struct is_primitive<uint16_t> : std::true_type {};
-        template<> struct is_primitive<uint32_t> : std::true_type {};
-        template<> struct is_primitive<uint64_t> : std::true_type {};
-        template<> struct is_primitive<float>    : std::true_type {};
-        template<> struct is_primitive<double>   : std::true_type {};
-
-        template<typename T>
-        inline constexpr bool is_primitive_v = is_primitive<T>::value;
+        inline constexpr bool is_primitive_v = is_in_variant_v<T, ValueType> && !std::is_same_v<T, std::string>;
 
         // Helper to check if a type is a string-like type
         template<typename T>
@@ -691,4 +528,4 @@ namespace bcsv {
             (std::is_convertible_v<std::decay_t<T>, bool> && !std::is_arithmetic_v<std::decay_t<T>>);  // For std::_Bit_reference
     }    
 
-} // namespace bcsv
+} // namespace bcsv

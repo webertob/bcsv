@@ -9,7 +9,10 @@
 
 #include "bcsv/bcsv_c_api.h"
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <functional>
 #include <limits>
 #include <span>
 #include <stdexcept>
@@ -21,6 +24,7 @@
 #include <mutex>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 // Include full implementations (headers + .hpp files)
@@ -34,7 +38,7 @@
 // initial-exec: the hot getters read/write g_has_error on every successful
 // call; without this, a shared library gets global-dynamic TLS and pays a
 // __tls_get_addr PLT call per getter. glibc's static-TLS surplus covers this
-// image (~96 B of TLS segment) even under dlopen. MSVC's TLS is already
+// image (~130 B of TLS segment) even under dlopen. MSVC's TLS is already
 // IE-equivalent.
 #define BCSV_TLS_FAST __attribute__((tls_model("initial-exec")))
 #else
@@ -104,7 +108,6 @@ static bool null_arg(const char* where, const char* what, const void* p) noexcep
 // through a single indirect call instead of a per-call switch/case.
 
 struct WriterHandle {
-    enum class Type { Flat, ZoH, Delta } type;   // kept for open() flag auto-set
     void* ptr;                                    // concrete Writer<L,Codec>*
     bcsv::Row* cached_row;                        // stable pointer to writer's Row
 
@@ -128,13 +131,15 @@ struct WriterHandle {
     const char* (*filePath_fn)(const void*);
 #endif
     bool (*open_fn)(void*, const char*, bool, size_t, size_t, bcsv::FileFlags);
+    void (*setMetadata_fn)(void*, const bcsv::Metadata&);
+    void (*setFooterMetadata_fn)(void*, const bcsv::Metadata&);
+    void (*setCreationTime_fn)(void*, uint64_t);
 };
 
 /// Factory: wires all function pointers once for a concrete Writer type W.
 template<typename W>
-WriterHandle* createWriterHandle(WriterHandle::Type type, W* writer) {
+WriterHandle* createWriterHandle(W* writer) {
     auto* h = new WriterHandle();
-    h->type       = type;
     h->ptr        = writer;
     h->cached_row = &writer->row();
     h->writeRow_fn = [](void* p) { static_cast<W*>(p)->writeRow(); };
@@ -154,6 +159,9 @@ WriterHandle* createWriterHandle(WriterHandle::Type type, W* writer) {
     h->open_fn     = [](void* p, const char* fn, bool ow, size_t cl, size_t bs, bcsv::FileFlags ff) -> bool {
         return static_cast<W*>(p)->open(fn, ow, cl, bs, ff);
     };
+    h->setMetadata_fn       = [](void* p, const bcsv::Metadata& m) { static_cast<W*>(p)->setMetadata(m); };
+    h->setFooterMetadata_fn = [](void* p, const bcsv::Metadata& m) { static_cast<W*>(p)->setFooterMetadata(m); };
+    h->setCreationTime_fn   = [](void* p, uint64_t seconds) { static_cast<W*>(p)->setCreationTime(seconds); };
     return h;
 }
 
@@ -220,7 +228,7 @@ inline const ColumnarReadState* columnar_find(const void* reader) {
 // the correct trade. Create/destroy are cold lifecycle calls (rows are
 // obtained from a writer/reader without allocation), so the mutex never sits
 // on a per-row hot path.
-enum class HandleKind : uint8_t { Row, Sampler, Reader, CsvReader, CsvWriter, Writer, Layout };
+enum class HandleKind : uint8_t { Row, Sampler, Reader, CsvReader, CsvWriter, Writer, Layout, Metadata };
 
 struct HandleRegistry {
     std::mutex mtx;
@@ -341,9 +349,25 @@ inline const char* row_cell_string(const bcsv::Row* r, int col, const char* fn) 
     return r->get<std::string>(idx).c_str();
 }
 
+/// Calls fn.template operator()<T>() with the C++ type of a FLOAT8 column.
+template<typename Fn>
+auto with_float8_type(const bcsv::Row* r, int col, const char* fn_name, Fn&& fn) {
+    if (!row_index_ok(r, col)) [[unlikely]] row_index_error(fn_name, col);
+    const auto idx = static_cast<size_t>(col);
+    switch (r->layout().columnType(idx)) {
+        case bcsv::ColumnType::FLOAT8_E4M3: return fn.template operator()<bcsv::float8_e4m3>();
+        case bcsv::ColumnType::FLOAT8_E5M2: return fn.template operator()<bcsv::float8_e5m2>();
+        default: row_type_error(fn_name, r, idx, "float8_e4m3 or float8_e5m2");
+    }
+}
+
+float row_cell_float8(const bcsv::Row* r, int col, const char* fn) {
+    return with_float8_type(r, col, fn, [&]<typename T>() { return static_cast<float>(r->get<T>(static_cast<size_t>(col))); });
+}
+
 /**
  * Lossless widening read for bcsv_row_get_double (ADR-0006): BOOL, integers
- * up to 32 bit and FLOAT convert to double exactly; INT64/UINT64 (> 2^53 is
+ * up to 32 bit, FLOAT and the small floats convert to double exactly; INT64/UINT64 (> 2^53 is
  * inexact) and STRING stay strict type errors, as before this change.
  * The DOUBLE hit — the by-type majority — is an inline compare + load; the
  * widening arms live in this noinline cold function so the exported getter
@@ -354,17 +378,12 @@ inline const char* row_cell_string(const bcsv::Row* r, int col, const char* fn) 
  * predicts.
  */
 BCSV_NOINLINE double row_cell_widen(const bcsv::Row* r, size_t idx, const char* fn) {
-    switch (r->layout().columnType(idx)) {
-        case bcsv::ColumnType::BOOL:   return r->get<bool>(idx) ? 1.0 : 0.0;
-        case bcsv::ColumnType::INT8:   return static_cast<double>(r->get<int8_t>(idx));
-        case bcsv::ColumnType::INT16:  return static_cast<double>(r->get<int16_t>(idx));
-        case bcsv::ColumnType::INT32:  return static_cast<double>(r->get<int32_t>(idx));
-        case bcsv::ColumnType::UINT8:  return static_cast<double>(r->get<uint8_t>(idx));
-        case bcsv::ColumnType::UINT16: return static_cast<double>(r->get<uint16_t>(idx));
-        case bcsv::ColumnType::UINT32: return static_cast<double>(r->get<uint32_t>(idx));
-        case bcsv::ColumnType::FLOAT:  return static_cast<double>(r->get<float>(idx));
-        default: [[unlikely]] row_type_error(fn, r, idx, "double (lossless-widened set: bool/int8..int32/uint8..uint32/float)");
-    }
+    return bcsv::visitColumnType(r->layout().columnType(idx), [&]<typename T>() -> double {
+        if constexpr (std::is_same_v<T, std::string> || std::is_same_v<T, int64_t> || std::is_same_v<T, uint64_t>)
+            row_type_error(fn, r, idx, "double (lossless-widened set: bool/int8..int32/uint8..uint32/float16/float8/float)");
+        else
+            return static_cast<double>(r->get<T>(idx));
+    }, fn);
 }
 
 BCSV_ALWAYS_INLINE double row_cell_to_double(
@@ -411,6 +430,110 @@ Enum checked_enum(const char* what, CEnum value) {
     }
     return static_cast<Enum>(number);
 }
+
+// ---- Metadata (1.6) --------------------------------------------------------
+static_assert(std::variant_size_v<bcsv::MetadataValue> == size_t{BCSV_META_BYTES} + 1 &&
+              std::is_same_v<std::variant_alternative_t<BCSV_META_UINT64, bcsv::MetadataValue>, uint64_t> &&
+              std::is_same_v<std::variant_alternative_t<BCSV_META_JSON, bcsv::MetadataValue>, bcsv::Json>,
+              "bcsv_meta_type_t must match bcsv::MetadataValue");
+
+bcsv_metadata_t new_metadata(bcsv::Metadata metadata) {
+    return reg_register(new bcsv::Metadata(std::move(metadata)), HandleKind::Metadata);
+}
+
+const bcsv::Metadata::Entry& metadata_entry(const_bcsv_metadata_t metadata, size_t index) {
+    const auto& m = *static_cast<const bcsv::Metadata*>(metadata);
+    if (index >= m.size()) throw std::out_of_range("metadata index " + std::to_string(index) + " out of range");
+    return m[index];
+}
+
+[[noreturn]] void metadata_type_error(const bcsv::Metadata::Entry& entry) {
+    throw std::runtime_error("the value of '" + entry.first + "' has the type " +
+                             bcsv::detail::METADATA_TYPE_NAMES[entry.second.index()]);
+}
+
+/// The value as T, which must be its exact type.
+template<typename T>
+T metadata_value(const_bcsv_metadata_t metadata, size_t index) {
+    const auto& entry = metadata_entry(metadata, index);
+    if (const T* value = std::get_if<T>(&entry.second)) return *value;
+    metadata_type_error(entry);
+}
+
+/// The bytes of a STRING, JSON or BYTES value; never a null pointer.
+std::span<const std::byte> metadata_data(const_bcsv_metadata_t metadata, size_t index) {
+    const auto& entry = metadata_entry(metadata, index);
+    if (const auto* text = std::get_if<std::string>(&entry.second)) return std::as_bytes(std::span(*text));
+    if (const auto* json = std::get_if<bcsv::Json>(&entry.second))  return std::as_bytes(std::span(json->text));
+    const auto* bytes = std::get_if<std::vector<std::byte>>(&entry.second);
+    if (!bytes) metadata_type_error(entry);
+    static constexpr std::byte NOTHING{};
+    return bytes->empty() ? std::span(&NOTHING, 0) : std::span(*bytes);
+}
+
+/// Lengths are checked before anything is copied: a wrong one can reach beyond the caller's memory.
+std::string make_metadata_key(const char* key, size_t len) {
+    if (len > bcsv::MAX_METADATA_KEY_LENGTH) throw std::invalid_argument("the key is longer than 1024 bytes");
+    return std::string(key, len);
+}
+
+bcsv::MetadataValue make_metadata_value(bcsv_meta_type_t type, const void* data, size_t len) {
+    if (!data && len != 0) throw std::invalid_argument("data is NULL");
+    if (len > bcsv::MAX_METADATA_BYTES) throw std::invalid_argument("the value is larger than 32 MiB");
+    const auto* text = data ? static_cast<const char*>(data) : "";
+    switch (type) {
+        case BCSV_META_STRING: return std::string(text, len);
+        case BCSV_META_JSON:   return bcsv::Json{std::string(text, len)};
+        case BCSV_META_BYTES: {
+            const auto bytes = std::as_bytes(std::span(text, len));
+            return std::vector<std::byte>(bytes.begin(), bytes.end());
+        }
+        default: throw std::invalid_argument("type is not STRING, JSON or BYTES");
+    }
+}
+
+// ---- Structs that grow (1.6) ------------------------------------------------
+/// The caller's struct as this release knows it: fields that an older caller lacks are zero.
+/// What a newer caller sets beyond them would be ignored, so it is an error.
+template<typename Struct>
+Struct read_sized_struct(const Struct* from) {
+    const size_t size = from->struct_size;
+    if (size < sizeof(size_t) || size > 4096) throw std::invalid_argument("struct_size is not set");
+    const auto* bytes = reinterpret_cast<const unsigned char*>(from);
+    for (size_t i = sizeof(Struct); i < size; ++i) {
+        if (bytes[i] != 0) throw std::invalid_argument("an option is set that this version of the library does not have");
+    }
+    Struct known{};
+    std::memcpy(&known, from, std::min(size, sizeof(Struct)));
+    return known;
+}
+// A field that is added later must not lie in what is padding for callers of today.
+static_assert(offsetof(bcsv_convert_options_t, creation_time) + sizeof(const uint64_t*) == sizeof(bcsv_convert_options_t));
+
+bcsv::ConvertOptions convert_options(const bcsv_convert_options_t& from) {
+    if (from.target != BCSV_FORMAT_1_6 && from.target != BCSV_FORMAT_1_5) throw std::invalid_argument("Invalid target");
+    bcsv::ConvertOptions to;
+    to.target = from.target == BCSV_FORMAT_1_5 ? bcsv::FormatTarget::V1_5 : bcsv::FormatTarget::V1_6;
+    if (from.row_codec)  to.row_codec  = from.row_codec;
+    if (from.file_codec) to.file_codec = from.file_codec;
+    if (from.compression_level != 0) to.compression_level = from.compression_level;
+    if (from.block_size_kb != 0)     to.block_size_kb     = from.block_size_kb;
+    if (from.header_metadata) to.header_metadata = *static_cast<const bcsv::Metadata*>(from.header_metadata);
+    if (from.footer_metadata) to.footer_metadata = *static_cast<const bcsv::Metadata*>(from.footer_metadata);
+    to.drop_metadata      = from.drop_metadata;
+    to.widen_small_floats = from.widen_small_floats;
+    to.salvage            = from.salvage;
+    to.overwrite          = from.overwrite;
+    if (from.creation_time) to.creation_time = *from.creation_time;
+    return to;
+}
+
+/// What bcsv_convert_report_t::changes points to.
+struct ConvertChanges {
+    std::vector<std::string> texts;
+    std::vector<const char*> pointers;
+};
+thread_local ConvertChanges g_convert_changes;
 
 /// Validate a contiguous array operation before handing it to Row: negative
 /// start column, missing buffer, and the column range. The range must be checked
@@ -495,6 +618,22 @@ inline void check_row_array(
         set_last_error_unknown(__func__); \
     }
 
+template<typename WriterT>
+static bcsv_writer_t create_writer(bcsv_layout_t layout) {
+    const bcsv::Layout empty;
+    const auto& l = layout ? *static_cast<const bcsv::Layout*>(layout) : empty;
+    return reinterpret_cast<bcsv_writer_t>(reg_register(createWriterHandle(new WriterT(l)), HandleKind::Writer));
+}
+
+static bcsv_writer_t create_writer(bcsv_layout_t layout, std::string_view row_codec) {
+    if (row_codec == "flat")         return create_writer<bcsv::WriterFlat<bcsv::Layout>>(layout);
+    if (row_codec == "zoh")          return create_writer<bcsv::WriterZoH<bcsv::Layout>>(layout);
+    if (row_codec == "delta")        return create_writer<bcsv::WriterDelta<bcsv::Layout>>(layout);
+    if (row_codec == "delta_sparse") return create_writer<bcsv::WriterDeltaSparse<bcsv::Layout>>(layout);
+    throw std::invalid_argument("Unknown row codec: '" + std::string(row_codec) +
+                                "'. Use 'delta', 'delta_sparse', 'zoh', or 'flat'.");
+}
+
 extern "C" {
 
 // ============================================================================
@@ -551,6 +690,9 @@ void bcsv_shutdown(void) {
                         break;
                     case HandleKind::Row:
                         swallow([&]{ delete static_cast<bcsv::Row*>(ptr); });
+                        break;
+                    case HandleKind::Metadata:
+                        swallow([&]{ delete static_cast<bcsv::Metadata*>(ptr); });
                         break;
                     default: break;
                 }
@@ -721,6 +863,96 @@ const char* bcsv_layout_to_string(const_bcsv_layout_t layout) {
 }
 
 // ============================================================================
+// Metadata API
+// ============================================================================
+bcsv_metadata_t bcsv_metadata_create(void) {
+    BCSV_CAPI_TRY_RETURN(__func__, nullptr, new_metadata({}))
+}
+
+void bcsv_metadata_destroy(bcsv_metadata_t metadata) {
+    if (!metadata) return;
+    if (!reg_take(__func__, metadata)) [[unlikely]] return;
+    BCSV_CAPI_TRY_VOID(__func__, delete static_cast<bcsv::Metadata*>(metadata))
+}
+
+size_t bcsv_metadata_count(const_bcsv_metadata_t metadata) {
+    if (null_handle(__func__, metadata)) return 0u;
+    BCSV_CAPI_TRY_RETURN(__func__, 0u, static_cast<const bcsv::Metadata*>(metadata)->size())
+}
+
+size_t bcsv_metadata_find(const_bcsv_metadata_t metadata, const char* key, size_t key_len) {
+    if (null_handle(__func__, metadata) || null_arg(__func__, "key", key)) return SIZE_MAX;
+    BCSV_CAPI_TRY_RETURN(__func__, SIZE_MAX, ([&]() -> size_t {
+        const auto& m = *static_cast<const bcsv::Metadata*>(metadata);
+        const std::string_view wanted(key, key_len);
+        const auto it = std::ranges::lower_bound(m, wanted, std::less<>{}, &bcsv::Metadata::Entry::first);
+        return it != m.end() && it->first == wanted ? static_cast<size_t>(it - m.begin()) : SIZE_MAX;
+    })())
+}
+
+const char* bcsv_metadata_key(const_bcsv_metadata_t metadata, size_t index, size_t* len) {
+    if (null_handle(__func__, metadata)) return nullptr;
+    BCSV_CAPI_TRY_RETURN(__func__, static_cast<const char*>(nullptr), ([&]() {
+        const std::string& key = metadata_entry(metadata, index).first;
+        if (len) *len = key.size();
+        return key.c_str();
+    })())
+}
+
+bcsv_meta_type_t bcsv_metadata_type(const_bcsv_metadata_t metadata, size_t index) {
+    if (null_handle(__func__, metadata)) return (bcsv_meta_type_t)255;
+    BCSV_CAPI_TRY_RETURN(__func__, (bcsv_meta_type_t)255,
+        static_cast<bcsv_meta_type_t>(metadata_entry(metadata, index).second.index()))
+}
+
+#define BCSV_METADATA_GET(T) \
+    if (null_handle(__func__, metadata) || null_arg(__func__, "out", out)) return false; \
+    BCSV_CAPI_TRY_RETURN(__func__, false, (*out = metadata_value<T>(metadata, index), true))
+
+bool bcsv_metadata_get_bool(const_bcsv_metadata_t metadata, size_t index, bool* out) { BCSV_METADATA_GET(bool) }
+bool bcsv_metadata_get_int64(const_bcsv_metadata_t metadata, size_t index, int64_t* out) { BCSV_METADATA_GET(int64_t) }
+bool bcsv_metadata_get_uint64(const_bcsv_metadata_t metadata, size_t index, uint64_t* out) { BCSV_METADATA_GET(uint64_t) }
+bool bcsv_metadata_get_double(const_bcsv_metadata_t metadata, size_t index, double* out) { BCSV_METADATA_GET(double) }
+
+const void* bcsv_metadata_get_data(const_bcsv_metadata_t metadata, size_t index, size_t* len) {
+    if (null_handle(__func__, metadata) || null_arg(__func__, "len", len)) return nullptr;
+    BCSV_CAPI_TRY_RETURN(__func__, static_cast<const void*>(nullptr), ([&]() -> const void* {
+        const auto data = metadata_data(metadata, index);
+        *len = data.size();
+        return data.data();
+    })())
+}
+
+#define BCSV_METADATA_SET(value) \
+    if (null_handle(__func__, metadata) || null_arg(__func__, "key", key)) return false; \
+    BCSV_CAPI_TRY_RETURN(__func__, false, \
+        (static_cast<bcsv::Metadata*>(metadata)->set(make_metadata_key(key, key_len), value), true))
+
+bool bcsv_metadata_set_null(bcsv_metadata_t metadata, const char* key, size_t key_len) { BCSV_METADATA_SET(std::monostate{}) }
+bool bcsv_metadata_set_bool(bcsv_metadata_t metadata, const char* key, size_t key_len, bool value) { BCSV_METADATA_SET(value) }
+bool bcsv_metadata_set_int64(bcsv_metadata_t metadata, const char* key, size_t key_len, int64_t value) { BCSV_METADATA_SET(value) }
+bool bcsv_metadata_set_uint64(bcsv_metadata_t metadata, const char* key, size_t key_len, uint64_t value) { BCSV_METADATA_SET(value) }
+bool bcsv_metadata_set_double(bcsv_metadata_t metadata, const char* key, size_t key_len, double value) { BCSV_METADATA_SET(value) }
+bool bcsv_metadata_set_data(bcsv_metadata_t metadata, const char* key, size_t key_len,
+                            bcsv_meta_type_t type, const void* data, size_t len) {
+    BCSV_METADATA_SET(make_metadata_value(type, data, len))
+}
+
+bool bcsv_metadata_remove(bcsv_metadata_t metadata, const char* key, size_t key_len) {
+    if (null_handle(__func__, metadata) || null_arg(__func__, "key", key)) return false;
+    BCSV_CAPI_TRY_RETURN(__func__, false, static_cast<bcsv::Metadata*>(metadata)->erase({key, key_len}))
+}
+
+bool bcsv_metadata_select_columns(bcsv_metadata_t metadata, const size_t* sources, size_t count) {
+    if (null_handle(__func__, metadata) || (count != 0 && null_arg(__func__, "sources", sources))) return false;
+    BCSV_CAPI_TRY_RETURN(__func__, false, ([&]() {
+        auto& m = *static_cast<bcsv::Metadata*>(metadata);
+        m = m.selectColumns({sources, count});
+        return true;
+    })())
+}
+
+// ============================================================================
 // Reader API
 // ============================================================================
 bcsv_reader_t bcsv_reader_create(void) {
@@ -878,44 +1110,49 @@ uint8_t bcsv_reader_compression_level(const_bcsv_reader_t reader) {
     BCSV_CAPI_TRY_RETURN("bcsv_reader_compression_level", 0u, static_cast<const bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader)->compressionLevel())
 }
 
+bool bcsv_reader_has_footer(const_bcsv_reader_t reader) {
+    if (null_handle(__func__, reader)) return false;
+    BCSV_CAPI_TRY_RETURN(__func__, false, static_cast<const bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader)->hasFooter())
+}
+
+uint64_t bcsv_reader_creation_time(const_bcsv_reader_t reader) {
+    if (null_handle(__func__, reader)) return 0u;
+    BCSV_CAPI_TRY_RETURN(__func__, 0u, static_cast<const bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader)->fileHeader().getCreationTime())
+}
+
+bcsv_metadata_t bcsv_reader_copy_metadata(const_bcsv_reader_t reader) {
+    if (null_handle(__func__, reader)) return nullptr;
+    BCSV_CAPI_TRY_RETURN(__func__, nullptr, new_metadata(static_cast<const bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader)->metadata()))
+}
+
+bcsv_metadata_t bcsv_reader_copy_header_metadata(const_bcsv_reader_t reader) {
+    if (null_handle(__func__, reader)) return nullptr;
+    BCSV_CAPI_TRY_RETURN(__func__, nullptr, new_metadata(static_cast<const bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader)->headerMetadata()))
+}
+
+bcsv_metadata_t bcsv_reader_copy_footer_metadata(const_bcsv_reader_t reader) {
+    if (null_handle(__func__, reader)) return nullptr;
+    BCSV_CAPI_TRY_RETURN(__func__, nullptr, new_metadata(static_cast<const bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader)->footerMetadata()))
+}
+
 // ============================================================================
 // Writer API
 // ============================================================================
 bcsv_writer_t bcsv_writer_create(bcsv_layout_t layout) {
-    BCSV_CAPI_TRY_RETURN("bcsv_writer_create", nullptr, ([&]() {
-        bcsv::Layout empty;
-        auto& l = layout ? *static_cast<bcsv::Layout*>(layout) : empty;
-        return reinterpret_cast<bcsv_writer_t>(
-            reg_register(createWriterHandle(WriterHandle::Type::Flat,
-                               // WriterFlat, not Writer<Layout>: the latter takes
-                               // the default template argument, which is
-                               // RowCodecDelta002.  Until 1.5.17 this function
-                               // was documented as the flat writer, tagged its
-                               // handle Type::Flat, and returned a delta writer —
-                               // so "flat" was unreachable through the C API and
-                               // through both C# bindings, which route it here.
-                               new bcsv::WriterFlat<bcsv::Layout>(l)), HandleKind::Writer));
-    })())
+    BCSV_CAPI_TRY_RETURN("bcsv_writer_create", nullptr, create_writer(layout, "flat"))
 }
 
 bcsv_writer_t bcsv_writer_create_zoh(bcsv_layout_t layout) {
-    BCSV_CAPI_TRY_RETURN("bcsv_writer_create_zoh", nullptr, ([&]() {
-        bcsv::Layout empty;
-        auto& l = layout ? *static_cast<bcsv::Layout*>(layout) : empty;
-        return reinterpret_cast<bcsv_writer_t>(
-            reg_register(createWriterHandle(WriterHandle::Type::ZoH,
-                               new bcsv::WriterZoH<bcsv::Layout>(l)), HandleKind::Writer));
-    })())
+    BCSV_CAPI_TRY_RETURN("bcsv_writer_create_zoh", nullptr, create_writer(layout, "zoh"))
 }
 
 bcsv_writer_t bcsv_writer_create_delta(bcsv_layout_t layout) {
-    BCSV_CAPI_TRY_RETURN("bcsv_writer_create_delta", nullptr, ([&]() {
-        bcsv::Layout empty;
-        auto& l = layout ? *static_cast<bcsv::Layout*>(layout) : empty;
-        return reinterpret_cast<bcsv_writer_t>(
-            reg_register(createWriterHandle(WriterHandle::Type::Delta,
-                               new bcsv::WriterDelta<bcsv::Layout>(l)), HandleKind::Writer));
-    })())
+    BCSV_CAPI_TRY_RETURN("bcsv_writer_create_delta", nullptr, create_writer(layout, "delta"))
+}
+
+bcsv_writer_t bcsv_writer_create_ex(bcsv_layout_t layout, const char* row_codec) {
+    if (null_arg("bcsv_writer_create_ex", "row_codec", row_codec)) return nullptr;
+    BCSV_CAPI_TRY_RETURN("bcsv_writer_create_ex", nullptr, create_writer(layout, row_codec))
 }
 
 void bcsv_writer_destroy(bcsv_writer_t writer) {
@@ -958,16 +1195,10 @@ bool bcsv_writer_open(bcsv_writer_t writer, const char* filename, bool overwrite
     block_size_kb = std::max(block_size_kb, 0);
     try {
         auto* h = static_cast<WriterHandle*>(writer);
-        // Auto-set codec flags so the file header is correct
-        if (h->type == WriterHandle::Type::ZoH) {
-            flags = static_cast<bcsv_file_flags_t>(flags | BCSV_FLAG_ZOH);
-        } else if (h->type == WriterHandle::Type::Delta) {
-            flags = static_cast<bcsv_file_flags_t>(flags | BCSV_FLAG_DELTA_ENCODING);
-        }
         bool ok = h->open_fn(h->ptr, filename, overwrite,
                              static_cast<size_t>(compress),
                              static_cast<size_t>(block_size_kb),
-                             static_cast<bcsv::FileFlags>(flags));
+                             checked_enum<bcsv::FileFlags>("file flags", flags));
         if (ok) {
             clear_last_error();
         } else {
@@ -1072,6 +1303,24 @@ int bcsv_writer_file_flags(const_bcsv_writer_t writer) {
     BCSV_CAPI_TRY_RETURN("bcsv_writer_file_flags", 0, h->fileFlags_fn(h->ptr))
 }
 
+bool bcsv_writer_set_metadata(bcsv_writer_t writer, const_bcsv_metadata_t metadata) {
+    if (null_handle(__func__, writer) || null_arg(__func__, "metadata", metadata)) return false;
+    auto* h = static_cast<WriterHandle*>(writer);
+    BCSV_CAPI_TRY_RETURN(__func__, false, (h->setMetadata_fn(h->ptr, *static_cast<const bcsv::Metadata*>(metadata)), true))
+}
+
+bool bcsv_writer_set_footer_metadata(bcsv_writer_t writer, const_bcsv_metadata_t metadata) {
+    if (null_handle(__func__, writer) || null_arg(__func__, "metadata", metadata)) return false;
+    auto* h = static_cast<WriterHandle*>(writer);
+    BCSV_CAPI_TRY_RETURN(__func__, false, (h->setFooterMetadata_fn(h->ptr, *static_cast<const bcsv::Metadata*>(metadata)), true))
+}
+
+bool bcsv_writer_set_creation_time(bcsv_writer_t writer, uint64_t epoch_seconds) {
+    if (null_handle(__func__, writer)) return false;
+    auto* h = static_cast<WriterHandle*>(writer);
+    BCSV_CAPI_TRY_RETURN(__func__, false, (h->setCreationTime_fn(h->ptr, epoch_seconds), true))
+}
+
 // ============================================================================
 // CSV Reader API
 // ============================================================================
@@ -1171,6 +1420,11 @@ size_t bcsv_csv_reader_index(const_bcsv_csv_reader_t reader) {
 size_t bcsv_csv_reader_file_line(const_bcsv_csv_reader_t reader) {
     if (null_handle("bcsv_csv_reader_file_line", reader)) return 0u;
     BCSV_CAPI_TRY_RETURN("bcsv_csv_reader_file_line", 0u, static_cast<const bcsv::CsvReader<bcsv::Layout>*>(reader)->fileLine())
+}
+
+size_t bcsv_csv_reader_parse_error_count(const_bcsv_csv_reader_t reader) {
+    if (null_handle(__func__, reader)) return 0u;
+    BCSV_CAPI_TRY_RETURN(__func__, 0u, static_cast<const bcsv::CsvReader<bcsv::Layout>*>(reader)->parseErrorCount())
 }
 
 const char* bcsv_csv_reader_error_msg(const_bcsv_csv_reader_t reader) {
@@ -1381,6 +1635,13 @@ const char* bcsv_row_get_string(const_bcsv_row_t row, int col) {
     BCSV_ROW_GET(static_cast<const char*>(nullptr), row_cell_string(static_cast<const bcsv::Row*>(row), col, __func__))
 }
 
+float bcsv_row_get_float16(const_bcsv_row_t row, int col) {
+    BCSV_ROW_GET(0.0f, static_cast<float>(row_cell_value<bcsv::float16>(static_cast<const bcsv::Row*>(row), col, __func__)))
+}
+float bcsv_row_get_float8(const_bcsv_row_t row, int col) {
+    BCSV_ROW_GET(0.0f, row_cell_float8(static_cast<const bcsv::Row*>(row), col, __func__))
+}
+
 // Checked twins of the getters above: report success/failure directly (bool
 // return + out parameter) instead of a fallback value plus the thread-local
 // error channel. Each twin applies exactly the type rule of its plain getter:
@@ -1447,6 +1708,12 @@ bool bcsv_row_try_get_double(const_bcsv_row_t row, int col, double* out) {
 bool bcsv_row_try_get_string(const_bcsv_row_t row, int col, const char** out) {
     BCSV_ROW_TRY_GET(*out = row_cell_string(static_cast<const bcsv::Row*>(row), col, __func__))
 }
+bool bcsv_row_try_get_float16(const_bcsv_row_t row, int col, float* out) {
+    BCSV_ROW_TRY_GET(*out = static_cast<float>(row_cell_value<bcsv::float16>(static_cast<const bcsv::Row*>(row), col, __func__)))
+}
+bool bcsv_row_try_get_float8(const_bcsv_row_t row, int col, float* out) {
+    BCSV_ROW_TRY_GET(*out = row_cell_float8(static_cast<const bcsv::Row*>(row), col, __func__))
+}
 
 void bcsv_row_set_bool(bcsv_row_t row, int col, bool value) {
     BCSV_ROW_SET(row_set_checked<bool>(static_cast<bcsv::Row*>(row), col, value, __func__))
@@ -1485,6 +1752,13 @@ void bcsv_row_set_string(bcsv_row_t row, int col, const char* value) {
     if (null_handle(__func__, row)) return;
     if (!value) [[unlikely]] { set_last_error_text(__func__, "value is NULL"); return; }
     BCSV_ROW_SET(row_set_string_checked(static_cast<bcsv::Row*>(row), col, value, __func__))
+}
+void bcsv_row_set_float16(bcsv_row_t row, int col, float value) {
+    BCSV_ROW_SET(row_set_checked(static_cast<bcsv::Row*>(row), col, bcsv::float16(value), __func__))
+}
+void bcsv_row_set_float8(bcsv_row_t row, int col, float value) {
+    auto* r = static_cast<bcsv::Row*>(row);
+    BCSV_ROW_SET(with_float8_type(r, col, __func__, [&]<typename T>() { r->set(static_cast<size_t>(col), T(value)); }))
 }
 
 // Vectorized get functions
@@ -1749,33 +2023,9 @@ void bcsv_row_visit_const(const_bcsv_row_t row, size_t start_col, size_t count,
         }
         r->visitConst(start_col, [&](size_t col, auto&& val) {
             using T = std::decay_t<decltype(val)>;
-            if constexpr (std::is_same_v<T, bool>) {
-                bool v = val;
-                cb(col, BCSV_TYPE_BOOL, &v, user_data);
-            } else if constexpr (std::is_same_v<T, uint8_t>) {
-                cb(col, BCSV_TYPE_UINT8, &val, user_data);
-            } else if constexpr (std::is_same_v<T, uint16_t>) {
-                cb(col, BCSV_TYPE_UINT16, &val, user_data);
-            } else if constexpr (std::is_same_v<T, uint32_t>) {
-                cb(col, BCSV_TYPE_UINT32, &val, user_data);
-            } else if constexpr (std::is_same_v<T, uint64_t>) {
-                cb(col, BCSV_TYPE_UINT64, &val, user_data);
-            } else if constexpr (std::is_same_v<T, int8_t>) {
-                cb(col, BCSV_TYPE_INT8, &val, user_data);
-            } else if constexpr (std::is_same_v<T, int16_t>) {
-                cb(col, BCSV_TYPE_INT16, &val, user_data);
-            } else if constexpr (std::is_same_v<T, int32_t>) {
-                cb(col, BCSV_TYPE_INT32, &val, user_data);
-            } else if constexpr (std::is_same_v<T, int64_t>) {
-                cb(col, BCSV_TYPE_INT64, &val, user_data);
-            } else if constexpr (std::is_same_v<T, float>) {
-                cb(col, BCSV_TYPE_FLOAT, &val, user_data);
-            } else if constexpr (std::is_same_v<T, double>) {
-                cb(col, BCSV_TYPE_DOUBLE, &val, user_data);
-            } else if constexpr (std::is_same_v<T, std::string>) {
-                const char* cstr = val.c_str();
-                cb(col, BCSV_TYPE_STRING, cstr, user_data);
-            }
+            const auto type = static_cast<bcsv_type_t>(bcsv::toColumnType<T>());
+            if constexpr (std::is_same_v<T, std::string>) cb(col, type, val.c_str(), user_data);
+            else                                          cb(col, type, &val, user_data);
         }, count);
     } catch (const std::exception& ex) {
         set_last_error("bcsv_row_visit_const", ex);
@@ -1947,39 +2197,21 @@ namespace {
 // Helper: fill one cell from row into a column-oriented typed buffer at offset row_idx.
 inline void fill_column_cell(const bcsv::Row& row, size_t col,
                              bcsv::ColumnType type, void* buf, size_t row_idx) {
-    switch (type) {
-    case bcsv::ColumnType::BOOL:   static_cast<bool*>(buf)[row_idx]     = row.get<bool>(col);     break;
-    case bcsv::ColumnType::UINT8:  static_cast<uint8_t*>(buf)[row_idx]  = row.get<uint8_t>(col);  break;
-    case bcsv::ColumnType::UINT16: static_cast<uint16_t*>(buf)[row_idx] = row.get<uint16_t>(col); break;
-    case bcsv::ColumnType::UINT32: static_cast<uint32_t*>(buf)[row_idx] = row.get<uint32_t>(col); break;
-    case bcsv::ColumnType::UINT64: static_cast<uint64_t*>(buf)[row_idx] = row.get<uint64_t>(col); break;
-    case bcsv::ColumnType::INT8:   static_cast<int8_t*>(buf)[row_idx]   = row.get<int8_t>(col);   break;
-    case bcsv::ColumnType::INT16:  static_cast<int16_t*>(buf)[row_idx]  = row.get<int16_t>(col);  break;
-    case bcsv::ColumnType::INT32:  static_cast<int32_t*>(buf)[row_idx]  = row.get<int32_t>(col);  break;
-    case bcsv::ColumnType::INT64:  static_cast<int64_t*>(buf)[row_idx]  = row.get<int64_t>(col);  break;
-    case bcsv::ColumnType::FLOAT:  static_cast<float*>(buf)[row_idx]    = row.get<float>(col);    break;
-    case bcsv::ColumnType::DOUBLE: static_cast<double*>(buf)[row_idx]   = row.get<double>(col);   break;
-    default: break; // STRING handled separately
-    }
+    if (type == bcsv::ColumnType::VOID) return;
+    bcsv::visitColumnType(type, [&]<typename T>() {
+        if constexpr (!std::is_same_v<T, std::string>)   // handled separately
+            static_cast<T*>(buf)[row_idx] = row.get<T>(col);
+    });
 }
 
 // Helper: fill one cell from column-oriented typed buffer at row_idx into a row.
 inline void fill_row_cell(bcsv::Row& row, size_t col,
                           bcsv::ColumnType type, const void* buf, size_t row_idx) {
-    switch (type) {
-    case bcsv::ColumnType::BOOL:   row.set(col, static_cast<const bool*>(buf)[row_idx]);     break;
-    case bcsv::ColumnType::UINT8:  row.set(col, static_cast<const uint8_t*>(buf)[row_idx]);  break;
-    case bcsv::ColumnType::UINT16: row.set(col, static_cast<const uint16_t*>(buf)[row_idx]); break;
-    case bcsv::ColumnType::UINT32: row.set(col, static_cast<const uint32_t*>(buf)[row_idx]); break;
-    case bcsv::ColumnType::UINT64: row.set(col, static_cast<const uint64_t*>(buf)[row_idx]); break;
-    case bcsv::ColumnType::INT8:   row.set(col, static_cast<const int8_t*>(buf)[row_idx]);   break;
-    case bcsv::ColumnType::INT16:  row.set(col, static_cast<const int16_t*>(buf)[row_idx]);  break;
-    case bcsv::ColumnType::INT32:  row.set(col, static_cast<const int32_t*>(buf)[row_idx]);  break;
-    case bcsv::ColumnType::INT64:  row.set(col, static_cast<const int64_t*>(buf)[row_idx]);  break;
-    case bcsv::ColumnType::FLOAT:  row.set(col, static_cast<const float*>(buf)[row_idx]);    break;
-    case bcsv::ColumnType::DOUBLE: row.set(col, static_cast<const double*>(buf)[row_idx]);   break;
-    default: break; // STRING handled separately
-    }
+    if (type == bcsv::ColumnType::VOID) return;
+    bcsv::visitColumnType(type, [&]<typename T>() {
+        if constexpr (!std::is_same_v<T, std::string>)   // handled separately
+            row.set(col, static_cast<const T*>(buf)[row_idx]);
+    });
 }
 
 } // namespace
@@ -2187,6 +2419,28 @@ int bcsv_reader_file_flags(const_bcsv_reader_t reader) {
     if (null_handle("bcsv_reader_file_flags", reader)) return 0;
     BCSV_CAPI_TRY_RETURN("bcsv_reader_file_flags", 0,
         static_cast<int>(static_cast<const bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader)->fileFlags()))
+}
+
+// ============================================================================
+// Conversion API
+// ============================================================================
+bool bcsv_convert_file(const char* in_filename, const char* out_filename,
+                       const bcsv_convert_options_t* options, bcsv_convert_report_t* report) {
+    if (null_arg(__func__, "in_filename", in_filename) || null_arg(__func__, "out_filename", out_filename)) return false;
+    BCSV_CAPI_TRY_RETURN(__func__, false, ([&]() {
+        const size_t report_size = report ? report->struct_size : 0;
+        if (report && report_size < sizeof(size_t)) throw std::invalid_argument("struct_size of the report is not set");
+        auto result = bcsv::convertFile(in_filename, out_filename,
+                                        options ? convert_options(read_sized_struct(options)) : bcsv::ConvertOptions{});
+        if (!report) return true;
+        auto& changes = g_convert_changes;
+        changes.texts = std::move(result.changes);
+        changes.pointers.clear();
+        for (const auto& text : changes.texts) changes.pointers.push_back(text.c_str());
+        const bcsv_convert_report_t known{report_size, result.rows, changes.pointers.data(), changes.pointers.size(), result.packets_copied};
+        std::memcpy(report, &known, std::min(report_size, sizeof(known)));
+        return true;
+    })())
 }
 
 } // extern "C" (columnar)

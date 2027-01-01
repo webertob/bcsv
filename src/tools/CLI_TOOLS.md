@@ -10,6 +10,7 @@ All tools are built from `src/tools/` and output to `<build-dir>/bin/` (for the
 |------|---------|-------|--------|
 | **csv2bcsv** | Convert CSV to BCSV | CSV | BCSV |
 | **bcsv2csv** | Convert BCSV to CSV | BCSV | CSV |
+| **bcsvConvert** | Other codecs or metadata, format 1.6 or 1.5 | BCSV | BCSV |
 | **bcsvHeader** | Display file schema | BCSV | Text |
 | **bcsvHead** | Display first N rows | BCSV | CSV |
 | **bcsvTail** | Display last N rows | BCSV | CSV |
@@ -34,6 +35,17 @@ license. Argument parsing, help text, and validation are provided by the
 bundled [CLI11](https://github.com/CLIUtils/CLI11) parser (BSD-3-Clause;
 see [LICENSE](../../LICENSE)).
 
+**Interrupted files.** A file that ends early (no footer, a cut last packet or
+row) is normal for a recording that was stopped. The reading tools process all
+complete data and succeed. Only `bcsvValidate` reports such a file.
+
+**Damaged files.** A packet, row or footer that does not match its checksum is
+an error: a tool that reads it says so and exits non-zero (`bcsvCompare`,
+`bcsvValidate`: 2, or 1 where `bcsvValidate` reports the footer). The tools
+check what they read, so `bcsvHead` or `--rows` can stop in front of damage.
+`packet` and `packet_lz4` files hand out the rows of a packet before its
+checksum is reached. To check a whole file, use `bcsvValidate`.
+
 ## Quick Start
 
 ```bash
@@ -42,6 +54,7 @@ bcsvHeader data.bcsv                    # Inspect schema
 bcsvHead data.bcsv -n 5                 # Preview first rows
 bcsvTail data.bcsv -n 5                 # Preview last rows
 bcsv2csv data.bcsv output.csv           # Convert back to CSV
+bcsvConvert --to 1.5 data.bcsv old.bcsv  # For programs of bcsv 1.5
 bcsvSampler -c 'X[0][0] > 100' data.bcsv filtered.bcsv  # Filter rows
 bcsvGenerator -p sensor_noisy -n 100000 -o sensor.bcsv   # Generate test data
 bcsvValidate -i data.bcsv                              # Validate structure
@@ -91,6 +104,7 @@ build/ninja-release/bin/csv2bcsv data.csv data.bcsv
 |------|-------------|
 | `csv2bcsv.cpp` | CSV → BCSV converter |
 | `bcsv2csv.cpp` | BCSV → CSV converter |
+| `bcsvConvert.cpp` | Format and codec conversion, a shell around `convertFile()` |
 | `bcsvHead.cpp` | First-N-rows display |
 | `bcsvTail.cpp` | Last-N-rows display |
 | `bcsvHeader.cpp` | Schema display |
@@ -102,7 +116,7 @@ build/ninja-release/bin/csv2bcsv data.csv data.bcsv
 | `bcsvCast.cpp` | Column type cast: scan / narrow / static / dynamic |
 | `cli_app.h` | Shared CLI11 layer (version flag, parse handling, codec options) |
 | `cli_common.h` | Shared CLI utilities (codec dispatch, formatting, type/range parsing) |
-| `CMakeLists.txt` | Build definitions for all 11 tools |
+| `CMakeLists.txt` | Build definitions for all 12 tools |
 
 ---
 
@@ -124,7 +138,7 @@ csv2bcsv --skip-header --names 'time,value' data.csv  # Replace a junk header
 csv2bcsv --types 'id=uint64,3:5=float' data.csv       # Force column types
 csv2bcsv --rows '0:9999' --cols '0:3,temp' data.csv   # Convert a subset
 csv2bcsv --sample 0 data.csv                          # Full pre-scan (one write pass)
-csv2bcsv --row-codec delta data.csv output.bcsv       # Explicit delta codec
+csv2bcsv --row-codec delta_sparse wide.csv out.bcsv   # Many columns that rarely change, or repeated strings; reading needs 1.6
 csv2bcsv --benchmark data.csv output.bcsv             # Measure throughput
 ```
 
@@ -146,10 +160,13 @@ csv2bcsv --benchmark data.csv output.bcsv             # Measure throughput
 | `--strict` | Abort instead of clamping forced-type misfits | |
 | `--skip-partial-rows` | Skip rows whose field count mismatches (default: abort) | |
 | `--pad-partial-rows` | Pad short rows with empty cells (default: abort) | |
-| `--row-codec CODEC` | Row codec: `delta`, `zoh`, `flat` | `delta` |
-| `--file-codec CODEC` | File codec: `packet_lz4_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | `packet_lz4_batch` |
-| `--compression-level N` | LZ4 compression level, 0-9 (6+ = LZ4HC on the batch codec) | `6` |
+| `--row-codec CODEC` | Row codec: `delta`, `delta_sparse`, `zoh`, `flat` | `delta` |
+| `--file-codec CODEC` | File codec: `packet_lz4_batch`, `packet_zstd_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | `packet_lz4_batch` |
+| `--compression-level N` | Compression level, 0-9 (`packet_lz4_batch`: 6+ = LZ4HC; `packet_zstd_batch`: the zstd level, at least 1) | `6` |
 | `--block-size N` | Block size in KB | `8192` |
+| `--metadata KEY=VALUE` | Add a text to the metadata in the file header; repeatable | |
+| `--metadata-json KEY=JSON` | The same for JSON text, which is stored unchecked | |
+| `--creation-time N` | Creation time in the header, seconds since 1970, 0 = unknown | now |
 | `-f, --overwrite` | Overwrite an existing output file | |
 | `-v, --verbose` | Verbose output | |
 | `--benchmark` | Print timing stats to stderr | |
@@ -157,6 +174,15 @@ csv2bcsv --benchmark data.csv output.bcsv             # Measure throughput
 | `-h, --help` | Show help message | |
 
 Exit codes: 0 = success, 1 = runtime error, 2 = argument error.
+
+**Metadata** (files of 1.6) is written into the header, so it survives a crash
+and works with every file codec. A key that starts with `bcsv.` is reserved;
+of those, `bcsv.col.<i>.unit` and `bcsv.col.<i>.description` (column `<i>` of the
+output, from 0) and `bcsv.provenance.*` take a text.
+
+```bash
+csv2bcsv --metadata car=A7 --metadata bcsv.col.1.unit=m/s run.csv run.bcsv
+```
 
 ### SPEC grammar (shared with bcsvCast)
 
@@ -191,20 +217,28 @@ become `UINT64`, not a lossy `DOUBLE`), whole-number columns narrow to the
 smallest integer type, and `FLOAT` is chosen over `DOUBLE` only when every value
 survives the double→float round-trip (within `--tolerance`).
 
+**Cell rules** (the same as in the library's `CsvReader`, defined in `csv_cell.h`):
+spaces around a non-string cell are ignored and quoted numbers are unquoted;
+bools are `1`, `0`, `true` and `false` in any case, so a column of `1.0`/`0.0` is
+`UINT8`, not `BOOL`; numbers may have a leading `+`.
+
 **Every row is validated during conversion.** If a later cell exceeds the
 inferred type, csv2bcsv re-scans the whole file and converts once more with the
 widened types (at most one retry; expect roughly one extra read+write of the
 file, reported as `"passes":3` in the benchmark JSON):
 
 - integers widen along `UINT8→…→UINT64` / `INT8→…→INT64`, floats to `DOUBLE`;
-- a numeric value that fits no 64-bit integer nor a double keeps the column
-  `STRING` **with a warning** (the text is preserved verbatim);
+- a numeric value that fits no 64-bit integer nor a double (also one that would
+  underflow to 0, and an integer that a `DOUBLE` column would round) keeps the
+  column `STRING` **with a warning** (the text is preserved verbatim);
 - a clearly non-numeric cell widens the column to `STRING` silently.
 
 For known-hostile data (e.g. auto-incrementing IDs that outgrow the sample),
 `--sample 0` scans the whole file before writing — guaranteeing a single write
-pass. Forced `--types` columns never widen: misfitting cells are clamped
-(saturated) with a warning summary, or abort the conversion under `--strict`.
+pass. Forced `--types` columns never widen: a misfitting cell is stored with a
+warning summary, or aborts the conversion under `--strict`. An integer column
+takes the saturated value; in a float column a value that is too large becomes
+infinity (`NaN` in `float8_e4m3`, which has no infinity).
 
 The output is written to a temp file and atomically renamed, so a failed or
 aborted conversion never destroys an existing output file.
@@ -282,6 +316,8 @@ bcsv2csv --cols '0:2,temp' data.bcsv           # Columns 0-2 and 'temp'
 bcsv2csv -d $'\t' --no-header data.bcsv        # Tab-separated, no header
 ```
 
+The output must not be the input file.
+
 ### Options
 
 | Option | Description | Default |
@@ -328,6 +364,79 @@ the footer; files without one (stream mode, interrupted) cost one extra counting
 
 ---
 
+## bcsvConvert — Convert Between Formats and Codecs
+
+Write a BCSV file of any readable version again: as a file of 1.6, with other codecs or metadata, or as a file that every
+program of bcsv 1.5 can read. The tool is the command line of `convertFile()`
+([API overview](../../docs/API_OVERVIEW.md), "Converting files").
+
+### Usage
+
+```bash
+bcsvConvert [OPTIONS] INPUT_FILE OUTPUT_FILE
+bcsvConvert [OPTIONS] --in-place INPUT_FILE
+bcsvConvert old.bcsv new.bcsv                                    # A file of 1.2 to 1.5 as 1.6
+bcsvConvert --file-codec packet_zstd_batch --in-place data.bcsv  # Recompress
+bcsvConvert --to 1.5 --drop-metadata new.bcsv for15.bcsv         # Downgrade
+bcsvConvert --metadata operator=me --in-place data.bcsv          # Add metadata
+bcsvConvert --salvage damaged.bcsv rest.bcsv                     # The rows before the damage
+```
+
+### Options
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--to 1.6\|1.5` | Format of the output | `1.6` |
+| `--in-place` | Replace the input by its conversion, via a temporary file; a link stays a link | |
+| `--overwrite` | Replace an existing `OUTPUT_FILE` | |
+| `--row-codec NAME` | `delta`, `delta_sparse`, `zoh`, `flat` | as in the input |
+| `--file-codec NAME` | `packet_lz4_batch`, `packet_zstd_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | as in the input |
+| `--compression-level N` | 1-9 | as in the input; 6 if the input is not compressed or changes between LZ4 and zstd |
+| `--block-size KB` | Packet size | as in the input |
+| `--creation-time N` | Creation time in the header, seconds since 1970, 0 = unknown | as in the input |
+| `--metadata KEY=VALUE` | Set a text in the header metadata (repeatable) | |
+| `--metadata-json KEY=JSON` | The same for JSON text, stored unchecked | |
+| `--footer-metadata KEY=VALUE`, `--footer-metadata-json KEY=JSON` | The same for the footer | |
+| `--remove-metadata KEY` | Remove a key from header and footer, before any key is set; a warning if there is none | |
+| `--drop-metadata` | Leave out the metadata of the input; only pairs given here remain. `--to 1.5`, which has none, needs it | kept; `--to 1.5` refuses |
+| `--widen-floats` | With `--to 1.5`: store `float16` and `float8` columns as `float`, which is exact | refused |
+| `--salvage` | Damaged input: convert the rows before the first damage. Not with `--in-place` | refused |
+| `--json` | Report as JSON on stdout | |
+
+`--to 1.5` turns `delta_sparse` into `delta` and `packet_zstd_batch` into `packet_lz4_batch`.
+A key is in the header or in the footer, not in both; `--remove-metadata k --metadata k=v` moves it.
+
+### Report
+
+On stdout: the number of rows, whether the data was copied or the rows were encoded again, and one line for everything
+that differs from the input, for example `row codec: delta_sparse -> delta`, `metadata left out: operator` or, for an
+interrupted input, that its footer is missing. With `--json`:
+
+```json
+{
+  "input": "new.bcsv",
+  "output": "for15.bcsv",
+  "rows": 1000,
+  "packets_copied": true,
+  "changes": ["file version: 1.6.0 -> 1.5.0"]
+}
+```
+
+An interrupted recording (no footer, a cut last packet or row) is converted without any option; all complete rows are kept.
+A damaged file is refused without `--salvage`, and a damaged file header always. The output is read back and compared
+before it gets its name. After an error, or if the process is killed, the input is as it was; a killed process can leave
+temporary files beside the output.
+
+### Exit Codes
+
+| Code | Meaning |
+|------|---------|
+| 0 | Converted |
+| 1 | Not converted: refused, damaged input, or an error while reading or writing |
+| 2 | Argument error |
+
+---
+
 ## bcsvHeader — Display File Schema
 
 Display column index, name, and type. Header-only read — works instantly on any file size.
@@ -336,14 +445,16 @@ Display column index, name, and type. Header-only read — works instantly on an
 
 ```bash
 bcsvHeader data.bcsv          # Display schema
-bcsvHeader -v data.bcsv       # Verbose (includes codec info)
+bcsvHeader -v data.bcsv       # Version, creation time, sizes, codecs, row count
+bcsvHeader -m data.bcsv       # Metadata and column attributes
 ```
 
 ### Options
 
 | Option | Description |
 |--------|-------------|
-| `-v, --verbose` | Additional details (file size, compression level, row/file codecs, row count when available) |
+| `-v, --verbose` | Additional details (file version and magic, creation time, file size, sizes of header and footer, compression level, row/file codecs, row count when available) |
+| `-m, --metadata` | Metadata of header and footer, column attributes included, as `key (type) = value` |
 | `-h, --help` | Show help message |
 
 ### Output
@@ -361,9 +472,28 @@ Layout (4 columns)  [ 1xbool, 1xfloat, 1xint32, 1xstring ]
   3    active  bool
 ```
 
-With `-v`, the header also prints file size, compression level, row codec,
-file codec and row count. Without a footer (stream mode, interrupted) the file is walked
-once to count its rows.
+With `-v`, the header also prints:
+
+```text
+File version: 1.6.0 (magic BCS1)
+Created: 2026-12-30 10:00:00 UTC
+File size: 4.12 KB
+Sections: header 112 bytes (schema 29, metadata 55), footer 44 bytes
+Compression level: 6
+Row codec: delta
+File codec: packet_lz4_batch
+Row count: 1000
+```
+
+Without a footer (stream mode, interrupted) the file is walked once to count its rows.
+A schema that is marked `compressed` is stored as a section. With `-m` the
+metadata follows:
+
+```text
+Header metadata:
+  bcsv.col.2.unit (string) = "m/s"
+  car (string) = "A7"
+```
 
 ---
 
@@ -430,6 +560,8 @@ bcsvSampler -s 'X[0][0], X[0][2]' data.bcsv projected.bcsv         # Project col
 bcsvSampler -c 'X[0][1] > 0' -s 'X[0][0], X[0][1]' data.bcsv out.bcsv  # Both
 ```
 
+The output must not be the input file, also with `-f`.
+
 ### Options
 
 | Option | Description | Default |
@@ -437,9 +569,9 @@ bcsvSampler -c 'X[0][1] > 0' -s 'X[0][0], X[0][1]' data.bcsv out.bcsv  # Both
 | `-c, --conditional EXPR` | Row filter (boolean expression) | none (pass all) |
 | `-s, --selection EXPR` | Column projection (comma-separated) | none (all) |
 | `-m, --mode MODE` | Boundary mode: `truncate` or `expand` | `truncate` |
-| `--row-codec CODEC` | Row codec: `delta`, `zoh`, `flat` | `delta` |
-| `--file-codec CODEC` | File codec: `packet_lz4_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | `packet_lz4_batch` |
-| `--compression-level N` | LZ4 compression level, 0-9 (6+ = LZ4HC on the batch codec) | `6` |
+| `--row-codec CODEC` | Row codec: `delta`, `delta_sparse`, `zoh`, `flat` | `delta` |
+| `--file-codec CODEC` | File codec: `packet_lz4_batch`, `packet_zstd_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | `packet_lz4_batch` |
+| `--compression-level N` | Compression level, 0-9 (`packet_lz4_batch`: 6+ = LZ4HC; `packet_zstd_batch`: the zstd level, at least 1) | `6` |
 | `--block-size N` | Block size in KB | `8192` |
 | `-f, --overwrite` | Overwrite output file | |
 | `--disassemble` | Print compiled bytecode and exit | |
@@ -448,6 +580,11 @@ bcsvSampler -c 'X[0][1] > 0' -s 'X[0][0], X[0][1]' data.bcsv out.bcsv  # Both
 
 Exit codes: 0 = success, 1 = runtime error, 2 = argument error (missing or
 unparseable expression, bad options).
+
+The metadata of the input is copied. Column attributes follow their column: a
+selected column (`X[0][2]`, `X[-1][0]`, `X[0]`) keeps them, a computed one has
+none. `nulls_filled` is left out, because rows are dropped. A stream-mode output
+has no footer, so the pairs of the footer go into its header.
 
 ### Expression Syntax
 
@@ -498,9 +635,9 @@ bcsvGenerator -p weather_timeseries -d random -o stress.bcsv  # Random (stress t
 | `-p, --profile NAME` | Dataset profile | `mixed_generic` |
 | `-n, --rows N` | Number of rows | `10000` |
 | `-d, --data-mode MODE` | `timeseries` or `random` | `timeseries` |
-| `--row-codec CODEC` | Row codec: `delta`, `zoh`, `flat` | `delta` |
+| `--row-codec CODEC` | Row codec: `delta`, `delta_sparse`, `zoh`, `flat` | `delta` |
 | `--file-codec CODEC` | File codec (see below) | `packet_lz4_batch` |
-| `--compression-level N` | LZ4 compression level, 0-9 (6+ = LZ4HC on the batch codec) | `6` |
+| `--compression-level N` | Compression level, 0-9 (`packet_lz4_batch`: 6+ = LZ4HC; `packet_zstd_batch`: the zstd level, at least 1) | `6` |
 | `--block-size N` | Block size in KB | `8192` |
 | `-f, --overwrite` | Overwrite output file | |
 | `-v, --verbose` | Verbose output | |
@@ -513,7 +650,8 @@ Exit codes: 0 = success, 1 = runtime error, 2 = argument error.
 
 | Value | Description |
 |-------|-------------|
-| `packet_lz4_batch` | Async double-buffered LZ4 (default, best throughput) |
+| `packet_lz4_batch` | One LZ4 block per packet, written by a background thread (default, best throughput) |
+| `packet_zstd_batch` | The same with zstd: smaller files; readable from 1.6 on |
 | `packet_lz4` | Packet LZ4 |
 | `packet` | Packet, no compression |
 | `stream_lz4` | Streaming LZ4 |
@@ -566,6 +704,7 @@ bcsvValidate --list                                          # List profiles
 | `-n, --rows N` | Expected row count | profile default |
 | `-d, --data-mode MODE` | `timeseries` or `random` | `timeseries` |
 | `--compare FILE` | Second file for comparison (BCSV or CSV) | |
+| `--metadata` | With `--compare`: header and footer metadata must be equal too (BCSV only) | |
 | `--tolerance TOL` | Float/double comparison tolerance | `0.0` |
 | `--max-errors N` | Maximum mismatches to report | `10` |
 | `--deep` | Also read every row by index (every row is read once without it) | |
@@ -588,13 +727,18 @@ file that ends inside a row. `--compare` and `--profile` fail for a file that en
 row or packet. The rows it holds are still counted and readable;
 `"error"` in the JSON output says what is missing. See `bcsvRepair`.
 
+The structure check also shows the sizes of header and footer and their
+metadata; in JSON they are `header_size`, `header_metadata` and
+`footer_metadata` (`{"key": {"type": ..., "value": ...}}`, bytes as hex, JSON
+metadata as a string).
+
 ---
 
 ## bcsvRepair — Repair Damaged BCSV Files
 
-Recover data from BCSV files where the writer was interrupted before completing the write (crash, power loss, killed process). Supports all five file codecs and all three row codecs.
+Recover data from BCSV files where the writer was interrupted before completing the write (crash, power loss, killed process). Supports all file codecs and all row codecs.
 
-**Packet-mode** files (packet, packet_lz4, packet_lz4_batch): walks the packet chain at the exact offsets its framing gives, keeps every complete packet, salvages the complete rows of a cut `packet`/`packet_lz4` packet, and writes a footer. It is the same walk `ReaderDirectAccess` uses to index a file without a footer (Python `Reader.count_rows()`), so after a repair the footer's row count, the rows the sequential reader delivers and the `--dry-run` count are the same number. Every packet is checksummed. A file without any complete packet gets an empty footer, as if its writer had closed with zero rows.
+**Packet-mode** files (packet, packet_lz4, packet_lz4_batch, packet_zstd_batch): walks the packet chain at the exact offsets its framing gives, keeps every complete packet, salvages the complete rows of a cut `packet`/`packet_lz4` packet, and writes a footer. It is the same walk `ReaderDirectAccess` uses to index a file without a footer (Python `Reader.count_rows()`), so after a repair the footer's row count, the rows the sequential reader delivers and the `--dry-run` count are the same number. Every packet is checksummed. A file without any complete packet gets an empty footer, as if its writer had closed with zero rows.
 
 **Stream-mode** files (stream, stream_lz4): walks row-by-row using per-row XXH32 checksums, truncates at the last valid row.
 
@@ -606,6 +750,7 @@ bcsvRepair -i broken.bcsv --dry-run --json               # Machine-readable dama
 bcsvRepair -i broken.bcsv -o repaired.bcsv               # Copy repaired data to new file
 bcsvRepair -i broken.bcsv -o repaired.bcsv -v            # Show progress
 bcsvRepair -i broken.bcsv --in-place --backup            # Replace the damaged end of the file itself
+bcsvRepair -i broken.bcsv -o rows.bcsv --ignore-header-checksum   # Save the rows behind a damaged header
 ```
 
 ### Options
@@ -617,6 +762,7 @@ bcsvRepair -i broken.bcsv --in-place --backup            # Replace the damaged e
 | `--in-place` | Modify input file directly (replace its damaged end); see the notes | |
 | `--backup` | With `--in-place`: copy original to `FILE.bak` first, or to `FILE.bak.1`, `.2`, ... if that exists | |
 | `--deep` | No effect: every packet is always checked. Kept for compatibility | |
+| `--ignore-header-checksum` | With `-o` or `--dry-run`: accept a damaged file header and write a new one; see the notes | |
 | `--dry-run` | Analyze only — report what the same command would write, modify nothing | |
 | `--json` | Machine-readable JSON output to stdout | |
 | `-v, --verbose` | Print progress (packets scanned, rows counted) | |
@@ -632,15 +778,18 @@ bcsvRepair -i broken.bcsv --in-place --backup            # Replace the damaged e
 
 ### Notes
 
-- The `packet_lz4_batch` codec (the default) wraps entire packets in a single LZ4 block; if the block is cut, zero rows can be recovered from that packet. `packet`/`packet_lz4` recover the complete rows of a packet in which the file simply ends. A packet whose checksum fails, or with a damaged row length, is discarded together with everything after it.
+- The batch codecs (`packet_lz4_batch`, the default, and `packet_zstd_batch`) compress an entire packet as one block; if the block is cut, zero rows can be recovered from that packet. `packet`/`packet_lz4` recover the complete rows of a packet in which the file simply ends. A packet whose checksum fails, or with a damaged row length, is discarded together with everything after it.
 - A writer ended by a crash or `SIGKILL` leaves no footer and a cut last packet. No repair is needed to read it: every reader and tool delivers its complete rows without an error (the tools print one line on stderr). A repair gives it a footer: it then opens without a walk through the file, and `bcsvValidate` accepts it.
 - Files repaired by bcsvRepair 1.5.24 or older can carry a footer one batch packet short; repair them again. Direct access refuses a packet that disagrees with the footer (`footer inconsistent with the packets`) instead of serving wrong rows.
 - Use `--dry-run --json` in CI pipelines to detect interrupted writes.
-- `rows_discarded` and `recovery_pct` in JSON output say how many rows the repair drops and what share it keeps. With a valid footer they are measured against the footer's row count. Without one they are `null` ("unknown" in the text output) when data follows that cannot be read, because nobody can tell how many rows it held. A row cut by the end of the file never was complete and does not count.
+- **Metadata.** The header with its metadata stays as it is. The metadata in the footer has its own checksum: it is kept unless it is damaged itself, or cannot be found because the end of the file is damaged too. A warning says so.
+- **Damaged header.** Files of 1.6 have a header checksum, and every reader refuses a file whose header is damaged. If the header can still be parsed, `--ignore-header-checksum` copies the rows to a new file with a new header. A warning says that column names, types and flags, and so all values, can be wrong: compare them with what you expect. Metadata in the header is left out if it is damaged. In files up to 1.5 only a contradiction with the footer shows such damage; the file is then refused.
+- `rows_discarded` and `recovery_pct` in JSON output say how many rows the repair drops and what share it keeps. With a valid footer they are measured against the footer's row count. Without one they are `null` ("unknown" in the text output) when data follows that cannot be read, for example a cut batch packet, because nobody can tell how many rows it held. A row cut by the end of the file never was complete and does not count.
 - `--in-place` writes the new end of the file first and changes the length last. If a write fails, for example because the disk is full, the file is put back as it was and the exit code is 1.
-- **Damage in front of readable data.** The sequential reader stops at the first damaged packet, and a repair keeps what it can read. But as long as the footer is valid, `ReaderDirectAccess` still reads the packets behind the damage by index. A repair lists such rows as a warning. Use `-o`, or `--backup`, and keep the original.
-- **`--in-place` without `--backup` never drops rows.** It refuses with exit code 1, and leaves the file as it is, when `rows_discarded` is not 0. The one exception is the usual crash: a batch packet cut by the end of the file, behind complete packets, cannot be recovered and is dropped. Refused are, for example, a crashed file of which no row is left, a file that ends inside a row more than twice as long as the longest row in front of it (its length may be damaged), a compressed flat file with zero bytes right behind a row (they could be repeats of a zero-order-hold file), and a damaged file header, which can make intact data unreadable. If no row can be read, suspect the header and keep the original.
-- **Zero bytes behind the data.** After a power loss the end of a file can be filled with zero bytes. They are never counted as rows, except in a zero-order-hold file, where a zero byte means "same as the row before": there the rows are kept, and a warning gives their number if there are 512 or more.
+- **Damage in front of readable data.** The sequential reader stops at the first damaged packet, and a repair keeps what it can read. But as long as the footer is valid, `ReaderDirectAccess` still reads the packets behind the damage by index. A repair lists such rows as a warning.
+- **Interrupted recordings are a normal case.** A file that just ends early (no footer, a cut last packet or row, zero bytes at the end) is repaired with `--in-place` alone. Exception: zero bytes at the end of a compressed flat file of 1.5, whose header has no checksum. If that header had lost its zero-order-hold flag, they would be rows. (In an uncompressed file the first row shows whether it is flat.) The other exception: a file of 1.5 that ends in its first packet, inside a row more than twice as long as the longest row before it. The length of that row may be damaged.
+- **`--in-place` without `--backup` refuses** to cut off what may still be rows: behind damage that more packets, rows or a footer follow, all of the file (then the header may be damaged), or rows that a valid footer counts. Use `-o`, or `--backup`, and keep the original.
+- **Zero bytes behind the data.** After a power loss the end of a file can be filled with zero bytes. They are never counted as rows, and a row that ends in them is dropped as incomplete, except in a zero-order-hold file, where a zero byte means "same as the row before": there the rows are kept, and a warning gives their number if there are 512 or more.
 - `backup` in JSON output is the path of the copy `--backup` made.
 
 ---
@@ -685,15 +834,16 @@ Whether values are compared strictly or with cross-type coercion depends on whet
 
 | Comparison | Mechanism | Precision |
 |-----------|-----------|-----------|
-| int vs int | `std::cmp_equal` (C++20) | Lossless, handles all signedness |
-| INT8–UINT16 vs FLOAT | Both compared in `float` | Always exact |
-| INT32/UINT32 vs FLOAT/DOUBLE | Both promoted to `double` | Always exact |
-| INT64/UINT64 vs FLOAT/DOUBLE | Both promoted to `double` | Exact only within ±2^53 |
-| FLOAT vs DOUBLE | Widen float to `double` | Always exact |
+| int vs int (BOOL included) | `std::cmp_equal` (C++20) | Lossless, handles all signedness |
+| BOOL–UINT32 vs float | Both widened to `double` | Always exact |
+| INT64/UINT64 vs float | Both widened to `double` | Exact only within ±2^53 |
+| float vs float | Both widened to `double` | Always exact |
 | STRING vs STRING | Exact string match | — |
 | STRING vs numeric | Mismatch (use `--string-to-value` to parse string as number) | — |
 
-For INT64/UINT64 vs float/double: if the integer exceeds `±2^53`, default behavior is to report as mismatch. Use `--allow-imprecise` to proceed with double comparison.
+"float" stands for FLOAT16, FLOAT8_E4M3, FLOAT8_E5M2, FLOAT and DOUBLE. `NaN` equals `NaN` between two float columns, and never an integer or a string. `--tolerance` applies to every comparison with a float column and to STRING vs numeric; integers compare exactly. An infinity equals the same infinity at any tolerance.
+
+For INT64/UINT64 vs float: if the integer exceeds `±2^53`, default behavior is to report as mismatch. Use `--allow-imprecise` to proceed with double comparison.
 
 String-to-value (`--string-to-value`): trims leading/trailing whitespace, then attempts to parse as number. If parse fails (e.g. `"12x"`), the cells are a mismatch.
 
@@ -720,6 +870,7 @@ bcsvCompare -v a.bcsv b.bcsv                           # verbose mismatch report
 | `--tolerance TOL` | Float/double comparison epsilon | `0.0` |
 | `--rows RANGES` | Row indices to compare (inclusive, e.g. `0:99,-10:`) | all rows |
 | `--cols RANGES` | Column indices to compare (inclusive, e.g. `2:5`) | all columns |
+| `--metadata` | Header and footer metadata must be equal too | off |
 | `-v, --verbose` | Report mismatch details to stdout | off |
 | `-h, --help` | Show help message | — |
 
@@ -803,6 +954,9 @@ bcsvCast --scan --json data.bcsv            # Machine-readable plan (agent-frien
 
 Default mode (no flag): `--optimize` when an output path is present, else `--scan`.
 
+The output keeps the codecs, the packet size and all metadata of the input. Its
+creation time is the time of the conversion.
+
 ### Type SPEC
 
 Quote it (shells expand unquoted `{ }`). Two mutually exclusive forms:
@@ -810,7 +964,7 @@ Quote it (shells expand unquoted `{ }`). Two mutually exclusive forms:
 - **Map** — `'0=int32,price=uint64,7:8=float,-1=bool'` (index, `i:j` range, or column **name** `=` type; negative-from-end indices allowed; a subset of columns; numeric-looking names must be addressed by index).
 - **List** — `'int32,uint64,bool,...'` (one type per column, covering **every** column).
 
-Type names: `bool int8 int16 int32 int64 uint8 uint16 uint32 uint64 float double string`, plus aliases `i8..i64`, `ui8..ui64`/`u8..u64`, `b`, `ch`/`char`/`byte` (→uint8), `f`/`f32`, `d`/`f64`, `str`/`s`, `int`=int32, `long`=int64, `short`, `ushort`, `uint`=uint32, `ulong`.
+Type names: `bool int8 int16 int32 int64 uint8 uint16 uint32 uint64 float double string float16 float8_e4m3 float8_e5m2`, plus aliases `i8..i64`, `ui8..ui64`/`u8..u64`, `b`, `ch`/`char`/`byte` (→uint8), `f`/`f32`, `d`/`f64`, `f16`/`half`, `str`/`s`, `int`=int32, `long`=int64, `short`, `ushort`, `uint`=uint32, `ulong`.
 
 ### Options
 
@@ -828,7 +982,7 @@ Type names: `bool int8 int16 int32 int64 uint8 uint16 uint32 uint64 float double
 
 ### Force semantics (`--static`)
 
-Non-representable cells are made deterministic rather than rejected. Integer targets: out-of-range → **saturate/clamp** to the target min/max; float → round to nearest (`std::round`); `NaN`→0; `±Inf`→min/max. `BOOL`: 0 → false, everything else, also `NaN`, → true. `FLOAT`/`DOUBLE`: round to nearest; a value beyond the `FLOAT` range becomes `±Inf`; `NaN` and `±Inf` stay. A non-numeric **string** → hard error (exit 1). Each affected column is reported on stderr.
+Non-representable cells are made deterministic rather than rejected. Integer targets: out-of-range → **saturate/clamp** to the target min/max; float→int → round to nearest (`std::round`); `NaN`→0; `±Inf`→min/max. A BOOL target takes every nonzero value, `NaN` included, as true. Float targets round to the nearest value of the type: too large → infinity, or `NaN` in `float8_e4m3`, which has no infinity; `NaN` stays `NaN`. A non-numeric **string** is a hard error (exit 1). Each affected column is reported on stderr.
 
 ### Exit Codes
 

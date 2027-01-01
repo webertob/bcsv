@@ -52,6 +52,22 @@
             }
         },
         {
+            "name": "clang-asan",
+            "displayName": "Clang AddressSanitizer (RelWithDebInfo)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/clang-asan",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+                "CMAKE_C_COMPILER": "clang",
+                "CMAKE_CXX_COMPILER": "clang++",
+                "CMAKE_CXX_SCAN_FOR_MODULES": "OFF",
+                "CMAKE_C_FLAGS": "-fsanitize=address -fno-omit-frame-pointer",
+                "CMAKE_CXX_FLAGS": "-fsanitize=address -fno-omit-frame-pointer",
+                "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address",
+                "BCSV_WERROR": "OFF"
+            }
+        },
+        {
             "name": "clang-tsan",
             "displayName": "Clang ThreadSanitizer (RelWithDebInfo)",
             "generator": "Ninja",
@@ -177,6 +193,10 @@
         {
             "name": "clang-release-build",
             "configurePreset": "clang-release"
+        },
+        {
+            "name": "clang-asan-build",
+            "configurePreset": "clang-asan"
         },
         {
             "name": "clang-tsan-build",

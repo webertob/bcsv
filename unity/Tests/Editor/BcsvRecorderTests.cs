@@ -91,6 +91,47 @@ namespace BCSV.Tests
             rec.EndRecording();
         }
 
+        // ── Metadata (1.6) ──────────────────────────────────────────────
+
+        [Test]
+        public void MetadataGoesToHeaderAndFooter()
+        {
+            var rec = NewRecorder();
+            rec.Track("x", () => 1.5f);
+            var header = new BcsvMetadata { ["operator"] = "anna" };
+            header.SetColumn(0, "unit", "m");
+            rec.Metadata = header;
+            Assert.IsTrue(rec.BeginRecording());
+            string path = rec.CurrentPath;
+            rec.Advance(0.02f);
+            rec.FooterMetadata = new BcsvMetadata { ["passed"] = true };   // until EndRecording()
+            rec.EndRecording();
+
+            using (var reader = new BcsvReader())
+            {
+                reader.Open(path);
+                Assert.AreEqual("anna", reader.HeaderMetadata["operator"]);
+                Assert.AreEqual("m", reader.HeaderMetadata["bcsv.col.0.unit"]);
+                Assert.AreEqual(true, reader.FooterMetadata["passed"]);
+                Assert.IsTrue(reader.ReadNext());
+            }
+        }
+
+        [Test]
+        public void MetadataThatCannotBeStoredRefusesTheRecording()
+        {
+            var rec = NewRecorder();
+            rec.Track("x", () => 1.5f);
+            var header = new BcsvMetadata();
+            header.SetColumn(3, "unit", "m");               // there is one column
+            rec.Metadata = header;
+
+            LogAssert.ignoreFailingMessages = true;
+            Assert.IsFalse(rec.BeginRecording());
+            LogAssert.ignoreFailingMessages = false;
+            Assert.IsFalse(rec.IsRecording);
+        }
+
         // ── Lifecycle ───────────────────────────────────────────────────
 
         [Test]

@@ -2,7 +2,7 @@
 """
 Check parity between the NuGet and Unity C# bindings.
 
-The two trees are the same code twice. Fourteen files under
+The two trees are the same code twice. Fifteen files under
 csharp/src/Bcsv/ and unity/Runtime/Scripts/ share a name and, modulo the
 namespace form, a body. They cannot be merged into one physical source:
 the NuGet package publishes `namespace Bcsv;` (file-scoped) and Unity's
@@ -12,12 +12,14 @@ notice when they drift, which is what this script is for — edit one side,
 forget the other, and CI says so instead of a binding shipping a behaviour
 the other one does not have.
 
-Two checks:
+Three checks:
 
   1. P/Invoke parity — the set of bcsv_* entry points declared in
      NativeMethods.cs vs BcsvNative.cs.
   2. Body parity — the shared wrapper files, compared after normalising
      away the namespace form, indentation, blank lines and using-directives.
+  3. Enum parity — ColumnType, FileFlags and SamplerMode in both trees vs
+     the C API header.
 
 Usage:
     python scripts/check_csharp_parity.py            # 0 if in sync
@@ -38,6 +40,17 @@ UNITY_DIR = REPO_ROOT / "unity" / "Runtime" / "Scripts"
 
 NUGET_PINVOKE = NUGET_DIR / "NativeMethods.cs"
 UNITY_PINVOKE = UNITY_DIR / "BcsvNative.cs"
+C_HEADER = REPO_ROOT / "include" / "bcsv" / "bcsv_c_api.h"
+
+# C# enum -> C enum, the prefix of its members, and that of the C# members
+# (BcsvFormat.V1_6 is BCSV_FORMAT_1_6: a C# name cannot start with a digit).
+ENUMS = {
+    "ColumnType": ("bcsv_type_t", "BCSV_TYPE_", ""),
+    "FileFlags": ("bcsv_file_flags_t", "BCSV_FLAG_", ""),
+    "SamplerMode": ("bcsv_sampler_mode_t", "BCSV_SAMPLER_", ""),
+    "BcsvFormat": ("bcsv_format_t", "BCSV_FORMAT_", "V"),
+    "BcsvMetaType": ("bcsv_meta_type_t", "BCSV_META_", ""),
+}
 
 # Matches P/Invoke declarations like:  static extern ... bcsv_foo_bar(
 FUNC_RE = re.compile(r"\bbcsv_\w+(?=\s*\()")
@@ -48,8 +61,8 @@ EXCLUDED_FUNCS = {
 }
 
 # Files that exist on one side only, by design.
-#   NuGet-only: ColumnType/FileFlags/SamplerMode live inside other files on the
-#               Unity side; NativeMethods.cs is checked by the P/Invoke pass.
+#   NuGet-only: the enums of ENUMS live inside BcsvNative.cs on the Unity
+#               side; NativeMethods.cs is checked by the P/Invoke pass.
 #   Unity-only: BcsvNative.cs (P/Invoke pass) plus the MonoBehaviour components,
 #               which depend on UnityEngine and have no NuGet counterpart.
 UNPAIRED_OK = {
@@ -62,6 +75,7 @@ UNPAIRED_OK = {
     # the bcsv_shutdown entry point itself is declared in both P/Invoke sets.
     "BcsvRuntime.cs",
     "NativeMethods.cs", "ColumnType.cs", "FileFlags.cs", "SamplerMode.cs",
+    "BcsvFormat.cs", "BcsvMetaType.cs",
     "BcsvNative.cs", "BcsvPlayer.cs", "BcsvRecorder.cs",
 }
 
@@ -127,48 +141,7 @@ WHOLE_FILE_EXEMPT = {
 # Statements allowed to appear on one side only, with why. Anything NOT listed
 # here that appears on one side only is drift and fails the check. Keep the
 # reasons current: when one of these is resolved, delete the entry.
-KNOWN_DIVERGENCE = {
-    "BcsvLayout.cs": {
-        # OPEN — see ToDo.md. NativeMethods.cs already declares both entry
-        # points, so the NuGet wrapper is a half-finished port, not a
-        # deliberate omission.
-        "public int RowDataSize => Keep((int)NativeMethods.bcsv_layout_row_data_size(Handle));",
-        "public int ColumnCountByType(ColumnType type) => Keep((int)NativeMethods.bcsv_layout_column_count_by_type(Handle, type));",
-        # Unity-only convenience aliases; the NuGet names are the canonical ones.
-        "public ColumnType GetColumnType(int index) => ColumnType(index);",
-        "public int GetColumnIndex(string name) => ColumnIndex(name);",
-        "public string GetColumnName(int index) => ColumnName(index);",
-    },
-    "BcsvWriter.cs": {
-        # OPEN — see ToDo.md. Unity throws a clear ArgumentNullException; the
-        # NuGet copy passes null through to the native call.
-        "if (layout == null) throw new ArgumentNullException(nameof(layout));",
-        # Equivalent: Unity extracted the marshalling into BcsvNative's
-        # FilenameHelper, NuGet inlines it. Same native call either way.
-        "public string Filename => FilenameHelper.GetWriterFilename(_handle);",
-        "public string Filename {", "get {",
-        "var ptr = NativeMethods.bcsv_writer_filename(_handle);",
-        "return ptr == IntPtr.Zero ? null : NativeMethods.PtrToStringAuto(ptr);",
-        "}",
-    },
-    "BcsvReader.cs": {
-        # Equivalent, as above.
-        "public string Filename => FilenameHelper.GetReaderFilename(_handle);",
-        "public string Filename {", "get {",
-        "var ptr = NativeMethods.bcsv_reader_filename(_handle);",
-        "return ptr == IntPtr.Zero ? null : NativeMethods.PtrToStringAuto(ptr);",
-        "}",
-    },
-    "BcsvMetadata.cs": {
-        # IReadOnlyDictionary<,> is not in the denullable list because the
-        # generic argument list contains a comma; the annotation is the only
-        # difference on these two signatures.
-        "public static IReadOnlyDictionary<string, string>? ReadCompanion( string bcsvPath, long expectedRows = -1) => ReadCompanion(bcsvPath, expectedRows, verifyDigest: true);",
-        "public static IReadOnlyDictionary<string, string> ReadCompanion( string bcsvPath, long expectedRows = -1) => ReadCompanion(bcsvPath, expectedRows, verifyDigest: true);",
-        "public static IReadOnlyDictionary<string, string>? ReadCompanion( string bcsvPath, long expectedRows, bool verifyDigest) {",
-        "public static IReadOnlyDictionary<string, string> ReadCompanion( string bcsvPath, long expectedRows, bool verifyDigest) {",
-    },
-}
+KNOWN_DIVERGENCE: dict[str, set[str]] = {}
 
 
 # Differences forced by the Unity runtime rather than by drift. Unity compiles
@@ -177,8 +150,9 @@ KNOWN_DIVERGENCE = {
 # Normalising these keeps the gate on behaviour. Value-type nullables (long?,
 # int?) are NOT stripped — those are real and present on both sides.
 NULLABLE_REF_RE = re.compile(
-    r"\b(object|string|BcsvLayout|BcsvRow|BcsvReader|BcsvWriter|ColumnData"
-    r"|Dictionary<[^<>]*>|List<[^<>]*>|KeyValuePair<[^<>]*>)\?"
+    r"\b(object|string|int\[\]|BcsvLayout|BcsvRow|BcsvReader|BcsvWriter|ColumnData"
+    r"|BcsvMetadata|BcsvConvertOptions|IReadOnlyDictionary<[^<>]*>|Dictionary<[^<>]*>|List<[^<>]*>"
+    r"|KeyValuePair<[^<>]*>)\?"
 )
 
 
@@ -257,6 +231,35 @@ def check_pinvoke(verbose: bool) -> list[str]:
     return problems
 
 
+def enum_members(path: Path, pattern: str, prefix: str = "") -> dict[str, int]:
+    """Members of the enum whose body `pattern` captures, spelled alike for C and C#."""
+    match = re.search(pattern, strip_comments(path.read_text(encoding="utf-8")))
+    if not match:
+        return {}
+    members = {}
+    for name, value, shift in re.findall(r"(\w+)\s*=\s*(\d+)(?:\s*<<\s*(\d+))?", match.group(1)):
+        name = name.removeprefix(prefix).replace("_", "").lower()
+        members["zeroorderhold" if name == "zoh" else name] = int(value) << int(shift or 0)
+    return members
+
+
+def check_enums(verbose: bool) -> list[str]:
+    problems = []
+    for name, (c_name, prefix, cs_prefix) in ENUMS.items():
+        expected = enum_members(C_HEADER, r"typedef enum BCSV_ENUM_INT\s*\{([^}]*)\}\s*" + c_name + ";", prefix)
+        if not expected:
+            problems.append(f"enum {c_name} not found in {C_HEADER.name}")
+        for path in (NUGET_DIR / f"{name}.cs", UNITY_PINVOKE):
+            actual = enum_members(path, rf"\benum {name}\s*\{{([^}}]*)\}}", cs_prefix)
+            if actual != expected:
+                differing = sorted(k for k, _ in expected.items() ^ actual.items())
+                problems.append(f"enum {name} in {path.relative_to(REPO_ROOT)} differs from {c_name}: "
+                                + ", ".join(dict.fromkeys(differing)))
+        if verbose:
+            print(f"Enum {name}: {len(expected)} members")
+    return problems
+
+
 def check_bodies(verbose: bool, show_diff: bool) -> list[str]:
     nuget_files = {p.name for p in NUGET_DIR.glob("*.cs")}
     unity_files = {p.name for p in UNITY_DIR.glob("*.cs")}
@@ -310,14 +313,16 @@ def main() -> int:
                         help="print the drifting lines for each mismatched file")
     args = parser.parse_args()
 
-    problems = check_pinvoke(args.verbose) + check_bodies(args.verbose, args.diff)
+    problems = (check_pinvoke(args.verbose) + check_enums(args.verbose)
+                + check_bodies(args.verbose, args.diff))
 
     if problems:
         print("\nC# binding drift detected:", file=sys.stderr)
         for p in problems:
             print(f"  - {p}", file=sys.stderr)
-        print("\nThe NuGet and Unity bindings are the same code in two namespaces. "
-              "Apply the change to both, then re-run.", file=sys.stderr)
+        print("\nThe NuGet and Unity bindings are the same code in two namespaces, "
+              "their enums those of the C API. Apply the change everywhere, then re-run.",
+              file=sys.stderr)
         return 1
 
     print("C# binding parity OK")

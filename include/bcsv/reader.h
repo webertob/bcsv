@@ -19,6 +19,7 @@
 #include "row.h"
 #include "codec_row/row_codec_dispatch.h"
 #include "file_header.h"
+#include "metadata.h"
 #include "codec_file/file_codec_dispatch.h"
 #include "file_footer.h"
 
@@ -39,6 +40,8 @@ namespace bcsv {
         std::string             err_msg_;                // last error message description
 
         FileHeader              file_header_;            // file header for accessing flags and metadata
+        FileFooter              file_footer_;            // empty if there is no valid one; the packet index only in ReaderDirectAccess
+        bool                    has_footer_ = false;     // a valid footer was found in the file
         FilePath                file_path_;              // points to the input file
         std::ifstream           stream_;                // input file binary stream
 
@@ -46,7 +49,7 @@ namespace bcsv {
         FileCodecDispatch       file_codec_;             // Runtime-selected file codec
 
         // Global row tracking
-        RowCodeDisptch          row_codec_;      // Runtime codec dispatch (Item 11 Phase 7)
+        RowCodeDisptch          row_codec_;      // Runtime codec dispatch
         size_t                  row_pos_;                // postion of current row in file (0-based row counter)
         RowType                 row_;                   // current row, decoded data
         bool                    position_moved_ = false; // ReaderDirectAccess::read() took the stream elsewhere: readNext() cannot go on
@@ -63,12 +66,21 @@ namespace bcsv {
         FileFlags               fileFlags() const               { return file_header_.getFlags(); }
         const FileHeader&       fileHeader() const              { return file_header_; }
         const FilePath&         filePath() const            { return file_path_; }
+        /// Whether the file ends with a valid footer. Interrupted files (the writer never reached close())
+        /// and stream files have none, and are read like any other: rows can be missing at their end. A damaged footer counts as none.
+        bool                    hasFooter() const           { return has_footer_; }
+        /// The metadata in the header and in the footer, with the reserved keys ("bcsv.") for
+        /// column attributes and provenance. Empty when no file is open.
+        const Metadata&         headerMetadata() const      { return file_header_.metadata(); }
+        const Metadata&         footerMetadata() const      { return file_footer_.metadata(); }
+        /// The user's pairs of both, without the reserved keys.
+        Metadata                metadata() const            { return Metadata::userPairs(headerMetadata(), footerMetadata()); }
         const LayoutType&       layout() const              { return row_.layout(); }
         const std::string&      getErrorMsg() const         { return err_msg_; }
         
         bool                    isOpen() const              { return stream_.is_open(); }
-        /// An interrupted file (its writer never reached close(): no footer, and
-        /// the last packet or row may be cut) opens and is read like any other.
+        /// An interrupted file (no footer, and the last packet or row may be cut) opens and is
+        /// read like any other. hasFooter() tells the difference.
         bool                    open(const FilePath& filepath);
         /// False at the end of the file (no error message), also if the file is
         /// interrupted: behind its last complete row. False with an error
@@ -81,6 +93,8 @@ namespace bcsv {
         size_t                  rowPos() const              { return row_pos_; } // sequential: rows consumed (1 after first row); direct: 0-based index of last read()
         
     protected:
+        bool                    openFile(const FilePath& filepath);   // open() that keeps the packet index
+        void                    release();                            // back to the state without a file
         bool                    readFileHeader();
         // Out of line: rare, and not in the way of the row-by-row path.
         BCSV_NOINLINE void      endOfData();
@@ -94,7 +108,7 @@ namespace bcsv {
      * @brief Class for direct access reading of BCSV binary files
      *
      * Provides O(log P) random access to any row by index (P = number of packets).
-     * Both compressed (LZ4) and uncompressed codecs cache the entire target
+     * Both compressed and uncompressed codecs cache the entire target
      * packet in memory.  Subsequent reads within the same packet are O(1)
      * vector-index lookups.  Cross-packet seeks load only the target packet.
      *
@@ -108,7 +122,7 @@ namespace bcsv {
         using FilePath          = std::filesystem::path;
         using RowCodeDisptch    = RowCodecDispatch<LayoutType>;
 
-        FileFooter  file_footer_;
+        using Base::file_footer_;
 
         // ── Packet cache ────────────────────────────────────────────────
         // When a new packet is needed, the entire packet is read via the
@@ -128,7 +142,7 @@ namespace bcsv {
         // Row codec for direct-access deserialization (separate from sequential)
         RowCodeDisptch                  da_row_codec_;
 
-        // ── Watermark decode position (LIB-1 fix) ───────────────────────
+        // ── Watermark decode position ───────────────────────
         // For stateful codecs (ZoH/Delta), tracks the last row within the
         // cached packet that has been fed through the codec sequentially.
         // Forward reads continue from the watermark; backward reads reset.
@@ -151,9 +165,7 @@ namespace bcsv {
         const FileFooter& fileFooter()const { return file_footer_; }
 
     protected:
-        void    buildFileFooter();
-        bool    indexInterruptedFile();
-        bool    countCutPacketRows(uint64_t packetOffset, uint64_t firstPacketOffset, uint64_t& rows);
+        bool    buildFileFooter();
         bool    buildMissingIndex();
         bool    loadPacket(size_t packetIdx);
         bool    deserializeCachedRow(size_t rowInPacket, size_t index);

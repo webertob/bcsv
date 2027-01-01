@@ -104,7 +104,7 @@ class TestColumnarAndArrowDefaults(_TempDirCase):
                 "val": pa.array([float(i) for i in range(100)], pa.float64()),
             }
         )
-        pybcsv.write_from_arrow(p, table)
+        pybcsv.write_from_arrow(table, p)
         self.assertEqual(_level_of(p), DEFAULT)
 
 
@@ -121,8 +121,9 @@ class TestPandasAndPolarsDefaults(_TempDirCase):
     def test_write_polars_default(self):
         try:
             import polars as pl
+            import pyarrow  # noqa: F401
         except ImportError:
-            self.skipTest("polars not installed")
+            self.skipTest("polars or pyarrow not installed")
         p = self.path("pl.bcsv")
         pybcsv.write_polars(pl.DataFrame({"id": list(range(100))}), p)
         self.assertEqual(_level_of(p), DEFAULT)
@@ -155,8 +156,7 @@ class TestParquetEntryPointsAgree(_TempDirCase):
     def test_parquet_to_bcsv_api_default(self):
         out = self.path("api.bcsv")
         pybcsv.parquet_to_bcsv(
-            self._src_parquet(), out, force=True, metadata2json=False,
-            source_hash=False, bcsv_hash=False,
+            self._src_parquet(), out, force=True,
         )
         self.assertEqual(_level_of(out), DEFAULT)
 
@@ -164,13 +164,12 @@ class TestParquetEntryPointsAgree(_TempDirCase):
         src = self._src_parquet()
         api, cli = self.path("api.bcsv"), self.path("cli.bcsv")
         pybcsv.parquet_to_bcsv(
-            src, api, force=True, metadata2json=False, source_hash=False,
-            bcsv_hash=False,
+            src, api, force=True,
         )
         result = subprocess.run(
             [sys.executable, "-c",
              "from pybcsv.parquet_utils import parquet2bcsv_cli; parquet2bcsv_cli()",
-             src, "-o", cli, "-f", "--no-metadata2json"],
+             src, "-o", cli, "-f"],
             capture_output=True, text=True, encoding="utf-8",
         )
         self.assertEqual(result.returncode, 0, result.stderr)

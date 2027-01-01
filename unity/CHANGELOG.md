@@ -6,7 +6,45 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
-## [1.5.28] - unreleased
+## [1.6.0] - 2027-01-01
+
+How to upgrade: the
+[migration guide](https://github.com/webertob/bcsv/blob/master/docs/MIGRATION_1.6.md).
+The files that 1.6 writes cannot be read by 1.5.
+
+### Changed
+
+- **Breaking:** `ReadNext()`, `ReadBatch()` and `foreach` on `BcsvReader`,
+  `BcsvSampler` and `BcsvCsvReader` throw `BcsvException` when a row or packet
+  cannot be read, where they ended like the end of the file. Calls on a disposed
+  reader or sampler throw.
+- **Breaking:** the rows of readers are read-only; their setters and `Clear()`
+  throw `InvalidOperationException`.
+
+### Added
+
+- Metadata: `BcsvMetadata`, `BcsvJson`, `BcsvReader.Metadata` / `HeaderMetadata` /
+  `FooterMetadata`, `BcsvWriter.SetMetadata()`, `SetFooterMetadata()`,
+  `CopyMetadata()`, `BcsvRecorder.Metadata` / `FooterMetadata`.
+- `BcsvReader.HasFooter` and `CreationTime`, `BcsvWriter.SetCreationTime()`.
+- `BcsvFile.Convert()`: other codecs or metadata, downgrade to 1.5.
+- Row codec `"delta_sparse"`, `FileFlags.ZstdCompress`, column types `Float16`,
+  `Float8E4M3`, `Float8E5M2`.
+- `BcsvCsvReader.ParseErrorCount`.
+- A creation time for conversions (`BcsvConvertOptions.CreationTime`) and
+  `BcsvColumns.WriteColumns(creationTime:)`, so that equal data can give equal
+  files.
+
+### Removed
+
+- `BcsvMetadata.ReadCompanion`, `CompanionSuffix` and `CompanionPath`. Import
+  `.meta.json` files once with pybcsv (`bcsv-import-companion`).
+
+### Fixed
+
+- The fixes of 1.5.28 below.
+
+## [1.5.28] - 2027-01-01
 
 ### Fixed
 

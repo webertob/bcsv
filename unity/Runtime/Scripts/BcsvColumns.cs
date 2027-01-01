@@ -109,11 +109,17 @@ namespace BCSV
             }
         }
 
-        /// <summary>Write column arrays to a BCSV file.</summary>
+        /// <summary>The signature of 1.5, kept for assemblies built against it.</summary>
+        public static void WriteColumns(string filename, BcsvLayout layout,
+            IDictionary<int, Array> columns, int rowCount,
+            string rowCodec, int compression, FileFlags flags, bool overwrite) =>
+            WriteColumns(filename, layout, columns, rowCount, rowCodec, compression, flags, overwrite, null);
+
+        /// <summary>Write column arrays to a BCSV file. creationTime as for SetCreationTime; null: now.</summary>
         public static void WriteColumns(string filename, BcsvLayout layout,
             IDictionary<int, Array> columns, int rowCount,
             string rowCodec = "delta", int compression = BcsvDefaults.CompressionLevel,
-            FileFlags flags = FileFlags.BatchCompress, bool overwrite = false)
+            FileFlags flags = FileFlags.BatchCompress, bool overwrite = false, long? creationTime = null)
         {
             int numCols = layout.ColumnCount;
             var types = new ColumnType[numCols];
@@ -125,6 +131,7 @@ namespace BCSV
             }
 
             using var writer = new BcsvWriter(layout, rowCodec);
+            if (creationTime is long time) writer.SetCreationTime(time);
             writer.Open(filename, overwrite: overwrite, compression: compression, flags: flags);
 
             var gcHandles = new GCHandle[numCols];
@@ -196,8 +203,8 @@ namespace BCSV
         internal static Array AllocateTypedArray(ColumnType type, int length) => type switch
         {
             ColumnType.Bool   => new bool[length],
-            ColumnType.UInt8  => new byte[length],
-            ColumnType.UInt16 => new ushort[length],
+            ColumnType.UInt8  or ColumnType.Float8E4M3 or ColumnType.Float8E5M2 => new byte[length],
+            ColumnType.UInt16 or ColumnType.Float16 => new ushort[length],
             ColumnType.UInt32 => new uint[length],
             ColumnType.UInt64 => new ulong[length],
             ColumnType.Int8   => new sbyte[length],
@@ -266,7 +273,10 @@ namespace BCSV
         public ColumnType GetColumnType(int index) => _types[index];
         public string GetColumnName(int index) => _names[index];
 
-        /// <summary>Get a numeric column as a typed array.</summary>
+        /// <summary>
+        /// Get a numeric column as a typed array. Float16 columns are ushort[] and Float8 columns byte[],
+        /// with the raw bits of the values.
+        /// </summary>
         public T[] GetColumn<T>(int index) where T : unmanaged
         {
             if (_types[index] == ColumnType.String)

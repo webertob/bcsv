@@ -34,8 +34,9 @@
 #include "file_codec_packet001.h"
 #include "file_codec_packet_lz4_001.h"
 #ifdef BCSV_HAS_BATCH_CODEC
-#include "file_codec_packet_lz4_batch001.h"
+#include "file_codec_packet_batch001.h"
 #endif
+#include "../block_codec.hpp"
 #include "../definitions.h"
 #include "../byte_buffer.h"
 
@@ -49,6 +50,21 @@
 
 namespace bcsv {
 
+namespace detail {
+    /// Why this build has no codec @p id (see the CMake options); nullptr if it has.
+    inline constexpr const char* missingFileCodec(FileCodecId id) noexcept {
+#ifndef BCSV_HAS_BATCH_CODEC
+        if (id == FileCodecId::PACKET_LZ4_BATCH_001)
+            return "PACKET_LZ4_BATCH_001 requires BCSV_HAS_BATCH_CODEC (CMake: BCSV_ENABLE_BATCH_CODEC=ON)";
+#endif
+#if !defined(BCSV_HAS_BATCH_CODEC) || !defined(BCSV_HAS_ZSTD)
+        if (id == FileCodecId::PACKET_ZSTD_BATCH_001) return NO_ZSTD_IN_BUILD;
+#endif
+        (void)id;
+        return nullptr;
+    }
+}
+
 class FileCodecDispatch {
 public:
     // ── Function pointer types ──────────────────────────────────────────
@@ -56,7 +72,7 @@ public:
     using SetupReadFn            = void (*)(void* ctx, std::istream& is, const FileHeader& header);
     using BeginWriteFn           = bool (*)(void* ctx, std::ostream& os, uint64_t rowCnt);
     using WriteRowFn             = void (*)(void* ctx, std::ostream& os, std::span<const std::byte> rowData);
-    using FinalizeFn             = void (*)(void* ctx, std::ostream& os, uint64_t totalRows);
+    using FinalizeFn             = void (*)(void* ctx, std::ostream& os, uint64_t totalRows, const ByteBuffer& footerSection);
     using WriteBufferFn          = ByteBuffer& (*)(void* ctx);
     using ReadRowFn              = std::span<const std::byte> (*)(void* ctx, std::istream& is);
     using ReadGoodFn             = bool (*)(const void* ctx, std::istream& is);
@@ -93,9 +109,10 @@ public:
 
     // ── Setup ───────────────────────────────────────────────────────────
 
-    /// Select and construct a concrete file codec by ID.
+    /// Select and construct a concrete file codec by ID. Throws if this build does not have it.
     void setup(FileCodecId id) {
         destroy();
+        if (const char* reason = detail::missingFileCodec(id)) throw std::logic_error(reason);
         codec_id_ = id;
 
         switch (id) {
@@ -112,23 +129,18 @@ public:
                 constructCodec<FileCodecPacketLZ4001>();
                 break;
             case FileCodecId::PACKET_LZ4_BATCH_001:
+            case FileCodecId::PACKET_ZSTD_BATCH_001:   // the header flag tells the codec
 #ifdef BCSV_HAS_BATCH_CODEC
-                constructCodec<FileCodecPacketLZ4Batch001>();
-#else
-                throw std::logic_error(
-                    "FileCodecDispatch::setup: PACKET_LZ4_BATCH_001 requires "
-                    "BCSV_HAS_BATCH_CODEC (CMake: BCSV_ENABLE_BATCH_CODEC=ON)");
+                constructCodec<FileCodecPacketBatch001>();
 #endif
                 break;
-            default:
-                throw std::logic_error(
-                    "FileCodecDispatch::setup: unsupported FileCodecId");
         }
+        if (!ctx_) throw std::logic_error("FileCodecDispatch::setup: unsupported FileCodecId");
     }
 
     /// Convenience: resolve codec from header fields, then construct.
-    void select(uint8_t fileMinor, uint8_t compressionLevel, FileFlags flags) {
-        setup(resolveFileCodecId(fileMinor, compressionLevel, flags));
+    void select(uint8_t compressionLevel, FileFlags flags) {
+        setup(resolveFileCodecId(compressionLevel, flags));
     }
 
     void destroy() noexcept {
@@ -161,9 +173,9 @@ public:
         write_row_fn_(ctx_, os, rowData);
     }
 
-    void finalize(std::ostream& os, uint64_t totalRows) {
+    void finalize(std::ostream& os, uint64_t totalRows, const ByteBuffer& footerSection = {}) {
         assert(ctx_ && finalize_fn_);
-        finalize_fn_(ctx_, os, totalRows);
+        finalize_fn_(ctx_, os, totalRows, footerSection);
     }
 
     ByteBuffer& writeBuffer() {
@@ -243,9 +255,6 @@ public:
         assert(ctx_ && flush_packet_async_fn_);
         return flush_packet_async_fn_(ctx_, os, rowCnt);
     }
-
-    /// True if this codec supports seekToPacket() (packet-based codecs only).
-    bool supportsSeek() const noexcept { return seek_to_packet_fn_ != nullptr; }
 
     // ── Queries ─────────────────────────────────────────────────────────
 
@@ -339,8 +348,8 @@ private:
         write_row_fn_ = [](void* ctx, std::ostream& os, std::span<const std::byte> d) {
             static_cast<ConcreteCodec*>(ctx)->writeRow(os, d);
         };
-        finalize_fn_ = [](void* ctx, std::ostream& os, uint64_t t) {
-            static_cast<ConcreteCodec*>(ctx)->finalize(os, t);
+        finalize_fn_ = [](void* ctx, std::ostream& os, uint64_t t, const ByteBuffer& f) {
+            static_cast<ConcreteCodec*>(ctx)->finalize(os, t, f);
         };
         write_buffer_fn_ = [](void* ctx) -> ByteBuffer& {
             return static_cast<ConcreteCodec*>(ctx)->writeBuffer();

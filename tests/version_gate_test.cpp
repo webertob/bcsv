@@ -17,17 +17,18 @@
  *          minor is <= its own and refuses anything newer.
  * Rule C — patch is compatible in both directions.
  *
- * Until now these rules lived only in `Reader::readFileHeader()` and in prose,
- * which is thin cover for the guarantee they actually carry: a MINOR may add a
- * new header section (item E12's in-format metadata, say) *because* every
- * reader built before the bump refuses the file outright, instead of parsing
- * the familiar prefix and then reading packets from an offset the new section
- * has moved.  The gate is the reason that is safe, so it is tested here.
+ * A MINOR may add a header section *because* every reader built before the bump
+ * refuses the file outright, instead of parsing the familiar prefix and then
+ * reading packets from an offset the new section has moved.  The gate is the
+ * reason that is safe, so it is tested here.
+ *
+ * Files start with the magic BCS1 since 1.6, before with BCSV; magic and version
+ * must fit together. asFileOf1_5() makes a file of 1.5 from one without 1.6 features.
  *
  * The version fields sit at fixed offsets in the 24-byte header
  * (12 = major, 13 = minor, 14 = patch), so each case writes a real file and
- * patches one byte — no checksum covers the header, and the footer's offsets
- * are unaffected because the header's size does not change.
+ * patches one byte. The checksum at the end of the header is only looked at
+ * after all of this, and is made right where the file must be read.
  */
 
 #include <gtest/gtest.h>
@@ -40,11 +41,14 @@
 #include <string>
 #include <utility>
 #include "test_temp_utils.h"
+#include "v16/support/header_bytes.hpp"
 
 namespace {
 
 namespace fs = std::filesystem;
 
+constexpr std::streamoff kMagicEnd    = 3;    // '1' in BCS1, 'V' in BCSV
+constexpr std::streamoff kFlagsOffset = 16;
 constexpr std::streamoff kMajorOffset = 12;
 constexpr std::streamoff kMinorOffset = 13;
 constexpr std::streamoff kPatchOffset = 14;
@@ -88,6 +92,28 @@ protected:
         ASSERT_TRUE(f.good());
     }
 
+    static void makeFileOf1_5(const fs::path& path) {
+        bcsv_test::corrupt::writeFile(path, bcsv_test::asFileOf1_5(bcsv_test::corrupt::readFile(path)));
+    }
+
+    static void repairHeaderChecksum(const fs::path& path) {
+        bcsv_test::corrupt::writeFile(path, bcsv_test::withHeaderChecksum(bcsv_test::corrupt::readFile(path)));
+    }
+
+    static uint16_t storedFlags(const fs::path& path) {
+        uint16_t flags = 0;
+        std::ifstream f(path, std::ios::binary);
+        f.seekg(kFlagsOffset);
+        f.read(reinterpret_cast<char*>(&flags), sizeof(flags));
+        EXPECT_TRUE(f.good());
+        return flags;
+    }
+
+    static void storeFlags(const fs::path& path, uint16_t flags) {
+        patchByte(path, kFlagsOffset, static_cast<uint8_t>(flags & 0xFF));
+        patchByte(path, kFlagsOffset + 1, static_cast<uint8_t>(flags >> 8));
+    }
+
     /// Open and read both rows back, asserting the payload survived.
     static void expectReadsBack(const fs::path& path) {
         bcsv::Reader<bcsv::Layout> reader;
@@ -101,12 +127,15 @@ protected:
         reader.close();
     }
 
-    static void expectRefusedAsIncompatible(const fs::path& path) {
+    static void expectRefused(const fs::path& path, const std::string& reason) {
         bcsv::Reader<bcsv::Layout> reader;
         EXPECT_FALSE(reader.open(path));
-        EXPECT_NE(reader.getErrorMsg().find("Incompatible file version"),
-                  std::string::npos)
+        EXPECT_NE(reader.getErrorMsg().find(reason), std::string::npos)
             << "unexpected error: " << reader.getErrorMsg();
+    }
+
+    static void expectRefusedAsIncompatible(const fs::path& path) {
+        expectRefused(path, "Incompatible file version");
     }
 
     fs::path dir_;
@@ -121,58 +150,54 @@ TEST_F(VersionGateTest, NewerMinorIsRefused) {
     expectRefusedAsIncompatible(path);
 }
 
-// The E12 scenario in full: a future minor that carries an as-yet-unknown
-// feature bit *and* (by implication) a header section this reader does not
-// know how to skip.  The version gate must fire on the version alone, before
-// the unknown flag can steer codec selection or the moved packet stream can be
-// misparsed.
-TEST_F(VersionGateTest, NewerMinorWithUnknownFlagBitIsRefused) {
-    fs::path path = writeFile("newer_minor_flag.bcsv");
-    {
-        std::fstream f(path, std::ios::in | std::ios::out | std::ios::binary);
-        ASSERT_TRUE(f.is_open());
-        uint16_t flags = 0;
-        f.seekg(16);
-        f.read(reinterpret_cast<char*>(&flags), sizeof(flags));
-        flags |= 0x0020;  // bit 5: reserved today, hypothetical metadata bit
-        f.seekp(16);
-        f.write(reinterpret_cast<const char*>(&flags), sizeof(flags));
-        ASSERT_TRUE(f.good());
+// Bits 5-15 mean nothing in a file of 1.5, whose writers up to 1.5.26 stored whatever
+// the caller passed; in a file of 1.6 an unknown bit is damage.
+TEST_F(VersionGateTest, UnknownFlagBitsAreIgnoredIn1_5AndRefusedIn1_6) {
+    fs::path path = writeFile("unknown_flag.bcsv");
+    const uint16_t good = storedFlags(path);
+    for (int bit = 9; bit < 16; ++bit) {   // registry_test.cpp: every combination of the known ones
+        storeFlags(path, static_cast<uint16_t>(good | (1u << bit)));
+        expectRefused(path, "unknown bits");
     }
-    patchByte(path, kMinorOffset, static_cast<uint8_t>(bcsv::version::MINOR + 1));
-    expectRefusedAsIncompatible(path);
+
+    path = writeFile("unknown_flag.bcsv");
+    makeFileOf1_5(path);
+    storeFlags(path, static_cast<uint16_t>(good | 0xFFE0));
+    expectReadsBack(path);
+    bcsv::Reader<bcsv::Layout> reader;
+    ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+    EXPECT_EQ(static_cast<uint16_t>(reader.fileFlags()), good);
 }
 
-// The boundary of the guarantee, pinned deliberately: an unknown FileFlags bit
-// on its own is NOT a gate.  `readFromBinary` validates magic, packet size,
-// column count, column types and name lengths — not the flags — so a file that
-// sets a reserved bit without bumping the minor is accepted and read as if the
-// bit were absent.  Anyone adding a feature bit must bump version::MINOR with
-// it; this test fails loudly if flag validation is ever added instead, which
-// would make the same file refused rather than silently accepted.
-TEST_F(VersionGateTest, UnknownFlagBitAloneIsNotAGate) {
-    fs::path path = writeFile("unknown_flag.bcsv");
-    {
-        std::fstream f(path, std::ios::in | std::ios::out | std::ios::binary);
-        ASSERT_TRUE(f.is_open());
-        uint16_t flags = 0;
-        f.seekg(16);
-        f.read(reinterpret_cast<char*>(&flags), sizeof(flags));
-        flags |= 0x0020;
-        f.seekp(16);
-        f.write(reinterpret_cast<const char*>(&flags), sizeof(flags));
-        ASSERT_TRUE(f.good());
-    }
+TEST_F(VersionGateTest, TwoRowCodecs) {
+    fs::path path = writeFile("two_codecs.bcsv");
+    const auto addZeroOrderHold = [&] { storeFlags(path, static_cast<uint16_t>(storedFlags(path) | 0x0001)); };
+    addZeroOrderHold();   // DELTA_ENCODING is set already
+    expectRefused(path, "more than one row codec");
+    path = writeFile("two_codecs.bcsv");
+    makeFileOf1_5(path);
+    addZeroOrderHold();   // there DELTA_ENCODING wins
     expectReadsBack(path);
 }
 
 TEST_F(VersionGateTest, OlderMinorIsAccepted) {
-    if (bcsv::version::MINOR == 0) {
-        GTEST_SKIP() << "no older minor to stamp within this major";
-    }
     fs::path path = writeFile("older_minor.bcsv");
-    patchByte(path, kMinorOffset, static_cast<uint8_t>(bcsv::version::MINOR - 1));
+    makeFileOf1_5(path);
     expectReadsBack(path);
+}
+
+TEST_F(VersionGateTest, MagicAndVersionMustFit) {
+    fs::path path = writeFile("magic.bcsv");
+    EXPECT_EQ(bcsv_test::corrupt::loadLE(bcsv_test::corrupt::readFile(path), 0, 4), bcsv::BCSV_MAGIC_1_6);
+    struct Case { char magicEnd; int major, minor; const char* version; };
+    for (const Case& c : {Case{'1', 1, 5, "1.5"}, Case{'1', 1, 0, "1.0"}, Case{'1', 0, 9, "0.9"},
+                          Case{'V', 1, 6, "1.6"}, Case{'V', 1, 7, "1.7"}, Case{'V', 2, 0, "2.0"}, Case{'V', 0, 9, "0.9"}}) {
+        patchByte(path, kMagicEnd, static_cast<uint8_t>(c.magicEnd));
+        patchByte(path, kMajorOffset, static_cast<uint8_t>(c.major));
+        patchByte(path, kMinorOffset, static_cast<uint8_t>(c.minor));
+        expectRefused(path, std::string("Damaged BCSV header: the magic number BCS") + c.magicEnd +
+                                " does not fit version " + c.version);
+    }
 }
 
 // ── The gate comes before everything whose meaning may have changed ─────────
@@ -207,20 +232,16 @@ void expectAllReadersNameVersion(const fs::path& path, const std::string& versio
 TEST_F(VersionGateTest, NewerFileIsRefusedWhateverFollowsTheVersion) {
     const std::string next = std::to_string(bcsv::version::MAJOR) + "." +
                              std::to_string(bcsv::version::MINOR + 1);
-    for (bool newMagic : {false, true}) {
-        SCOPED_TRACE(newMagic ? "magic BCS1" : "magic BCSV");
-        fs::path path = writeFile("newer.bcsv");
-        patchByte(path, kMinorOffset, static_cast<uint8_t>(bcsv::version::MINOR + 1));
-        patchByte(path, kPatchOffset, 0);
-        if (newMagic) patchByte(path, 3, '1');
-        expectAllReadersNameVersion(path, next, "upgrade bcsv to " + next + " or later");
+    fs::path path = writeFile("newer.bcsv");
+    patchByte(path, kMinorOffset, static_cast<uint8_t>(bcsv::version::MINOR + 1));
+    patchByte(path, kPatchOffset, 0);
+    expectAllReadersNameVersion(path, next, "upgrade bcsv to " + next + " or later");
 
-        // Nothing behind the version may be interpreted, nor even be there.
-        for (std::streamoff at = 15; at < 40; ++at) patchByte(path, at, 0xFF);
-        expectAllReadersNameVersion(path, next, "upgrade bcsv");
-        fs::resize_file(path, 24);
-        expectAllReadersNameVersion(path, next, "upgrade bcsv");
-    }
+    // Nothing behind the version may be interpreted, nor even be there.
+    for (std::streamoff at = 15; at < 40; ++at) patchByte(path, at, 0xFF);
+    expectAllReadersNameVersion(path, next, "upgrade bcsv");
+    fs::resize_file(path, 24);
+    expectAllReadersNameVersion(path, next, "upgrade bcsv");
 }
 
 TEST_F(VersionGateTest, OtherMajorSaysWhichVersionToUse) {
@@ -228,22 +249,12 @@ TEST_F(VersionGateTest, OtherMajorSaysWhichVersionToUse) {
     patchByte(path, kMajorOffset, 2);
     patchByte(path, kMinorOffset, 0);
     expectAllReadersNameVersion(path, "2.0", "upgrade bcsv to 2.0 or later");
-    patchByte(path, kMajorOffset, 0);
-    patchByte(path, kMinorOffset, 9);
-    expectAllReadersNameVersion(path, "0.9", "use bcsv 0.x");
-}
-
-// The new magic decides alone: damaged version bytes do not open the file.
-TEST_F(VersionGateTest, NewMagicWithAnOldVersionIsRefused) {
-    ASSERT_EQ(bcsv::detail::BCSV_MAGIC_1_6, 0x31534342u);
-    fs::path path = writeFile("magic.bcsv");
-    patchByte(path, 3, '1');
-    expectRefusedAsIncompatible(path);
 }
 
 // The fixed header of releases 1.0 to 1.2 had no creation time. 1.5.26 took the
 // column count for a part of it: such a file opened with a wrong layout and no
-// rows, or gave errors like "Invalid column type (99)".
+// rows, or gave errors like "Invalid column type (99)". Files of 1.2 are read
+// (golden_legacy_test.cpp, v16/legacy_header_test.cpp), unless they are damaged.
 TEST_F(VersionGateTest, ShortHeaderOfTheFirstReleasesIsRefused) {
     const auto bytes = [](std::initializer_list<int> list) {
         std::string s;
@@ -254,10 +265,10 @@ TEST_F(VersionGateTest, ShortHeaderOfTheFirstReleasesIsRefused) {
         // 1.0.0: version, level, flags, 7 columns, their types (the first UINT8), name lengths
         bytes({'B','C','S','V', 1,0,1,0, 1,0, 7,0, 1,0,9,0, 7,0,2,0, 0x0b,0,9,0}),
         bytes({'B','C','S','V', 0,0,0,0, 1,0, 24,0, 1,0,2,0, 3,0,4,0, 5,0,6,0}),       // built without git
-        // 1.2.0: the packet size follows the column count
+        // 1.2.0: the packet size follows the column count. The names are damaged.
         bytes({'B','C','S','V', 1,3,0,1, 5,0, 24,0, 0,0,1,0, 0,1,2,3, 4,5,6,7}),
-        // One column, no rows: shorter than today's fixed header
-        bytes({'B','C','S','V', 1,3,0,0, 4,0, 1,0, 0,0,1,0, 8,1,0,'a'}).substr(0, 20),
+        // The same with one column: cut inside the name, shorter than today's fixed header
+        bytes({'B','C','S','V', 1,3,0,0, 4,0, 1,0, 0,0,1,0, 8,2,0,'a'}).substr(0, 20),
     };
     for (const std::string& content : files) {
         const fs::path path = dir_ / "old.bcsv";
@@ -266,7 +277,7 @@ TEST_F(VersionGateTest, ShortHeaderOfTheFirstReleasesIsRefused) {
             ReaderT reader;
             EXPECT_FALSE(reader.open(path));
             const std::string& msg = reader.getErrorMsg();
-            EXPECT_EQ(msg.rfind("Error: Incompatible file version: the file was written by a bcsv release from 1.0 to 1.2.", 0), 0u) << msg;
+            EXPECT_EQ(msg.rfind("Error: Incompatible file version: the file was written by bcsv 1.0 or 1.1,", 0), 0u) << msg;
             EXPECT_NE(msg.find("not supported"), std::string::npos) << msg;
         };
         check.operator()<bcsv::Reader<bcsv::Layout>>();
@@ -279,6 +290,7 @@ TEST_F(VersionGateTest, ShortHeaderOfTheFirstReleasesIsRefused) {
 // whatever the creation time.
 TEST_F(VersionGateTest, TodaysHeaderStampedAsAnOldVersionIsRead) {
     fs::path path = writeFile("stamped.bcsv");
+    makeFileOf1_5(path);
     patchByte(path, kMinorOffset, 0);
     patchByte(path, kPatchOffset, 3);
     for (uint8_t low : {uint8_t{0}, uint8_t{1}, uint8_t{2}}) {
@@ -299,23 +311,6 @@ TEST_F(VersionGateTest, ForeignMagicIsStillInvalidMagic) {
     EXPECT_NE(reader.getErrorMsg().find("Invalid magic number"), std::string::npos) << reader.getErrorMsg();
 }
 
-// Bits this version does not define are not written: a later version may give
-// them a meaning. 1.5.26 stored 0xE8 as 0xF8.
-TEST_F(VersionGateTest, WriterDropsUndefinedFlagBits) {
-    SKIP_WITHOUT_BATCH_CODEC();
-    for (uint16_t passed : {uint16_t{0x00E8}, uint16_t{0xFFE8}, uint16_t{0xFFE2}, uint16_t{0xFFE4}}) {
-        fs::path path = writeFile("flags.bcsv", static_cast<bcsv::FileFlags>(passed));
-        uint16_t stored = 0;
-        std::ifstream f(path, std::ios::binary);
-        f.seekg(16);
-        f.read(reinterpret_cast<char*>(&stored), sizeof(stored));
-        const auto kept = static_cast<bcsv::FileFlags>(passed) & bcsv::detail::DEFINED_FILE_FLAGS;
-        EXPECT_EQ(static_cast<bcsv::FileFlags>(stored),   // Delta: from the row codec
-                  (kept & ~bcsv::ROW_CODEC_FLAGS_MASK) | bcsv::FileFlags::DELTA_ENCODING) << std::hex << passed;
-        expectReadsBack(path);
-    }
-}
-
 /// True if the enum has a name for V: compilers print "(bcsv::FileFlags)32" for a value without one.
 template<bcsv::FileFlags V>
 bool hasName() {
@@ -327,7 +322,7 @@ bool hasName() {
     return signature.find("FileFlags)") == std::string::npos;
 }
 
-// A flag missing in the mask would be dropped by Writer::open() without a word.
+// A flag missing in the mask would be refused as unknown.
 TEST_F(VersionGateTest, MaskHoldsExactlyTheFlagsOfTheEnum) {
     [&]<size_t... Bit>(std::index_sequence<Bit...>) {
         ([&] {
@@ -339,21 +334,12 @@ TEST_F(VersionGateTest, MaskHoldsExactlyTheFlagsOfTheEnum) {
     EXPECT_TRUE(hasName<bcsv::FileFlags::STREAM_MODE>());   // the detection itself works
 }
 
-// ── Rule A: major must match exactly, in both directions ────────────────────
+// ── Rule A: major must match exactly ────────────────────────────────────────
 
 TEST_F(VersionGateTest, NewerMajorIsRefused) {
     ASSERT_LT(bcsv::version::MAJOR, 255) << "major cannot be incremented in a uint8";
     fs::path path = writeFile("newer_major.bcsv");
     patchByte(path, kMajorOffset, static_cast<uint8_t>(bcsv::version::MAJOR + 1));
-    expectRefusedAsIncompatible(path);
-}
-
-TEST_F(VersionGateTest, OlderMajorIsRefused) {
-    if (bcsv::version::MAJOR == 0) {
-        GTEST_SKIP() << "no older major to stamp";
-    }
-    fs::path path = writeFile("older_major.bcsv");
-    patchByte(path, kMajorOffset, static_cast<uint8_t>(bcsv::version::MAJOR - 1));
     expectRefusedAsIncompatible(path);
 }
 
@@ -363,12 +349,14 @@ TEST_F(VersionGateTest, NewerPatchIsAccepted) {
     ASSERT_LT(bcsv::version::PATCH, 255) << "patch cannot be incremented in a uint8";
     fs::path path = writeFile("newer_patch.bcsv");
     patchByte(path, kPatchOffset, static_cast<uint8_t>(bcsv::version::PATCH + 1));
+    repairHeaderChecksum(path);
     expectReadsBack(path);
 }
 
 TEST_F(VersionGateTest, OlderPatchIsAccepted) {
     fs::path path = writeFile("older_patch.bcsv");
     patchByte(path, kPatchOffset, 0);
+    repairHeaderChecksum(path);
     expectReadsBack(path);
 }
 

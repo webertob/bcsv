@@ -18,56 +18,44 @@
  *   - formatBytes()             — byte count → "1.23 MB" / "456 KB" / "789 bytes"
  *   - encodingDescription()     — row/file codec + level → summary string
  *   - printLayoutSummary()      — tabular layout dump to any ostream
- *   - resolveCodecFlags()       — codec strings → FileFlags + compression level
- *   - VALID_FILE_CODECS / VALID_ROW_CODECS — canonical string lists
+ *   - resolveCodecFlags()       — file codec string → FileFlags + compression level
+ *   - printMetadata(), copyMetadata(), addMetadata() — header and footer metadata
+ *   - writeViaTemp()            — write beside the target, then rename
  *
  * Tools opt-in to specific helpers via ordinary #include.
  */
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>   // mkstemp (POSIX), std::stod
+#include <cstdlib>   // std::stod
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <limits>
 #include <map>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 #include <bcsv/bcsv.h>
 #include "../shared/json_escape.h"
 
-#ifdef __has_include
-#  if __has_include(<unistd.h>)
-#    include <sys/stat.h>  // stat, fchmod, umask
-#    include <unistd.h>
-#    define BCSV_CLI_HAS_MKSTEMP 1
-#  endif
-#endif
-
-#ifndef BCSV_CLI_HAS_MKSTEMP
-#  include <io.h>  // Windows/MSVC: _mktemp_s
-#endif
-
 namespace bcsv_cli {
 
-// ── Canonical codec string constants ───────────────────────────────
-
-inline constexpr const char* VALID_FILE_CODECS[] = {
-    "packet_lz4_batch", "packet_lz4", "packet", "stream_lz4", "stream"
-};
-
-inline constexpr const char* VALID_ROW_CODECS[] = {
-    "delta", "zoh", "flat"
-};
+// ── Default codecs (names: bcsv/codec_names.h) ──────────────────────
 
 #ifdef BCSV_HAS_BATCH_CODEC
 inline constexpr const char* DEFAULT_FILE_CODEC = "packet_lz4_batch";
@@ -155,21 +143,7 @@ inline void printVersion(const std::string& tool, std::ostream& os = std::cout) 
 
 /// Convert ColumnType to human-readable string.
 inline std::string columnTypeStr(bcsv::ColumnType type) {
-    switch (type) {
-        case bcsv::ColumnType::BOOL:   return "bool";
-        case bcsv::ColumnType::INT8:   return "int8";
-        case bcsv::ColumnType::UINT8:  return "uint8";
-        case bcsv::ColumnType::INT16:  return "int16";
-        case bcsv::ColumnType::UINT16: return "uint16";
-        case bcsv::ColumnType::INT32:  return "int32";
-        case bcsv::ColumnType::UINT32: return "uint32";
-        case bcsv::ColumnType::INT64:  return "int64";
-        case bcsv::ColumnType::UINT64: return "uint64";
-        case bcsv::ColumnType::FLOAT:  return "float";
-        case bcsv::ColumnType::DOUBLE: return "double";
-        case bcsv::ColumnType::STRING: return "string";
-        default:                       return "unknown";
-    }
+    return type == bcsv::ColumnType::VOID ? "unknown" : std::string(bcsv::toString(type));
 }
 
 // ── formatBytes ────────────────────────────────────────────────────
@@ -257,39 +231,18 @@ struct FileCodecSettings {
     size_t          comp_level  = bcsv::DEFAULT_COMPRESSION_LEVEL;
 };
 
-/// Map (file_codec string, row_codec string, user compression_level) → FileFlags + effective comp_level.
+/// Map (file_codec string, user compression_level) → FileFlags + effective comp_level.
+/// The flag of the row codec is not among them: the writer sets it.
 inline FileCodecSettings resolveCodecFlags(const std::string& file_codec,
-                                           const std::string& row_codec,
                                            size_t compression_level) {
-    FileCodecSettings s;
-
-    const bool has_lz4   = (file_codec == "packet_lz4_batch" ||
-                            file_codec == "packet_lz4" ||
-                            file_codec == "stream_lz4");
-    const bool has_batch = (file_codec == "packet_lz4_batch");
-    const bool is_stream = (file_codec == "stream_lz4" ||
-                            file_codec == "stream");
-
-    if (has_batch) {
-#ifdef BCSV_HAS_BATCH_CODEC
-        s.flags = s.flags | bcsv::FileFlags::BATCH_COMPRESS;
-#else
+    const bcsv::FileCodecId id = bcsv::fileCodecId(file_codec);
+#ifndef BCSV_HAS_BATCH_CODEC
+    if (bcsv::detail::hasFlag(bcsv::fileCodecFlags(id), bcsv::FileFlags::BATCH_COMPRESS))
         throw std::runtime_error(
             "Batch codec not available (BCSV_ENABLE_BATCH_CODEC=OFF). "
             "Use --file-codec packet_lz4 instead.");
 #endif
-    }
-    if (is_stream)
-        s.flags = s.flags | bcsv::FileFlags::STREAM_MODE;
-
-    // Row codec flags — note:  Writer<…, RowCodecZoH001> and WriterDelta
-    // inject their own flag via RowCodecFileFlags, so the ZoH flag set here
-    // is technically redundant but harmless (ORed).
-    if (row_codec == "zoh")
-        s.flags = s.flags | bcsv::FileFlags::ZERO_ORDER_HOLD;
-
-    s.comp_level = has_lz4 ? compression_level : 0;
-    return s;
+    return {bcsv::fileCodecFlags(id), bcsv::isCompressed(id) ? compression_level : 0};
 }
 
 /// Build a short encoding description string for summary output.
@@ -307,60 +260,8 @@ struct CodecNames {
 };
 
 inline CodecNames codecNamesFromFlags(bcsv::FileFlags flags, uint8_t comp_level) {
-    CodecNames names;
-
-    // Row codec
-    const bool has_delta = (flags & bcsv::FileFlags::DELTA_ENCODING) != bcsv::FileFlags::NONE;
-    const bool has_zoh   = (flags & bcsv::FileFlags::ZERO_ORDER_HOLD) != bcsv::FileFlags::NONE;
-    if (has_delta)
-        names.row_codec = "delta";
-    else if (has_zoh)
-        names.row_codec = "zoh";
-    else
-        names.row_codec = "flat";
-
-    // File codec — mirrors resolveFileCodecId() logic
-    const bool stream    = (flags & bcsv::FileFlags::STREAM_MODE) != bcsv::FileFlags::NONE;
-    const bool batch     = (flags & bcsv::FileFlags::BATCH_COMPRESS) != bcsv::FileFlags::NONE;
-    const bool compressed = comp_level > 0;
-
-    if (stream) {
-        names.file_codec = compressed ? "stream_lz4" : "stream";
-    } else if (batch && compressed) {
-        names.file_codec = "packet_lz4_batch";
-    } else {
-        names.file_codec = compressed ? "packet_lz4" : "packet";
-    }
-
-    return names;
-}
-
-// ── Writer dispatch helper ────────────────────────────────────────
-
-/// Open the appropriate Writer type (delta/zoh/flat) based on row_codec
-/// string and call `action(writer)`.  The caller provides a generic
-/// lambda that works with any Writer type (via auto&).
-///
-/// Usage:
-///     bcsv_cli::withWriter(layout, row_codec, [&](auto& writer) {
-///         writer.open(path, overwrite, comp_level, block_kb, flags);
-///         // … write loop …
-///         writer.close();
-///     });
-template<typename LayoutType, typename Action>
-void withWriter(const LayoutType& layout,
-                const std::string& row_codec,
-                Action&& action) {
-    if (row_codec == "delta") {
-        bcsv::WriterDelta<LayoutType> writer(layout);
-        action(writer);
-    } else if (row_codec == "zoh") {
-        bcsv::WriterZoH<LayoutType> writer(layout);
-        action(writer);
-    } else {
-        bcsv::WriterFlat<LayoutType> writer(layout);
-        action(writer);
-    }
+    return {std::string(toString(bcsv::resolveRowCodecId(flags))),
+            std::string(toString(bcsv::resolveFileCodecId(comp_level, flags)))};
 }
 
 // ── Index range parsing ───────────────────────────────────────────
@@ -528,17 +429,10 @@ struct IndexRangeCursor {
 
 // ── Interrupted files ─────────────────────────────────────────────
 
-/// Whether the file has a valid footer. Files without one can be read all the
-/// same, but their rows have to be counted by walking the file.
-inline bool hasFooter(const std::string& path) {
-    std::ifstream is(path, std::ios::binary);
-    return is && bcsv::FileFooter().read(is);
-}
-
-/// One line on stderr if the writer of a file was interrupted. That is not an
+/// One line on stderr if the writer of an open file was interrupted. That is not an
 /// error; the exit code stays 0. Stream-mode files never have a footer.
-inline void noteIfInterrupted(const std::string& path, bcsv::FileFlags flags) {
-    if ((flags & bcsv::FileFlags::STREAM_MODE) == bcsv::FileFlags::NONE && !hasFooter(path)) {
+inline void noteIfInterrupted(const std::string& path, const bcsv::Reader<bcsv::Layout>& reader) {
+    if (!reader.hasFooter() && !reader.fileHeader().hasFlag(bcsv::FileFlags::STREAM_MODE)) {
         std::cerr << "Note: " << path << " has no valid footer (interrupted recording?); "
                      "rows may be missing at its end\n";
     }
@@ -581,49 +475,160 @@ inline std::string jsonStr(const std::string& s) {
     return '"' + bcsv_shared::jsonEscape(s) + '"';
 }
 
-// ── Column type classification ────────────────────────────────────
+// ── Header and footer ─────────────────────────────────────────────
 
-/// True for BOOL and every fixed-width integer type.
-inline bool isIntegerType(bcsv::ColumnType t) noexcept {
-    switch (t) {
-        case bcsv::ColumnType::BOOL:
-        case bcsv::ColumnType::INT8:   case bcsv::ColumnType::INT16:
-        case bcsv::ColumnType::INT32:  case bcsv::ColumnType::INT64:
-        case bcsv::ColumnType::UINT8:  case bcsv::ColumnType::UINT16:
-        case bcsv::ColumnType::UINT32: case bcsv::ColumnType::UINT64:
-            return true;
-        default:
-            return false;
+/// Creation time of a file header as text.
+inline std::string formatTimestamp(uint64_t epoch) {
+    if (epoch == 0) return "(not set)";
+    constexpr uint64_t YEAR_10000 = 253402300800;   // more is no date: another unit, or damage
+    if (epoch >= YEAR_10000) return std::to_string(epoch) + " (out of range)";
+    const std::chrono::sys_seconds tp{std::chrono::seconds{epoch}};
+    auto dp = std::chrono::floor<std::chrono::days>(tp);
+    std::chrono::year_month_day ymd{dp};
+    std::chrono::hh_mm_ss hms{tp - dp};
+    std::ostringstream ss;
+    ss << std::setfill('0')
+       << static_cast<int>(ymd.year()) << '-'
+       << std::setw(2) << static_cast<unsigned>(ymd.month()) << '-'
+       << std::setw(2) << static_cast<unsigned>(ymd.day()) << ' '
+       << std::setw(2) << hms.hours().count() << ':'
+       << std::setw(2) << hms.minutes().count() << ':'
+       << std::setw(2) << hms.seconds().count() << " UTC";
+    return ss.str();
+}
+
+/// Sizes of the header and the footer in words. `footer` is nullptr without a valid one.
+inline std::string sectionSummary(const std::string& path, const bcsv::Reader<bcsv::Layout>& reader,
+                                  const bcsv::FileFooter* footer) {
+    const bcsv::FileHeader& header = reader.fileHeader();
+    std::string text = "header " + std::to_string(header.headerSize()) + " bytes";
+    if (header.getMagic() == bcsv::BCSV_MAGIC_1_6) {
+        // Fixed part, names and types (plain or a section), metadata, checksum
+        const bool packed = header.hasFlag(bcsv::FileFlags::SCHEMA_SECTION);
+        size_t schema = 0;
+        if (packed) {
+            uint32_t stored = 0;   // at byte 8 of the section, which follows the fixed part
+            std::ifstream is(path, std::ios::binary);
+            is.seekg(bcsv::FileHeader::FIXED_HEADER_SIZE + 8);
+            is.read(reinterpret_cast<char*>(&stored), sizeof(stored));
+            schema = bcsv::detail::SectionHead::SIZE + stored + bcsv::detail::SectionHead::CHECKSUM_SIZE;
+        } else {
+            for (size_t i = 0; i < reader.layout().columnCount(); ++i)
+                schema += 3 + reader.layout().columnName(i).size();
+        }
+        text += " (schema " + std::to_string(schema) + (packed ? " compressed" : "");
+        if (header.hasFlag(bcsv::FileFlags::HEADER_METADATA))
+            text += ", metadata " + std::to_string(header.headerSize() - schema - 4 -
+                                                   bcsv::FileHeader::FIXED_HEADER_SIZE);
+        text += ")";
+    }
+    if (!footer) return text + ", no footer";
+    text += ", footer " + std::to_string(footer->encodedSize()) + " bytes";
+    if (!footer->metadataSection().empty())
+        text += " (metadata " + std::to_string(footer->metadataSection().size()) + ")";
+    return text;
+}
+
+// ── Metadata ──────────────────────────────────────────────────────
+
+/// A metadata value as JSON text. Bytes are hex; JSON metadata is stored unchecked,
+/// so it is a string here.
+inline std::string metadataValue(const bcsv::MetadataValue& value) {
+    std::ostringstream os;
+    os << std::boolalpha << std::setprecision(std::numeric_limits<double>::max_digits10);
+    std::visit([&os](const auto& v) {
+        using T = std::decay_t<decltype(v)>;
+        if constexpr (std::is_same_v<T, std::monostate>) os << "null";
+        else if constexpr (std::is_same_v<T, std::string>) os << jsonStr(v);
+        else if constexpr (std::is_same_v<T, bcsv::Json>) os << jsonStr(v.text);
+        else if constexpr (std::is_same_v<T, std::vector<std::byte>>) {
+            os << '"' << std::hex << std::setfill('0');
+            for (std::byte b : v) os << std::setw(2) << std::to_integer<int>(b);
+            os << '"';
+        } else if constexpr (std::is_same_v<T, double>) {
+            const char* quote = std::isfinite(v) ? "" : "\"";
+            os << quote << v << quote;
+        } else os << v;   // bool and integers
+    }, value);
+    return os.str();
+}
+
+/// The type of a metadata value, by the index of the variant.
+inline const char* metadataType(const bcsv::MetadataValue& value) {
+    return bcsv::detail::METADATA_TYPE_NAMES[value.index()];
+}
+
+/// One line per pair: "  key (type) = value". Nothing is printed for no pairs.
+inline void printMetadata(std::ostream& os, const char* label, const bcsv::Metadata& metadata) {
+    if (!metadata.empty()) os << label << ":\n";
+    for (const auto& [key, value] : metadata) {
+        const std::string quoted = jsonStr(key);   // no control characters on the terminal
+        os << "  " << quoted.substr(1, quoted.size() - 2) << " (" << metadataType(value)
+           << ") = " << metadataValue(value) << "\n";
     }
 }
 
-inline bool isSignedIntType(bcsv::ColumnType t) noexcept {
-    switch (t) {
-        case bcsv::ColumnType::INT8:  case bcsv::ColumnType::INT16:
-        case bcsv::ColumnType::INT32: case bcsv::ColumnType::INT64:
-            return true;
-        default:
-            return false;
+/// Set the KEY=VALUE pairs of `option` in `metadata`, as texts or as JSON text.
+inline void addMetadata(bcsv::Metadata& metadata, const std::vector<std::string>& pairs,
+                        const std::string& option, bool json) {
+    for (const std::string& pair : pairs) {
+        const size_t eq = pair.find('=');
+        if (eq == std::string::npos)
+            throw std::invalid_argument(option + ": expected KEY=VALUE, got '" + pair + "'");
+        const std::string value = pair.substr(eq + 1);
+        try {
+            metadata.set(pair.substr(0, eq), json ? bcsv::MetadataValue(bcsv::Json{value})
+                                                  : bcsv::MetadataValue(value));
+        } catch (const std::invalid_argument& e) {
+            throw std::invalid_argument(option + ": " + e.what());
+        }
     }
 }
 
-inline bool isUnsignedIntType(bcsv::ColumnType t) noexcept {
-    switch (t) {
-        case bcsv::ColumnType::UINT8:  case bcsv::ColumnType::UINT16:
-        case bcsv::ColumnType::UINT32: case bcsv::ColumnType::UINT64:
-            return true;
-        default:
-            return false;
+/// {"key": {"type": "double", "value": 1.5}, ...}
+inline std::string metadataJson(const bcsv::Metadata& metadata) {
+    std::string out;
+    for (const auto& [key, value] : metadata)
+        out += (out.empty() ? "" : ", ") + jsonStr(key) + ": {\"type\": \"" + metadataType(value) +
+               "\", \"value\": " + metadataValue(value) + "}";
+    return "{" + out + "}";
+}
+
+/// What differs between the header and footer metadata of two files, one line per key.
+inline std::vector<std::string> metadataDifferences(const bcsv::Reader<bcsv::Layout>& a,
+                                                    const bcsv::Reader<bcsv::Layout>& b) {
+    std::vector<std::string> out;
+    const auto compare = [&out](const char* part, const bcsv::Metadata& ma, const bcsv::Metadata& mb) {
+        std::map<std::string, std::string> of_a, of_b;
+        // As text, not by operator==: a NaN equals itself then.
+        for (const auto& [key, value] : ma) of_a[key] = metadataType(value) + metadataValue(value);
+        for (const auto& [key, value] : mb) of_b[key] = metadataType(value) + metadataValue(value);
+        for (const auto& [key, text] : of_b) of_a.try_emplace(key);
+        for (const auto& [key, text] : of_a)
+            if (of_b[key] != text)
+                out.push_back(std::string(part) + " metadata differs: " + jsonStr(key));
+    };
+    compare("header", a.headerMetadata(), b.headerMetadata());
+    compare("footer", a.footerMetadata(), b.footerMetadata());
+    return out;
+}
+
+/// Give `writer`, before open(), the metadata of the file that `reader` has open. Output column k
+/// gets the attributes of source column sources[k], or none for SIZE_MAX. The attribute `drop`
+/// is left out. Without a footer in the output (stream mode), its pairs go into the header.
+template<typename Writer>
+void copyMetadata(const bcsv::Reader<bcsv::Layout>& reader, Writer& writer,
+                  std::span<const size_t> sources, bool stream = false, const char* drop = nullptr) {
+    bcsv::Metadata header = reader.headerMetadata().selectColumns(sources);
+    bcsv::Metadata footer = reader.footerMetadata().selectColumns(sources);
+    for (size_t k = 0; drop && k < sources.size(); ++k)
+        footer.erase("bcsv.col." + std::to_string(k) + "." + drop);
+    for (const auto& [key, value] : footer) {
+        if (stream) header.set(key, value);
+        else header.erase(key);   // in both only in foreign files: the footer wins
     }
-}
-
-inline bool isFloatType(bcsv::ColumnType t) noexcept {
-    return t == bcsv::ColumnType::FLOAT || t == bcsv::ColumnType::DOUBLE;
-}
-
-/// Every type except VOID is a legal cast source/target.
-inline bool isCastableType(bcsv::ColumnType t) noexcept {
-    return t != bcsv::ColumnType::VOID;
+    writer.setMetadata(std::move(header));
+    if (!stream) writer.setFooterMetadata(std::move(footer));
 }
 
 // ── Type-name parsing (canonical names + aliases) ─────────────────
@@ -664,6 +669,8 @@ inline bcsv::ColumnType parseColumnType(std::string s, bool allow_void = false) 
         {"uint64", bcsv::ColumnType::UINT64}, {"ui64", bcsv::ColumnType::UINT64}, {"u64", bcsv::ColumnType::UINT64}, {"ulong", bcsv::ColumnType::UINT64},
         {"float", bcsv::ColumnType::FLOAT},   {"f", bcsv::ColumnType::FLOAT}, {"f32", bcsv::ColumnType::FLOAT}, {"single", bcsv::ColumnType::FLOAT},
         {"double", bcsv::ColumnType::DOUBLE}, {"d", bcsv::ColumnType::DOUBLE}, {"f64", bcsv::ColumnType::DOUBLE},
+        {"float16", bcsv::ColumnType::FLOAT16}, {"f16", bcsv::ColumnType::FLOAT16}, {"half", bcsv::ColumnType::FLOAT16},
+        {"float8_e4m3", bcsv::ColumnType::FLOAT8_E4M3}, {"float8_e5m2", bcsv::ColumnType::FLOAT8_E5M2},
         {"string", bcsv::ColumnType::STRING}, {"str", bcsv::ColumnType::STRING}, {"s", bcsv::ColumnType::STRING},
     };
     auto it = ALIASES.find(s);
@@ -672,39 +679,20 @@ inline bcsv::ColumnType parseColumnType(std::string s, bool allow_void = false) 
 
     throw std::runtime_error(
         "Unknown type '" + s + "'. Valid: bool int8 int16 int32 int64 "
-        "uint8 uint16 uint32 uint64 float double string "
-        "(aliases: i8..i64, ui8..ui64/u8..u64, b, ch/char/byte, f/f32, d/f64, "
+        "uint8 uint16 uint32 uint64 float double string float16 float8_e4m3 float8_e5m2 "
+        "(aliases: i8..i64, ui8..ui64/u8..u64, b, ch/char/byte, f/f32, d/f64, f16/half, "
         "str/s, int=int32, long=int64, uint=uint32, short, ushort, ulong)");
 }
 
 // ── Crash-safe output: temp sibling for atomic rename ─────────────
 
-/// Create an empty temp file next to `target` (same directory, so the final
-/// rename stays on one filesystem) and return its path. Callers write into the
-/// temp file, then fs::rename() it over `target`; on failure they remove it.
-inline std::filesystem::path makeTempSibling(const std::filesystem::path& target,
-                                             const std::string&           prefix) {
-    const std::filesystem::path dir  = target.parent_path();
-    std::string                 tmpl = (dir / (prefix + "_XXXXXX")).string();
-#ifdef BCSV_CLI_HAS_MKSTEMP
-    int fd = mkstemp(tmpl.data());   // POSIX: creates + opens atomically
-    if (fd == -1)
-        throw std::runtime_error("Cannot create temp file in " +
-                                 (dir.empty() ? std::string(".") : dir.string()));
-    // mkstemp() makes a private file. Give it the mode of the file that it will
-    // replace, else that of any new file.
-    const mode_t mask = ::umask(0);
-    ::umask(mask);
-    struct stat old {};
-    const mode_t mode = ::stat(target.c_str(), &old) == 0 ? (old.st_mode & 0777) | S_IWUSR : 0666 & ~mask;
-    if (::fchmod(fd, mode) != 0) { /* a file system without modes: keep what it has */ }
-    ::close(fd);  // writers overwrite via writer.open(..., true)
-#else
-    if (_mktemp_s(tmpl.data(), tmpl.size() + 1) != 0)  // Windows: name only (minor TOCTOU)
-        throw std::runtime_error("Cannot create temp file name in " +
-                                 (dir.empty() ? std::string(".") : dir.string()));
-#endif
-    return std::filesystem::path(tmpl);
+/// Let write(temp_path) create a file beside `target`, then rename it over
+/// `target`. If it throws, the temp file is removed and `target` stays as it was.
+template<typename Write>
+void writeViaTemp(const std::filesystem::path& target, Write&& write) {
+    const bcsv::detail::TemporaryFile tmp(target);
+    write(tmp.path);
+    std::filesystem::rename(tmp.path, target);
 }
 
 } // namespace bcsv_cli

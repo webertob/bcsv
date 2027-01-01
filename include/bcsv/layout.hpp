@@ -216,6 +216,7 @@ namespace bcsv {
 
         // if position is past the end or at the end of the current layout we simply append to the end.
         position = std::min(position, column_types_.size());
+        detail::requireKnownType(column.type, position);
 
         // Build change notification (post-insert semantics: index is where column will be)
         std::vector<Change> changes = {{static_cast<uint16_t>(position), ColumnType::VOID, column.type}};
@@ -358,12 +359,13 @@ namespace bcsv {
             throw std::runtime_error("Column name '" + name + "' already exists or rename failed");
         }
         column_names_[index] = std::move(name);
-        // Note: Name changes don't trigger notifications (as per design doc)
+        // Note: Name changes don't trigger notifications
     }
 
     inline void Layout::Data::setColumnType(size_t index, ColumnType type) {
         throwIfLocked("setColumnType");
         checkRange(index);
+        detail::requireKnownType(type, index);
         ColumnType oldType = column_types_[index];
         if (oldType == type) {
             return;  // No change
@@ -387,6 +389,9 @@ namespace bcsv {
                 "Layout::Data::setColumns: column count (" +
                 std::to_string(columns.size()) + ") exceeds MAX_COLUMN_COUNT (" +
                 std::to_string(MAX_COLUMN_COUNT) + ")");
+        }
+        for (size_t i = 0; i < columns.size(); ++i) {
+            detail::requireKnownType(columns[i].type, i);
         }
         // Build full replacement change list (compare old vs new at each index)
         const size_t oldSize = column_types_.size();

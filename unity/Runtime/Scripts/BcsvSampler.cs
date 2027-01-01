@@ -97,24 +97,29 @@ namespace BCSV
             set => NativeMethods.bcsv_sampler_set_mode(_handle, value);
         }
 
-        /// <summary>
-        /// Advance to next matching row. Returns false when done, and also on an error
-        /// (a damaged file): <see cref="BcsvReader.ErrorMessage"/> of <see cref="Reader"/>
-        /// is empty only when done. Check it after a <c>foreach</c> too.
-        /// </summary>
+        /// <summary>Advance to next matching row. Returns false when done.</summary>
+        /// <exception cref="BcsvException">
+        /// A row cannot be read or an expression cannot be evaluated on it; the message
+        /// is the native error text. It counts as a failed read of <see cref="Reader"/>,
+        /// see <see cref="BcsvReader.ReadNext"/>.
+        /// </exception>
         public bool Next()
         {
             ThrowIfReaderDisposed();
-            bool ok = NativeMethods.bcsv_sampler_next(_handle);
-            if (ok)
+            _reader.ThrowIfReadFailed();
+            if (NativeMethods.bcsv_sampler_next(_handle))
             {
                 // Without a selection the native row is the reader's own, and lives as
                 // long as the reader does; otherwise it is the sampler's.
                 nint row = NativeMethods.bcsv_sampler_row(_handle);
                 _row = row == _reader.Row.RawHandle ? _reader.Row : new BcsvRow(row, RowLease);
+                return true;
             }
-            else _reader.TakeReadError();
-            return ok;
+            var error = NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_last_error());
+            if (error.Length == 0) return false;
+            // A disposed sampler has read nothing: its reader is as good as before.
+            if (_handle == 0) throw new BcsvException(error);
+            throw _reader.ReadFailed(error);
         }
 
         /// <summary>Current output row (valid after Next() returns true, until an expression is set).</summary>

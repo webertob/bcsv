@@ -9,6 +9,7 @@
  * - Row API (all 12 scalar types, vectorized arrays)
  * - Error handling
  * - Debug/utility functions
+ * - Metadata, creation time and conversion (1.6)
  *
  * Pure C (.c) to verify header compatibility with C compilers.
  */
@@ -96,10 +97,12 @@ static void test_version_api(void) {
     TEST_ASSERT(minor >= 0, "version minor >= 0");
     TEST_ASSERT(patch >= 0, "version patch >= 0");
 
-    /* Verify version string matches components */
+    /* Verify version string matches components; a release candidate adds "-rc.N" */
     char expected[32];
-    snprintf(expected, sizeof(expected), "%d.%d.%d", major, minor, patch);
-    TEST_ASSERT_EQ_STR(ver, expected, "version string matches components");
+    const size_t len = (size_t)snprintf(expected, sizeof(expected), "%d.%d.%d", major, minor, patch);
+    TEST_ASSERT(strncmp(ver, expected, len) == 0 &&
+                (ver[len] == '\0' || strncmp(ver + len, "-rc.", 4) == 0),
+                "version string matches components");
 }
 
 /* ── Layout API Extended Tests ─────────────────────────────────────── */
@@ -220,6 +223,83 @@ static void test_row_all_types(void) {
 }
 
 /* ── Row: Vectorized arrays for all numeric types ──────────────────── */
+/* Cells are read and written as float; columns and the visitor have the raw bits. */
+static void append_bits(size_t col, bcsv_type_t type, const void* value, void* text) {
+    const unsigned bits = type == BCSV_TYPE_FLOAT16 ? *(const uint16_t*)value : *(const uint8_t*)value;
+    char* end = (char*)text + strlen((const char*)text);
+    snprintf(end, 16, "%d:%d:%04X ", (int)col, (int)type, bits);
+}
+
+static void test_small_floats(void) {
+    TEST_START("Small Floats");
+
+    bcsv_layout_t layout = bcsv_layout_create();
+    bcsv_layout_add_column(layout, 0, "h", BCSV_TYPE_FLOAT16);
+    bcsv_layout_add_column(layout, 1, "a", BCSV_TYPE_FLOAT8_E4M3);
+    bcsv_layout_add_column(layout, 2, "b", BCSV_TYPE_FLOAT8_E5M2);
+    bcsv_layout_add_column(layout, 3, "f", BCSV_TYPE_FLOAT);
+    TEST_ASSERT_EQ_INT(bcsv_layout_column_count(layout), 4, "small float columns are added");
+    TEST_ASSERT_EQ_INT(bcsv_layout_row_data_size(layout), 8, "row data size");
+
+    bcsv_row_t row = bcsv_row_create(layout);
+    bcsv_row_set_float16(row, 0, 1.0f / 3);
+    bcsv_row_set_float8(row, 1, 1e6f);
+    bcsv_row_set_float8(row, 2, 1e6f);
+    TEST_ASSERT(bcsv_row_get_float16(row, 0) == 0.333251953125f, "float16 is rounded");
+    TEST_ASSERT(isnan(bcsv_row_get_float8(row, 1)), "too large for E4M3: NaN");
+    TEST_ASSERT(isinf(bcsv_row_get_float8(row, 2)), "too large for E5M2: infinity");
+    bcsv_row_set_float8(row, 1, 3.25f);
+    bcsv_row_set_float8(row, 2, -0.25f);
+    TEST_ASSERT_EQ_STR(bcsv_last_error(), "", "no error");
+    TEST_ASSERT(bcsv_row_get_double(row, 0) == 0.333251953125 && bcsv_row_get_double(row, 1) == 3.25 &&
+                bcsv_row_get_double(row, 2) == -0.25, "get_double widens small floats");
+    float out = 7;
+    TEST_ASSERT(bcsv_row_try_get_float16(row, 0, &out) && out == 0.333251953125f, "try_get_float16");
+    TEST_ASSERT(bcsv_row_try_get_float8(row, 1, &out) && out == 3.25f, "try_get_float8 E4M3");
+    TEST_ASSERT(bcsv_row_try_get_float8(row, 2, &out) && out == -0.25f, "try_get_float8 E5M2");
+
+    /* Every other type and every bad index is an error */
+    const int not_float16[] = {1, 3, 4, -1}, not_float8[] = {0, 3, 4, -1};
+    for (int i = 0; i < 4; ++i) {
+        TEST_ASSERT(!bcsv_row_try_get_float16(row, not_float16[i], &out) && out == -0.25f, "try_get_float16 refuses");
+        TEST_ASSERT(!bcsv_row_try_get_float8(row, not_float8[i], &out) && out == -0.25f, "try_get_float8 refuses");
+        bcsv_row_set_float16(row, not_float16[i], 1.0f);
+        TEST_ASSERT(strlen(bcsv_last_error()) > 0, "set_float16 refuses");
+        bcsv_row_set_float8(row, not_float8[i], 1.0f);
+        TEST_ASSERT(strlen(bcsv_last_error()) > 0, "set_float8 refuses");
+    }
+    TEST_ASSERT(!bcsv_row_try_get_float(row, 0, &out), "try_get_float stays strict");
+
+    char visited[64] = "";
+    bcsv_row_visit_const(row, 0, 3, append_bits, visited);
+    TEST_ASSERT_EQ_STR(visited, "0:12:3555 1:13:0045 2:14:00B4 ", "visitor gets the raw bits");
+
+    char path[768];
+    make_path(path, sizeof(path), "small_floats.bcsv");
+    const uint16_t half[2] = {0x3C00, 0x7E01};
+    const uint8_t  e4m3[2] = {0x7F, 0x01}, e5m2[2] = {0xFC, 0x7D};
+    const float    f[2]    = {1, 2};
+    const void*    in[4]   = {half, e4m3, e5m2, f};
+    bcsv_writer_t writer = bcsv_writer_create(layout);
+    TEST_ASSERT(bcsv_writer_open(writer, path, true, 1, 64, BCSV_FLAG_NONE), "open for writing");
+    TEST_ASSERT(bcsv_writer_write_columns(writer, in, 4, 2), "write columns");
+    bcsv_writer_close(writer);
+    bcsv_writer_destroy(writer);
+
+    uint16_t half_out[2] = {0};
+    uint8_t  e4m3_out[2] = {0}, e5m2_out[2] = {0};
+    float    f_out[2]    = {0};
+    void*    buffers[4]  = {half_out, e4m3_out, e5m2_out, f_out};
+    bcsv_reader_t reader = bcsv_reader_create();
+    TEST_ASSERT(bcsv_reader_open(reader, path), "open for reading");
+    TEST_ASSERT_EQ_INT(bcsv_reader_read_columns(reader, buffers, 4, 2), 2, "read columns");
+    TEST_ASSERT(memcmp(half, half_out, sizeof(half)) == 0 && memcmp(e4m3, e4m3_out, sizeof(e4m3)) == 0 &&
+                memcmp(e5m2, e5m2_out, sizeof(e5m2)) == 0, "columns keep every bit");
+    bcsv_reader_destroy(reader);
+    bcsv_row_destroy(row);
+    bcsv_layout_destroy(layout);
+}
+
 static void test_row_vectorized_all_types(void) {
     TEST_START("Row Vectorized Arrays All Types");
 
@@ -1430,7 +1510,7 @@ static void test_cross_format(void) {
  *   1. bcsv_writer_create is documented as the flat writer and tagged its
  *      handle Type::Flat, but constructed bcsv::Writer<Layout> — which takes
  *      the DEFAULT template argument, RowCodecDelta002. So every caller asking
- *      for flat got delta, including both C# bindings, which route "flat" here.
+ *      for flat got delta, including both C# bindings, which routed "flat" there.
  *      Nothing reported it: the file was valid, its header honestly said delta,
  *      and only comparing the header against the request would have shown it.
  *
@@ -1439,18 +1519,18 @@ static void test_cross_format(void) {
  *      argument, so the only way to check was to close the file and reopen it.
  *      bcsv_writer_file_flags answers it directly.
  *
- * The assertion that matters is that the three constructors produce three
- * DIFFERENT codecs, and that each writer agrees with the reader about which.
+ * The assertion that matters is that each constructor gives the codec it names,
+ * and that each writer agrees with the reader about which.
  * ---------------------------------------------------------------------- */
 static void test_row_codec_selection_and_flags(void) {
     TEST_START("Row Codec Selection and File Flags");
 
-    /* ZERO_ORDER_HOLD=1, BATCH_COMPRESS=8, DELTA_ENCODING=16 */
-    const int expect[3] = { 8, 1 | 8, 8 | 16 };
-    const char* names[3] = { "flat", "zoh", "delta" };
-    int reported[3];
+    /* ZERO_ORDER_HOLD=1, BATCH_COMPRESS=8, DELTA_ENCODING=16, DELTA_SPARSE=64 */
+    const char* names[4] = { "flat", "zoh", "delta", "delta_sparse" };
+    const int expect[4] = { 8, 1 | 8, 8 | 16, 8 | 64 };
 
-    for (int i = 0; i < 3; i++) {
+    /* 0 to 3: by name, 4 to 6: the constructors of the first three codecs */
+    for (int i = 0; i < 7; i++) {
         char path[256];
         char name[64];
         snprintf(name, sizeof(name), "test_codec_flags_%d.bcsv", i);
@@ -1459,8 +1539,9 @@ static void test_row_codec_selection_and_flags(void) {
         bcsv_layout_t layout = bcsv_layout_create();
         bcsv_layout_add_column(layout, 0, "v", BCSV_TYPE_INT32);
 
-        bcsv_writer_t writer = (i == 0) ? bcsv_writer_create(layout)
-                             : (i == 1) ? bcsv_writer_create_zoh(layout)
+        bcsv_writer_t writer = (i < 4)  ? bcsv_writer_create_ex(layout, names[i])
+                             : (i == 4) ? bcsv_writer_create(layout)
+                             : (i == 5) ? bcsv_writer_create_zoh(layout)
                                         : bcsv_writer_create_delta(layout);
         TEST_ASSERT(writer != NULL, "writer created");
 
@@ -1474,31 +1555,70 @@ static void test_row_codec_selection_and_flags(void) {
             bcsv_writer_next(writer);
         }
 
-        reported[i] = bcsv_writer_file_flags(writer);
+        int reported = bcsv_writer_file_flags(writer);
         bcsv_writer_close(writer);
 
-        TEST_ASSERT_EQ_INT(reported[i], expect[i],
+        TEST_ASSERT_EQ_INT(reported, expect[i % 4],
                            "writer reports the codec it was constructed with");
 
         bcsv_reader_t reader = bcsv_reader_create();
         TEST_ASSERT(bcsv_reader_open(reader, path), "reader opened");
-        TEST_ASSERT_EQ_INT(bcsv_reader_file_flags(reader), reported[i],
+        TEST_ASSERT_EQ_INT(bcsv_reader_file_flags(reader), reported,
                            "reader and writer agree on the header flags");
+        int rows = 0;
+        while (bcsv_reader_next(reader) && bcsv_row_get_int32(bcsv_reader_row(reader), 0) == rows) rows++;
+        TEST_ASSERT_EQ_INT(rows, 64, "all rows read back");
         bcsv_reader_close(reader);
         bcsv_reader_destroy(reader);
 
         bcsv_writer_destroy(writer);
         bcsv_layout_destroy(layout);
         remove(path);
-        printf("  %-5s -> flags %d\n", names[i], reported[i]);
+        printf("  %-12s -> flags %d\n", names[i % 4], reported);
     }
 
-    /* The point of the whole test: three constructors, three codecs. Before
-     * 1.5.17 flat and delta were the same writer and this would have failed. */
-    TEST_ASSERT(reported[0] != reported[2], "flat is not delta");
-    TEST_ASSERT(reported[1] != reported[2], "zoh is not delta");
-    TEST_ASSERT(reported[0] != reported[1], "flat is not zoh");
+    bcsv_layout_t layout = bcsv_layout_create();
+    const char* unknown[4] = { "Delta", "delta_spars", "", NULL };
+    for (int i = 0; i < 4; i++) {
+        TEST_ASSERT(bcsv_writer_create_ex(layout, unknown[i]) == NULL, "an unknown name is refused");
+        TEST_ASSERT(strstr(bcsv_last_error(), i < 3 ? "Unknown row codec" : "row_codec") != NULL, "the error says why");
+    }
+    bcsv_layout_destroy(layout);
 }
+
+#ifdef BCSV_HAS_ZSTD
+static void test_zstd(void) {
+    TEST_START("zstd packets");
+
+    const int zstd = BCSV_FLAG_BATCH_COMPRESS | BCSV_FLAG_ZSTD_COMPRESS;
+    char path[256];
+    make_path(path, sizeof(path), "test_zstd.bcsv");
+    bcsv_layout_t layout = bcsv_layout_create();
+    bcsv_layout_add_column(layout, 0, "v", BCSV_TYPE_INT32);
+    bcsv_writer_t writer = bcsv_writer_create_delta(layout);
+
+    TEST_ASSERT(!bcsv_writer_open(writer, path, true, 0, 64, zstd), "refused without compression");
+    TEST_ASSERT(strstr(bcsv_last_error(), "ZSTD_COMPRESS") != NULL, "the error names the flag");
+    TEST_ASSERT(bcsv_writer_open(writer, path, true, 3, 64, zstd), "writer opened");
+    for (int r = 0; r < 1000; r++) {
+        bcsv_row_set_int32(bcsv_writer_row(writer), 0, r * 7);
+        bcsv_writer_next(writer);
+    }
+    bcsv_writer_close(writer);
+
+    bcsv_reader_t reader = bcsv_reader_create();
+    TEST_ASSERT(bcsv_reader_open(reader, path), "reader opened");
+    TEST_ASSERT_EQ_INT(bcsv_reader_file_flags(reader), zstd | BCSV_FLAG_DELTA_ENCODING, "the file has the flag");
+    int rows = 0;
+    while (bcsv_reader_next(reader) && bcsv_row_get_int32(bcsv_reader_row(reader), 0) == rows * 7) rows++;
+    TEST_ASSERT_EQ_INT(rows, 1000, "all rows read back");
+    bcsv_reader_close(reader);
+    bcsv_reader_destroy(reader);
+    bcsv_writer_destroy(writer);
+    bcsv_layout_destroy(layout);
+    remove(path);
+}
+#endif
 
 static void test_multi_packet(void) {
     TEST_START("Multi-Packet File (10K rows)");
@@ -1868,6 +1988,19 @@ static void test_row_set_and_array_safety(void) {
 }
 
 /* ── Writer open validation, reader_layout contract, layout assign ── */
+static void test_void_column(void) {
+    TEST_START("VOID Column");
+
+    bcsv_layout_t layout = bcsv_layout_create();
+    TEST_ASSERT(bcsv_layout_add_column(layout, 0, "v", (bcsv_type_t)255), "add a VOID column");
+    bcsv_row_t row = bcsv_row_create(layout);
+    TEST_ASSERT(bcsv_row_get_double(row, 0) == 0.0, "get_double of VOID");
+    TEST_ASSERT(strstr(bcsv_last_error(), "bcsv_row_get_double") && strstr(bcsv_last_error(), "VOID"),
+                "get_double names VOID and itself");
+    bcsv_row_destroy(row);
+    bcsv_layout_destroy(layout);
+}
+
 static void test_contracts_regressions(void) {
     TEST_START("Contracts: writer_open ranges, reader_layout, self-assign, NULL layout");
 
@@ -2009,6 +2142,578 @@ static void test_contracts_regressions(void) {
     remove(path);
 }
 
+/* ── 1.6: metadata, footer, creation time, conversion ──────────────── */
+#define KEY(text) (text), (sizeof(text) - 1)
+#define FAILS(call, part, msg) do { \
+    bcsv_clear_last_error(); \
+    TEST_ASSERT(!(call) && strstr(bcsv_last_error(), part) != NULL, msg); \
+} while(0)
+
+/* "key=value" of a STRING entry */
+static bool has_text(const_bcsv_metadata_t metadata, const char* key, const char* value) {
+    size_t len = 0;
+    const void* data = bcsv_metadata_get_data(metadata, bcsv_metadata_find(metadata, key, strlen(key)), &len);
+    return data && len == strlen(value) && memcmp(data, value, len) == 0;
+}
+
+static bool set_text(bcsv_metadata_t metadata, const char* key, const char* value) {
+    return bcsv_metadata_set_data(metadata, key, strlen(key), BCSV_META_STRING, value, strlen(value));
+}
+
+static unsigned char* load_file(const char* path, size_t* size) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    *size = (size_t)ftell(f);
+    fseek(f, 0, SEEK_SET);
+    unsigned char* bytes = (unsigned char*)malloc(*size + 1);
+    if (bytes && fread(bytes, 1, *size, f) != *size) { free(bytes); bytes = NULL; }
+    fclose(f);
+    return bytes;
+}
+
+static void store_file(const char* path, const unsigned char* bytes, size_t size) {
+    FILE* f = fopen(path, "wb");
+    if (!f) return;
+    fwrite(bytes, 1, size, f);
+    fclose(f);
+}
+
+static bool file_exists(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (f) fclose(f);
+    return f != NULL;
+}
+
+static void test_metadata_object(void) {
+    TEST_START("Metadata object");
+
+    bcsv_metadata_t m = bcsv_metadata_create();
+    TEST_ASSERT(m != NULL && bcsv_metadata_count(m) == 0, "a new object is empty");
+    TEST_ASSERT(bcsv_metadata_set_uint64(m, KEY("u"), UINT64_MAX) && bcsv_metadata_set_int64(m, KEY("i"), INT64_MIN) &&
+                bcsv_metadata_set_double(m, KEY("d"), -0.5) && bcsv_metadata_set_bool(m, KEY("b"), true) &&
+                bcsv_metadata_set_null(m, KEY("n")), "scalars are set");
+    TEST_ASSERT(bcsv_metadata_set_data(m, KEY("s"), BCSV_META_STRING, "a\0b", 3) &&
+                bcsv_metadata_set_data(m, KEY("j"), BCSV_META_JSON, "{\"a\":1}", 7) &&
+                bcsv_metadata_set_data(m, KEY("y"), BCSV_META_BYTES, "\xFF\0", 2), "texts and bytes are set");
+    TEST_ASSERT_EQ_INT(bcsv_metadata_count(m), 8, "8 entries");
+
+    /* Sorted by key, each with its type */
+    const char* const keys = "bdijnsuy";
+    const bcsv_meta_type_t types[] = {BCSV_META_BOOL, BCSV_META_DOUBLE, BCSV_META_INT64, BCSV_META_JSON,
+                                      BCSV_META_NULL, BCSV_META_STRING, BCSV_META_UINT64, BCSV_META_BYTES};
+    for (size_t i = 0; i < 8; ++i) {
+        size_t len = 0;
+        const char* key = bcsv_metadata_key(m, i, &len);
+        TEST_ASSERT(key && len == 1 && key[0] == keys[i] && key[1] == '\0' && bcsv_metadata_find(m, key, 1) == i &&
+                    bcsv_metadata_type(m, i) == types[i], "key, index and type");
+
+        /* Getter x type: exactly one getter reads each value, the others touch nothing */
+        bool b = false; int64_t s64 = 7; uint64_t u64 = 7; double d = 7;
+        size_t data_len = 77;
+        TEST_ASSERT(bcsv_metadata_get_bool(m, i, &b) == (types[i] == BCSV_META_BOOL) && b == (types[i] == BCSV_META_BOOL), "get_bool");
+        TEST_ASSERT(bcsv_metadata_get_int64(m, i, &s64) == (types[i] == BCSV_META_INT64) &&
+                    s64 == (types[i] == BCSV_META_INT64 ? INT64_MIN : 7), "get_int64");
+        TEST_ASSERT(bcsv_metadata_get_uint64(m, i, &u64) == (types[i] == BCSV_META_UINT64) &&
+                    u64 == (types[i] == BCSV_META_UINT64 ? UINT64_MAX : 7), "get_uint64");
+        TEST_ASSERT(bcsv_metadata_get_double(m, i, &d) == (types[i] == BCSV_META_DOUBLE) &&
+                    d == (types[i] == BCSV_META_DOUBLE ? -0.5 : 7), "get_double");
+        const void* data = bcsv_metadata_get_data(m, i, &data_len);
+        const char* expected = types[i] == BCSV_META_STRING ? "a\0b" : types[i] == BCSV_META_JSON ? "{\"a\":1}"
+                             : types[i] == BCSV_META_BYTES ? "\xFF\0" : NULL;
+        const size_t expected_len = types[i] == BCSV_META_STRING ? 3 : types[i] == BCSV_META_JSON ? 7
+                                  : types[i] == BCSV_META_BYTES ? 2 : 77;
+        TEST_ASSERT(data_len == expected_len && (data != NULL) == (expected != NULL) &&
+                    (!data || memcmp(data, expected, data_len) == 0), "get_data keeps length and NUL bytes");
+        TEST_ASSERT((bcsv_last_error()[0] == '\0') == (expected != NULL), "a wrong type sets the error, success clears it");
+    }
+
+    /* Empty values are not NULL */
+    size_t len = 77;
+    TEST_ASSERT(bcsv_metadata_set_data(m, KEY("s"), BCSV_META_STRING, NULL, 0) &&
+                bcsv_metadata_set_data(m, KEY("y"), BCSV_META_BYTES, NULL, 0), "empty values, replacing others");
+    TEST_ASSERT(bcsv_metadata_get_data(m, 5, &len) != NULL && len == 0, "empty STRING");
+    len = 77;
+    TEST_ASSERT(bcsv_metadata_get_data(m, 7, &len) != NULL && len == 0, "empty BYTES");
+
+    /* Absent keys are no error */
+    bcsv_clear_last_error();
+    TEST_ASSERT(bcsv_metadata_find(m, KEY("x")) == SIZE_MAX && !bcsv_metadata_remove(m, KEY("x")) &&
+                bcsv_metadata_find(m, "", 0) == SIZE_MAX && bcsv_last_error()[0] == '\0', "absent keys");
+    TEST_ASSERT(bcsv_metadata_remove(m, KEY("b")) && bcsv_metadata_find(m, KEY("d")) == 0, "remove moves the others");
+
+    /* Refused, and nothing changes */
+    bool out = false;
+    FAILS(bcsv_metadata_set_null(m, "", 0), "key", "empty key");
+    FAILS(bcsv_metadata_set_null(m, KEY("a\0b")), "key", "key with NUL");
+    FAILS(bcsv_metadata_set_null(m, "k", SIZE_MAX), "longer than 1024", "key length that is no length");
+    FAILS(bcsv_metadata_set_data(m, KEY("k"), BCSV_META_BYTES, "x", SIZE_MAX), "larger than 32 MiB", "value length that is no length");
+    FAILS(bcsv_metadata_set_data(m, KEY("k"), BCSV_META_STRING, "\xFF", 1), "UTF-8", "STRING that is not UTF-8");
+    FAILS(bcsv_metadata_set_data(m, KEY("k"), BCSV_META_INT64, "12345678", 8), "STRING, JSON or BYTES", "set_data with a scalar type");
+    FAILS(bcsv_metadata_set_data(m, KEY("k"), BCSV_META_BYTES, NULL, 1), "NULL", "NULL data with a length");
+    FAILS(bcsv_metadata_set_null(m, KEY("bcsv.unknown")), "reserved", "reserved key");
+    FAILS(bcsv_metadata_set_bool(m, KEY("bcsv.col.0.unit"), true), "reserved", "reserved key with another type");
+    FAILS(bcsv_metadata_set_null(m, NULL, 0), "NULL", "NULL key");
+    FAILS(bcsv_metadata_get_bool(m, 99, &out), "out of range", "bad index");
+    FAILS(bcsv_metadata_get_bool(m, 0, NULL), "NULL", "NULL out");
+    FAILS(bcsv_metadata_get_data(m, 5, NULL), "NULL", "NULL len");
+    FAILS(bcsv_metadata_key(m, 7, NULL), "out of range", "key of a bad index");
+    FAILS(bcsv_metadata_type(m, 7) != (bcsv_meta_type_t)255, "out of range", "type of a bad index");
+    TEST_ASSERT_EQ_INT(bcsv_metadata_count(m), 7, "nothing was added");
+    bcsv_metadata_destroy(m);
+    FAILS((bcsv_metadata_destroy(m), false), "already destroyed", "a second destroy is refused");
+
+    /* Column selection */
+    m = bcsv_metadata_create();
+    set_text(m, "bcsv.col.0.unit", "s");
+    set_text(m, "bcsv.col.2.unit", "m");
+    set_text(m, "run", "7");
+    const size_t sources[] = {2, SIZE_MAX, 2, 1};
+    TEST_ASSERT(bcsv_metadata_select_columns(m, sources, 4), "select_columns");
+    TEST_ASSERT(bcsv_metadata_count(m) == 3 && has_text(m, "bcsv.col.0.unit", "m") && has_text(m, "bcsv.col.2.unit", "m") &&
+                has_text(m, "run", "7"), "attributes moved, the rest stayed");
+    FAILS(bcsv_metadata_select_columns(m, NULL, 1), "NULL", "NULL sources");
+    TEST_ASSERT(bcsv_metadata_select_columns(m, NULL, 0) && bcsv_metadata_count(m) == 1, "no columns");
+    bcsv_metadata_destroy(m);
+
+    /* NULL handles */
+    bcsv_metadata_destroy(NULL);
+    FAILS(bcsv_metadata_count(NULL) != 0, "NULL handle", "count(NULL)");
+    FAILS(bcsv_metadata_find(NULL, KEY("a")) != SIZE_MAX, "NULL handle", "find(NULL)");
+    FAILS(bcsv_metadata_set_null(NULL, KEY("a")), "NULL handle", "set_null(NULL)");
+    FAILS(bcsv_metadata_remove(NULL, KEY("a")), "NULL handle", "remove(NULL)");
+    FAILS(bcsv_metadata_select_columns(NULL, sources, 1), "NULL handle", "select_columns(NULL)");
+}
+
+/* Columns i (INT32), h (FLOAT16), a (FLOAT8_E4M3), b (FLOAT8_E5M2), s (STRING) */
+static bcsv_layout_t create_v16_layout(void) {
+    bcsv_layout_t layout = bcsv_layout_create();
+    bcsv_layout_add_column(layout, 0, "i", BCSV_TYPE_INT32);
+    bcsv_layout_add_column(layout, 1, "h", BCSV_TYPE_FLOAT16);
+    bcsv_layout_add_column(layout, 2, "a", BCSV_TYPE_FLOAT8_E4M3);
+    bcsv_layout_add_column(layout, 3, "b", BCSV_TYPE_FLOAT8_E5M2);
+    bcsv_layout_add_column(layout, 4, "s", BCSV_TYPE_STRING);
+    return layout;
+}
+
+static bool write_v16_rows(bcsv_writer_t writer, int from, int to) {
+    bcsv_row_t row = bcsv_writer_row(writer);
+    bool ok = true;
+    for (int r = from; r < to; ++r) {
+        bcsv_row_set_int32(row, 0, r);
+        bcsv_row_set_float16(row, 1, (float)(r % 100) / 4);
+        bcsv_row_set_float8(row, 2, (float)(r % 8));
+        bcsv_row_set_float8(row, 3, (float)-(r % 8));
+        bcsv_row_set_string(row, 4, r % 3 ? "on" : "off");
+        ok = bcsv_writer_next(writer) && ok;
+    }
+    return ok;
+}
+
+/* Number of rows if all have the values of write_v16_rows(), -1 for a wrong value or a read error.
+ * get_double reads the small floats and the FLOAT columns that a conversion makes of them. */
+static int read_v16_rows(bcsv_reader_t reader) {
+    int r = 0;
+    for (; bcsv_reader_next(reader); ++r) {
+        const_bcsv_row_t row = bcsv_reader_row(reader);
+        if (bcsv_row_get_int32(row, 0) != r || bcsv_row_get_double(row, 1) != (r % 100) / 4.0 ||
+            bcsv_row_get_double(row, 2) != r % 8 || bcsv_row_get_double(row, 3) != -(r % 8) ||
+            strcmp(bcsv_row_get_string(row, 4), r % 3 ? "on" : "off") != 0) return -1;
+    }
+    return bcsv_last_error()[0] == '\0' ? r : -1;
+}
+
+/* Two packets of 20 rows (stream files: 40 rows) with creation time 1234, header metadata
+ * run="7", bcsv.col.0.unit="s", and footer metadata result="ok" unless it is a stream file. */
+static bool write_v16_file(const char* path, const char* row_codec, int level, int flags) {
+    bcsv_layout_t layout = create_v16_layout();
+    bcsv_writer_t writer = bcsv_writer_create_ex(layout, row_codec);
+    bcsv_metadata_t header = bcsv_metadata_create(), footer = bcsv_metadata_create();
+    set_text(header, "run", "7");
+    set_text(header, "bcsv.col.0.unit", "s");
+    set_text(footer, "result", "ok");
+    bool ok = bcsv_writer_set_metadata(writer, header) && bcsv_writer_set_creation_time(writer, 1234);
+    bcsv_metadata_destroy(header);   /* the writer has a copy */
+    ok = ok && bcsv_writer_open(writer, path, true, level, 64, (bcsv_file_flags_t)flags) && write_v16_rows(writer, 0, 20);
+    bcsv_writer_flush(writer);
+    ok = ok && write_v16_rows(writer, 20, 40);
+    if (!(flags & BCSV_FLAG_STREAM_MODE)) ok = ok && bcsv_writer_set_footer_metadata(writer, footer);
+    bcsv_metadata_destroy(footer);
+    bcsv_clear_last_error();
+    bcsv_writer_close(writer);
+    ok = ok && bcsv_last_error()[0] == '\0';
+    bcsv_writer_destroy(writer);
+    bcsv_layout_destroy(layout);
+    return ok;
+}
+
+static void test_metadata_in_files(void) {
+    TEST_START("Metadata, footer and creation time in files");
+
+    static const struct { const char* row_codec; int row_flag; } rows[] = {
+        {"flat", 0}, {"zoh", BCSV_FLAG_ZOH}, {"delta", BCSV_FLAG_DELTA_ENCODING}, {"delta_sparse", BCSV_FLAG_DELTA_SPARSE}};
+    static const struct { int level, flags; } files[] = {
+        {0, BCSV_FLAG_NONE}, {1, BCSV_FLAG_NONE}, {1, BCSV_FLAG_BATCH_COMPRESS}, {1, BCSV_FLAG_STREAM_MODE},
+#ifdef BCSV_HAS_ZSTD
+        {3, BCSV_FLAG_BATCH_COMPRESS | BCSV_FLAG_ZSTD_COMPRESS},
+#endif
+    };
+    char path[768];
+    make_path(path, sizeof(path), "v16_metadata.bcsv");
+    for (size_t c = 0; c < sizeof(rows) / sizeof(rows[0]); ++c) {
+        for (size_t f = 0; f < sizeof(files) / sizeof(files[0]); ++f) {
+            const bool stream = files[f].flags == BCSV_FLAG_STREAM_MODE;
+            TEST_ASSERT(write_v16_file(path, rows[c].row_codec, files[f].level, files[f].flags), "write");
+            bcsv_reader_t reader = bcsv_reader_create();
+            TEST_ASSERT(bcsv_reader_open(reader, path), "open");
+            TEST_ASSERT_EQ_INT(bcsv_reader_file_flags(reader) & ~BCSV_FLAG_SCHEMA_SECTION,
+                               rows[c].row_flag | files[f].flags | BCSV_FLAG_HEADER_METADATA, "the file has the flags");
+            TEST_ASSERT(bcsv_reader_has_footer(reader) == !stream, "has_footer");
+            TEST_ASSERT(bcsv_reader_creation_time(reader) == 1234, "creation time");
+            bcsv_metadata_t user = bcsv_reader_copy_metadata(reader);
+            bcsv_metadata_t header = bcsv_reader_copy_header_metadata(reader);
+            bcsv_metadata_t footer = bcsv_reader_copy_footer_metadata(reader);
+            TEST_ASSERT_EQ_INT(read_v16_rows(reader), 40, "all values come back");
+            bcsv_reader_destroy(reader);   /* the copies do not need it */
+            TEST_ASSERT(bcsv_metadata_count(header) == 2 && has_text(header, "run", "7") && has_text(header, "bcsv.col.0.unit", "s"), "header metadata");
+            TEST_ASSERT(bcsv_metadata_count(footer) == (stream ? 0u : 1u) && (stream || has_text(footer, "result", "ok")), "footer metadata");
+            TEST_ASSERT(bcsv_metadata_count(user) == (stream ? 1u : 2u) && has_text(user, "run", "7"), "user pairs of both");
+            bcsv_metadata_destroy(user);
+            bcsv_metadata_destroy(header);
+            bcsv_metadata_destroy(footer);
+        }
+    }
+
+    /* Without an open file: empty, no error */
+    bcsv_reader_t closed = bcsv_reader_create();
+    bcsv_metadata_t none = bcsv_reader_copy_metadata(closed);
+    TEST_ASSERT(none != NULL && bcsv_metadata_count(none) == 0 && !bcsv_reader_has_footer(closed) &&
+                bcsv_last_error()[0] == '\0', "a reader without a file has no metadata");
+    bcsv_metadata_destroy(none);
+    bcsv_reader_destroy(closed);
+    FAILS(bcsv_reader_has_footer(NULL), "NULL handle", "has_footer(NULL)");
+    FAILS(bcsv_reader_creation_time(NULL) != 0, "NULL handle", "creation_time(NULL)");
+    FAILS(bcsv_reader_copy_metadata(NULL) != NULL, "NULL handle", "copy_metadata(NULL)");
+    FAILS(bcsv_reader_copy_header_metadata(NULL) != NULL, "NULL handle", "copy_header_metadata(NULL)");
+    FAILS(bcsv_reader_copy_footer_metadata(NULL) != NULL, "NULL handle", "copy_footer_metadata(NULL)");
+}
+
+static void test_writer_settings(void) {
+    TEST_START("Writer settings in the wrong state");
+
+    char path[768], live[768];
+    make_path(path, sizeof(path), "v16_settings.bcsv");
+    make_path(live, sizeof(live), "v16_live.bcsv");
+    bcsv_layout_t layout = create_v16_layout();
+    bcsv_writer_t writer = bcsv_writer_create_ex(layout, "delta_sparse");
+    bcsv_metadata_t m = bcsv_metadata_create(), empty = bcsv_metadata_create();
+    set_text(m, "run", "7");
+
+    FAILS(bcsv_writer_set_metadata(NULL, m), "NULL handle", "set_metadata without a writer");
+    FAILS(bcsv_writer_set_metadata(writer, NULL), "metadata is NULL", "set_metadata(NULL)");
+    FAILS(bcsv_writer_set_footer_metadata(NULL, m), "NULL handle", "set_footer_metadata without a writer");
+    FAILS(bcsv_writer_set_footer_metadata(writer, NULL), "metadata is NULL", "set_footer_metadata(NULL)");
+    FAILS(bcsv_writer_set_creation_time(NULL, 0), "NULL handle", "set_creation_time without a writer");
+
+    /* Before open: a key in both, a column that does not exist, a stream file with footer metadata */
+    TEST_ASSERT(bcsv_writer_set_footer_metadata(writer, m), "footer metadata before open");
+    FAILS(bcsv_writer_set_metadata(writer, m), "run", "a key in header and footer is refused");
+    FAILS(bcsv_writer_open(writer, path, true, 1, 64, BCSV_FLAG_STREAM_MODE), "footer", "a stream file has no footer metadata");
+    TEST_ASSERT(!file_exists(path), "the refused open leaves no file");
+    TEST_ASSERT(bcsv_writer_set_footer_metadata(writer, empty), "empty metadata removes what was set");
+    TEST_ASSERT(bcsv_writer_set_metadata(writer, m), "now it can go to the header");
+    bcsv_metadata_t column = bcsv_metadata_create();
+    set_text(column, "bcsv.col.5.unit", "V");
+    FAILS(bcsv_writer_set_metadata(writer, column), "column", "an attribute of a column that does not exist");
+    bcsv_metadata_destroy(column);
+
+    /* While a file is open; the file is interrupted after a flush */
+    TEST_ASSERT(bcsv_writer_open(writer, path, true, 1, 64, BCSV_FLAG_BATCH_COMPRESS), "open");
+    FAILS(bcsv_writer_set_metadata(writer, m), "before open", "header metadata after open");
+    FAILS(bcsv_writer_set_creation_time(writer, 1), "before open", "creation time after open");
+    FAILS(bcsv_writer_set_footer_metadata(writer, m), "run", "a header key in the footer");
+    TEST_ASSERT(write_v16_rows(writer, 0, 20), "the refused calls do no harm");
+    bcsv_writer_flush(writer);
+    size_t size = 0;
+    unsigned char* bytes = load_file(path, &size);
+    TEST_ASSERT(bytes != NULL, "copy the unfinished file");
+    if (bytes) store_file(live, bytes, size);
+    free(bytes);
+    bcsv_writer_close(writer);
+
+    bcsv_reader_t reader = bcsv_reader_create();
+    TEST_ASSERT(bcsv_reader_open_ex(reader, live, true), "the interrupted file opens");
+    TEST_ASSERT(!bcsv_reader_has_footer(reader) && bcsv_last_error()[0] == '\0', "it has no footer, which is no error");
+    bcsv_metadata_t header = bcsv_reader_copy_header_metadata(reader), footer = bcsv_reader_copy_footer_metadata(reader);
+    TEST_ASSERT(has_text(header, "run", "7") && bcsv_metadata_count(footer) == 0, "header metadata survives");
+    TEST_ASSERT_EQ_INT(read_v16_rows(reader), 20, "all complete rows, no error at the end");
+    bcsv_metadata_destroy(header);
+    bcsv_metadata_destroy(footer);
+    bcsv_reader_close(reader);
+
+    /* close() forgot the metadata */
+    TEST_ASSERT(bcsv_writer_open(writer, path, true, 1, 64, BCSV_FLAG_STREAM_MODE), "open the next file");
+    FAILS(bcsv_writer_set_footer_metadata(writer, m), "stream", "footer metadata while a stream file is open");
+    TEST_ASSERT(write_v16_rows(writer, 0, 1), "write a row");
+    bcsv_writer_close(writer);
+    TEST_ASSERT(bcsv_reader_open(reader, path), "open the next file for reading");
+    TEST_ASSERT((bcsv_reader_file_flags(reader) & BCSV_FLAG_HEADER_METADATA) == 0, "it has no metadata");
+    TEST_ASSERT(bcsv_reader_creation_time(reader) > 1700000000, "it has the time of its creation");
+
+    bcsv_reader_destroy(reader);
+    bcsv_metadata_destroy(m);
+    bcsv_metadata_destroy(empty);
+    bcsv_writer_destroy(writer);
+    bcsv_layout_destroy(layout);
+}
+
+/* Is there a change that contains the text? */
+static bool has_change(const bcsv_convert_report_t* report, const char* text) {
+    for (size_t i = 0; i < report->change_count; ++i) {
+        if (strstr(report->changes[i], text)) return true;
+    }
+    return false;
+}
+
+static int count_v16_rows(const char* path, int* flags) {
+    bcsv_reader_t reader = bcsv_reader_create();
+    const int rows = bcsv_reader_open(reader, path) ? read_v16_rows(reader) : -1;
+    if (flags) *flags = bcsv_reader_file_flags(reader);
+    bcsv_reader_destroy(reader);
+    return rows;
+}
+
+static void test_convert_file(void) {
+    TEST_START("bcsv_convert_file");
+
+    char in[768], out[768];
+    make_path(in, sizeof(in), "v16_in.bcsv");
+    make_path(out, sizeof(out), "v16_out.bcsv");
+#ifdef BCSV_HAS_ZSTD
+    const int batch = BCSV_FLAG_BATCH_COMPRESS | BCSV_FLAG_ZSTD_COMPRESS;
+#else
+    const int batch = BCSV_FLAG_BATCH_COMPRESS;
+#endif
+    TEST_ASSERT(write_v16_file(in, "delta_sparse", 3, batch), "input: delta_sparse, metadata in header and footer");
+
+    /* Without options: the same bytes */
+    bcsv_convert_report_t report;
+    memset(&report, 0, sizeof(report));
+    report.struct_size = sizeof(report);
+    TEST_ASSERT(bcsv_convert_file(in, out, NULL, &report), "convert with defaults");
+    TEST_ASSERT(report.rows == 40 && report.packets_copied && report.change_count == 0 && bcsv_last_error()[0] == '\0', "report: a copy");
+    size_t in_size = 0, out_size = 0;
+    unsigned char *a = load_file(in, &in_size), *b = load_file(out, &out_size);
+    TEST_ASSERT(a && b && in_size == out_size && memcmp(a, b, in_size) == 0, "identical bytes");
+    free(a);
+    free(b);
+
+    /* creation_time replaces that of the input, 0 = unknown: then equal data gives equal bytes */
+    bcsv_convert_options_t options;
+    memset(&options, 0, sizeof(options));
+    options.struct_size = sizeof(options);
+    options.overwrite = true;
+    const uint64_t unknown = 0;
+    options.creation_time = &unknown;
+    TEST_ASSERT(bcsv_convert_file(in, out, &options, &report) && has_change(&report, "creation time: 1234 -> 0"), "creation time 0");
+    a = load_file(out, &out_size);
+    TEST_ASSERT(bcsv_convert_file(in, out, &options, NULL), "again");
+    size_t again_size = 0;
+    b = load_file(out, &again_size);
+    TEST_ASSERT(a && b && again_size == out_size && memcmp(a, b, out_size) == 0, "identical bytes");
+    free(a);
+    free(b);
+    TEST_ASSERT(bcsv_convert_file(in, out, NULL, NULL) == false, "without options the output exists");
+    options.overwrite = false;
+    options.creation_time = NULL;
+    remove(out);
+    TEST_ASSERT(bcsv_convert_file(in, out, &options, NULL), "NULL: that of the input");
+
+    /* Refused: nothing is written, the report keeps its values */
+    report.rows = 99;
+    FAILS(bcsv_convert_file(in, out, NULL, &report), "exists", "an existing output is refused");
+    TEST_ASSERT_EQ_INT(count_v16_rows(out, NULL), 40, "and unchanged");
+    remove(out);
+    options.target = BCSV_FORMAT_1_5;
+    FAILS(bcsv_convert_file(in, out, &options, &report), "run", "1.5 has no metadata: the error names the keys");
+    options.drop_metadata = true;
+    FAILS(bcsv_convert_file(in, out, &options, &report), "a (", "1.5 has no small floats: the error names the columns");
+    TEST_ASSERT(report.rows == 99 && !file_exists(out), "no output, report unchanged");
+
+    /* To 1.5 */
+    options.widen_small_floats = true;
+    TEST_ASSERT(bcsv_convert_file(in, out, &options, &report), "convert to 1.5");
+    TEST_ASSERT(report.rows == 40 && !report.packets_copied, "report: rows, not copied");
+    TEST_ASSERT(has_change(&report, "row codec: delta_sparse -> delta") && has_change(&report, "metadata left out: run") &&
+                has_change(&report, "column stored as float: h") && has_change(&report, "file version"), "report: changes");
+    int flags = 0;
+    TEST_ASSERT_EQ_INT(count_v16_rows(out, &flags), 40, "all values are the same");
+    TEST_ASSERT_EQ_INT(flags, BCSV_FLAG_BATCH_COMPRESS | BCSV_FLAG_DELTA_ENCODING, "only flags of 1.5");
+    a = load_file(out, &out_size);
+    TEST_ASSERT(a && memcmp(a, "BCSV", 4) == 0 && a[12] == 1 && a[13] == 5, "magic and file version of 1.5");
+    free(a);
+
+    /* Back to 1.6 with every setting; the metadata can be destroyed at once */
+    bcsv_metadata_t header = bcsv_metadata_create(), footer = bcsv_metadata_create();
+    set_text(header, "bcsv.col.4.description", "state");
+    set_text(footer, "checked", "yes");
+    memset(&options, 0, sizeof(options));
+    options.struct_size = sizeof(options);
+    options.row_codec = "zoh";
+    options.file_codec = "packet_lz4";
+    options.compression_level = 2;
+    options.block_size_kb = 128;
+    options.header_metadata = header;
+    options.footer_metadata = footer;
+    FAILS(bcsv_convert_file(out, out, &options, NULL), "is the input", "output = input");
+    remove(in);
+    TEST_ASSERT(bcsv_convert_file(out, in, &options, &report), "convert to 1.6, other codecs and metadata");
+    bcsv_metadata_destroy(header);
+    bcsv_metadata_destroy(footer);
+    TEST_ASSERT(has_change(&report, "row codec: delta -> zoh") && has_change(&report, "header metadata") &&
+                has_change(&report, "packet size: 65536 -> 131072"), "report: changes");
+    bcsv_reader_t reader = bcsv_reader_create();
+    TEST_ASSERT(bcsv_reader_open(reader, in), "open");
+    TEST_ASSERT_EQ_INT(bcsv_reader_file_flags(reader) & ~BCSV_FLAG_SCHEMA_SECTION, BCSV_FLAG_ZOH | BCSV_FLAG_HEADER_METADATA, "flags");
+    TEST_ASSERT(bcsv_reader_compression_level(reader) == 2 && bcsv_reader_creation_time(reader) == 1234, "level, creation time");
+    header = bcsv_reader_copy_header_metadata(reader);
+    footer = bcsv_reader_copy_footer_metadata(reader);
+    TEST_ASSERT(has_text(header, "bcsv.col.4.description", "state") && has_text(footer, "checked", "yes"), "new metadata");
+    TEST_ASSERT_EQ_INT(read_v16_rows(reader), 40, "all values are the same");
+    bcsv_metadata_destroy(header);
+    bcsv_metadata_destroy(footer);
+    bcsv_reader_destroy(reader);
+
+    /* Arguments */
+    memset(&options, 0, sizeof(options));
+    options.overwrite = true;
+    FAILS(bcsv_convert_file(in, out, &options, NULL), "struct_size", "options without a size");
+    options.struct_size = sizeof(options);
+    report.struct_size = 0;
+    FAILS(bcsv_convert_file(in, out, &options, &report), "struct_size", "report without a size");
+    report.struct_size = sizeof(report);
+    FAILS(bcsv_convert_file(NULL, out, &options, NULL), "in_filename", "NULL input");
+    FAILS(bcsv_convert_file(in, NULL, &options, NULL), "out_filename", "NULL output");
+    FAILS(bcsv_convert_file("/nowhere/x.bcsv", out, &options, NULL), "nowhere", "an input that does not exist");
+    options.target = (bcsv_format_t)2;
+    FAILS(bcsv_convert_file(in, out, &options, NULL), "target", "unknown target");
+    options.target = BCSV_FORMAT_1_6;
+    options.row_codec = "Delta";
+    FAILS(bcsv_convert_file(in, out, &options, NULL), "row codec", "unknown row codec");
+    options.row_codec = NULL;
+    options.file_codec = "lz5";
+    FAILS(bcsv_convert_file(in, out, &options, NULL), "file codec", "unknown file codec");
+    options.file_codec = NULL;
+    options.compression_level = -1;
+    FAILS(bcsv_convert_file(in, out, &options, NULL), "compression", "negative level");
+    options.compression_level = 0;
+    options.block_size_kb = 1;
+    FAILS(bcsv_convert_file(in, out, &options, NULL), "packet size", "packet size out of range");
+    options.block_size_kb = 0;
+
+    /* A program with older headers has smaller structs: what lies behind is not touched */
+    options.struct_size = offsetof(bcsv_convert_options_t, target);
+    options.target = (bcsv_format_t)2;
+    remove(out);
+    memset(&report, 0x55, sizeof(report));
+    report.struct_size = offsetof(bcsv_convert_report_t, changes);
+    TEST_ASSERT(bcsv_convert_file(in, out, &options, &report), "smaller structs are accepted");
+    TEST_ASSERT(report.rows == 40 && report.change_count == (size_t)0x5555555555555555ull &&
+                report.struct_size == offsetof(bcsv_convert_report_t, changes), "only the known fields are written");
+    /* A program with newer headers has larger ones */
+    struct { bcsv_convert_options_t known; char added[8]; } newer;
+    memset(&newer, 0, sizeof(newer));
+    newer.known.struct_size = sizeof(newer);
+    newer.known.overwrite = true;
+    TEST_ASSERT(bcsv_convert_file(in, out, &newer.known, NULL), "a larger struct is accepted");
+    newer.added[0] = 1;
+    FAILS(bcsv_convert_file(in, out, &newer.known, NULL), "does not have", "but not an unknown option that is set");
+}
+
+/* docs/ERROR_HANDLING.md, "Interrupted and damaged files" */
+static void test_convert_interrupted_and_damaged(void) {
+    TEST_START("bcsv_convert_file: interrupted and damaged files");
+
+    char in[768], out[768];
+    make_path(in, sizeof(in), "v16_broken.bcsv");
+    make_path(out, sizeof(out), "v16_converted.bcsv");
+    bcsv_convert_options_t options;
+    memset(&options, 0, sizeof(options));
+    options.struct_size = sizeof(options);
+    bcsv_convert_report_t report;
+    memset(&report, 0, sizeof(report));
+    report.struct_size = sizeof(report);
+    static const int flags[] = {BCSV_FLAG_NONE, BCSV_FLAG_BATCH_COMPRESS, BCSV_FLAG_STREAM_MODE};
+    for (size_t f = 0; f < 3; ++f) {
+        TEST_ASSERT(write_v16_file(in, "delta", f == 1, flags[f]), "write");
+        size_t size = 0;
+        unsigned char* bytes = load_file(in, &size);
+        TEST_ASSERT(bytes != NULL, "load");
+        if (!bytes) return;
+
+        /* Cut at every position: behind the header it is an interrupted recording */
+        size_t header_size = 0;
+        int wrong = 0, last_rows = 0;
+        for (size_t cut = 0; cut < size; ++cut) {
+            store_file(in, bytes, cut);
+            remove(out);
+            const bool ok = bcsv_convert_file(in, out, &options, &report);
+            if (ok && header_size == 0) header_size = cut;
+            if (ok != (header_size != 0) || file_exists(out) != ok) { ++wrong; continue; }
+            if (!ok) { wrong += bcsv_last_error()[0] == '\0'; continue; }
+            const int rows = count_v16_rows(out, NULL);
+            if (rows != (int)report.rows || rows < last_rows || bcsv_last_error()[0] != '\0') ++wrong;
+            if (flags[f] != BCSV_FLAG_STREAM_MODE && !has_change(&report, "no valid footer")) ++wrong;
+            last_rows = rows;
+        }
+        TEST_ASSERT(wrong == 0 && header_size > 0, "every cut behind the header gives all complete rows without an error");
+        TEST_ASSERT_EQ_INT(last_rows, flags[f] == BCSV_FLAG_STREAM_MODE ? 39 : 40, "the last cut has all complete rows");
+
+        /* Change every byte: damage, with an error, and salvage is asked for */
+        wrong = 0;
+        for (size_t at = 0; at < size; ++at) {
+            bytes[at] ^= 0x10;
+            store_file(in, bytes, size);
+            bytes[at] ^= 0x10;
+            remove(out);
+            const bool ok = bcsv_convert_file(in, out, &options, &report);
+            if (ok || file_exists(out) || bcsv_last_error()[0] == '\0') {
+                printf("    accepted: changed byte %d of %d\n", (int)at, (int)size);
+                ++wrong;
+            }
+            options.salvage = true;
+            if (bcsv_convert_file(in, out, &options, &report) != (at >= header_size) || (at >= header_size && count_v16_rows(out, NULL) != (int)report.rows)) {
+                printf("    salvage: changed byte %d of %d\n", (int)at, (int)size);
+                ++wrong;
+            }
+            options.salvage = false;
+        }
+        TEST_ASSERT_EQ_INT(wrong, 0, "every changed byte is an error; salvage converts the rows before it");
+        free(bytes);
+    }
+}
+
+static void test_csv_parse_error_count(void) {
+    TEST_START("CSV parse error count");
+
+    char path[768];
+    make_path(path, sizeof(path), "v16_errors.csv");
+    static const char text[] = "i,x\n1,2.5\nabc,oops\n3\n4,5\n";
+    store_file(path, (const unsigned char*)text, sizeof(text) - 1);
+    bcsv_layout_t layout = bcsv_layout_create();
+    bcsv_layout_add_column(layout, 0, "i", BCSV_TYPE_INT32);
+    bcsv_layout_add_column(layout, 1, "x", BCSV_TYPE_FLOAT16);
+    bcsv_csv_reader_t reader = bcsv_csv_reader_create(layout, ',', '.');
+    TEST_ASSERT(bcsv_csv_reader_open(reader, path, true), "open");
+    TEST_ASSERT(bcsv_csv_reader_next(reader) && bcsv_csv_reader_parse_error_count(reader) == 0, "a good line");
+    TEST_ASSERT(bcsv_csv_reader_next(reader) && bcsv_csv_reader_parse_error_count(reader) == 2, "two bad cells");
+    TEST_ASSERT(bcsv_csv_reader_next(reader) && bcsv_csv_reader_parse_error_count(reader) == 3 &&
+                bcsv_row_get_int32(bcsv_csv_reader_row(reader), 0) == 4, "a skipped line");
+    bcsv_csv_reader_destroy(reader);
+    bcsv_layout_destroy(layout);
+    FAILS(bcsv_csv_reader_parse_error_count(NULL) != 0, "NULL handle", "parse_error_count(NULL)");
+}
+
 /* ══════════════════════════════════════════════════════════════════ */
 int main(void) {
     printf("BCSV C API Full Test Suite (Item 15)\n");
@@ -2024,6 +2729,8 @@ int main(void) {
 
     /* Row: all types */
     test_row_all_types();
+    test_small_floats();
+    test_void_column();
     test_row_vectorized_all_types();
     test_row_string_edge_cases();
 
@@ -2064,6 +2771,9 @@ int main(void) {
 
     /* Row codec selection */
     test_row_codec_selection_and_flags();
+#ifdef BCSV_HAS_ZSTD
+    test_zstd();
+#endif
 
     /* Multi-packet */
     test_multi_packet();
@@ -2089,6 +2799,14 @@ int main(void) {
     test_null_safety_extended();
     test_row_set_and_array_safety();
     test_contracts_regressions();
+
+    /* 1.6 */
+    test_metadata_object();
+    test_metadata_in_files();
+    test_writer_settings();
+    test_convert_file();
+    test_convert_interrupted_and_damaged();
+    test_csv_parse_error_count();
 
     cleanup_tmp_dir();
 

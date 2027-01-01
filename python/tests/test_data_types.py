@@ -183,6 +183,76 @@ class TestDataTypes(unittest.TestCase):
             self.assertEqual(original[4], read_back[4])  # count
             self.assertAlmostEqual(original[5], read_back[5], places=6)  # rating
     
+    def test_every_read_path_every_type(self):
+        """Every column type comes back with its value and Python type from each getter."""
+        CT = pybcsv.ColumnType
+        values = {CT.BOOL: True, CT.INT8: -8, CT.INT16: -16, CT.INT32: -32, CT.INT64: -2**62,
+                  CT.UINT8: 200, CT.UINT16: 40000, CT.UINT32: 3 * 10**9, CT.UINT64: 2**63 + 1,
+                  CT.FLOAT: 1.5, CT.DOUBLE: -2.25, CT.STRING: "text"}
+        layout = pybcsv.Layout()
+        for column_type in values:
+            layout.add_column(pybcsv.type_to_string(column_type), column_type)
+        names = layout.get_column_names()
+        row = list(values.values())
+
+        def check(got):
+            self.assertEqual(got, row)
+            self.assertEqual([type(v) for v in got], [type(v) for v in row])
+
+        with pybcsv.Writer(layout) as writer:
+            writer.open(self.test_file)
+            writer.write_rows([row, row])
+        with pybcsv.Reader() as reader:
+            reader.open(self.test_file)
+            self.assertTrue(reader.read_next())
+            check([reader.row_value(i) for i in range(len(row))])
+            check(list(reader.row_dict().values()))
+            with self.assertRaises(IndexError):
+                reader.row_value(len(row))
+            check(reader.read_row())
+        with pybcsv.Reader() as reader:
+            reader.open(self.test_file)
+            check(next(reader))
+            check(reader.read_all()[0])
+        with pybcsv.Reader() as reader:
+            reader.open(self.test_file)
+            batch = reader.read_batch()
+            check([batch[n][0:1].tolist()[0] if n != "string" else batch[n][0] for n in names])
+        with pybcsv.ReaderDirectAccess() as reader:
+            reader.open(self.test_file)
+            check(reader.read(1))
+            check(reader[0])
+        with pybcsv.Reader() as reader:
+            reader.open(self.test_file)
+            sampler = pybcsv.Sampler(reader)
+            self.assertTrue(sampler.next())
+            check(sampler.row())
+            check(sampler.bulk()[0])
+        columns = pybcsv.read_columns(self.test_file)
+        check([columns[n][0:1].tolist()[0] if n != "string" else columns[n][0] for n in names])
+
+        csv_file = self.test_file + ".csv"
+        try:
+            with pybcsv.CsvWriter(layout) as writer:
+                writer.open(csv_file)
+                writer.write_row(row)
+            with pybcsv.CsvReader(layout) as reader:
+                reader.open(csv_file)
+                check(reader.read_all()[0])
+        finally:
+            os.remove(csv_file)
+
+        try:
+            import pyarrow  # noqa: F401
+        except ImportError:
+            return
+        for table in (pybcsv.read_to_arrow(self.test_file),
+                      pybcsv.read_to_arrow(self.test_file, chunk_size=1)):
+            check(list(table.to_pylist()[0].values()))
+        with pybcsv.ReaderDirectAccess() as reader:
+            reader.open(self.test_file)
+            check(list(reader.read_arrow_batch().to_pylist()[0].values()))
+
     def test_type_to_string(self):
         """Test the type_to_string utility function."""
         type_mappings = {

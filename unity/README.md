@@ -1,8 +1,8 @@
 # BCSV Unity Package
 
 Unity Package Manager (UPM) package for the BCSV (Binary CSV) library.
-Fast, compact binary format for streaming time-series data with LZ4 compression
-and Zero-Order Hold encoding. P/Invoke bindings to the native `bcsv_c_api` library.
+Fast, compact binary format for streaming time-series data, with delta coding
+and LZ4 or zstd compression. P/Invoke bindings to the native `bcsv_c_api` library.
 
 ## Installation
 
@@ -69,7 +69,7 @@ public class BcsvWriteExample : MonoBehaviour
               .AddColumn("position_y", ColumnType.Float)
               .AddColumn("position_z", ColumnType.Float);
 
-        // Default row codec is "delta" (most compact)
+        // Default row codec is "delta"; "delta_sparse" suits many rarely changing columns and repeated strings
         using var writer = new BcsvWriter(layout);
         string filePath = Application.persistentDataPath + "/gamedata.bcsv";
 
@@ -254,6 +254,55 @@ once, not one per run.
 source, so everything consuming its values must run after it. The two bracket a
 `FixedUpdate` step between them.
 
+## Metadata and Converting Files
+
+A file carries typed key/value pairs in its header (set before `Open`, survives a crash)
+and in its footer (set any time before `Close`).
+
+```csharp
+var header = new BcsvMetadata { ["operator"] = "anna" };
+header.SetColumn(0, "unit", "s");
+
+writer.SetMetadata(header);
+writer.Open("data.bcsv", overwrite: true);
+// ... rows ...
+writer.SetFooterMetadata(new BcsvMetadata { ["passed"] = true });
+writer.Close();
+
+reader.Open("data.bcsv");
+var all = reader.Metadata;                       // both, without the reserved "bcsv." keys
+reader.HeaderMetadata.TryGetColumn(0, "unit", out string unit);
+bool complete = reader.HasFooter;                // false: interrupted or stream-mode file
+long written = reader.CreationTime;              // seconds since 1970, 0 = unknown
+```
+
+`writer.CopyMetadata(otherReader, columns)` takes over the header metadata of another file.
+`BcsvFile.Convert` writes a file again with other codecs or metadata, or for programs of bcsv 1.5:
+
+```csharp
+var report = BcsvFile.Convert("data.bcsv", "old.bcsv", new BcsvConvertOptions
+{
+    Target = BcsvFormat.V1_5,
+    DropMetadata = true,          // 1.5 has none: without this the call fails
+    WidenSmallFloats = true,      // Float16/Float8 columns become Float
+});
+foreach (var change in report.Changes) Debug.Log(change);
+```
+
+An interrupted recording is converted like any other, and `Changes` says that data may be missing.
+A damaged file is refused unless `Salvage` is set.
+
+**Upgrading from 1.5:** programs with 1.5 cannot read what 1.6 writes, rows of
+readers are read-only, rows that cannot be read throw, and `ReadCompanion` is
+gone. See the
+[migration guide](https://github.com/webertob/bcsv/blob/master/docs/MIGRATION_1.6.md).
+
+**Read-only rows.** The rows of `BcsvReader`, `BcsvCsvReader` and `BcsvSampler` cannot be changed:
+their setters and `Clear()` throw `InvalidOperationException`. A reader reuses the cells that did not
+change, so a value set there would reappear in later rows. Set values on `writer.Row`.
+
+`BcsvRecorder` takes the same objects in its `Metadata` (header) and `FooterMetadata` properties.
+
 ## Package Structure
 
 ```
@@ -276,10 +325,12 @@ unity/
 │   │   ├── BcsvCsvWriter.cs     # CSV text writer
 │   │   ├── BcsvSampler.cs       # Expression filter/projection
 │   │   ├── BcsvColumns.cs       # Columnar bulk I/O
-│   │   ├── BcsvMetadata.cs      # Transitional .meta.json companion reader (replaced/retired with 1.6.0 in-format metadata)
+│   │   ├── BcsvMetadata.cs      # Key/value metadata of header and footer
+│   │   ├── BcsvFile.cs          # Converting files (other codecs, downgrade to 1.5)
 │   │   ├── BcsvDefaults.cs      # Shared writer defaults
 │   │   ├── BcsvSampleClock.cs   # Decides when a row is written
 │   │   ├── BcsvRecorder.cs      # Recording component
+│   │   ├── IBcsvPacer.cs        # Marks a component that drives the recorder's clock
 │   │   ├── BcsvPlayer.cs        # Playback component
 │   │   ├── BcsvRuntime.cs       # Exit hook: closes recorders, bcsv_shutdown()
 │   │   └── BcsvVersion.cs       # Library version query
@@ -313,32 +364,12 @@ unity/
 | `FLOAT` | `float` | 32-bit floating point |
 | `DOUBLE` | `double` | 64-bit floating point |
 | `STRING` | `string` | UTF-8 encoded strings |
-
-## Features
-
-- **High Performance**: Optimized binary format with LZ4 compression
-- **Type Safety**: Compile-time and runtime type checking
-- **Cross-Platform**: Works on Windows, macOS, and Linux
-- **Memory Efficient**: Minimal garbage collection impact
-- **Unity Integration**: Seamless integration with Unity's asset pipeline
-
-## File Paths
-
-### Recommended File Locations
-
-- **Persistent Data**: `Application.persistentDataPath` - For save games, user data
-- **Streaming Assets**: `Application.streamingAssetsPath` - For read-only game data
-- **Temporary**: `Application.temporaryCachePath` - For cache files
-
-Example:
-```csharp
-string saveGamePath = Path.Combine(Application.persistentDataPath, "savegame.bcsv");
-string gameDataPath = Path.Combine(Application.streamingAssetsPath, "levels.bcsv");
-```
+| `FLOAT16` | `float` | IEEE binary16 (since 1.6) |
+| `FLOAT8_E4M3`, `FLOAT8_E5M2` | `float` | 8-bit floats (since 1.6) |
 
 ## Compression
 
-BCSV supports LZ4 compression controlled via the `compression` parameter when
+BCSV supports LZ4 (default) and zstd compression controlled via the `compression` parameter when
 opening a writer (default **6**, `BcsvDefaults.CompressionLevel`; valid range
 **0–9**, values outside it are clamped):
 
@@ -350,8 +381,10 @@ opening a writer (default **6**, `BcsvDefaults.CompressionLevel`; valid range
   little size gain for substantially more CPU.
 - On the non-batch `packet_lz4`/`stream_lz4` codecs levels 1–9 stay on
   `LZ4_compress_fast`.
+- With `FileFlags.BatchCompress | FileFlags.ZstdCompress` packets are compressed with
+  **zstd** and the level (1–9) is the zstd level: 3 writes fast, 6 gives smaller files.
 - The level is written in the header, but readers only test `level > 0`; any
-  file at any level 0–9 is readable by every 1.5.x reader.
+  level can be read by every program that knows the file's version.
 
 ```csharp
 writer.Open(filePath, overwrite: true, compression: 6);  // default
@@ -360,7 +393,7 @@ writer.Open(filePath, overwrite: true, compression: 6);  // default
 ## Building the Native Library
 
 The CI workflow ([`.github/workflows/unity-package.yml`](../.github/workflows/unity-package.yml))
-builds `bcsv_c_api` for all 5 platforms and packs the UPM `.tgz` for every release tag and
+builds `bcsv_c_api` for Linux (x64, ARM64), Windows x64 and macOS ARM64 and packs the UPM `.tgz` for every release tag and
 for pull requests that touch the package.
 
 To build locally for your current platform:
@@ -381,11 +414,8 @@ at `build/libbcsv_c_api.so|.dylib`.
 BCSV uses two error patterns:
 
 - **Throwing methods** (`Open`, `WriteRow`, every typed `BcsvRow.Get*`):
-  throw `BcsvException` on failure. Since 1.5.20 the typed getters enforce
-  the column type at the native layer (ADR-0006): reading a column as the
-  wrong type throws instead of silently returning 0/false/null, and
-  `GetDouble` additionally widens the exactly-representable types
-  (ADR-0006).
+  throw `BcsvException` on failure. Reading a column as the wrong type throws;
+  `GetDouble` also reads the types that a `double` holds exactly.
 - **Try methods** (`TryOpen`): return `false` on failure (no exception).
 
 Disposal is one-shot on both sides: a managed `Dispose()` racing a GC
@@ -409,18 +439,46 @@ catch (BcsvException e)
     Debug.LogError("BCSV Error: " + e.Message);
 }
 
-// Pattern 2 — TryOpen (no exceptions)
+// Pattern 2 — TryOpen (no exception if the file cannot be opened; reading
+// a damaged file still throws)
 using var reader2 = new BcsvReader();
 if (reader2.TryOpen(filePath))
 {
-    while (reader2.ReadNext())
-        Debug.Log(reader2.Row.GetInt32(0));
+    try
+    {
+        while (reader2.ReadNext())
+            Debug.Log(reader2.Row.GetInt32(0));
+    }
+    catch (BcsvException e)
+    {
+        Debug.LogError("Could not read to the end: " + e.Message);
+    }
 }
 else
 {
     Debug.LogError("Failed to open: " + reader2.ErrorMessage);
 }
 ```
+
+**Reading.** `false`, `null` and the end of a `foreach` mean the end of the data
+only. `ReadNext()`, `ReadBatch()` and `foreach` on `BcsvReader`, `BcsvSampler`
+and `BcsvCsvReader` throw `BcsvException` with the native error text when a row or
+packet cannot be read. What you copied out of earlier rows stays valid. Sequential
+reading of that file is then over: further calls throw the same error until
+`Close()` or the next successful open. `Read(index)` still returns `false` on failure, and still reaches
+the rows of intact packets. `ReadNext()` cannot continue after `Read(index)` and throws:
+use one of the two per open file.
+
+**Interrupted or damaged.** A file whose writer never reached `Close()` is read
+without an exception: all its complete rows, and `HasFooter` is false. Damage, a
+packet, row or footer that does not match its checksum, throws. `Open` may already
+refuse a damaged file without a footer; `Open(path, rebuildFooter: true)` opens it,
+and reading throws where the damage is.
+
+`BcsvCsvReader` does not throw for a line with the wrong number of cells (it is
+skipped) or a cell that does not parse (it gets the default value).
+`BcsvPlayer` reads by index: a row that cannot be read stops playback with
+`Debug.LogError` and counts in `FailedRows`.
 
 `BcsvWriter.Close()` writes the last packet and the footer, so a full disk often
 shows only there: it throws `BcsvException` when the file could not be finished.

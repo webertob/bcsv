@@ -171,7 +171,7 @@ namespace BCSV
                  "when a pacer sits on this GameObject: the pacer opens the file.")]
         public bool recordOnStart = true;
 
-        [Tooltip("Row codec: delta, zoh, or flat. Set HERE and nowhere else — it " +
+        [Tooltip("Row codec: delta, delta_sparse, zoh, or flat. Set HERE and nowhere else — it " +
                  "is fixed when the writer is constructed, and the file header's " +
                  "codec flags are derived from it rather than being separately " +
                  "settable.")]
@@ -189,6 +189,18 @@ namespace BCSV
                  "packet so far, so keep N generous (tens of thousands) or turn " +
                  "it off.")]
         public int autoFlushRows = 0;
+
+        /// <summary>
+        /// Metadata for the header of the next recording, or null. Column numbers in it
+        /// count the channels in the order they were subscribed.
+        /// </summary>
+        public BcsvMetadata Metadata { get; set; }
+
+        /// <summary>
+        /// Metadata for the footer, or null: read by <see cref="EndRecording"/>, so it
+        /// can be set while recording. A recording that is not ended has no footer.
+        /// </summary>
+        public BcsvMetadata FooterMetadata { get; set; }
 
         // ── Observable state ────────────────────────────────────────────────
 
@@ -572,16 +584,6 @@ namespace BCSV
                 return false;
             }
 
-            // BcsvWriter maps an unrecognised codec name onto "delta" without
-            // complaining, so a typo would record correctly and silently not be
-            // the codec that was asked for. Refuse it here instead.
-            if (rowCodec != "delta" && rowCodec != "zoh" && rowCodec != "flat")
-            {
-                Debug.LogError(name + " (BcsvRecorder): rowCodec '" + rowCodec + "' is not a " +
-                               "codec. Use delta, zoh, or flat. Nothing was recorded.", this);
-                return false;
-            }
-
             // Before anything is opened. Building the clock after the writer
             // meant an unusable rate threw with a native file already open, out
             // of Start(), leaving this component half-initialised around a handle
@@ -658,11 +660,13 @@ namespace BCSV
             try
             {
                 _writer = new BcsvWriter(_layout, rowCodec);
+                if (Metadata != null) _writer.SetMetadata(Metadata);
             }
             catch (Exception ex)
             {
                 Debug.LogError(name + " (BcsvRecorder): could not create the writer — " +
                                ex.Message, this);
+                if (_writer != null) { _writer.Dispose(); _writer = null; }
                 _layout.Dispose(); _layout = null;
                 return false;
             }
@@ -714,6 +718,15 @@ namespace BCSV
             string closeProblem = null;
             if (_writer != null)
             {
+                if (FooterMetadata != null)
+                {
+                    try { _writer.SetFooterMetadata(FooterMetadata); }
+                    catch (Exception ex)
+                    {
+                        Debug.LogError(name + " (BcsvRecorder): the footer metadata is not in " +
+                                       path + " — " + ex.Message, this);
+                    }
+                }
                 // The last rows and the footer are written here, so this is where a
                 // full disk shows. Dispose() alone would not say so.
                 try { _writer.Close(); }

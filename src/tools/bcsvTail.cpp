@@ -59,7 +59,7 @@ static size_t tailDirectAccess(const Config& config) {
         // Footer corrupt or packets damaged – signal caller to fall back
         return SIZE_MAX;
     }
-    bcsv_cli::noteIfInterrupted(config.input_file, reader.fileFlags());
+    bcsv_cli::noteIfInterrupted(config.input_file, reader);
 
     const auto& layout = reader.layout();
     const size_t total = reader.rowCount();
@@ -96,7 +96,7 @@ static size_t tailSequential(const Config& config) {
         return SIZE_MAX;
     }
 
-    bcsv_cli::noteIfInterrupted(config.input_file, reader.fileFlags());
+    bcsv_cli::noteIfInterrupted(config.input_file, reader);
     const auto& layout = reader.layout();
 
     if (config.verbose) {

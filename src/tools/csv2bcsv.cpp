@@ -39,7 +39,6 @@
 namespace fs = std::filesystem;
 
 // Shared probe/cast machinery from type_probe.h.
-using bcsv_cli::CellClass;
 using bcsv_cli::CellValue;
 using bcsv_cli::CsvColumnProbe;
 
@@ -74,10 +73,14 @@ struct Config {
     bool   pad_partial_rows  = false; // --pad-partial-rows: pad short rows with empty cells
 
     // Codec selection (standardised with bcsvGenerator / bcsvSampler)
-    std::string row_codec  = bcsv_cli::DEFAULT_ROW_CODEC;   // delta | zoh | flat
+    std::string row_codec  = bcsv_cli::DEFAULT_ROW_CODEC;   // a name of bcsv/codec_names.h
     std::string file_codec = bcsv_cli::DEFAULT_FILE_CODEC;  // packet_lz4_batch | ...
     size_t compression_level = bcsv::DEFAULT_COMPRESSION_LEVEL;
     size_t block_size_kb     = bcsv::DEFAULT_PACKET_SIZE_KB;
+
+    std::optional<uint64_t>  creation_time;                 // --creation-time; empty: now
+    std::vector<std::string> metadata_text, metadata_json;  // --metadata, --metadata-json
+    bcsv::Metadata metadata;  // of both, for the file header
 };
 
 // Automatic delimiter detection: the candidate found most often outside quotes on the first
@@ -171,23 +174,6 @@ static inline std::string_view cellAt(const std::vector<std::string_view>& cells
     return i < cells.size() ? cells[i] : std::string_view{};
 }
 
-// Trim the ' ' padding CsvReader::parseCells also strips for non-string cells.
-static inline std::string_view trimSpaces(std::string_view v) {
-    while (!v.empty() && v.front() == ' ') v.remove_prefix(1);
-    while (!v.empty() && v.back() == ' ')  v.remove_suffix(1);
-    return v;
-}
-
-// Unquote a cell for numeric interpretation (cold path — quoted numerics).
-static inline std::string_view numericView(std::string_view trimmed, std::string& unquote_buf) {
-    if (trimmed.size() >= 2 && trimmed.front() == '"' && trimmed.back() == '"') {
-        unquote_buf = bcsv::CsvReader<bcsv::Layout>::unquote(trimmed);
-        std::string_view v = unquote_buf;
-        return trimSpaces(v);
-    }
-    return trimmed;
-}
-
 // ── Shared reader setup ─────────────────────────────────────────────
 
 // Open `reader` on the input in raw mode. Both passes read with an empty
@@ -244,7 +230,7 @@ static ProbeResult probePass(const Config& config, size_t sample_rows,
     // Probe state; lazily sized on the first data record for headerless /
     // skip-header inputs.
     std::vector<CsvColumnProbe> probes;
-    std::string                 scratch, unquote_buf;
+    std::string                 scratch;
 
     bcsv_cli::IndexRangeSet row_set = config.rows_spec.empty()
         ? bcsv_cli::IndexRangeSet{}
@@ -379,8 +365,7 @@ static ProbeResult probePass(const Config& config, size_t sample_rows,
             const size_t i = probe_cols[k];
             if (probes[i].settled())
                 continue;   // type can no longer change — skip the cell
-            std::string_view cell = numericView(trimSpaces(cellAt(cells, i)), unquote_buf);
-            probes[i].visit(cell, config.decimal_separator, scratch);
+            probes[i].visit(cellAt(cells, i), config.decimal_separator, scratch);
         }
 
         if (++sampled == sample_rows && sample_rows != 0)
@@ -422,251 +407,50 @@ struct WriteResult {
     bool        strict_abort = false;
 };
 
-enum class CellFit : uint8_t { Ok, Misfit };
-
-// Cold path: an integer/bool-typed cell that from_chars could not fully
-// consume or that overflowed. Retries an exact fit first (covers '+'-prefixed
-// and quoted numerics), then "3.0"-style whole floats within tolerance; only
-// genuinely unfittable values become misfits (or saturating clamps for forced
-// columns). Kept out of the hot switch.
+// Policy for a cell that parseCell() did not take as it is; `row` already holds
+// the rounded value (INEXACT) or the default (OUT_OF_RANGE, INVALID). Within
+// --tolerance the nearest value of the column type is accepted. Otherwise it is a
+// misfit of an inferred column (returns false: the column gets widened). A
+// forced column counts it and stores: saturated (integers), as the type rounds it
+// (floats: infinity or, in FLOAT8_E4M3, NaN if too large) or the default (INVALID).
 template<typename RowType>
-static CellFit intSlowPath(bcsv::ColumnType t, std::string_view cell, char decimal_sep,
-                           double tol, RowType& row, size_t out_col,
-                           ColumnPlan& plan, std::string& scratch) {
-    CellValue v;
-    const CellClass cls = bcsv_cli::classifyCell(cell, decimal_sep, scratch, v);
-
-    auto storeValue = [&](const bcsv::ValueType& val) {
-        std::visit([&](const auto& x) { row.set(out_col, x); }, val);
-    };
-
-    uint64_t oor = 0, unp = 0;
-    uint64_t no_clamp = 0;
-    switch (cls) {
-        case CellClass::IntUnsigned:
-            if (!bcsv_cli::cellLoses<uint64_t>(t, v.u, tol, oor, unp)) {
-                storeValue(bcsv_cli::coerce<uint64_t>(t, v.u, tol, no_clamp));
-                return CellFit::Ok;
-            }
-            if (!plan.forced)
-                return CellFit::Misfit;
-            storeValue(bcsv_cli::coerce<uint64_t>(t, v.u, tol, plan.clamped));
-            return CellFit::Ok;
-        case CellClass::IntSigned:
-            if (!bcsv_cli::cellLoses<int64_t>(t, v.i, tol, oor, unp)) {
-                storeValue(bcsv_cli::coerce<int64_t>(t, v.i, tol, no_clamp));
-                return CellFit::Ok;
-            }
-            if (!plan.forced)
-                return CellFit::Misfit;
-            storeValue(bcsv_cli::coerce<int64_t>(t, v.i, tol, plan.clamped));
-            return CellFit::Ok;
-        case CellClass::FloatNum: {
-            // Whole-within-tolerance floats convert losslessly (matches the
-            // probe's integer ladder).
+static bool acceptMisfit(bcsv::CellStatus status, bcsv::ColumnType t, std::string_view raw_cell,
+                         char decimal_sep, double tol, RowType& row, size_t out_col,
+                         ColumnPlan& plan, std::string& scratch) {
+    if (status == bcsv::CellStatus::INVALID) {
+        ++plan.unparseable;
+        return plan.forced;
+    }
+    const bool is_float = bcsv::visitColumnType(t, []<typename T>() { return bcsv::detail::is_float_v<T>; });
+    if (status == bcsv::CellStatus::OUT_OF_RANGE || (is_float && tol > 0.0)) {
+        CellValue v;
+        bcsv_cli::classifyCell(bcsv::detail::cellContent(raw_cell), decimal_sep, scratch, v);
+        bool within = false;
+        if (is_float) {
+            bcsv::visitColumnType(t, [&]<typename T>() {
+                if constexpr (bcsv::detail::is_float_v<T>) {
+                    const T stored = static_cast<T>(v.d);
+                    const double error = std::fabs(static_cast<double>(stored) - v.d);
+                    within = error != 0.0 && error <= tol;   // 0: v.d itself is rounded
+                    if (status == bcsv::CellStatus::OUT_OF_RANGE)
+                        row.set(out_col, stored);
+                }
+            });
+        } else {
+            uint64_t clamped = 0;
+            std::visit([&](const auto& x) { row.set(out_col, x); },
+                       bcsv_cli::doubleToIntForced(t, v.d, tol, clamped));
+            // A whole number that parseCell() refused is out of range, even if v.d is
+            // rounded to a limit of the type. Bools have no tolerance.
             const double r = std::round(v.d);
-            if (std::fabs(v.d - r) <= tol && bcsv_cli::roundedFitsInt(t, r)) {
-                storeValue(bcsv_cli::doubleToIntForced(t, v.d, tol, no_clamp));
-                return CellFit::Ok;
-            }
-            if (!plan.forced)
-                return CellFit::Misfit;
-            storeValue(bcsv_cli::doubleToIntForced(t, v.d, tol, plan.clamped));
-            return CellFit::Ok;
+            within = clamped == 0 && v.d != r && t != bcsv::ColumnType::BOOL &&
+                     (plan.forced || bcsv_cli::roundedFitsInt(t, r));   // else widen
         }
-        case CellClass::NonFinite:
-            if (!plan.forced)
-                return CellFit::Misfit;
-            storeValue(bcsv_cli::doubleToIntForced(t, v.d, tol, plan.clamped));
-            return CellFit::Ok;
-        case CellClass::HugeInt:
-        case CellClass::HugeFloat: {
-            if (!plan.forced)
-                return CellFit::Misfit;
-            // Sign decides the saturation end.
-            const double approx = (!cell.empty() && cell.front() == '-')
-                                  ? -bcsv_cli::TWO_POW_64 : bcsv_cli::TWO_POW_64;
-            storeValue(bcsv_cli::doubleToIntForced(t, approx, tol, plan.clamped));
-            return CellFit::Ok;
-        }
-        default:  // NonNumeric (Empty is handled by the caller)
-            if (!plan.forced)
-                return CellFit::Misfit;
-            ++plan.unparseable;
-            if (t == bcsv::ColumnType::BOOL)
-                row.set(out_col, false);
-            else
-                storeValue(bcsv_cli::zeroOf(t));
-            return CellFit::Ok;
+        if (within)
+            return true;
     }
-}
-
-// Cold path for FLOAT/DOUBLE cells that failed the fast parse or the FLOAT
-// round-trip test.
-template<typename RowType>
-static CellFit floatSlowPath(bcsv::ColumnType t, std::string_view cell, char decimal_sep,
-                             double tol, RowType& row, size_t out_col,
-                             ColumnPlan& plan, std::string& scratch) {
-    CellValue v;
-    const CellClass cls = bcsv_cli::classifyCell(cell, decimal_sep, scratch, v);
-
-    double d;
-    switch (cls) {
-        case CellClass::IntUnsigned:
-        case CellClass::IntSigned: {
-            // An integer that is not exactly double-representable would be
-            // silently rounded — that is a misfit (the re-probe turns the
-            // column into STRING with a warning).
-            const uint64_t mag = (cls == CellClass::IntUnsigned) ? v.u : bcsv_cli::absMag(v.i);
-            if (!bcsv_cli::magFitsMantissa(mag, 53)) {
-                if (!plan.forced)
-                    return CellFit::Misfit;
-                ++plan.clamped;
-            }
-            d = (cls == CellClass::IntUnsigned) ? static_cast<double>(v.u)
-                                                : static_cast<double>(v.i);
-            break;
-        }
-        case CellClass::FloatNum:
-        case CellClass::NonFinite:
-            d = v.d;
-            break;
-        case CellClass::HugeInt:
-        case CellClass::HugeFloat:
-            if (!plan.forced)
-                return CellFit::Misfit;
-            ++plan.clamped;
-            d = (!cell.empty() && cell.front() == '-')
-                ? -std::numeric_limits<double>::infinity()
-                :  std::numeric_limits<double>::infinity();
-            break;
-        default:
-            if (!plan.forced)
-                return CellFit::Misfit;
-            ++plan.unparseable;
-            d = 0.0;
-            break;
-    }
-
-    if (t == bcsv::ColumnType::FLOAT) {
-        const float f = static_cast<float>(d);
-        if (!std::isnan(d) && std::fabs(static_cast<double>(f) - d) > tol) {
-            if (!plan.forced)
-                return CellFit::Misfit;
-            ++plan.clamped;
-        }
-        row.set(out_col, f);
-    } else {
-        row.set(out_col, d);
-    }
-    return CellFit::Ok;
-}
-
-// Checked conversion of one cell into the writer row. Hot path: one switch,
-// one from_chars, no allocations; anything unusual defers to the cold helpers.
-template<typename RowType>
-static inline CellFit parseCellChecked(bcsv::ColumnType t, std::string_view raw_cell,
-                                       char decimal_sep, double tol,
-                                       RowType& row, size_t out_col,
-                                       ColumnPlan& plan,
-                                       std::string& scratch, std::string& unquote_buf,
-                                       std::string& str_buf) {
-    if (t == bcsv::ColumnType::STRING) {
-        // Reuse str_buf's capacity for the common unquoted case — unquote()
-        // returns a fresh allocation, which would defeat the scratch buffer.
-        if (raw_cell.size() >= 2 && raw_cell.front() == '"' && raw_cell.back() == '"')
-            str_buf = bcsv::CsvReader<bcsv::Layout>::unquote(raw_cell);
-        else
-            str_buf.assign(raw_cell.data(), raw_cell.size());
-        row.set(out_col, str_buf);
-        return CellFit::Ok;
-    }
-
-    std::string_view cell = trimSpaces(raw_cell);
-    if (!cell.empty() && cell.front() == '"')
-        cell = numericView(cell, unquote_buf);
-
-    switch (t) {
-        case bcsv::ColumnType::BOOL: {
-            bool v = false;
-            if (cell.empty() || bcsv_cli::parseBoolToken(cell, v)) {
-                row.set(out_col, v);
-                return CellFit::Ok;
-            }
-            return intSlowPath(t, cell, decimal_sep, tol, row, out_col, plan, scratch);
-        }
-        case bcsv::ColumnType::INT8:   case bcsv::ColumnType::INT16:
-        case bcsv::ColumnType::INT32:  case bcsv::ColumnType::INT64:
-        case bcsv::ColumnType::UINT8:  case bcsv::ColumnType::UINT16:
-        case bcsv::ColumnType::UINT32: case bcsv::ColumnType::UINT64: {
-            if (cell.empty()) {
-                std::visit([&](const auto& x) { row.set(out_col, x); }, bcsv_cli::zeroOf(t));
-                return CellFit::Ok;
-            }
-            // One fast exact parse per width; anything unusual defers to the
-            // slow path. The template lambda keeps the eight cases in lockstep.
-            auto tryExact = [&]<typename T>() -> bool {
-                T v{};
-                auto [p, ec] = std::from_chars(cell.data(), cell.data() + cell.size(), v);
-                if (p == cell.data() + cell.size() && ec == std::errc{}) {
-                    row.set(out_col, v);
-                    return true;
-                }
-                return false;
-            };
-            bool ok = false;
-            switch (t) {
-                case bcsv::ColumnType::INT8:   ok = tryExact.template operator()<int8_t>();   break;
-                case bcsv::ColumnType::INT16:  ok = tryExact.template operator()<int16_t>();  break;
-                case bcsv::ColumnType::INT32:  ok = tryExact.template operator()<int32_t>();  break;
-                case bcsv::ColumnType::INT64:  ok = tryExact.template operator()<int64_t>();  break;
-                case bcsv::ColumnType::UINT8:  ok = tryExact.template operator()<uint8_t>();  break;
-                case bcsv::ColumnType::UINT16: ok = tryExact.template operator()<uint16_t>(); break;
-                case bcsv::ColumnType::UINT32: ok = tryExact.template operator()<uint32_t>(); break;
-                default:                       ok = tryExact.template operator()<uint64_t>(); break;
-            }
-            if (ok)
-                return CellFit::Ok;
-            return intSlowPath(t, cell, decimal_sep, tol, row, out_col, plan, scratch);
-        }
-        case bcsv::ColumnType::FLOAT: {
-            if (cell.empty()) {
-                row.set(out_col, 0.0f);
-                return CellFit::Ok;
-            }
-            double d{};
-            const char* b = cell.data();
-            const char* e = b + cell.size();
-            if (decimal_sep == '.') {
-                if (auto [p, ec] = bcsv::compat::from_chars(b, e, d); p == e && ec == std::errc{}) {
-                    const float f = static_cast<float>(d);
-                    if (std::isnan(d) || std::fabs(static_cast<double>(f) - d) <= tol) {
-                        row.set(out_col, f);
-                        return CellFit::Ok;
-                    }
-                }
-            }
-            return floatSlowPath(t, cell, decimal_sep, tol, row, out_col, plan, scratch);
-        }
-        case bcsv::ColumnType::DOUBLE: {
-            if (cell.empty()) {
-                row.set(out_col, 0.0);
-                return CellFit::Ok;
-            }
-            double d{};
-            const char* b = cell.data();
-            const char* e = b + cell.size();
-            if (decimal_sep == '.') {
-                if (auto [p, ec] = bcsv::compat::from_chars(b, e, d); p == e && ec == std::errc{}) {
-                    row.set(out_col, d);
-                    return CellFit::Ok;
-                }
-            }
-            return floatSlowPath(t, cell, decimal_sep, tol, row, out_col, plan, scratch);
-        }
-        default:
-            return CellFit::Misfit;  // VOID — cannot appear in a csv2bcsv layout
-    }
+    ++plan.clamped;
+    return plan.forced;
 }
 
 static WriteResult writePass(const Config& config, std::vector<ColumnPlan>& plan,
@@ -692,10 +476,12 @@ static WriteResult writePass(const Config& config, std::vector<ColumnPlan>& plan
     bcsv_cli::IndexRangeCursor row_cursor(row_set);
 
     auto codec_settings = bcsv_cli::resolveCodecFlags(
-        config.file_codec, config.row_codec, config.compression_level);
+        config.file_codec, config.compression_level);
 
     bool write_ok = true;
     auto write_rows = [&](auto& writer) {
+        writer.setMetadata(config.metadata);
+        if (config.creation_time) writer.setCreationTime(*config.creation_time);
         if (!writer.open(tmp_path.string(), /*overwrite=*/true,
                          codec_settings.comp_level, config.block_size_kb,
                          codec_settings.flags)) {
@@ -711,7 +497,7 @@ static WriteResult writePass(const Config& config, std::vector<ColumnPlan>& plan
         if (consumesHeaderRecord(config) && !reader.readNextRaw())
             throw std::runtime_error("Input file is empty");
 
-        std::string scratch, unquote_buf, str_buf;
+        std::string scratch;
         size_t data_row = 0;
 
         while (reader.readNextRaw()) {
@@ -732,21 +518,17 @@ static WriteResult writePass(const Config& config, std::vector<ColumnPlan>& plan
             auto& row = writer.row();
             for (size_t k = 0; k < csv_cols.size(); ++k) {
                 const std::string_view cell = cellAt(cells, csv_cols[k]);
-                const CellFit fit = parseCellChecked(types[k], cell, config.decimal_separator,
-                                                     config.tolerance, row, k, *plans[k],
-                                                     scratch, unquote_buf, str_buf);
-                if (fit == CellFit::Misfit) {
-                    result.misfit_row  = row_idx;
-                    result.misfit_col  = csv_cols[k];
-                    result.misfit_cell = std::string(cell);
-                    write_ok = false;
-                    break;
-                }
-                if (config.strict && (plans[k]->clamped || plans[k]->unparseable)) {
-                    result.misfit_row  = row_idx;
-                    result.misfit_col  = csv_cols[k];
-                    result.misfit_cell = std::string(cell);
-                    result.strict_abort = true;
+                const bcsv::CellStatus status = bcsv::parseCellInto(
+                    types[k], cell, config.decimal_separator, row, k, scratch);
+                if (status <= bcsv::CellStatus::EMPTY) [[likely]]
+                    continue;
+                const bool fits = acceptMisfit(status, types[k], cell, config.decimal_separator,
+                                               config.tolerance, row, k, *plans[k], scratch);
+                if (!fits || (config.strict && (plans[k]->clamped || plans[k]->unparseable))) {
+                    result.misfit_row   = row_idx;
+                    result.misfit_col   = csv_cols[k];
+                    result.misfit_cell  = std::string(cell);
+                    result.strict_abort = fits;
                     write_ok = false;
                     break;
                 }
@@ -767,7 +549,7 @@ static WriteResult writePass(const Config& config, std::vector<ColumnPlan>& plan
         writer.close();
     };
 
-    bcsv_cli::withWriter(out_layout, config.row_codec, write_rows);
+    bcsv::visitWriter(out_layout, bcsv::rowCodecId(config.row_codec), write_rows);
     result.ok = write_ok;
     return result;
 }
@@ -840,6 +622,15 @@ int main(int argc, char* argv[]) {
                  "Print timing stats (wall clock, rows/s, MB/s) to stderr");
     app.add_flag("--json", config.json_output,
                  "With --benchmark: emit JSON timing blob to stderr");
+    // One KEY=VALUE per option, so that INPUT_FILE is not taken for another one.
+    app.add_option("--metadata", config.metadata_text,
+                   "Add a text to the metadata of the file header (repeatable)")
+        ->type_name("KEY=VALUE")->allow_extra_args(false);
+    app.add_option("--metadata-json", config.metadata_json,
+                   "The same for a value that is JSON text; it is stored unchecked")
+        ->type_name("KEY=JSON")->allow_extra_args(false);
+    app.add_option("--creation-time", config.creation_time,
+                   "Creation time in the header, seconds since 1970, 0 = unknown (default: now)");
     bcsv_cli::addCodecOptions(app, config.row_codec, config.file_codec,
                               config.compression_level, config.block_size_kb);
     app.add_option("INPUT_FILE", config.input_file, "Input CSV file path")
@@ -900,6 +691,13 @@ int main(int argc, char* argv[]) {
                     throw ArgError(std::string("--rows: ") + e.what());
                 }
             }
+
+            try {
+                bcsv_cli::addMetadata(config.metadata, config.metadata_text, "--metadata", false);
+                bcsv_cli::addMetadata(config.metadata, config.metadata_json, "--metadata-json", true);
+            } catch (const std::invalid_argument& e) {
+                throw ArgError(e.what());
+            }
         } catch (const ArgError& e) {
             std::cerr << "Error: " << e.what() << std::endl;
             return 2;
@@ -954,6 +752,12 @@ int main(int argc, char* argv[]) {
         ProbeResult probe;
         try {
             probe = probePass(config, config.sample_rows, nullptr);
+            // An attribute of a column that the output does not have
+            try {
+                config.metadata.requireStorable({}, buildLayout(probe.plan).columnCount());
+            } catch (const std::invalid_argument& e) {
+                throw ArgError(std::string("--metadata: ") + e.what());
+            }
         } catch (const ArgError& e) {
             std::cerr << "Error: " << e.what() << std::endl;
             return 2;
@@ -974,18 +778,11 @@ int main(int argc, char* argv[]) {
         WriteResult wres;
         for (int attempt = 0; ; ++attempt) {
             bcsv::Layout layout = buildLayout(probe.plan);
-            fs::path     tmp    = bcsv_cli::makeTempSibling(fs::path(config.output_file), "csv2bcsv");
-            try {
-                wres = writePass(config, probe.plan, probe.n_csv_cols, layout, tmp);
-                if (wres.ok) {
-                    fs::rename(tmp, config.output_file);
-                    break;
-                }
-                fs::remove(tmp);
-            } catch (...) {
-                std::error_code ec;
-                fs::remove(tmp, ec);
-                throw;
+            const bcsv::detail::TemporaryFile tmp(config.output_file);
+            wres = writePass(config, probe.plan, probe.n_csv_cols, layout, tmp.path);
+            if (wres.ok) {
+                fs::rename(tmp.path, config.output_file);
+                break;
             }
 
             if (wres.strict_abort) {

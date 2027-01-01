@@ -33,7 +33,7 @@ import sysconfig
 
 #: Tools shipped in the wheel — keep in sync with PYBCSV_TOOLS in CMakeLists.txt.
 TOOLS = (
-    "csv2bcsv", "bcsv2csv",                      # converters
+    "csv2bcsv", "bcsv2csv", "bcsvConvert",       # converters
     "bcsvHeader", "bcsvHead", "bcsvTail",        # inspection
     "bcsvCast", "bcsvSampler",                   # transform / filter
     "bcsvValidate", "bcsvRepair", "bcsvCompare", # integrity & ops

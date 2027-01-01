@@ -224,7 +224,7 @@ jobs:
         VERSION="${{ steps.version.outputs.version }}"
         STAGE_DIR=$(mktemp -d)
         cp -R include "$STAGE_DIR/include"
-        # Include the root LICENSE (with LZ4/xxHash/CLI11 notices) alongside
+        # Include the root LICENSE (with LZ4/zstd/xxHash/CLI11 notices) alongside
         # the headers: the header-only zip is a redistribution too.
         cp LICENSE "$STAGE_DIR/LICENSE"
         ZIP_PATH="$RUNNER_TEMP/bcsv-include-v${VERSION}.zip"
@@ -259,15 +259,15 @@ jobs:
           ### For developers:
           This release workflow is tag-driven and does not mutate repository branches.
           The attached include artifact contains the stamped version header, bundled
-          LZ4/xxHash/CLI11 headers and their license notices, and the root `LICENSE`.
+          LZ4/zstd/xxHash/CLI11 headers and their license notices, and the root `LICENSE`.
           Generate the version header with CMake (recommended) or use the pre-stamped
-          copy in the archive; compile/link the bundled LZ4 (`lz4.c`, `lz4hc.c`) as
+          copy in the archive; compile/link the bundled LZ4 and zstd as
           documented in the README.
           
           ### Usage:
           Download `bcsv-include-v*.zip`, add its `include/` directory to your include
-          path, compile and link `lz4.c` and `lz4hc.c`, and build your code as C++20 with
-          `-pthread -DBCSV_HAS_BATCH_CODEC=1 -DXXH_INLINE_ALL`. `BCSV_HAS_BATCH_CODEC` is
+          path, compile and link `lz4.c`, `lz4hc.c` and `zstd.c`, and build your code as C++20
+          with `-pthread -DBCSV_HAS_BATCH_CODEC=1 -DBCSV_HAS_ZSTD=1 -DXXH_INLINE_ALL`. `BCSV_HAS_BATCH_CODEC` is
           required: without it, files with the default settings can neither be written nor
           read. The version information is embedded and accessible via:
           ```cpp

@@ -32,6 +32,8 @@
  *     using T = std::decay_t<decltype(value)>;
  *     if constexpr (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
  *         value *= 2;
+ *     } else if constexpr (!std::is_same_v<T, bool> && !std::is_same_v<T, std::string>) {
+ *         value = T(static_cast<float>(value) * 2);  // small floats only store
  *     }
  * });
  * @endcode
@@ -44,13 +46,13 @@
  * @code
  * row.visit([](size_t index, const auto& value) {
  *     using T = std::decay_t<decltype(value)>;
- *     if constexpr (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
- *         double d = static_cast<double>(value);
- *         // Process numeric value...
- *     } else if constexpr (std::is_same_v<T, std::string>) {
+ *     if constexpr (std::is_same_v<T, std::string>) {
  *         // Process string...
+ *     } else if constexpr (!std::is_same_v<T, bool>) {
+ *         double d = static_cast<double>(value);  // integers and all floats
+ *         // Process numeric value...
  *     }
- *     // Ignore bool or other types
+ *     // Ignore bool
  * });
  * @endcode
  * 
@@ -95,6 +97,8 @@
 #include <ostream>
 #include <string>
 #include <type_traits>
+
+#include "small_float.h"
 
 namespace bcsv {
 
@@ -286,7 +290,7 @@ struct stats_visitor {
     
     void operator()(size_t, const auto& value) {
         using T = std::decay_t<decltype(value)>;
-        if constexpr (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+        if constexpr (detail::is_number_v<T> && !std::is_same_v<T, bool>) {
             double d = static_cast<double>(value);
             min = std::min(min, d);
             max = std::max(max, d);
