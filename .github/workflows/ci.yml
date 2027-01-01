@@ -16,6 +16,8 @@
 name: CI
 
 on:
+  push:
+    branches: ['ci/**']
   schedule:
     - cron: '0 3 * * 1'   # Weekly Monday 3 AM UTC — Release builds
   workflow_dispatch:
@@ -243,7 +245,7 @@ jobs:
 
       # Every matrix entry is a single-config Ninja preset, so no -C.
       - name: Test
-        run: ctest --test-dir ${{ matrix.build-dir }} --output-on-failure --timeout 300
+        run: ctest --test-dir ${{ matrix.build-dir }} --output-on-failure --timeout 300 -j4
 
   # ────────────────────────────────────────────────────────────────
   # Release builds — weekly schedule + manual dispatch
@@ -338,7 +340,7 @@ jobs:
 
       # Every matrix entry is a single-config Ninja preset, so no -C.
       - name: Test
-        run: ctest --test-dir ${{ matrix.build-dir }} --output-on-failure --timeout 300
+        run: ctest --test-dir ${{ matrix.build-dir }} --output-on-failure --timeout 300 -j4
 
       # A wrong result that only MSVC's optimizer produces cannot be reproduced
       # elsewhere; the object files show the code it generated.

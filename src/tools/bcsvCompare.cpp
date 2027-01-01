@@ -152,6 +152,9 @@ static int compareFiles(const Config& cfg) {
         return 2;
     }
 
+    bcsv_cli::noteIfInterrupted(cfg.file_a, readerA.fileFlags());
+    bcsv_cli::noteIfInterrupted(cfg.file_b, readerB.fileFlags());
+
     const auto& layoutA = readerA.layout();
     const auto& layoutB = readerB.layout();
     size_t      ncols   = layoutA.columnCount();
@@ -230,7 +233,10 @@ static int compareFiles(const Config& cfg) {
     size_t rowIdx = 0, valMismatchCount = 0;
     size_t maxMismatches = cfg.verbose ? 100 : 10;
 
-    while (readerA.readNext() && readerB.readNext()) {
+    while (true) {
+        const bool moreA = readerA.readNext();
+        const bool moreB = readerB.readNext();   // also at the end of A: this checks B's last packet
+        if (!moreA || !moreB) break;
         if (rowSpec.contains(rowIdx)) {
             for (auto& s : strategies) {
                 bool ok = bcsv_compare::compareCellWithStrategy(

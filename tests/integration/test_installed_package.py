@@ -128,7 +128,7 @@ target_link_libraries(uses_c PRIVATE bcsv::bcsv_c_api)
 
 def run(*cmd, **kwargs):
     result = subprocess.run([str(c) for c in cmd], capture_output=True,
-                            text=True, timeout=240, **kwargs)
+                            text=True, encoding="utf-8", errors="replace", timeout=240, **kwargs)
     assert result.returncode == 0, (
         f"{' '.join(map(str, cmd))} failed:\n{result.stdout}\n{result.stderr}")
     return result.stdout
@@ -232,7 +232,7 @@ def test_install_script_removes_what_was_installed(installed, tmp_path, build_di
 
     # Another prefix than the recorded one: refuse, remove nothing.
     wrong = subprocess.run(["bash", script, "--prefix", tmp_path / "other", "--uninstall"],
-                           capture_output=True, text=True, timeout=60)
+                           capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert wrong.returncode != 0
     assert (prefix / "bin" / "csv2bcsv").exists()
     assert not (tmp_path / "other").exists()

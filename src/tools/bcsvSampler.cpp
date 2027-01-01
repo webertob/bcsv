@@ -130,6 +130,13 @@ int main(int argc, char* argv[]) {
             return 2;
         }
 
+        // Opening the output would truncate the file that is being read.
+        if (std::error_code ec; !cfg.disassemble
+            && std::filesystem::equivalent(cfg.input_file, cfg.output_file, ec)) {
+            std::cerr << "Error: OUTPUT_FILE is the input file: " << cfg.output_file << "\n";
+            return 1;
+        }
+
         // Check overwrite safety
         if (!cfg.overwrite && !cfg.disassemble &&
             std::filesystem::exists(cfg.output_file)) {
@@ -146,6 +153,8 @@ int main(int argc, char* argv[]) {
                       << "  " << reader.getErrorMsg() << "\n";
             return 1;
         }
+
+        bcsv_cli::noteIfInterrupted(cfg.input_file, reader.fileFlags());
 
         const auto& src_layout = reader.layout();
 
@@ -213,24 +222,36 @@ int main(int argc, char* argv[]) {
         size_t rows_out = 0;
 
         auto do_write = [&](auto& writer) {
-            writer.open(cfg.output_file, cfg.overwrite,
-                        codec_settings.comp_level,
-                        cfg.block_size_kb, codec_settings.flags);
-
-            while (sampler.next()) {
-                const auto& src_row = sampler.row();
-                src_row.visitConst([&](size_t col, const auto& val) {
-                    writer.row().set(col, val);
-                });
-                writer.writeRow();
-                ++rows_out;
-
-                if (cfg.verbose && (rows_out & 0x3FFF) == 0) {
-                    std::cerr << "  Written " << rows_out << " rows...\n";
-                }
+            if (!writer.open(cfg.output_file, cfg.overwrite,
+                             codec_settings.comp_level,
+                             cfg.block_size_kb, codec_settings.flags)) {
+                throw std::runtime_error(writer.getErrorMsg());
             }
 
-            writer.close();
+            try {
+                const auto columns = bcsv_cli::columnsWithValue(out_layout);
+                while (sampler.next()) {
+                    const auto& src_row = sampler.row();
+                    bcsv_cli::visitValues(src_row, columns, [&](size_t col, const auto& val) {
+                        writer.row().set(col, val);
+                    });
+                    writer.writeRow();
+                    ++rows_out;
+
+                    if (cfg.verbose && (rows_out & 0x3FFF) == 0) {
+                        std::cerr << "  Written " << rows_out << " rows...\n";
+                    }
+                }
+
+                writer.close();
+            } catch (...) {   // e.g. a damaged input: leave no output that looks complete
+                std::error_code ec;
+                try { writer.close(); } catch (const std::exception&) {}   // the first error counts
+                if (std::filesystem::is_regular_file(cfg.output_file, ec)) {
+                    std::filesystem::remove(cfg.output_file, ec);
+                }
+                throw;
+            }
         };
 
         bcsv_cli::withWriter(out_layout, cfg.row_codec, do_write);

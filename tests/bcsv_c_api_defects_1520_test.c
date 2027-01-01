@@ -502,6 +502,32 @@ static void test_poison_api(void) {
     bcsv_layout_destroy(layout);
 }
 
+/* ── Enum arguments wider than the C++ enum (1.5.28): cut to 8 bits before ── */
+
+static void test_enum_arguments_are_not_cut(void) {
+    TEST_START("Enum arguments out of range are refused");
+    bcsv_layout_t layout = bcsv_layout_create();
+    TEST_ASSERT(!bcsv_layout_add_column(layout, 0, "x", (bcsv_type_t)256), "256 is not BOOL");
+    TEST_ASSERT(strstr(bcsv_last_error(), "Invalid column type (256)") != NULL, "message names the type");
+    TEST_ASSERT(bcsv_layout_column_count(layout) == 0, "layout still empty");
+    TEST_ASSERT(bcsv_layout_add_column(layout, 0, "a", BCSV_TYPE_BOOL), "valid type accepted");
+    bcsv_layout_set_column_type(layout, 0, (bcsv_type_t)267);
+    TEST_ASSERT(strstr(bcsv_last_error(), "Invalid column type (267)") != NULL, "set_column_type refused");
+    TEST_ASSERT(bcsv_layout_column_type(layout, 0) == BCSV_TYPE_BOOL, "type unchanged");
+    TEST_ASSERT(bcsv_layout_column_count_by_type(layout, (bcsv_type_t)256) == 0, "256 is not counted as BOOL");
+
+    bcsv_reader_t rd = bcsv_reader_create();
+    bcsv_sampler_t sampler = bcsv_sampler_create(rd);
+    bcsv_sampler_set_mode(sampler, BCSV_SAMPLER_EXPAND);
+    bcsv_sampler_set_mode(sampler, (bcsv_sampler_mode_t)256);
+    TEST_ASSERT(strstr(bcsv_last_error(), "Invalid sampler mode") != NULL, "sampler mode refused");
+    TEST_ASSERT(bcsv_sampler_get_mode(sampler) == BCSV_SAMPLER_EXPAND, "mode unchanged");
+    bcsv_sampler_destroy(sampler);
+    bcsv_reader_destroy(rd);
+    bcsv_layout_destroy(layout);
+    bcsv_clear_last_error();
+}
+
 /* ── Files of a newer version (1.5.27): the bindings show this message ────── */
 
 static void test_newer_file_refused(void) {
@@ -807,6 +833,7 @@ int main(int argc, char** argv) {
     test_idempotent_destroy();
     test_shutdown_bulk();
     test_poison_api();
+    test_enum_arguments_are_not_cut();
     test_newer_file_refused();
     test_next_after_damaged_row();
 #ifndef _WIN32

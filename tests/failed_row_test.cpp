@@ -94,7 +94,9 @@ const FileCodecCase kFileCodecs[] = {
     {"stream_lz4",       1, FileFlags::STREAM_MODE},
     {"packet",           0, FileFlags::NONE},
     {"packet_lz4",       1, FileFlags::NONE},
+#ifdef BCSV_HAS_BATCH_CODEC
     {"packet_lz4_batch", 1, FileFlags::BATCH_COMPRESS},
+#endif
 };
 bool isStream(const FileCodecCase& c) { return (c.flags & FileFlags::STREAM_MODE) != FileFlags::NONE; }
 
@@ -303,16 +305,15 @@ TEST_F(FailedRowTest, RebuildCountsTheRowsOfAStreamFile) {
             for (size_t size = good.size(); size > good.size() / 2; size -= 7) {
                 writeFile(path, {good.begin(), good.begin() + static_cast<std::ptrdiff_t>(size)});
                 bcsv::ReaderDirectAccess<bcsv::Layout> r;
-                EXPECT_FALSE(r.open(path));   // no footer
                 ASSERT_TRUE(r.open(path, true)) << r.getErrorMsg();
+                r.close();
+                ASSERT_TRUE(r.open(path)) << r.getErrorMsg();   // the same: no footer is no error
                 EXPECT_FALSE(r.read(0));
                 EXPECT_NE(r.getErrorMsg().find("stream-mode"), std::string::npos) << r.getErrorMsg();
                 size_t rows = 0;
-                try {
-                    for (; r.readNext(); ++rows) {
-                        ASSERT_EQ(rowNumber(r.row()), static_cast<int64_t>(rows));
-                    }
-                } catch (const std::exception&) {}   // cut inside a checksum
+                for (; r.readNext(); ++rows) {   // never throws, wherever the file is cut
+                    ASSERT_EQ(rowNumber(r.row()), static_cast<int64_t>(rows));
+                }
                 EXPECT_EQ(r.rowCount(), rows) << size << " of " << good.size() << " bytes";
                 if (size == good.size()) {
                     EXPECT_EQ(rows, static_cast<size_t>(kRows));

@@ -18,6 +18,7 @@
  */
 
 #include <bcsv/bcsv.h>
+#include "json_escape.h"
 
 #include <cmath>
 #include <cstddef>
@@ -67,17 +68,10 @@ public:
             case bcsv::ColumnType::UINT32: match = (expected.get<uint32_t>(colIdx) == actual.get<uint32_t>(colIdx)); break;
             case bcsv::ColumnType::UINT64: match = (expected.get<uint64_t>(colIdx) == actual.get<uint64_t>(colIdx)); break;
             case bcsv::ColumnType::FLOAT:
-                if (float_tol_ > 0.0)
-                    match = std::fabs(static_cast<double>(expected.get<float>(colIdx)) -
-                                     static_cast<double>(actual.get<float>(colIdx))) <= float_tol_;
-                else
-                    match = (expected.get<float>(colIdx) == actual.get<float>(colIdx));
+                match = sameNumber(expected.get<float>(colIdx), actual.get<float>(colIdx));
                 break;
             case bcsv::ColumnType::DOUBLE:
-                if (float_tol_ > 0.0)
-                    match = std::fabs(expected.get<double>(colIdx) - actual.get<double>(colIdx)) <= float_tol_;
-                else
-                    match = (expected.get<double>(colIdx) == actual.get<double>(colIdx));
+                match = sameNumber(expected.get<double>(colIdx), actual.get<double>(colIdx));
                 break;
             case bcsv::ColumnType::STRING:
                 match = (expected.get<std::string>(colIdx) == actual.get<std::string>(colIdx));
@@ -132,8 +126,8 @@ public:
             ss << "{\"row\":" << m.row
                << ",\"col\":" << m.col
                << ",\"type\":\"" << m.type << "\""
-               << ",\"expected\":\"" << jsonEscape(m.expected) << "\""
-               << ",\"actual\":\"" << jsonEscape(m.actual) << "\"}";
+               << ",\"expected\":\"" << bcsv_shared::jsonEscape(m.expected) << "\""
+               << ",\"actual\":\"" << bcsv_shared::jsonEscape(m.actual) << "\"}";
         }
         ss << "]";
         return ss.str();
@@ -145,6 +139,12 @@ private:
     size_t max_errors_;
     double float_tol_;
     std::vector<ValidationMismatch> mismatches_;
+
+    /// NaN equals NaN, and an infinity itself also with a tolerance.
+    bool sameNumber(double a, double b) const {
+        return a == b || (std::isnan(a) && std::isnan(b))
+            || (float_tol_ > 0.0 && std::fabs(a - b) <= float_tol_);
+    }
 
     void recordMismatch(size_t rowIdx, size_t colIdx, bcsv::ColumnType ct,
                         const bcsv::Row& expected, const bcsv::Row& actual) {
@@ -171,22 +171,6 @@ private:
         m.expected = stringify(expected, colIdx);
         m.actual   = stringify(actual, colIdx);
         mismatches_.push_back(std::move(m));
-    }
-
-    static std::string jsonEscape(const std::string& s) {
-        std::string out;
-        out.reserve(s.size());
-        for (char c : s) {
-            switch (c) {
-                case '"':  out += "\\\""; break;
-                case '\\': out += "\\\\"; break;
-                case '\n': out += "\\n";  break;
-                case '\r': out += "\\r";  break;
-                case '\t': out += "\\t";  break;
-                default:   out += c;      break;
-            }
-        }
-        return out;
     }
 };
 

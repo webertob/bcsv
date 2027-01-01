@@ -87,14 +87,13 @@ public sealed class BcsvLayout : IDisposable, IReadOnlyList<ColumnDefinition>
 
     public BcsvLayout AddColumn(string name, ColumnType type)
     {
-        NativeMethods.bcsv_layout_add_column(Handle, (nuint)ColumnCount, name, type);
-        GC.KeepAlive(this);
-        return this;
+        return AddColumn(ColumnCount, name, type);
     }
 
     public BcsvLayout AddColumn(int index, string name, ColumnType type)
     {
-        NativeMethods.bcsv_layout_add_column(Handle, (nuint)index, name, type);
+        if (!NativeMethods.bcsv_layout_add_column(Handle, (nuint)index, name, type))
+            NativeMethods.ThrowLastError("AddColumn failed");
         GC.KeepAlive(this);
         return this;
     }
@@ -102,12 +101,14 @@ public sealed class BcsvLayout : IDisposable, IReadOnlyList<ColumnDefinition>
     public void RemoveColumn(int index)
     {
         NativeMethods.bcsv_layout_remove_column(Handle, (nuint)index);
+        NativeMethods.ThrowIfError("RemoveColumn failed");
         GC.KeepAlive(this);
     }
 
     public void Clear()
     {
         NativeMethods.bcsv_layout_clear(Handle);
+        NativeMethods.ThrowIfError("Clear failed");
         GC.KeepAlive(this);
     }
 
@@ -133,6 +134,7 @@ public sealed class BcsvLayout : IDisposable, IReadOnlyList<ColumnDefinition>
     public void SetColumnType(int index, ColumnType type)
     {
         NativeMethods.bcsv_layout_set_column_type(Handle, (nuint)index, type);
+        NativeMethods.ThrowIfError("SetColumnType failed");
         GC.KeepAlive(this);
     }
 

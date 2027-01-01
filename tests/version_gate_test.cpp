@@ -64,7 +64,7 @@ protected:
 
     /// Write a two-row file at the library's own version stamp.
     fs::path writeFile(const std::string& name,
-                       bcsv::FileFlags flags = bcsv::FileFlags::BATCH_COMPRESS |
+                       bcsv::FileFlags flags = bcsv::detail::DEFAULT_WRITE_FLAGS |
                                                bcsv::FileFlags::DELTA_ENCODING) {
         bcsv::Layout layout({"id", "value"},
                             {bcsv::ColumnType::INT64, bcsv::ColumnType::DOUBLE});
@@ -302,6 +302,7 @@ TEST_F(VersionGateTest, ForeignMagicIsStillInvalidMagic) {
 // Bits this version does not define are not written: a later version may give
 // them a meaning. 1.5.26 stored 0xE8 as 0xF8.
 TEST_F(VersionGateTest, WriterDropsUndefinedFlagBits) {
+    SKIP_WITHOUT_BATCH_CODEC();
     for (uint16_t passed : {uint16_t{0x00E8}, uint16_t{0xFFE8}, uint16_t{0xFFE2}, uint16_t{0xFFE4}}) {
         fs::path path = writeFile("flags.bcsv", static_cast<bcsv::FileFlags>(passed));
         uint16_t stored = 0;

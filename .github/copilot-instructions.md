@@ -100,7 +100,7 @@ examples/              # 11 C++ example programs
 
 ## Error Handling
 
-- I/O operations (`open`, `readNext`, `writeRow`): return `bool`, use `getErrorMsg()` for details
+- `open()` and `readNext()` return `bool` (details in `getErrorMsg()`); `writeRow()`, `flush()` and `close()` are `void` and throw
 - Logic errors (out-of-range, type mismatch): throw exceptions
 - Debug output: controlled by `DEBUG_OUTPUTS` constexpr in `definitions.h`
 

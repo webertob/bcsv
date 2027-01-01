@@ -10,6 +10,149 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.5.28] - 2027-01-01
+
+Fixes for defects found while 1.6.0 was developed. No change of the file format;
+the API stays compatible.
+
+### Fixed
+
+- **Interrupted files are read without an error.** A file whose writer never reached
+  `close()` has no footer and may end inside a packet or row. Every reader (C++, C,
+  Python, C#, Unity) and every reading tool now opens it, delivers its complete rows
+  and ends normally. Before, a row loop raised at the cut packet,
+  `read_columns()`, `read_dataframe()` and the other bulk readers returned nothing,
+  a file cut in its first packet did not open, and `ReaderDirectAccess::open()`,
+  `bcsv_reader_open()` and C#'s `Open()` refused a file without a footer;
+  `bcsv_reader_open_ex(..., false)` and `TryOpen(path, rebuildFooter: false)`
+  refused a stream-mode file that `Open()` read.
+  `rowCount()` and `read(index)` include the complete rows of a cut
+  `packet`/`packet_lz4` packet. This applies to a file that simply ends, or has zero
+  bytes behind its last complete packet or row.
+- **Damage is an error:** a packet, row or footer that is all there but
+  does not match its checksum or is malformed. New errors: a damaged footer (a row
+  loop ignored it), a wrong row length in a stream file with valid rows behind it (it
+  looked like the end), pybcsv `count_rows()` on a damaged file without a valid
+  footer (it counted the rows before the damage), and Unity's `BcsvPlayer`, which plays no damaged recording.
+  Also zero bytes where the end marker of a packet should be (`packet` and
+  `packet_lz4` without zero-order hold): the row in front of them can hold wrong
+  values, and the checksum behind the marker is never reached.
+  Also a missing or doubled packet, and a footer that says more rows than the packets
+  hold: `readNext()` delivered the other rows without an error, and `read(index)`
+  could return a row of the wrong packet. (A footer that says
+  fewer, as `bcsvRepair` up to 1.5.24 could write it, is still read.) And a damaged
+  repeat in a zero-order-hold stream file: a changed byte could drop rows.
+- **Malformed rows and packets are an error**, also if the checksum is right: a row
+  with bytes left over, the first row of a packet that leaves cells unchanged (they
+  kept a value of the packet before), and a batch packet without its end marker (all
+  packets behind it were dropped without an error, or `readNext()` threw the same
+  exception forever). This also finds many damaged column types in the header of a
+  1.5 file, which has no checksum; they gave wrong values.
+- **Tools:** the reading tools print one line on stderr for an interrupted file;
+  `bcsvValidate` reports it as before.
+- **`bcsvRepair --in-place`** without `--backup` refuses a repair that drops rows,
+  or that cannot tell whether it does: exit code 1, the file is not touched. With
+  one damaged bit in the file header it replaced an intact file by an empty one
+  and reported success. A crashed file is repaired in place as before,
+  also if its last batch packet is cut. Only if no row is left, or if
+  a compressed flat file ends with zero bytes right behind a row, does it now need
+  `--backup` or `-o`.
+- **`bcsvRepair`:** `rows_discarded` is no longer 0 for a stream file in which a
+  damaged row length hides complete rows, and no longer unknown for a file
+  that ends with zero bytes.
+- **`bcsvRepair`** keeps the rows that the readers deliver from an interrupted
+  `packet`/`packet_lz4` file with zero bytes at its end. It dropped all rows of the
+  last packet if zeros had replaced its end marker or checksum, and could keep a row
+  that cannot be decoded, and the zeros behind it as rows; the repaired file then
+  raised an error when it was read.
+- **Tools, damaged files:** `bcsvValidate` passed a damaged packet in a file with a
+  footer; it now reads every row, also without `--deep`, and so takes longer.
+  `bcsvTail` only warned about rows that it could not read and exited with 0.
+  `bcsvCompare` called files identical if the last packet checksum of the second one
+  was wrong. `bcsvSampler` left an output behind that looked complete.
+- **`bcsvSampler -f`, `bcsv2csv`** refuse to write over their input; they destroyed it.
+- **`csv2bcsv`, `bcsvCast`:** files get the usual permissions, and a file that is
+  replaced keeps its own. They were readable by their owner only (mode 0600).
+- **`--json`** output is valid JSON also for names with control characters, and for
+  text that is not UTF-8 (U+FFFD in place of each wrong byte).
+- **Files with a VOID column:** `bcsvHead`, `bcsvTail` and `bcsv2csv` print an empty
+  string for it, and `bcsvCast` and `bcsvSampler` copy it. They stopped with an error.
+- **Sampler (C++, C, Python, C#, Unity):** setting an expression on a `Sampler`
+  that has delivered rows discards the current row. It could go on returning the
+  row, or the columns, of the previous selection. `sourceRowPos()` is 0 and
+  Python's `row()` raises until the next row is read; an expression that does not
+  compile is removed.
+- **C#/Unity Sampler:** when `Next()` returns false because of an error, the
+  `ErrorMessage` of the sampler's `Reader` says why; it is empty at the end of the
+  data. A `BcsvRow` that is kept while an expression is set throws
+  `ObjectDisposedException` (it could read freed memory).
+- **pybcsv, Parquet to BCSV:** a null struct became 0 without an error, with every
+  `null_policy`, if its field was declared not nullable, and a null fixed-size list
+  ended with `ArrowIndexError`. Both are now nulls of each of their columns and follow
+  `null_policy`.
+- **pybcsv `read_arrow_batch()`,** and so `iter_arrow_batches()` and
+  `bcsv_to_parquet()`, reserved memory for a whole batch (512,000 rows by default)
+  also if the file had fewer: more than 12 GB for 20,000 columns and 2 rows.
+- **C#/Unity `BcsvLayout`:** on the layout of an open reader, `RemoveColumn()` and
+  `Clear()` did nothing without an error. They now throw `BcsvException`, as
+  `AddColumn()` and `SetColumnType()` do; to change the columns, change a `Clone()`.
+- **C#/Unity strings:** a string with a NUL inside moved the values of all following
+  rows of its column, without an error, in `BcsvColumns.ReadColumns()` and
+  `BcsvReader.ReadBatch()`; every row now has its own value, cut at its first NUL as
+  `GetString()` gives it. In Unity, `GetString()` of a string that is not UTF-8 ended
+  with `ExecutionEngineException`; it reads with U+FFFD, as in the NuGet package.
+- **`csv2bcsv --benchmark --json`:** `compression_ratio` was a huge number if the
+  output was larger than the input.
+- **Writer:** an `open()` that is refused (column names too long, a codec this
+  build lacks) leaves an existing file as it is, creates neither file nor
+  directory, and can be repeated.
+- **`ReaderDirectAccess::read()`** refuses a row of length 0 in a file that is not
+  zero-order-hold, as `readNext()` does (it returned the row before). For a row that
+  cannot be decoded it returns false also if the packet is already loaded (it threw).
+- **`Row::get(index, value)`** into an integer returns false for a floating-point
+  cell that is NaN, infinite or out of range (undefined behaviour before).
+- **Rows without data:** files whose columns are all VOID can be read, and
+  `ReaderDirectAccess::read()` works on files without columns. No undefined
+  behaviour for layouts without columns.
+- **`bcsvRepair`** checks every packet. Without `--deep` it reported "no damage" for a
+  damaged batch packet in the middle of a file, and wrote a wrong row count if one was
+  missing or doubled. `--deep` has no effect any more.
+- **`bcsvRepair`** drops a `packet`/`packet_lz4` packet with a damaged row length. It
+  took the packet for one cut by the end of the file and kept rows with wrong values,
+  with a new, valid checksum.
+- **`bcsvRepair`** writes no packet index into a file with `NO_FILE_INDEX`.
+- **`bcsvCompare`** opens stream-mode files.
+- **`bcsvValidate --compare`, `bcsvCompare`:** NaN equals NaN, and an infinity
+  equals itself also with `--tolerance`.
+- **`bcsvValidate`** prints creation times after 2262 correctly.
+- **`bcsvGenerator`, `bcsvSampler`** fail when the output cannot be opened, also if
+  there is no row to write.
+- **`csv2bcsv`, `bcsvCast`:** values just above the 64-bit range that are stored as
+  the maximum are counted as clamped, so `--strict` stops at them.
+- **`CsvReader`:** an integer just below the INT64 range is a parse error (it was
+  stored as the minimum).
+- **Builds with `BCSV_ENABLE_BATCH_CODEC=OFF`:** `Writer::open()` without flags and
+  the tools without `--file-codec` failed; they now write `packet_lz4`.
+- **C API, C#, Unity:** a column type or sampler mode out of range is refused
+  (column type 256 became BOOL). In C# and Unity, `AddColumn()` and
+  `SetColumnType()` throw `BcsvException` when the library refuses the column.
+- **`bcsv_c_api.h` in C++:** the enums have the underlying type `int`. An invalid value
+  was undefined behaviour before the library could refuse it. No change for C or the ABI.
+- **pybcsv without PyArrow** (as on Windows ARM64): `read_dataframe()` raised a
+  pandas deprecation warning.
+- **Windows (MSVC):** code with an empty `LayoutStatic<>` compiles with warnings as errors
+  (C4702), and static layouts with a few hundred numeric and BOOL columns compile (C1202 in
+  `Reader` and in row and codec copies). With hundreds of STRING columns MSVC 19.44 still
+  reports C1202; 19.52 compiles them.
+
+### Performance
+
+- Reading rows of a flat file (`WriterFlat`) with a runtime `Layout` is about 5 % faster than in
+  1.5.26, and up to 3.7 times as fast with many BOOL columns; reading `packet` and `packet_lz4`
+  files is 2 to 5 % faster.
+
+---
+
 ## [1.5.27] - 2026-12-30
 
 Fixes for silent data corruption and silent data loss. No change of the file

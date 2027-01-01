@@ -116,7 +116,7 @@ namespace bcsv {
         /// packet-based file codecs, flush() starts a new packet, where both
         /// sides start anew. Stream files have no packets. See writeRow().
         bool                    isPoisoned() const              { return write_poisoned_; }
-        bool                    open(const FilePath& filepath, bool overwrite = false, size_t compressionLevel = DEFAULT_COMPRESSION_LEVEL, size_t blockSizeKB = DEFAULT_PACKET_SIZE_KB, FileFlags flags = FileFlags::BATCH_COMPRESS | FileFlags::DELTA_ENCODING);
+        bool                    open(const FilePath& filepath, bool overwrite = false, size_t compressionLevel = DEFAULT_COMPRESSION_LEVEL, size_t blockSizeKB = DEFAULT_PACKET_SIZE_KB, FileFlags flags = detail::DEFAULT_WRITE_FLAGS);
         RowType&                row()                           { return row_; }
         const RowType&          row() const                     { return row_; }
         size_t                  rowCount() const                { return row_cnt_; }

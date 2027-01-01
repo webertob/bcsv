@@ -105,6 +105,7 @@ both (see `README.md` § Installation).
 | `codec_row/row_codec_flat001.h` / `.hpp` | `RowCodecFlat001<>` — dense flat codec |
 | `codec_row/row_codec_zoh001.h` / `.hpp` | `RowCodecZoH001<>` — ZoH delta codec (composes Flat001 for the first row) |
 | `codec_row/row_codec_delta002.h` / `.hpp` | `RowCodecDelta002<>` — delta + VLE codec (default) |
+| `codec_row/row_checks.h` | Checks of the row decoders for malformed rows (internal) |
 | `codec_row/row_codec_dispatch.h` | `RowCodecDispatch<>` — runtime codec selection for Reader (type-erased heap context + function pointers) |
 | `codec_file/file_codec_concept.h` | FileCodec concept + sentinels |
 | `codec_file/file_codec_dispatch.h` | `FileCodecDispatch` — runtime selection for Reader/Writer |
@@ -113,6 +114,7 @@ both (see `README.md` § Installation).
 | `codec_file/file_codec_packet001.h` | Packet-Raw + footer index |
 | `codec_file/file_codec_packet_lz4_001.h` | Packet-LZ4-Streaming (per-row LZ4) |
 | `codec_file/file_codec_packet_lz4_batch001.h` | Packet-LZ4-Batch (whole-packet async LZ4, default with `BATCH_COMPRESS`) |
+| `codec_file/file_end.h` | Tells an interrupted file (simply ends, or zero bytes at its end) from a damaged one |
 | `codec_file/packet_scan.h` | `scanPackets()` — complete packets found by walking framing (footer rebuild, bcsvRepair) |
 
 ### Sampler (`include/bcsv/sampler/`)

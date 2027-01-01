@@ -13,7 +13,7 @@
 | Component | Method | Returns | Error Access |
 |-----------|--------|---------|--------------|
 | **Reader** | `open(filepath)` | `bool` | `getErrorMsg()` |
-| **Reader** | `readNext()` | `bool` | False at EOF; with a non-empty `getErrorMsg()`, rows are missing |
+| **Reader** | `readNext()` | `bool` | False at EOF; with a non-empty `getErrorMsg()`, rows are missing. Throws on damaged data |
 | **Writer** | `open(filepath, overwrite)` | `bool` | `getErrorMsg()` |
 | **Writer** | `writeRow()`, `write(row)`, `flush()`, `close()` | `void` | Throw `std::runtime_error` |
 | **Row** | `get<T>(index)` | `T` or throws | Exceptions only |
@@ -65,12 +65,27 @@ while (reader.readNext()) {
 // otherwise rows are missing
 ```
 
+**Interrupted files are not an error.** If the writer never reached `close()`, the file
+has no footer and may end inside a packet or row. It opens like any other file, and
+`readNext()` returns false behind the last complete row, with an empty `getErrorMsg()`;
+`ReaderDirectAccess` counts and indexes the same rows with one walk through the file.
+Zero bytes behind the last complete packet (in stream mode: row), as a power loss can
+leave them, are such an end too. *Damage* is an error: a packet, row or footer that is all
+there but does not match its checksum or is malformed, an incomplete one with valid data
+behind it, and zero bytes where the end marker of a packet should be. (Zero-order-hold
+files cannot tell the last from repeated rows.) So are missing or doubled packets: each
+packet says which row it starts with, and `readNext()` throws at the end of the data if
+the footer says that there are more rows.
+Whether a file is complete is a separate question: `bcsvValidate` answers it.
+
 `readNext()` throws on damaged data. Rows are coded against the rows before them, so
 a program that goes on after the exception gets an exception for every further row
 until the next packet starts, never a wrong value; if the data ends first, `readNext()`
 returns false with an error message. In stream mode there are no packets:
 the rest of the file is lost, except with the flat row codec at compression level 0,
-where each row stands alone. `ReaderDirectAccess::read(index)` recovers by itself.
+where each row stands alone. A batch packet that does not match its checksum or has no
+end marker also ends the reading: one exception, then false with an error message.
+`ReaderDirectAccess::read(index)` recovers by itself.
 
 `readNext()` cannot continue after `read(index)` has loaded a packet (both use one
 stream): it returns false with an error message. Open the file again, or read on by index.

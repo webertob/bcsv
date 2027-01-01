@@ -287,43 +287,16 @@ def _extract_flat_array(batch: pa.RecordBatch, flat_name: str) -> pa.Array:
 
     arr = batch.column(col_idx)
 
+    # list_element() and struct_field() hand the nulls of a list or struct down to
+    # its elements; the child arrays themselves can hold any value there.
     for part in parts[1:]:
         if isinstance(part, int):
-            if pa.types.is_fixed_size_list(arr.type):
-                list_size = arr.type.list_size
-                if part < 0 or part >= list_size:
-                    raise ValueError(
-                        f"List index {part} out of range [0, {list_size}) "
-                        f"for column '{flat_name}'."
-                    )
-                # FixedSizeList values are row-major: element `i` of row `r` lives
-                # at child[r*list_size + i].  Extracting element `part` across all
-                # rows is therefore a *strided* gather, not a contiguous slice.
-                # flatten() yields the logical, offset-adjusted row-major child.
-                num_rows = len(arr)
-                flat_values = arr.flatten()
-                gather = pa.array(
-                    [r * list_size + part for r in range(num_rows)],
-                    type=pa.int64(),
-                )
-                arr = flat_values.take(gather)
-            else:
-                arr = arr[part]
-        else:
-            if pa.types.is_struct(arr.type):
-                for j in range(arr.type.num_fields):
-                    if arr.type.field(j).name == part:
-                        arr = arr.field(j)
-                        break
-                else:
-                    raise ValueError(
-                        f"Field '{part}' not found in struct at '{flat_name}'"
-                    )
-            else:
-                raise ValueError(
-                    f"Cannot descend into '{part}' in '{flat_name}': "
-                    f"not a struct, got {arr.type}"
-                )
+            arr = pc.list_element(arr, part)
+            continue
+        index = arr.type.get_field_index(part) if pa.types.is_struct(arr.type) else -1
+        if index < 0:
+            raise ValueError(f"Field '{part}' of '{flat_name}' not found in {arr.type}")
+        arr = pc.struct_field(arr, [index])
 
     return arr
 
@@ -1256,9 +1229,8 @@ def parquet_to_bcsv(
     rg_count = pf.metadata.num_row_groups
     flags, effective_level = _resolve_codec_flags(file_codec, compression_level)
 
-    # Stream-mode files carry no packets and no footer, so they have no row
-    # index: ReaderDirectAccess.open() fails on them outright and cannot rebuild
-    # one.  Warn rather than refuse -- sequential-only output is a legitimate
+    # Stream-mode files carry no packets, so ReaderDirectAccess.read(index) fails
+    # on them.  Warn rather than refuse -- sequential-only output is a legitimate
     # choice, it just must not be a surprise.
     if file_codec in ("stream", "stream_lz4"):
         warnings.warn(
@@ -1382,9 +1354,7 @@ def bcsv_to_parquet(
 
     if row_slice and total_rows == 0:
         raise ValueError(
-            "Cannot apply --slice: the file reports 0 rows. Either it is empty, "
-            "or it is a stream-mode BCSV file whose row count is unavailable "
-            "without rebuilding the footer. Use an indexed (packet*) file for slicing."
+            "Cannot apply --slice: the file has no rows."
         )
 
     arrow_schema = (
@@ -1450,7 +1420,7 @@ def bcsv_to_parquet(
         )
 
     with pybcsv.ReaderDirectAccess() as reader:
-        reader.open(input_path, rebuild_footer=True)
+        reader.open(input_path)
         gen = pybcsv.iter_arrow_batches(
             reader,
             columns=col_names,

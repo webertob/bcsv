@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <cstdlib>   // mkstemp (POSIX), std::stod
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -42,9 +43,11 @@
 #include <utility>
 #include <vector>
 #include <bcsv/bcsv.h>
+#include "../shared/json_escape.h"
 
 #ifdef __has_include
 #  if __has_include(<unistd.h>)
+#    include <sys/stat.h>  // stat, fchmod, umask
 #    include <unistd.h>
 #    define BCSV_CLI_HAS_MKSTEMP 1
 #  endif
@@ -66,7 +69,11 @@ inline constexpr const char* VALID_ROW_CODECS[] = {
     "delta", "zoh", "flat"
 };
 
+#ifdef BCSV_HAS_BATCH_CODEC
 inline constexpr const char* DEFAULT_FILE_CODEC = "packet_lz4_batch";
+#else
+inline constexpr const char* DEFAULT_FILE_CODEC = "packet_lz4";
+#endif
 inline constexpr const char* DEFAULT_ROW_CODEC  = "delta";
 
 // ── Small shared string helpers ────────────────────────────────────
@@ -519,23 +526,59 @@ struct IndexRangeCursor {
     }
 };
 
+// ── Interrupted files ─────────────────────────────────────────────
+
+/// Whether the file has a valid footer. Files without one can be read all the
+/// same, but their rows have to be counted by walking the file.
+inline bool hasFooter(const std::string& path) {
+    std::ifstream is(path, std::ios::binary);
+    return is && bcsv::FileFooter().read(is);
+}
+
+/// One line on stderr if the writer of a file was interrupted. That is not an
+/// error; the exit code stays 0. Stream-mode files never have a footer.
+inline void noteIfInterrupted(const std::string& path, bcsv::FileFlags flags) {
+    if ((flags & bcsv::FileFlags::STREAM_MODE) == bcsv::FileFlags::NONE && !hasFooter(path)) {
+        std::cerr << "Note: " << path << " has no valid footer (interrupted recording?); "
+                     "rows may be missing at its end\n";
+    }
+}
+
+// ── VOID columns ──────────────────────────────────────────────────
+
+/// The columns that have a value, as runs of (first, count). A VOID column has none, and
+/// Row::visitConst() throws for it.
+using ColumnRuns = std::vector<std::pair<size_t, size_t>>;
+
+inline ColumnRuns columnsWithValue(const bcsv::Layout& layout) {
+    ColumnRuns runs;
+    for (size_t i = 0; i < layout.columnCount(); ++i) {
+        if (layout.columnType(i) == bcsv::ColumnType::VOID) continue;
+        if (runs.empty() || runs.back().first + runs.back().second != i) runs.emplace_back(i, 0);
+        ++runs.back().second;
+    }
+    return runs;
+}
+
+template<typename Visitor>
+void visitValues(const bcsv::Row& row, const ColumnRuns& runs, Visitor&& visitor) {
+    for (const auto& [first, count] : runs) row.visitConst(first, visitor, count);
+}
+
+/// The layout of the CSV output for `layout`: a VOID column becomes one of empty strings.
+inline bcsv::Layout csvLayout(const bcsv::Layout& layout) {
+    bcsv::Layout csv = layout.clone();
+    for (size_t i = 0; i < csv.columnCount(); ++i) {
+        if (csv.columnType(i) == bcsv::ColumnType::VOID) csv.setColumnType(i, bcsv::ColumnType::STRING);
+    }
+    return csv;
+}
+
 // ── JSON string escaping ──────────────────────────────────────────
 
-/// Escape a string as a JSON string literal (including the surrounding quotes).
+/// A string as a JSON string literal, including the surrounding quotes.
 inline std::string jsonStr(const std::string& s) {
-    std::string out = "\"";
-    for (char c : s) {
-        switch (c) {
-            case '"':  out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n";  break;
-            case '\r': out += "\\r";  break;
-            case '\t': out += "\\t";  break;
-            default:   out += c;      break;
-        }
-    }
-    out += '"';
-    return out;
+    return '"' + bcsv_shared::jsonEscape(s) + '"';
 }
 
 // ── Column type classification ────────────────────────────────────
@@ -648,6 +691,13 @@ inline std::filesystem::path makeTempSibling(const std::filesystem::path& target
     if (fd == -1)
         throw std::runtime_error("Cannot create temp file in " +
                                  (dir.empty() ? std::string(".") : dir.string()));
+    // mkstemp() makes a private file. Give it the mode of the file that it will
+    // replace, else that of any new file.
+    const mode_t mask = ::umask(0);
+    ::umask(mask);
+    struct stat old {};
+    const mode_t mode = ::stat(target.c_str(), &old) == 0 ? (old.st_mode & 0777) | S_IWUSR : 0666 & ~mask;
+    if (::fchmod(fd, mode) != 0) { /* a file system without modes: keep what it has */ }
     ::close(fd);  // writers overwrite via writer.open(..., true)
 #else
     if (_mktemp_s(tmpl.data(), tmpl.size() + 1) != 0)  // Windows: name only (minor TOCTOU)

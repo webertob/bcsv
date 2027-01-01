@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <sstream>
 #include <exception>
 #include <mutex>
@@ -400,6 +401,17 @@ inline void row_set_string_checked(
     r->set(idx, std::string(value));
 }
 
+/// The C++ enum value of a C enum argument. C passes any int; a plain cast would cut
+/// it to the width of the C++ enum, so that 256 becomes the column type BOOL.
+template<typename Enum, typename CEnum>
+Enum checked_enum(const char* what, CEnum value) {
+    const auto number = static_cast<long long>(value);
+    if (!std::in_range<std::underlying_type_t<Enum>>(number)) {
+        throw std::invalid_argument(std::string("Invalid ") + what + " (" + std::to_string(number) + ")");
+    }
+    return static_cast<Enum>(number);
+}
+
 /// Validate a contiguous array operation before handing it to Row: negative
 /// start column, missing buffer, and the column range. The range must be checked
 /// here, before the caller builds a std::span: a span over (buf, count) with a
@@ -634,7 +646,7 @@ void bcsv_layout_set_column_type(bcsv_layout_t layout, size_t index, bcsv_type_t
         if (index >= l->columnCount()) {
             throw std::out_of_range("column index " + std::to_string(index) + " out of range");
         }
-        l->setColumnType(index, static_cast<bcsv::ColumnType>(type));
+        l->setColumnType(index, checked_enum<bcsv::ColumnType>("column type", type));
     })())
 }
 
@@ -642,7 +654,7 @@ bool bcsv_layout_add_column(bcsv_layout_t layout, size_t index, const char* name
     if (null_handle("bcsv_layout_add_column", layout) ||
         null_arg("bcsv_layout_add_column", "name", name)) return false;
     BCSV_CAPI_TRY_RETURN("bcsv_layout_add_column", false, ([&]() {
-        bcsv::ColumnDefinition colDef = {name, static_cast<bcsv::ColumnType>(type)};
+        bcsv::ColumnDefinition colDef = {name, checked_enum<bcsv::ColumnType>("column type", type)};
         static_cast<bcsv::Layout*>(layout)->addColumn(colDef, index);
         return true;
     })())
@@ -689,7 +701,7 @@ size_t bcsv_layout_column_count_by_type(const_bcsv_layout_t layout, bcsv_type_t 
     BCSV_CAPI_TRY_RETURN("bcsv_layout_column_count_by_type", 0u, ([&]() -> size_t {
         const auto* l = static_cast<const bcsv::Layout*>(layout);
         size_t count = 0;
-        auto ct = static_cast<bcsv::ColumnType>(type);
+        auto ct = checked_enum<bcsv::ColumnType>("column type", type);
         for (size_t i = 0; i < l->columnCount(); ++i) {
             if (l->columnType(i) == ct) ++count;
         }
@@ -739,17 +751,7 @@ bool bcsv_reader_open(bcsv_reader_t reader, const char* filename) {
         null_arg("bcsv_reader_open", "filename", filename)) return false;
     try {
         auto* r = static_cast<bcsv::ReaderDirectAccess<bcsv::Layout>*>(reader);
-        bool ok = r->open(filename);
-        if (!ok) {
-            // A stream-mode file never has a footer, so the direct-access open
-            // refuses it. It is not damaged: open it by walking its rows.
-            bcsv::Reader<bcsv::Layout> header;
-            if (header.open(filename) &&
-                (header.fileFlags() & bcsv::FileFlags::STREAM_MODE) != bcsv::FileFlags::NONE) {
-                header.close();
-                ok = r->open(filename, true);
-            }
-        }
+        const bool ok = r->open(filename);
         if (ok) {
             clear_last_error();
         } else {
@@ -1869,7 +1871,7 @@ const char* bcsv_sampler_get_selection(const_bcsv_sampler_t sampler) {
 void bcsv_sampler_set_mode(bcsv_sampler_t sampler, bcsv_sampler_mode_t mode) {
     if (null_handle("bcsv_sampler_set_mode", sampler)) return;
     BCSV_CAPI_TRY_VOID("bcsv_sampler_set_mode",
-        static_cast<SamplerHandle*>(sampler)->sampler->setMode(static_cast<bcsv::SamplerMode>(mode)))
+        static_cast<SamplerHandle*>(sampler)->sampler->setMode(checked_enum<bcsv::SamplerMode>("sampler mode", mode)))
 }
 
 bcsv_sampler_mode_t bcsv_sampler_get_mode(const_bcsv_sampler_t sampler) {

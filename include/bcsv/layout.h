@@ -371,7 +371,7 @@ namespace bcsv {
             std::array<uint32_t, sizeof...(ColumnTypes)> r{};
             uint32_t bi = 0, di = 0, si = 0;
             size_t idx = 0;
-            auto assign = [&](auto tag) {
+            [[maybe_unused]] auto assign = [&](auto tag) {
                 using T = typename decltype(tag)::type;
                 if constexpr (std::is_same_v<T, bool>)             r[idx] = bi++;
                 else if constexpr (std::is_same_v<T, std::string>) r[idx] = si++;
@@ -398,7 +398,17 @@ namespace bcsv {
         void                            clear()                                         { data_->clear(); }
         static constexpr size_t         columnCount() noexcept                          { return sizeof...(ColumnTypes); }
         size_t                          columnIndex(const std::string& name) const      { return data_->columnIndex(name); }
-        const std::string&              columnName(size_t index) const                  { checkRange(index); return data_->columnName(index); }
+                                        // Zero columns: checkRange() always throws, so the data_ access would be
+                                        // unreachable (MSVC C4702 at /W4 /WX). Split at compile time, same message.
+        const std::string&              columnName(size_t index) const {
+            if constexpr (sizeof...(ColumnTypes) == 0) {
+                (void)index;
+                throw std::out_of_range("LayoutStatic::Column index out of range");
+            } else {
+                checkRange(index);
+                return data_->columnName(index);
+            }
+        }
                                         template<size_t Index>
         static constexpr ColumnType     columnType()                                    { return COLUMN_TYPES[Index]; }          // compile-time version
 

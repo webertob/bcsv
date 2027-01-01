@@ -603,6 +603,19 @@ public class BcsvTests : IDisposable
         }
     }
 
+    [Fact]
+    public void ReadColumns_StringWithANul_KeepsEveryValueInItsRow()
+    {
+        // From the C++ writer, because C# cannot write a NUL: "a\0b", "x\xFFy", "z".
+        var path = TmpFile("nul.bcsv");
+        File.WriteAllBytes(path, Convert.FromBase64String(
+            "QkNTVsu7NWsAAAAAAQUcARAAAQAAAAEACwEAc1BLQ1QAAAAAAAAAAKQov7g4YAEDAGEAYjhgAQMAeP95KEAB" +
+            "AQB6/P///wFgSKlKlPnCQUJJRFgcAAAAAAAAAAAAAAAAAAAARUlEWCwAAAADAAAAAAAAALasVpcMVSuv"));
+
+        using var data = BcsvColumns.ReadColumns(path);
+        Assert.Equal(new[] { "a", "x\uFFFDy", "z" }, data.GetStringColumn(0));
+    }
+
     // 1.5.25: ReadColumns returns the rows the packets hold, not the footer's
     // count - a stream-mode file has no footer (it used to return 0 rows).
     [Theory]
@@ -627,10 +640,15 @@ public class BcsvTests : IDisposable
         Assert.Equal(labels, data.GetStringColumn(1));
     }
 
-    // A file cut inside a packet (writer never closed): an error, as from the
-    // sequential reader - not a silently empty or short result.
-    [Fact]
-    public void Columnar_CutFileThrows()
+    // A file cut inside a packet (its writer never closed it) is read like any
+    // other, up to its last complete row. Up to 1.5.27: BcsvException.
+    [Theory]
+    [InlineData(FileFlags.BatchCompress, 1)]
+    [InlineData(FileFlags.None, 1)]
+    [InlineData(FileFlags.None, 0)]
+    [InlineData(FileFlags.StreamMode, 1)]
+    [InlineData(FileFlags.StreamMode, 0)]
+    public void InterruptedFile_IsReadWithoutError(FileFlags flags, int compression)
     {
         var path = TmpFile("columnar_cut.bcsv");
         using var layout = new BcsvLayout();
@@ -640,11 +658,52 @@ public class BcsvTests : IDisposable
         var hs = new ulong[numRows];
         for (int i = 0; i < numRows; i++) { ids[i] = i; hs[i] = unchecked((ulong)i * 0x9E3779B97F4A7C15UL); }
         BcsvColumns.WriteColumns(path, layout,
-            new Dictionary<int, Array> { { 0, ids }, { 1, hs } }, numRows, rowCodec: "flat");
+            new Dictionary<int, Array> { { 0, ids }, { 1, hs } }, numRows, rowCodec: "flat", compression: compression, flags: flags);
         var bytes = File.ReadAllBytes(path);
-        File.WriteAllBytes(path, bytes[..(bytes.Length * 2 / 3)]);
+        foreach (int permille in new[] { 20, 300, 667, 970 })
+        {
+            File.WriteAllBytes(path, bytes[..(int)((long)bytes.Length * permille / 1000)]);
 
-        Assert.Throws<BcsvException>(() => BcsvColumns.ReadColumns(path));
+            using var reader = new BcsvReader();
+            Assert.True(reader.TryOpen(path), reader.ErrorMessage);
+            int count = 0;
+            while (reader.ReadNext()) Assert.Equal(count++, reader.Row.GetInt64(0));
+            Assert.Equal("", reader.ErrorMessage);
+            Assert.Equal(count, reader.RowCount);
+            // The batch file is a single packet, one compressed block: cut, it has no rows.
+            if (flags == FileFlags.BatchCompress) Assert.Equal(0, count);
+            else Assert.InRange(count, 1, numRows - 1);
+            reader.Close();
+
+            using var data = BcsvColumns.ReadColumns(path);
+            Assert.Equal(ids[..count], data.GetColumn<long>(0));
+            Assert.Equal(hs[..count], data.GetColumn<ulong>(1));
+        }
+    }
+
+    // The last packet is all there but wrong: an error, with and without a footer.
+    [Theory]
+    [InlineData(FileFlags.BatchCompress)]
+    [InlineData(FileFlags.None)]
+    public void DamagedLastPacket_IsAnError(FileFlags flags)
+    {
+        var path = TmpFile("damaged_last.bcsv");
+        using var layout = new BcsvLayout();
+        layout.AddColumn("id", ColumnType.Int64);
+        var ids = new long[1000];
+        for (int i = 0; i < ids.Length; i++) ids[i] = i;
+        BcsvColumns.WriteColumns(path, layout, new Dictionary<int, Array> { { 0, ids } }, ids.Length, flags: flags);
+        var bytes = File.ReadAllBytes(path);
+        const int footerSize = 28 + 16;   // one packet
+        bytes[bytes.Length - footerSize - 2] ^= 0x55;
+        foreach (int size in new[] { bytes.Length, bytes.Length - footerSize })
+        {
+            File.WriteAllBytes(path, bytes[..size]);
+            Assert.Throws<BcsvException>(() => BcsvColumns.ReadColumns(path));
+            using var reader = new BcsvReader();
+            if (reader.TryOpen(path)) { while (reader.ReadNext()) { } }
+            Assert.NotEqual("", reader.ErrorMessage);
+        }
     }
 
     [Fact]

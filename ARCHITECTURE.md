@@ -181,7 +181,7 @@ Technical design, requirements, and implementation roadmap
 
 ### Wire format 1.5.x (current)
 
-Unchanged across every 1.5 release (through 1.5.27) — patch releases since 1.5.0
+Unchanged across every 1.5 release (through 1.5.28) — patch releases since 1.5.0
 were format-neutral, so this section is versioned by the format, not by the library.
 
 ```
@@ -954,5 +954,5 @@ embedded profile (abstracted I/O, no-exceptions mode) would address these.
 ---
 
 **Last Updated**: 2026-12-30  
-**Version**: 1.5.27  
+**Version**: 1.5.28  
 **Status**: Active Development

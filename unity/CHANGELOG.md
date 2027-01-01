@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
+## [1.5.28] - unreleased
+
+### Fixed
+
+- Interrupted files (no footer, a cut packet or row) open and read without an error and
+  give their complete rows.
+- `BcsvPlayer` plays no damaged recording; it played the rows in front of the damage.
+- Strings: a NUL inside one no longer shifts the values of the following rows in
+  `ReadBatch()`, and a string that is not UTF-8 no longer ends `GetString()` with
+  `ExecutionEngineException`.
+- Native library: setting an expression on a sampler that has delivered rows no
+  longer returns the row, or the columns, of the previous selection.
+- `BcsvSampler.Next()`: when it returns false because of an error, `ErrorMessage` of
+  its `Reader` says why. A row that is kept while an expression is set throws
+  `ObjectDisposedException` (it could read freed memory).
+- `BcsvLayout.AddColumn()` and `SetColumnType()` throw `BcsvException` when the
+  library refuses the column; they ignored it.
+- `BcsvLayout.RemoveColumn()` and `Clear()` throw `BcsvException` on the layout of
+  an open reader: they did nothing without an error. Change a `Clone()` instead.
+- `BcsvReader.TryOpen(path, rebuildFooter: false)` opens a stream-mode file, as
+  `Open(path)` does.
+- `BcsvPlayer` no longer blames a setter for a row that could not be read.
+- Native library: a refused `BcsvWriter.Open()` leaves an existing file as it is.
+
 ## [1.5.27] - 2026-12-30
 
 ### Fixed

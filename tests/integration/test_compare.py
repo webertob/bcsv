@@ -78,6 +78,7 @@ def _assert_col_type(bcsv_path: Path, expected_type: str, tools) -> None:
         [str(tools["bcsvHeader"]), str(bcsv_path)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     for line in r.stdout.split("\n"):
         parts = line.split()
@@ -788,3 +789,38 @@ class TestTolerance:
             check=False,
         )
         assert r.returncode == 0
+
+
+class TestDefects1528:
+    @staticmethod
+    def _generate(tools, path, codec, rows=2000):
+        run_tool(tools["bcsvGenerator"], "-p", "sensor_noisy", "-n", rows, "--block-size", 64,
+                 "--file-codec", codec, "-o", path, "-f")
+
+    @staticmethod
+    def _compare(tools, a, b):
+        return run_tool(tools["bcsvCompare"], a, b, check=False)
+
+    @pytest.mark.parametrize("codec", ["stream", "stream_lz4"])
+    def test_stream_mode_files(self, tools, tmp_path, codec):
+        a, b, c = (tmp_path / f"{n}.bcsv" for n in "abc")
+        self._generate(tools, a, codec)
+        self._generate(tools, b, "packet_lz4_batch")
+        self._generate(tools, c, codec, rows=1999)
+        assert self._compare(tools, a, b).returncode == 0
+        assert self._compare(tools, b, a).returncode == 0
+        assert self._compare(tools, a, c).returncode == 1
+
+
+@pytest.mark.parametrize("args", [("bcsvGenerator", "-p", "sensor_noisy", "-n", "1"),
+                                  ("bcsvSampler", "-c", "false")])
+def test_an_output_that_cannot_be_opened_is_an_error(tools, tmp_path, args):
+    source = tmp_path / "in.bcsv"
+    TestDefects1528._generate(tools, source, "packet", rows=10)
+    target = tmp_path / "directory"
+    target.mkdir()
+    cmd = [str(tools[args[0]]), *args[1:]]
+    cmd += [str(source), str(target), "-f"] if args[0] == "bcsvSampler" else ["-o", str(target), "-f"]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
+    assert r.returncode != 0
+    assert "Cannot open file for writing" in r.stderr

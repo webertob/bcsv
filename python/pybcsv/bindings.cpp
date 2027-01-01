@@ -1474,8 +1474,8 @@ NB_MODULE(_bcsv, m) {
              size_t count;
              {
                  nb::gil_scoped_release release;
-                 if (!da.open(reader.filePath(), true))
-                     throw std::runtime_error("Failed to open file for row counting: " + reader.filePath().string());
+                 if (!da.open(reader.filePath()))
+                     throw std::runtime_error("Cannot count the rows of " + reader.filePath().string() + ": " + da.getErrorMsg());
                  count = da.rowCount();
                  da.close();
              }
@@ -1680,6 +1680,9 @@ NB_MODULE(_bcsv, m) {
                         col_types.push_back(layout.columnType(i));
                     }
                 }
+
+                // Buffers for the rows that are there: the default batch_size is much for many columns.
+                batch_size = std::min(batch_size, r.rowCount() - std::min(start_row, r.rowCount()));
 
                 size_t out_cols = col_names.size();
                 std::vector<std::vector<uint8_t>> numeric_bufs(out_cols);

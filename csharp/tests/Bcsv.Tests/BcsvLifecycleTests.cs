@@ -69,6 +69,19 @@ public class BcsvLifecycleTests : IDisposable
         Assert.Equal(5, rows);
     }
 
+    // With rebuildFooter: false, TryOpen refused them up to 1.5.27, while Open read them.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TryOpen_ReadsAStreamFile(bool rebuildFooter)
+    {
+        using var reader = new BcsvReader();
+        Assert.True(reader.TryOpen(Recording(5, FileFlags.StreamMode), rebuildFooter), reader.ErrorMessage);
+        int rows = 0;
+        while (reader.ReadNext()) rows++;
+        Assert.Equal(5, rows);
+    }
+
     // ── Layout ──────────────────────────────────────────────────────────
 
     [Fact]
@@ -433,6 +446,103 @@ public class BcsvLifecycleTests : IDisposable
         var passed = filtering.Row;
         filtering.Dispose();
         Assert.Equal(1, passed.GetInt32(0));   // the second row of the file
+    }
+
+    [Fact]
+    public void Sampler_NewSelectionAfterNext_AppliesToTheNextRow()
+    {
+        using var reader = OpenRecording();
+        using var sampler = new BcsvSampler(reader);
+        sampler.SetSelection("X[0][1], X[0][0]");
+        Assert.True(sampler.Next());
+        Assert.Equal(0, sampler.Row.GetInt32(1));
+
+        sampler.SetSelection("X[0][*]");
+        Assert.Equal(0, sampler.SourceRowPos);
+        Assert.True(sampler.Next());
+        Assert.Equal(1, sampler.Row.GetInt32(0));   // the second row of the file
+    }
+
+    [Fact]
+    public void Sampler_RowsEndWithANewExpression()
+    {
+        // Look-behind and no selection: the native row is part of the window, which
+        // a new expression frees.
+        using var reader = OpenRecording();
+        using var sampler = new BcsvSampler(reader);
+        foreach (var expression in new[] { "true", "nope" })
+        {
+            sampler.SetConditional("X[0][0] != X[-1][0]");
+            Assert.True(sampler.Next());
+            var row = sampler.Row;
+            Assert.True(row.GetInt32(0) > 0);
+
+            if (expression == "true") sampler.SetConditional(expression);
+            else Assert.Throws<BcsvException>(() => sampler.SetConditional(expression));
+            Assert.Throws<ObjectDisposedException>(() => row.GetInt32(0));
+            Assert.Throws<BcsvException>(() => sampler.Row.GetInt32(0));
+            Assert.Equal(0, sampler.OutputLayout.ColumnCount);
+        }
+    }
+
+    [Fact]
+    public void Sampler_ReaderSaysWhyNextFailed()
+    {
+        var path = TmpFile("two_packets.bcsv");
+        using (var layout = TwoColumns())
+        using (var writer = new BcsvWriter(layout))
+        {
+            writer.Open(path, overwrite: true, flags: FileFlags.BatchCompress);
+            WriteRows(writer, 200);
+            writer.Flush();
+            WriteRows(writer, 200);
+        }
+        foreach (var damaged in new[] { false, true })
+        {
+            if (damaged)
+            {
+                var bytes = File.ReadAllBytes(path);
+                // Behind the header of the second (the last) packet.
+                bytes[bytes.AsSpan().LastIndexOf("PKCT"u8) + 40] ^= 0x55;
+                File.WriteAllBytes(path, bytes);
+            }
+            using var reader = new BcsvReader();
+            reader.Open(path);
+            using var sampler = new BcsvSampler(reader);
+            int rows = 0;
+            while (sampler.Next()) rows++;
+            Assert.Equal(damaged ? 200 : 400, rows);
+            Assert.Equal(damaged, reader.ErrorMessage != "");
+        }
+    }
+
+    [Fact]
+    public void Layout_RefusedColumn_Throws()
+    {
+        using var layout = TwoColumns();
+        Assert.Throws<BcsvException>(() => layout.AddColumn("x", (ColumnType)256));
+        Assert.Throws<BcsvException>(() => layout.SetColumnType(7, ColumnType.Bool));
+        Assert.Equal(2, layout.ColumnCount);
+    }
+
+    [Fact]
+    public void ReaderLayout_OfAnOpenReader_RefusesColumnChanges()
+    {
+        using var reader = OpenRecording();
+        var layout = reader.Layout;
+        var before = layout.ToArray();
+
+        Assert.Throws<BcsvException>(() => layout.SetColumnType(0, ColumnType.Double));
+        Assert.Throws<BcsvException>(() => layout.AddColumn("x", ColumnType.Bool));
+        Assert.Throws<BcsvException>(() => layout.RemoveColumn(0));
+        Assert.Throws<BcsvException>(() => layout.Clear());
+
+        Assert.Equal(before, layout.ToArray());
+        Assert.True(reader.ReadNext(), reader.ErrorMessage);
+        using var copy = layout.Clone();
+        copy.SetColumnName(0, "renamed");
+        copy.RemoveColumn(1);
+        Assert.Equal(1, copy.ColumnCount);
     }
 
     [Fact]

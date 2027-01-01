@@ -399,9 +399,28 @@ private:
 
 public:
     RowCodecDelta002() = default;
+#ifdef BCSV_ELEMENTWISE_TUPLE_COPY
+    RowCodecDelta002(const RowCodecDelta002& other)
+        : layout_(other.layout_)
+        , row_header_(other.row_header_)
+        , rows_seen_(other.rows_seen_)
+    {
+        detail::assignElements(prev_data_, other.prev_data_);
+        detail::assignElements(grad_data_, other.grad_data_);
+    }
+    RowCodecDelta002(RowCodecDelta002&& other) noexcept
+        : layout_(other.layout_)
+        , row_header_(other.row_header_)
+        , rows_seen_(other.rows_seen_)
+    {
+        detail::assignElements(prev_data_, std::move(other.prev_data_));
+        detail::assignElements(grad_data_, std::move(other.grad_data_));
+    }
+#else
     RowCodecDelta002(const RowCodecDelta002&) = default;
-    RowCodecDelta002& operator=(const RowCodecDelta002&) = default;
     RowCodecDelta002(RowCodecDelta002&&) = default;
+#endif
+    RowCodecDelta002& operator=(const RowCodecDelta002&) = default;
     RowCodecDelta002& operator=(RowCodecDelta002&&) = default;
 
     // ── Lifecycle ────────────────────────────────────────────────────────

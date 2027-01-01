@@ -161,6 +161,27 @@ class TestSampler(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_sampler_new_selection_after_next(self):
+        """A selection set between two rows applies to the next one."""
+        path = _tmp()
+        try:
+            reader, rows = self._write_and_open(path, 5)
+            sampler = pybcsv.Sampler(reader)
+
+            self.assertTrue(sampler.set_selection('X[0]["f64"]'))
+            self.assertEqual(next(sampler), [rows[0][1]])
+
+            self.assertTrue(sampler.set_selection('X[0]["txt"], X[0]["i32"]'))
+            with self.assertRaisesRegex(RuntimeError, "No current row"):
+                sampler.row()
+            self.assertEqual(next(sampler), [rows[1][2], rows[1][0]])
+
+            self.assertTrue(sampler.set_selection('X[0][*]'))
+            self.assertEqual(next(sampler), rows[2])
+            reader.close()
+        finally:
+            os.unlink(path)
+
     def test_sampler_passthrough(self):
         """Test passthrough checks."""
         path = _tmp()

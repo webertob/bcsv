@@ -3,6 +3,7 @@
 Port of tests/test_bcsvSampler.sh — test vectors, value-level spot checks,
 encoding variants, disassembly, and summary output.
 """
+import json
 import pytest
 from pathlib import Path
 from helpers import run_tool, csv_rows, csv_cell, float_eq, expect_fail
@@ -263,9 +264,11 @@ class TestSamplerEncodings:
         out_bcsv = tmp_path / f"enc_{variant}.bcsv"
         out_csv = tmp_path / f"enc_{variant}.csv"
         run_tool(tools["bcsvSampler"], "-c", "X[0][1] > 50.0",
-                 *extra_args, "--file-codec", "packet_lz4", "-f", sampler_data["bcsv"], out_bcsv,
-                 timeout=10, check=False)
-        run_tool(tools["bcsv2csv"], out_bcsv, out_csv, check=False)
+                 *extra_args, "-f", sampler_data["bcsv"], out_bcsv, timeout=10)
+        info = json.loads(run_tool(tools["bcsvValidate"], "-i", out_bcsv, "--json").stdout)
+        for option, value in zip(extra_args[::2], extra_args[1::2]):
+            assert info[option[2:].replace("-", "_")] == value
+        run_tool(tools["bcsv2csv"], out_bcsv, out_csv)
         assert csv_rows(out_csv) == 2
 
 

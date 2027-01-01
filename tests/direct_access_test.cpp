@@ -29,18 +29,17 @@
 
 #include <gtest/gtest.h>
 #include <bcsv/bcsv.h>
+#include "test_temp_utils.h"
 #include <bcsv/bcsv.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <iostream>
 #include <iterator>
 #include <random>
 #include <string>
 #include <vector>
-#include <chrono>
 #ifndef _WIN32
 #  include <sys/resource.h>
 #  include <unistd.h>
@@ -614,84 +613,45 @@ TEST_F(DirectAccessTest, StaticLayout_PointAccess) {
 }
 
 // ============================================================================
-// Performance comparison: read() head/tail vs full sequential readNext()
+// Locality: read() loads the packet of the row, once, and no other packet
 // ============================================================================
 
-TEST_F(DirectAccessTest, Perf_HeadVsSequential) {
-    const size_t TOTAL = 50000;
-    const size_t HEAD = 100;
-    auto path = testFile("perf_head.bcsv");
-    writeTestFile(path, TOTAL, 64, 1);
-
-    // Time direct-access head
-    auto t0 = std::chrono::high_resolution_clock::now();
-    {
+TEST_F(DirectAccessTest, ReadLoadsOnlyThePacketOfTheRow) {
+    constexpr size_t TOTAL = 20000;
+    std::vector<bcsv::FileFlags> codecs{bcsv::FileFlags::NONE};
+#ifdef BCSV_HAS_BATCH_CODEC
+    codecs.push_back(bcsv::FileFlags::BATCH_COMPRESS);
+#endif
+    for (const auto flags : codecs) {
+        SCOPED_TRACE(static_cast<int>(flags));
+        const auto path = testFile("locality.bcsv");
+        writeTestFile(path, TOTAL, 64, 1, flags);
         bcsv::ReaderDirectAccess<bcsv::Layout> reader;
-        ASSERT_TRUE(reader.open(path));
-        for (size_t i = 0; i < HEAD; ++i) {
-            ASSERT_TRUE(reader.read(i));
+        ASSERT_TRUE(reader.open(path)) << reader.getErrorMsg();
+        const auto index = reader.fileFooter().packetIndex();
+        ASSERT_GE(index.size(), 4u);
+        const size_t first = index[1].first_row, next = index[2].first_row;
+
+        // Packet 1 is in the cache: damage to its checksum is not noticed until it is loaded again.
+        ASSERT_TRUE(reader.read(first)) << reader.getErrorMsg();
+        std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+        file.seekg(static_cast<std::streamoff>(index[2].byte_offset - 1));
+        const char byte = static_cast<char>(file.get() ^ 0xFF);
+        file.seekp(static_cast<std::streamoff>(index[2].byte_offset - 1));
+        file.put(byte);
+        file.close();
+        for (size_t i = first; i < next; ++i) {
+            ASSERT_TRUE(reader.read(i)) << "row " << i << ": " << reader.getErrorMsg();
+            validateRow(reader.row(), i);
         }
-        reader.close();
-    }
-    auto t1 = std::chrono::high_resolution_clock::now();
-    auto da_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
-
-    // Time sequential full read (readNext over all rows)
-    t0 = std::chrono::high_resolution_clock::now();
-    {
-        bcsv::Reader<bcsv::Layout> reader;
-        ASSERT_TRUE(reader.open(path));
-        while (reader.readNext()) { /* consume all */ }
-        reader.close();
-    }
-    t1 = std::chrono::high_resolution_clock::now();
-    auto seq_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
-
-    std::cout << "  Head(" << HEAD << "/" << TOTAL << "): direct=" << da_us
-              << "μs, sequential=" << seq_us << "μs, speedup="
-              << (da_us > 0 ? static_cast<double>(seq_us) / static_cast<double>(da_us) : 0.0)
-              << "x" << std::endl;
-
-    // Direct access head should be faster than reading the entire file
-    EXPECT_LT(da_us, seq_us) << "Direct access head should be faster than full sequential read";
-}
-
-TEST_F(DirectAccessTest, Perf_TailVsSequential) {
-    const size_t TOTAL = 50000;
-    const size_t TAIL = 100;
-    auto path = testFile("perf_tail.bcsv");
-    writeTestFile(path, TOTAL, 64, 1);
-
-    // Time direct-access tail
-    auto t0 = std::chrono::high_resolution_clock::now();
-    {
-        bcsv::ReaderDirectAccess<bcsv::Layout> reader;
-        ASSERT_TRUE(reader.open(path));
-        for (size_t i = TOTAL - TAIL; i < TOTAL; ++i) {
-            ASSERT_TRUE(reader.read(i));
+        for (const size_t i : {size_t{0}, first - 1, next, TOTAL - 1}) {
+            ASSERT_TRUE(reader.read(i)) << "row " << i << ": " << reader.getErrorMsg();
+            validateRow(reader.row(), i);
         }
+        EXPECT_FALSE(reader.read(first));
+        EXPECT_FALSE(reader.getErrorMsg().empty());
         reader.close();
     }
-    auto t1 = std::chrono::high_resolution_clock::now();
-    auto da_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
-
-    // Time sequential full read
-    t0 = std::chrono::high_resolution_clock::now();
-    {
-        bcsv::Reader<bcsv::Layout> reader;
-        ASSERT_TRUE(reader.open(path));
-        while (reader.readNext()) {}
-        reader.close();
-    }
-    t1 = std::chrono::high_resolution_clock::now();
-    auto seq_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
-
-    std::cout << "  Tail(" << TAIL << "/" << TOTAL << "): direct=" << da_us
-              << "μs, sequential=" << seq_us << "μs, speedup="
-              << (da_us > 0 ? static_cast<double>(seq_us) / static_cast<double>(da_us) : 0.0)
-              << "x" << std::endl;
-
-    EXPECT_LT(da_us, seq_us) << "Direct access tail should be faster than full sequential read";
 }
 
 // ============================================================================
@@ -740,6 +700,7 @@ TEST_F(DirectAccessTest, CodecMatrix_Flat_PacketLZ4) {
 }
 
 TEST_F(DirectAccessTest, CodecMatrix_Flat_PacketLZ4Batch) {
+    SKIP_WITHOUT_BATCH_CODEC();
     const size_t N = 10000;
     auto path = testFile("flat_batchlz4.bcsv");
     writeTestFileWithCodec<bcsv::WriterFlat<bcsv::Layout>>(
@@ -791,6 +752,7 @@ TEST_F(DirectAccessTest, CodecMatrix_ZoH_PacketLZ4) {
 }
 
 TEST_F(DirectAccessTest, CodecMatrix_ZoH_PacketLZ4Batch) {
+    SKIP_WITHOUT_BATCH_CODEC();
     const size_t N = 10000;
     auto path = testFile("zoh_batchlz4.bcsv");
     writeTestFileWithCodec<bcsv::WriterZoH<bcsv::Layout>>(
@@ -842,6 +804,7 @@ TEST_F(DirectAccessTest, CodecMatrix_Delta_PacketLZ4) {
 }
 
 TEST_F(DirectAccessTest, CodecMatrix_Delta_PacketLZ4Batch) {
+    SKIP_WITHOUT_BATCH_CODEC();
     const size_t N = 10000;
     auto path = testFile("delta_batchlz4.bcsv");
     writeTestFileWithCodec<bcsv::WriterDelta<bcsv::Layout>>(
@@ -864,6 +827,7 @@ TEST_F(DirectAccessTest, CodecMatrix_Delta_PacketLZ4Batch) {
 // ============================================================================
 
 TEST_F(DirectAccessTest, DefaultCodec_FullSequentialParity) {
+    SKIP_WITHOUT_BATCH_CODEC();
     const size_t N = 5000;
     auto path = testFile("default_seq_parity.bcsv");
     // WriterDelta + BATCH_COMPRESS = default codec combo
@@ -1331,6 +1295,7 @@ TEST_F(DirectAccessTest, Edge_JumpPattern_Delta) {
 
 // Delta + batch LZ4 — the default combo that triggered both bugs
 TEST_F(DirectAccessTest, Edge_DefaultCombo_EveryRow) {
+    SKIP_WITHOUT_BATCH_CODEC();
     const size_t N = 3000;
     auto path = testFile("edge_default_every.bcsv");
     writeTestFileWithCodec<bcsv::WriterDelta<bcsv::Layout>>(
@@ -1345,46 +1310,6 @@ TEST_F(DirectAccessTest, Edge_DefaultCombo_EveryRow) {
         validateRow(reader.row(), i);
     }
     reader.close();
-}
-
-// Performance: central 30% direct access vs full sequential read
-TEST_F(DirectAccessTest, Perf_CentralSlice_Delta) {
-    const size_t TOTAL = 50000;
-    auto path = testFile("perf_central_delta.bcsv");
-    writeTestFileWithCodec<bcsv::WriterDelta<bcsv::Layout>>(path, TOTAL, 64, 1);
-
-    size_t start = TOTAL * 35 / 100;
-    size_t end   = TOTAL * 65 / 100;
-    size_t sliceLen = end - start;
-
-    // Time direct-access central slice
-    auto t0 = std::chrono::high_resolution_clock::now();
-    {
-        bcsv::ReaderDirectAccess<bcsv::Layout> reader;
-        ASSERT_TRUE(reader.open(path));
-        for (size_t i = start; i < end; ++i) {
-            ASSERT_TRUE(reader.read(i));
-        }
-        reader.close();
-    }
-    auto t1 = std::chrono::high_resolution_clock::now();
-    auto da_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
-
-    // Time sequential full read (readNext over all rows, skip unwanted)
-    t0 = std::chrono::high_resolution_clock::now();
-    {
-        bcsv::Reader<bcsv::Layout> reader;
-        ASSERT_TRUE(reader.open(path));
-        while (reader.readNext()) { /* consume all */ }
-        reader.close();
-    }
-    t1 = std::chrono::high_resolution_clock::now();
-    auto seq_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
-
-    std::cout << "  Central30%_Delta(" << sliceLen << "/" << TOTAL << "): direct=" << da_us
-              << "μs, sequential=" << seq_us << "μs, speedup="
-              << (da_us > 0 ? static_cast<double>(seq_us) / static_cast<double>(da_us) : 0.0)
-              << "x" << std::endl;
 }
 
 // ============================================================================
@@ -1631,6 +1556,7 @@ TEST_F(DirectAccessTest, EndOfFileLeavesNoErrorMessage) {
 // child process with limits.
 #ifndef _WIN32
 TEST_F(DirectAccessTest, NoFileIndex_IndexIsBuiltWhileReadingAhead) {
+    SKIP_WITHOUT_BATCH_CODEC();
     const auto path = testFile("noindex_ahead.bcsv");
     constexpr int64_t N = 20000;
     {
@@ -1681,6 +1607,7 @@ TEST_F(DirectAccessTest, NoFileIndex_IndexIsBuiltWhileReadingAhead) {
 #ifndef _WIN32
 // The open file is read, not whatever has its name now.
 TEST_F(DirectAccessTest, NoFileIndex_FileRemovedOrReplacedAfterOpen) {
+    SKIP_WITHOUT_BATCH_CODEC();
     const auto path = testFile("noindex_gone.bcsv");
     const auto other = testFile("noindex_other.bcsv");
     for (bool replace : {false, true}) {

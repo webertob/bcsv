@@ -230,7 +230,7 @@ namespace bcsv_compare {
                 float fa = rowA.get<float>(col), fb = rowB.get<float>(col);
                 if (std::isnan(fa))
                     return std::isnan(fb);
-                if (tolerance > 0.0)
+                if (tolerance > 0.0 && fa != fb)   // inf - inf is NaN
                     return std::fabs(static_cast<double>(fa) - static_cast<double>(fb)) <= tolerance;
                 return fa == fb;
             }
@@ -238,7 +238,7 @@ namespace bcsv_compare {
                 double da = rowA.get<double>(col), db = rowB.get<double>(col);
                 if (std::isnan(da))
                     return std::isnan(db);
-                if (tolerance > 0.0)
+                if (tolerance > 0.0 && da != db)
                     return std::fabs(da - db) <= tolerance;
                 return da == db;
             }

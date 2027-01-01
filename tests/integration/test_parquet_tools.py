@@ -483,6 +483,7 @@ class TestCLIVersion:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
         )
         assert r.returncode == 0
         assert pybcsv.__version__ in r.stdout
@@ -499,6 +500,7 @@ class TestCLIVersion:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
         )
         assert r.returncode == 0
         assert pybcsv.__version__ in r.stdout

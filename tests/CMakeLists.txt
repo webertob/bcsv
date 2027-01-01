@@ -48,6 +48,8 @@ set(TEST_SOURCES
     direct_access_test.cpp
     stream_operator_test.cpp
     sampler_test.cpp
+    sampler_selection_test.cpp
+    defects_1528_test.cpp
     bcsv_coverage_gaps_test.cpp
     repair_test.cpp
     unclosed_file_test.cpp
@@ -60,6 +62,7 @@ set(TEST_SOURCES
     charconv_compat_test.cpp
     test_cast.cpp
     type_probe_test.cpp
+    json_escape_test.cpp
 )
 
 if(BCSV_ENABLE_STRESS_TESTS)
@@ -84,10 +87,14 @@ else()
     )
 endif()
 
+# Abort on an index outside of a container, e.g. &buffer[0] of an empty one.
+target_compile_definitions(bcsv_gtest PRIVATE $<$<CONFIG:Debug>:_GLIBCXX_ASSERTIONS>)
+
 # Integration tests execute the CLI tools; make sure building the test target
 # alone builds the tools those tests invoke too (when tools are enabled).
 if(TARGET bcsvRepair)
     add_dependencies(bcsv_gtest bcsvRepair)
+    target_compile_definitions(bcsv_gtest PRIVATE BCSV_TOOL_DIR="$<TARGET_FILE_DIR:bcsvRepair>")
 endif()
 if(TARGET bcsvCast)
     add_dependencies(bcsv_gtest bcsvCast)
@@ -108,6 +115,19 @@ if(Python3_FOUND)
         TIMEOUT 300
         ENVIRONMENT "BCSV_BUILD_DIR=${CMAKE_BINARY_DIR}"
     )
+
+    # Windows has no /dev/full (test_cli_tools.py): a closed pipe stands in for it.
+    if(WIN32)
+        add_test(NAME pytest_stdout_failures
+            COMMAND ${Python3_EXECUTABLE} -m pytest -x
+                "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_stdout_failures.py" -v
+            WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+        )
+        set_tests_properties(pytest_stdout_failures PROPERTIES
+            TIMEOUT 300
+            ENVIRONMENT "BCSV_BUILD_DIR=${CMAKE_BINARY_DIR}"
+        )
+    endif()
 
     add_test(NAME pytest_sampler
         COMMAND ${Python3_EXECUTABLE} -m pytest -x

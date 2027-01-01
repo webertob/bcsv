@@ -27,6 +27,7 @@
 #include <cstring>
 #include <exception>
 #include <fstream>
+#include <sstream>
 
 
 namespace bcsv {
@@ -166,7 +167,49 @@ namespace bcsv {
             return false;
         }
 
+        bool created = false;
+        // A failed open leaves the writer closed and no new file behind.
+        auto abandon = [&]() noexcept {
+            file_codec_.destroy();
+            row_codec_ = CodecType();
+            if (stream_.is_open()) stream_.close();
+            stream_.clear();
+            std::error_code ec;
+            if (created) std::filesystem::remove(file_path_, ec);
+            file_path_.clear();
+        };
+
         try {
+            // Whatever can be refused is refused before anything on the disk is
+            // created or overwritten.
+            //
+            // Clamp the compression level once and use the same value for both
+            // the header and file-codec selection.  A raw uint8_t cast turned
+            // e.g. 256 into 0 (raw codec) while the header clamped it to 9
+            // (LZ4 codec), producing a file the reader could not read back.
+            const size_t safeCompressionLevel = std::min<size_t>(compressionLevel, 9);
+            file_header_ = FileHeader(layout().columnCount(), safeCompressionLevel);
+
+            // Row-codec flags are determined by the compile-time codec type,
+            // not by the user.  Strip any row-codec flags the caller passed
+            // and let RowCodecFileFlags set the correct ones.  Bits without a
+            // meaning are not written either: a later version may define them.
+            const FileFlags safeFlags = (flags & detail::DEFINED_FILE_FLAGS & ~ROW_CODEC_FLAGS_MASK)
+                                      | RowCodecFileFlags<CodecType>::value;
+            file_header_.setFlags(safeFlags);
+            // Compute the packet size without overflowing blockSizeKB * 1024
+            // (std::clamp would otherwise accept the wrapped small value).
+            const size_t packetSize = blockSizeKB > (MAX_PACKET_SIZE / 1024)
+                ? size_t(MAX_PACKET_SIZE)
+                : std::clamp(blockSizeKB * 1024, size_t(MIN_PACKET_SIZE), size_t(MAX_PACKET_SIZE));
+            file_header_.setPacketSize(packetSize);  // limit packet size to 64KB-1GB
+            std::ostringstream header(std::ios::binary);
+            file_header_.writeToBinary(header, layout());
+            file_codec_.select(static_cast<uint8_t>(version::MINOR),
+                               static_cast<uint8_t>(safeCompressionLevel), safeFlags);
+            row_codec_.setup(layout());
+            row_codec_.reset();
+
             // Convert to absolute path for consistent handling
             FilePath absolutePath = std::filesystem::absolute(filepath);
 
@@ -182,7 +225,8 @@ namespace bcsv {
             }
 
             // Check if file already exists
-            if (std::filesystem::exists(absolutePath)) {
+            const bool existed = std::filesystem::exists(absolutePath);
+            if (existed) {
                 if (!overwrite) {
                     err_msg_ = "Warning: File already exists: " + absolutePath.string() +
                               ". Use overwrite=true to replace it.";
@@ -206,50 +250,26 @@ namespace bcsv {
                 throw std::runtime_error(err_msg_);
             }
 
-            // Store file path
+            created = !existed;
             file_path_ = absolutePath;
 
-            // Clamp the compression level once and use the same value for both
-            // the header and file-codec selection.  A raw uint8_t cast turned
-            // e.g. 256 into 0 (raw codec) while the header clamped it to 9
-            // (LZ4 codec), producing a file the reader could not read back.
-            const size_t safeCompressionLevel = std::min<size_t>(compressionLevel, 9);
-            file_header_ = FileHeader(layout().columnCount(), safeCompressionLevel);
-
-            // Row-codec flags are determined by the compile-time codec type,
-            // not by the user.  Strip any row-codec flags the caller passed
-            // and let RowCodecFileFlags set the correct ones.  Bits without a
-            // meaning are not written either: a later version may define them.
-            const FileFlags safeFlags = (flags & detail::DEFINED_FILE_FLAGS & ~ROW_CODEC_FLAGS_MASK)
-                                      | RowCodecFileFlags<CodecType>::value;
-            file_header_.setFlags(safeFlags);
-            // Compute the packet size without overflowing blockSizeKB * 1024
-            // (std::clamp would otherwise accept the wrapped small value).
-            const size_t packetSize = blockSizeKB > (MAX_PACKET_SIZE / 1024)
-                ? size_t(MAX_PACKET_SIZE)
-                : std::clamp(blockSizeKB * 1024, size_t(MIN_PACKET_SIZE), size_t(MAX_PACKET_SIZE));
-            file_header_.setPacketSize(packetSize);  // limit packet size to 64KB-1GB
-            file_header_.writeToBinary(stream_, layout());
+            stream_ << header.view();
+            if (!stream_.good()) {
+                throw std::runtime_error("Failed to write BCSV header to stream");
+            }
             row_cnt_ = 0;
 
-            // Initialize file-level codec (framing, compression, checksums)
-            file_codec_.select(static_cast<uint8_t>(version::MINOR),
-                               static_cast<uint8_t>(safeCompressionLevel), safeFlags);
             file_codec_.setupWrite(stream_, file_header_);
 
             row_.clear();
             write_poisoned_ = false;
-
-            // Initialize row codec (Item 11)
-            row_codec_.setup(layout());
-            row_codec_.reset();
-
             return true;
 
         } catch (const std::filesystem::filesystem_error& ex) {
             if (err_msg_.empty()) {
                 err_msg_ = std::string("Filesystem error: ") + ex.what();
             }
+            abandon();
             if constexpr (DEBUG_OUTPUTS) {
                 std::cerr << err_msg_ << std::endl;
             }
@@ -258,6 +278,7 @@ namespace bcsv {
             if (err_msg_.empty()) {
                 err_msg_ = std::string("Error opening file: ") + ex.what();
             }
+            abandon();
             if constexpr (DEBUG_OUTPUTS) {
                 std::cerr << err_msg_ << std::endl;
             }

@@ -63,9 +63,9 @@ public:
     }
 
     void setupRead(std::istream& is, const FileHeader& header) {
+        lz4_decompress_.emplace();
         packet_.setupRead(is, header);  // Opens first packet
         packet_.setMaxRowLength(MAX_COMPRESSED_ROW_LENGTH);
-        lz4_decompress_.emplace();
     }
 
     // ── Write lifecycle ─────────────────────────────────────────────────
@@ -141,6 +141,7 @@ public:
     bool packetBoundaryCrossed() const noexcept {
         return packet_.packetBoundaryCrossed();
     }
+    uint64_t packetFirstRow() const noexcept { return packet_.packetFirstRow(); }
 
     void reset() noexcept {
         packet_.reset();

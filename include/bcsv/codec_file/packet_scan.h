@@ -21,10 +21,9 @@
  * cut or damaged packet, or a header whose first row does not continue the
  * row count.
  *
- * It is the one definition of "the rows a file holds" without a footer:
- * ReaderDirectAccess indexes its result when it rebuilds a footer
- * (open(path, true), Python Reader.count_rows(), C bcsv_reader_open_ex()),
- * and bcsvRepair writes its result into the new footer.
+ * It is the one definition of "the complete packets of a file" without a
+ * footer: ReaderDirectAccess indexes its result, and bcsvRepair writes it into
+ * the new footer. Both add the complete rows of a cut packet/packet_lz4 packet.
  *
  * Complete means every byte of the packet is present and its framing is
  * intact. The last complete packet is always verified (checksum, row count
@@ -36,6 +35,7 @@
  */
 
 #include "file_codec_packet001.h"
+#include "file_end.h"
 #ifdef BCSV_HAS_BATCH_CODEC
 #include "file_codec_packet_lz4_batch001.h"
 #endif
@@ -44,6 +44,7 @@
 #include "../file_header.h"
 #include "../packet_header.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <istream>
 #include <string>
@@ -74,6 +75,14 @@ inline constexpr bool fileCodecSupportedInBuild(FileCodecId id) noexcept {
 }
 
 namespace detail {
+    /// Columns that take part in a row. With none (no columns, or only VOID ones)
+    /// every row is empty, and a row of length 0 is not a repeat.
+    template<typename LayoutType>
+    size_t dataColumnCount(const LayoutType& layout) {
+        const auto& types = layout.columnTypes();
+        return types.size() - static_cast<size_t>(std::count(types.begin(), types.end(), ColumnType::VOID));
+    }
+
     inline bool readPacketHeaderAt(std::istream& is, uint64_t offset, uint64_t fileSize,
                                    PacketHeader& header) {
         if (offset + sizeof(PacketHeader) > fileSize) return false;
@@ -191,6 +200,7 @@ inline PacketScanReport scanPackets(std::istream& is, const FileHeader& header,
 struct StreamScan {
     uint64_t rows = 0;   ///< rows the sequential reader delivers before the end or the first damage
     uint64_t end  = 0;   ///< offset just past the last of them; the file size if the file is complete
+    bool     damaged = false;   ///< it stopped at a damaged row, not at the end of the data (see file_end.h)
 };
 
 /**
@@ -200,7 +210,7 @@ struct StreamScan {
  * @param is              the file, opened in binary mode; position and state are not restored
  * @param header          its file header
  * @param firstRowOffset  FileHeader::getBinarySize(layout)
- * @param columnCount     number of columns: only rows without columns are empty in every row codec
+ * @param columnCount     detail::dataColumnCount(): only rows without data are empty in every row codec
  */
 inline StreamScan scanStreamRows(std::istream& is, const FileHeader& header,
                                  uint64_t firstRowOffset, size_t columnCount) {
@@ -216,19 +226,37 @@ inline StreamScan scanStreamRows(std::istream& is, const FileHeader& header,
         try {
             size = vleDecode<uint64_t, true>(is, rowLen);
         } catch (const std::exception&) {
+            scan.damaged = !detail::fileEndsInRow(is, is.gcount() > 0 ? 1 : 0, maxRowLength);
             return scan;
         }
         if (rowLen == 0) {   // repeats the row before
             const bool valid = columnCount == 0 ||
                                (header.hasFlag(FileFlags::ZERO_ORDER_HOLD) && scan.rows > 0);
-            if (!valid) return scan;
+            if (!valid || size != 1) {   // the writer uses one byte
+                scan.damaged = !detail::onlyZerosFollow(is, scan.end);
+                return scan;
+            }
         } else {
-            if (rowLen > maxRowLength) return scan;
+            if (rowLen > maxRowLength) {
+                scan.damaged = true;
+                return scan;
+            }
             uint32_t expected = 0;
             row.resize(static_cast<size_t>(rowLen));
             is.read(reinterpret_cast<char*>(row.data()), static_cast<std::streamsize>(rowLen));
-            is.read(reinterpret_cast<char*>(&expected), sizeof(expected));
-            if (!is || Checksum::compute32(row.data(), row.size()) != expected) return scan;
+            uint64_t consumed = size;
+            if (is) {
+                consumed += rowLen;
+                is.read(reinterpret_cast<char*>(&expected), sizeof(expected));
+            }
+            if (!is) {
+                scan.damaged = !detail::fileEndsInRow(is, consumed, maxRowLength);
+                return scan;
+            }
+            if (Checksum::compute32(row.data(), row.size()) != expected) {
+                scan.damaged = true;
+                return scan;
+            }
             size += rowLen + sizeof(expected);
         }
         ++scan.rows;

@@ -51,7 +51,8 @@ namespace BCSV
 
         /// <summary>
         /// Opens a file. Throws BcsvException on failure.
-        /// A stream-mode file is read once to count its rows.
+        /// A file without a footer (stream mode, or its writer never reached Close())
+        /// is read once to count its complete rows; that is no error.
         /// </summary>
         public void Open(string filename)
         {
@@ -108,10 +109,14 @@ namespace BCSV
         public bool ReadNext()
         {
             if (NativeMethods.bcsv_reader_next(_handle)) return true;
-            // Not from the handle: it does not know about a row that could not be decoded.
-            _error = NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_last_error());
+            TakeReadError();
             return false;
         }
+
+        /// <summary>Why the native call just made found no next row; empty at the end.</summary>
+        // Not from the handle: it does not know about a row that could not be decoded.
+        internal void TakeReadError() =>
+            _error = NativeMethods.PtrToStringUtf8(NativeMethods.bcsv_last_error());
 
         /// <summary>
         /// Random access: read row at given index. Returns false if that fails;
@@ -125,12 +130,15 @@ namespace BCSV
         }
 
         /// <summary>Current row (reference — data changes on ReadNext/Read).</summary>
+        /// <remarks>Do not set values on it. A file can store only what changed since the row
+        /// before (zero-order hold, delta), so a value set here can show up in later rows.</remarks>
         public BcsvRow Row => _row;
 
         /// <summary>
         /// The columns of the open file. Stays readable after <see cref="Close"/>, until
         /// the reader is disposed or opens another file. Before the first successful
-        /// open it has no columns.
+        /// open it has no columns. While the file is open it cannot be changed: change a
+        /// <see cref="BcsvLayout.Clone"/>.
         /// </summary>
         public BcsvLayout Layout => _layout ?? new BcsvLayout(0, ownsHandle: false);
 

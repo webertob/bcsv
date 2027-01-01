@@ -17,6 +17,7 @@
 
 #include "row_codec_zoh001.h"
 #include "../row.h"
+#include "row_checks.h"
 
 #include <algorithm>
 #include <cstring>
@@ -78,6 +79,7 @@ void RowCodecZoH001<LayoutType>::setup(const LayoutType& layout) {
 template<typename LayoutType>
 void RowCodecZoH001<LayoutType>::reset() noexcept {
     first_row_in_packet_ = true;
+    first_row_to_decode_ = true;
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -224,8 +226,8 @@ std::span<std::byte> RowCodecZoH001<LayoutType>::serialize(
         }
 
         buffer.resize(buf_idx);
-        row_header_.writeTo(&buffer[buf_old_size], row_header_.sizeBytes());
-        return {&buffer[buf_old_size], buf_idx - buf_old_size};
+        row_header_.writeTo(buffer.data() + buf_old_size, row_header_.sizeBytes());
+        return {buffer.data() + buf_old_size, buf_idx - buf_old_size};
     }
 
     // ── Subsequent rows: delta encoding ──────────────────────────────────
@@ -272,8 +274,8 @@ std::span<std::byte> RowCodecZoH001<LayoutType>::serialize(
 
     if (any_change) {
         buffer.resize(buf_idx);
-        row_header_.writeTo(&buffer[buf_old_size], row_header_.sizeBytes());
-        return {&buffer[buf_old_size], buf_idx - buf_old_size};
+        row_header_.writeTo(buffer.data() + buf_old_size, row_header_.sizeBytes());
+        return {buffer.data() + buf_old_size, buf_idx - buf_old_size};
     } else {
         buffer.resize(buf_old_size);
         return std::span<std::byte>{};
@@ -334,6 +336,12 @@ void RowCodecZoH001<LayoutType>::deserialize(
         }
         ++head_idx;
     }
+
+    if (first_row_to_decode_) [[unlikely]] {
+        detail::requireAllCells(row_header_, bool_count_, head_idx);
+        first_row_to_decode_ = false;
+    }
+    if (data_offset != buffer.size()) [[unlikely]] detail::throwBytesLeftOver();
 }
 
 
@@ -351,6 +359,7 @@ void RowCodecZoH001<LayoutStatic<ColumnTypes...>>::setup(const LayoutType& layou
 template<typename... ColumnTypes>
 void RowCodecZoH001<LayoutStatic<ColumnTypes...>>::reset() noexcept {
     first_row_in_packet_ = true;
+    first_row_to_decode_ = true;
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -424,12 +433,12 @@ RowCodecZoH001<LayoutStatic<ColumnTypes...>>::serialize(
         size_t writeOff = bufferSizeOld + headerSize;
         serializeAllInOrder<0>(row, buffer, writeOff);
 
-        std::memcpy(&buffer[bufferSizeOld], row_header_.data(), headerSize);
+        if constexpr (COLUMN_COUNT > 0) std::memcpy(buffer.data() + bufferSizeOld, row_header_.data(), headerSize);   // memcpy takes no null pointer
 
         // Bulk-copy current row to prev (tuple assignment)
         prev_data_ = row.data_;
 
-        return {&buffer[bufferSizeOld], buffer.size() - bufferSizeOld};
+        return {buffer.data() + bufferSizeOld, buffer.size() - bufferSizeOld};
     }
 
     // Compare current row against prev to build change header
@@ -467,9 +476,9 @@ RowCodecZoH001<LayoutStatic<ColumnTypes...>>::serialize(
     size_t writeOff = bufferSizeOld + row_header_.sizeBytes();
     serializeInOrder<0>(row, buffer, writeOff);
 
-    std::memcpy(&buffer[bufferSizeOld], row_header_.data(), row_header_.sizeBytes());
+    if constexpr (COLUMN_COUNT > 0) std::memcpy(buffer.data() + bufferSizeOld, row_header_.data(), row_header_.sizeBytes());
 
-    return {&buffer[bufferSizeOld], buffer.size() - bufferSizeOld};
+    return {buffer.data() + bufferSizeOld, buffer.size() - bufferSizeOld};
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -552,7 +561,7 @@ void RowCodecZoH001<LayoutStatic<ColumnTypes...>>::deserialize(
         throw std::runtime_error(
             "RowCodecZoH001::deserialize() failed! Buffer too small for head Bitset.");
     }
-    std::memcpy(row_header_.data(), buffer.data(), row_header_.sizeBytes());
+    if constexpr (COLUMN_COUNT > 0) std::memcpy(row_header_.data(), buffer.data(), row_header_.sizeBytes());
 
     // Extract bool values from header (matching the if constexpr pattern used in serialize)
     [&]<size_t... I>(std::index_sequence<I...>) {
@@ -565,6 +574,12 @@ void RowCodecZoH001<LayoutStatic<ColumnTypes...>>::deserialize(
 
     auto dataBuffer = buffer.subspan(row_header_.sizeBytes());
     deserializeInOrder<0>(row, dataBuffer, row_header_);
+
+    if (first_row_to_decode_) [[unlikely]] {
+        detail::requireAllCells(row_header_, BOOL_COUNT, COLUMN_COUNT);
+        first_row_to_decode_ = false;
+    }
+    if (!dataBuffer.empty()) [[unlikely]] detail::throwBytesLeftOver();
 }
 
 // ────────────────────────────────────────────────────────────────────────────

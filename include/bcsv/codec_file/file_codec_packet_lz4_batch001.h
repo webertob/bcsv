@@ -53,6 +53,7 @@
  */
 
 #include "file_codec_concept.h"
+#include "file_end.h"
 #include "../byte_buffer.h"
 #include "../checksum.hpp"
 #include "../definitions.h"
@@ -129,12 +130,15 @@ public:
         read_next_    = &read_b_;
         read_cursor_  = 0;
 
+        first_packet_pos_ = is.tellg();
+
         // Read and decompress first packet synchronously on main thread.
         // BG thread is started lazily on first packet boundary (decodeNextRow).
         // This avoids races when the caller reads from the stream between
         // open() and the first decodeNextRow() (e.g. ReaderDirectAccess
         // reading the file footer).  [LIB-4]
         packet_open_ = readAndDecompressPacket(*is_ptr_, *read_current_);
+        packet_first_row_ = next_first_row_;
     }
 
     // ── Write lifecycle ─────────────────────────────────────────────────
@@ -340,6 +344,9 @@ public:
         return packet_boundary_crossed_;
     }
 
+    /// First row of the current packet, by its header (0 if there is none).
+    uint64_t packetFirstRow() const noexcept { return packet_first_row_; }
+
     /// Wait until the BG thread has finished reading ahead. Then the stream belongs
     /// to the main thread until the next packet boundary; it must be put back to
     /// where it was.
@@ -377,6 +384,7 @@ public:
         packet_boundary_crossed_ = true;
 
         packet_open_ = readAndDecompressPacket(is, *read_current_);
+        packet_first_row_ = next_first_row_;
         return packet_open_;
     }
 
@@ -694,36 +702,42 @@ private:
         bool ok = header.read(is);
 
         if (!ok) {
-            if (header.magic == FOOTER_BIDX_MAGIC) {
-                is.clear();
-                is.seekg(pos);
-                return false;   // Footer reached
-            } else if (is.eof()) {
-                // Raw EOF (footer-less / crashed file): restore a defined
-                // stream state.  End-of-data is reported to the main thread
-                // exclusively via the return value (bg_has_next_packet_) —
-                // never via stream flags, which the main thread must not
-                // poll while this may run on the BG thread.
-                is.clear();
-                return false;
-            } else {
-                is.clear();
-                is.seekg(pos);
-                throw std::runtime_error(
-                    "FileCodecPacketLZ4Batch001: failed to read packet header");
+            // Footer or end of the file - or damage, which is no end. The stream is
+            // left in a defined state: the end is reported to the main thread
+            // exclusively via the return value (bg_has_next_packet_), never via
+            // stream flags, which it must not poll while this may run on the BG
+            // thread.
+            const bool end = !is.bad() && detail::packetsEndAt(is, static_cast<uint64_t>(std::streamoff(pos)));
+            is.clear();
+            is.seekg(pos);
+            if (!end) {
+                throw std::runtime_error(header.magic == FOOTER_BIDX_MAGIC
+                    ? "FileCodecPacketLZ4Batch001: the file footer is damaged"
+                    : "FileCodecPacketLZ4Batch001: failed to read packet header");
             }
+            return false;
         }
+        // The file may simply end inside this packet (interrupted).
+        auto endsHere = [&] {
+            const bool end = detail::fileEndsInPacket(is, static_cast<uint64_t>(std::streamoff(pos)),
+                                                      header.first_row_index,
+                                                      static_cast<uint64_t>(std::streamoff(first_packet_pos_)));
+            is.clear();
+            return end;
+        };
 
         // 2. Read sizes (checked individually for better diagnostics).
         uint32_t uncompressed_size = 0;
         uint32_t compressed_size   = 0;
         is.read(reinterpret_cast<char*>(&uncompressed_size), sizeof(uncompressed_size));
         if (!is || is.gcount() != sizeof(uncompressed_size)) {
+            if (endsHere()) return false;
             throw std::runtime_error(
                 "FileCodecPacketLZ4Batch001: failed to read uncompressed_size");
         }
         is.read(reinterpret_cast<char*>(&compressed_size),   sizeof(compressed_size));
         if (!is || is.gcount() != sizeof(compressed_size)) {
+            if (endsHere()) return false;
             throw std::runtime_error(
                 "FileCodecPacketLZ4Batch001: failed to read compressed_size");
         }
@@ -776,6 +790,8 @@ private:
         }
         if (compressed_size > remaining_bytes ||
             remaining_bytes - compressed_size < sizeof(uint64_t)) {
+            is.setstate(std::ios::eofbit);
+            if (endsHere()) return false;
             throw std::runtime_error(
                 "FileCodecPacketLZ4Batch001: packet truncated (compressed block exceeds file size)");
         }
@@ -821,6 +837,7 @@ private:
                 "FileCodecPacketLZ4Batch001: packet checksum mismatch");
         }
 
+        next_first_row_ = header.first_row_index;
         return true;
     }
 
@@ -831,15 +848,22 @@ private:
     std::span<const std::byte> decodeNextRow() {
         size_t remaining = read_current_->size() - read_cursor_;
         if (remaining == 0) {
-            return EOF_SENTINEL;
+            packet_open_ = false;
+            throw std::runtime_error("FileCodecPacketLZ4Batch001::readRow: packet without terminator");
         }
 
         // VLE decode row length.
         uint64_t rowLen = 0;
-        size_t consumed = vleDecode<uint64_t, true>(
-            rowLen,
-            read_current_->data() + read_cursor_,
-            remaining);
+        size_t consumed = 0;
+        try {
+            consumed = vleDecode<uint64_t, true>(
+                rowLen,
+                read_current_->data() + read_cursor_,
+                remaining);
+        } catch (const std::runtime_error&) {   // the packet ends inside it: the next call must not try again
+            packet_open_ = false;
+            throw std::runtime_error("FileCodecPacketLZ4Batch001::readRow: packet without terminator");
+        }
         read_cursor_ += consumed;
 
         // Handle PCKT_TERMINATOR → transition to next packet.
@@ -849,8 +873,8 @@ private:
                 throw std::runtime_error(
                     "FileCodecPacketLZ4Batch001::readRow: trailing bytes after packet terminator");
             }
+            packet_open_ = false;          // stays so if the next packet is damaged
             if (single_packet_) {          // direct access: this packet only
-                packet_open_ = false;
                 return EOF_SENTINEL;
             }
             if (bg_thread_.joinable()) {
@@ -864,12 +888,13 @@ private:
             }
 
             if (!bg_has_next_packet_) {
-                packet_open_ = false;
                 return EOF_SENTINEL;
             }
 
             // Swap buffers.
+            packet_open_ = true;
             std::swap(read_current_, read_next_);
+            packet_first_row_ = next_first_row_;
             read_cursor_ = 0;
             packet_boundary_crossed_ = true;
 
@@ -944,6 +969,7 @@ private:
     // Variables written by BG thread BEFORE setting bg_task_=IDLE (under
     // mutex + cv_.notify) and read by main AFTER waitForBgIdle():
     //   bg_has_next_packet_ — whether read_next_ contains valid data
+    //   next_first_row_     — first row of the packet in read_next_
     //   packet_index_       — BG appends entries; main reads after join()
     //   compressed_buf_     — BG writes here; main never reads it directly
     //
@@ -983,6 +1009,8 @@ private:
     LZ4BlockDecompressor decompressor_;   ///< Used by BG thread (and once synchronously in setupRead).
     ByteBuffer compressed_read_buf_;      ///< Used by BG thread (and once synchronously in setupRead).
     bool bg_has_next_packet_{false};       ///< BG→main via sync protocol: true if read_next_ is valid.
+    uint64_t next_first_row_{0};           ///< BG→main via sync protocol.
+    uint64_t packet_first_row_{0};         ///< Main-thread only.
 
     // Stream pointers — set by main in setup*(), used by BG during tasks.
     // Safe: setup completes before BG is signaled; no concurrent access.
@@ -990,6 +1018,7 @@ private:
     std::istream* is_ptr_{nullptr};
 
     // Packet bookkeeping.
+    std::streampos first_packet_pos_{0};  ///< Set in setupRead, read-only afterwards.
     size_t   packet_size_limit_{MIN_PACKET_SIZE};
     bool     build_index_{true};          ///< Main-thread only (set in setupWrite).
     PacketIndex packet_index_;            ///< BG appends entries; main reads after join().

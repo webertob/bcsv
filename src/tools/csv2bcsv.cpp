@@ -1070,7 +1070,8 @@ int main(int argc, char* argv[]) {
         double duration_seconds = duration_ms / 1000.0;
 
         // Calculate compression ratio and throughput
-        double compression_ratio = (static_cast<double>(input_file_size - output_file_size) / input_file_size) * 100.0;
+        // Negative for an output larger than the input: cast before subtracting unsigned sizes.
+        double compression_ratio = (static_cast<double>(input_file_size) - static_cast<double>(output_file_size)) / static_cast<double>(input_file_size) * 100.0;
         double throughput_mb_s = (static_cast<double>(input_file_size) / (1024.0 * 1024.0)) / duration_seconds;
         double rows_per_sec = static_cast<double>(row_count) / duration_seconds;
 
@@ -1105,8 +1106,8 @@ int main(int argc, char* argv[]) {
             if (config.json_output) {
                 // JSON blob to stderr (keeps stdout clean for piping)
                 std::cerr << "{\"tool\":\"csv2bcsv\""
-                          << ",\"input_file\":\"" << config.input_file << "\""
-                          << ",\"output_file\":\"" << config.output_file << "\""
+                          << ",\"input_file\":" << bcsv_cli::jsonStr(config.input_file)
+                          << ",\"output_file\":" << bcsv_cli::jsonStr(config.output_file)
                           << ",\"rows\":" << row_count
                           << ",\"columns\":" << out_columns
                           << ",\"input_bytes\":" << input_file_size

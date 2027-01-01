@@ -16,6 +16,7 @@
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "definitions.h"
@@ -589,8 +590,15 @@ namespace bcsv {
         // Constructors
         RowStatic() = delete;
         RowStatic(const LayoutType& layout);
+#ifdef BCSV_ELEMENTWISE_TUPLE_COPY
+        RowStatic(const RowStatic& other) noexcept((std::is_nothrow_copy_constructible_v<ColumnTypes> && ...))
+            : layout_(other.layout_) { detail::assignElements(data_, other.data_); }
+        RowStatic(RowStatic&& other) noexcept
+            : layout_(std::move(other.layout_)) { detail::assignElements(data_, std::move(other.data_)); }
+#else
         RowStatic(const RowStatic& other) = default;        // default copy constructor, tuple manages copying its members including strings
         RowStatic(RowStatic&& other) noexcept = default;    // default move constructor, tuple manages moving its members including strings
+#endif
         ~RowStatic() = default;
        
                                     template<size_t Index = 0>

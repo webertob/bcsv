@@ -113,12 +113,14 @@ def run_build(root: Path, build_dir: Path, build_type: str = "Release",
         subprocess.run(
             configure_cmd,
             cwd=str(root), check=True, capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
         )
         subprocess.run(
             ["cmake", "--build", "--preset", build_preset,
              "-j", str(os.cpu_count() or 1),
              "--target", *build_targets],
             cwd=str(root), check=True, capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
         )
     except subprocess.CalledProcessError:
         raw_configure_cmd = [
@@ -130,12 +132,14 @@ def run_build(root: Path, build_dir: Path, build_type: str = "Release",
         subprocess.run(
             raw_configure_cmd,
             check=True, capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
         )
         subprocess.run(
             ["cmake", "--build", str(build_dir),
              "-j", str(os.cpu_count() or 1),
              "--target", *build_targets],
             check=True, capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
         )
 
 
@@ -177,7 +181,8 @@ def run_macro(
     if compression is not None:
         cmd.append(f"--compression={compression}")
 
-    result = subprocess.run(pin_cmd(cmd, cpus), timeout=timeout, capture_output=True, text=True)
+    result = subprocess.run(pin_cmd(cmd, cpus), timeout=timeout, capture_output=True, text=True,
+                            encoding="utf-8")
     (out_dir / f"{stem}_stdout.log").write_text(result.stdout or "", encoding="utf-8")
     (out_dir / f"{stem}_stderr.log").write_text(result.stderr or "", encoding="utf-8")
 
@@ -202,7 +207,8 @@ def run_micro(executable: Path, out_dir: Path, cpus: list[int], timeout: int = 9
     cmd = pin_cmd([str(executable), "--benchmark_format=json", f"--benchmark_out={output_file}"],
                   cpus[:1])
 
-    result = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True)
+    result = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True,
+                            encoding="utf-8")
     (out_dir / "micro_stdout.log").write_text(result.stdout or "", encoding="utf-8")
     (out_dir / "micro_stderr.log").write_text(result.stderr or "", encoding="utf-8")
 

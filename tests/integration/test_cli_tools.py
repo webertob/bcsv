@@ -4,7 +4,12 @@ Port of tests/test_cli_tools.sh — CSV round-trip, codec variants, head/tail,
 header display, generator, pipeline, and edge cases.
 """
 import csv
+import json
+import os
 import re
+import struct
+import subprocess
+import sys
 import pytest
 from pathlib import Path
 from helpers import (
@@ -122,6 +127,15 @@ class TestCsv2Bcsv:
     def test_missing_input(self, tools):
         assert expect_fail(tools["csv2bcsv"])
 
+    def test_compression_ratio_of_larger_output(self, tools, tmp_path):
+        csv_path, path = tmp_path / "tiny.csv", tmp_path / "tiny.bcsv"
+        csv_path.write_text("a\n1\n")
+        r = run_tool(tools["csv2bcsv"], "--benchmark", "--json", csv_path, path)
+        stats = json.loads(next(line for line in r.stderr.splitlines() if line.startswith("{")))
+        before, after = csv_path.stat().st_size, path.stat().st_size
+        assert after > before
+        assert stats["compression_ratio"] == pytest.approx((before - after) / before * 100, abs=0.1)
+
 
 # ═══════════════════════════════════════════════════════════════════════
 # bcsv2csv tests
@@ -175,7 +189,7 @@ class TestBcsv2Csv:
     def test_semicolon_delimiter(self, tools, canon_csv, tmp_path):
         out = tmp_path / "semi.csv"
         run_tool(tools["bcsv2csv"], "-d", ";", canon_csv["bcsv"], "-o", out)
-        header = out.read_text().splitlines()[0]
+        header = out.read_text(encoding="utf-8").splitlines()[0]
         assert ";" in header
 
     def test_help_exits_zero(self, tools):
@@ -354,7 +368,11 @@ class TestBcsvHeader:
         r = run_tool(tools["bcsvHeader"], "-v", canon_csv["bcsv"], check=False)
         combined = r.stdout + r.stderr
         assert "Row codec: delta" in combined
-        assert "File codec: packet_lz4_batch" in combined
+        # A build without the batch codec has packet_lz4 as its default.
+        help_text = run_tool(tools["csv2bcsv"], "--help").stdout
+        default = re.search(r"--file-codec.*?\[(\w+)\]", help_text, re.S).group(1)
+        assert default in ("packet_lz4_batch", "packet_lz4")
+        assert f"File codec: {default}\n" in combined
 
     def test_verbose_flat_stream(self, tools, canon_csv, tmp_path):
         bcsv = tmp_path / "flat_stream.bcsv"
@@ -471,7 +489,7 @@ class TestPipeline:
         r = run_tool(tools["bcsvHeader"], canon_csv["bcsv"])
         out = tmp_path / "rt.csv"
         run_tool(tools["bcsv2csv"], canon_csv["bcsv"], "-o", out)
-        header = out.read_text().splitlines()[0]
+        header = out.read_text(encoding="utf-8").splitlines()[0]
         rt_cols = len(header.split(","))
         assert str(rt_cols) in r.stdout
 
@@ -697,6 +715,17 @@ class TestCsv2BcsvForcedTypes:
         run_tool(tools["bcsv2csv"], bcsv_path, out_csv)
         assert csv_cell(out_csv, 1, 1) == "255"  # saturated, bcsvCast --static semantics
 
+    @pytest.mark.parametrize("ctype, cell", [
+        ("uint64", "18446744073709551616"), ("uint64", "99999999999999999999999"), ("uint64", "1e400"),
+        ("int64", "9223372036854775808.0"), ("uint64", "18446744073709551616.0")])
+    def test_strict_aborts_above_the_64_bit_range(self, tools, tmp_dir, ctype, cell):
+        """The first value above the range was stored as the maximum without a count."""
+        csv = tmp_dir / "above.csv"
+        csv.write_text(f"x\n{cell}\n")
+        args = ("-f", "--types", ctype, csv, tmp_dir / "above.bcsv")
+        assert "1 value(s) clamped" in run_tool(tools["csv2bcsv"], *args).stderr
+        assert run_tool(tools["csv2bcsv"], "--strict", *args, check=False).returncode != 0
+
     def test_strict_aborts_on_forced_misfit(self, tools, tmp_dir):
         csv_path = tmp_dir / "st.csv"
         csv_path.write_text("x\n300\n")
@@ -785,7 +814,7 @@ class TestBcsv2CsvSelection:
     def test_cols_by_name_and_index(self, tools, tmp_dir, sel_bcsv):
         out = tmp_dir / "cols.csv"
         run_tool(tools["bcsv2csv"], "--cols", "a,2", sel_bcsv, out)
-        first_line = out.read_text().splitlines()[0]
+        first_line = out.read_text(encoding="utf-8").splitlines()[0]
         assert "a" in first_line and "c" in first_line and "b" not in first_line
 
     def test_rows_conflicts_with_legacy(self, tools, tmp_dir, sel_bcsv):
@@ -1162,6 +1191,8 @@ class TestNewerFile:
 # bcsvRepair when the disk is full
 # ═══════════════════════════════════════════════════════════════════════
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="needs POSIX resource.setrlimit (RLIMIT_FSIZE)")
 class TestRepairDiskFull:
     """A file size limit stands in for a full disk: writes beyond it fail.
 
@@ -1173,20 +1204,19 @@ class TestRepairDiskFull:
         import json
         import signal
         import subprocess
-        resource = pytest.importorskip("resource")   # POSIX only
+        import resource
 
         def limit_file_size():
             signal.signal(signal.SIGXFSZ, signal.SIG_IGN)   # fail the write, do not kill
             resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
 
         r = subprocess.run([str(a) for a in args], preexec_fn=limit_file_size,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding="utf-8")
         return r, json.loads(r.stdout)
 
     @pytest.fixture
     def no_footer(self, tools, tmp_path):
         """A file that has lost its footer, and only that."""
-        pytest.importorskip("resource")
         path = tmp_path / "broken.bcsv"
         run_tool(tools["bcsvGenerator"], "-p", "mixed_generic", "-n", "2000",
                  "--file-codec", "packet", "--block-size", "64", "-o", path, "-f")
@@ -1249,10 +1279,12 @@ class TestCsvDiskFull:
                  *extra, "-o", path, "-f")
         return path
 
+    @pytest.mark.skipif(sys.platform == "win32",
+                        reason="needs POSIX resource.setrlimit (RLIMIT_FSIZE)")
     def test_bcsv2csv_to_a_file(self, tools, tmp_path):
         import signal
         import subprocess
-        resource = pytest.importorskip("resource")   # POSIX only
+        import resource
         path = self._recording(tools, tmp_path / "in.bcsv")
         full = tmp_path / "full.csv"
         run_tool(tools["bcsv2csv"], path, full)
@@ -1264,7 +1296,8 @@ class TestCsvDiskFull:
 
         cut = tmp_path / "cut.csv"
         r = subprocess.run([str(tools["bcsv2csv"]), str(path), str(cut)],
-                           preexec_fn=limit_file_size, capture_output=True, text=True)
+                           preexec_fn=limit_file_size, capture_output=True, text=True,
+                           encoding="utf-8")
         assert r.returncode == 1
         assert "I/O failure" in r.stderr
         assert "Successfully" not in r.stderr
@@ -1273,13 +1306,220 @@ class TestCsvDiskFull:
         ("bcsv2csv", "packet", ["-"]), ("bcsvHead", "packet", []), ("bcsvTail", "packet", []),
         ("bcsvTail", "stream", []),   # no footer: rows are buffered and printed at the end
     ])
+    @pytest.mark.skipif(not Path("/dev/full").exists(),
+                        reason="needs POSIX /dev/full device for disk-full simulation")
     def test_to_stdout(self, tools, tmp_path, tool, mode, output):
         import subprocess
-        if not Path("/dev/full").exists():
-            pytest.skip("no /dev/full")
         path = self._recording(tools, tmp_path / "in.bcsv", "--file-codec", mode)
         with open("/dev/full", "w") as disk:
             r = subprocess.run([str(tools[tool]), str(path), *output], stdout=disk,
-                               stderr=subprocess.PIPE, text=True)
+                               stderr=subprocess.PIPE, text=True, encoding="utf-8")
         assert r.returncode == 1
         assert "I/O failure" in r.stderr
+
+
+def damage_spots(data, stream):
+    """Where to flip a bit: in packets and their checksums, or in rows."""
+    if stream:
+        return {"middle row": len(data) // 2, "last row": len(data) - 2}
+    footer = len(data) - struct.unpack_from("<I", data, len(data) - 20)[0]
+    offsets = [struct.unpack_from("<Q", data, i)[0] for i in range(footer + 4, len(data) - 24, 16)]
+    assert len(offsets) > 3
+    middle = len(offsets) // 2
+    return {
+        "first packet": offsets[0] + 40,
+        "middle packet": (offsets[middle] + offsets[middle + 1]) // 2,
+        "middle packet header": offsets[middle] + 1,
+        "middle packet checksum": offsets[middle + 1] - 1,
+        "last packet checksum": footer - 1,
+        "footer checksum": len(data) - 1,
+    }
+
+
+@pytest.mark.parametrize("row_codec", ["flat", "delta"])
+@pytest.mark.parametrize("file_codec", ["packet", "packet_lz4", "packet_lz4_batch", "stream", "stream_lz4"])
+def test_damage_is_an_error_in_every_reading_tool(tools, tmp_path, row_codec, file_codec):
+    """Up to 1.5.27 bcsvTail only warned, bcsvValidate passed a damaged packet, bcsvCompare
+    did not check the last packet of the second file, and bcsvSampler left an output behind."""
+    good, bad, out = tmp_path / "good.bcsv", tmp_path / "bad.bcsv", tmp_path / "out.bcsv"
+    run_tool(tools["bcsvGenerator"], "-o", good, "-n", "20000", "--block-size", "64",
+             "--row-codec", row_codec, "--file-codec", file_codec)
+
+    def commands(path):
+        return {
+            "bcsv2csv": [path, "-"],
+            "bcsvHead": ["-n", "1000000", path],
+            "bcsvTail": ["-n", "1000000", path],
+            "bcsvCompare": [good, path],
+            "bcsvCompare ": [path, good],
+            "bcsvValidate": ["-i", path],
+            "bcsvValidate ": ["-i", good, "--compare", path],
+            "bcsvSampler": ["-c", "true", path, out],
+            "bcsvCast": ["--optimize", path, out],
+        }
+
+    for tool, args in commands(good).items():   # what fails below is the damage, not the command
+        out.unlink(missing_ok=True)
+        r = run_tool(tools[tool.strip()], *args, check=False)
+        assert r.returncode == 0, (tool, r.stderr)
+    data = good.read_bytes()
+    for where, position in damage_spots(data, file_codec.startswith("stream")).items():
+        damaged = bytearray(data)
+        damaged[position] ^= 0x10
+        bad.write_bytes(damaged)
+        for tool, args in commands(bad).items():
+            out.unlink(missing_ok=True)
+            r = run_tool(tools[tool.strip()], *args, check=False)
+            assert r.returncode != 0, (where, tool)
+            assert "error" in r.stderr.lower() or "failed" in r.stderr.lower(), (where, tool, r.stderr)
+            assert not out.exists(), (where, tool)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX file mode bits (umask, chmod)")
+def test_mode_of_new_and_replaced_files(tools, tmp_path):
+    """csv2bcsv and bcsvCast made their files private (0600) up to 1.5.27."""
+    csv_path = tmp_path / "m.csv"
+    csv_path.write_text("a\n1\n300\n")
+    plain = tmp_path / "plain"
+    plain.touch()                       # what the umask of this process gives
+    out, cast = tmp_path / "m.bcsv", tmp_path / "cast.bcsv"
+    run_tool(tools["csv2bcsv"], csv_path, out)
+    run_tool(tools["bcsvCast"], "--optimize", out, cast)
+    assert out.stat().st_mode == cast.stat().st_mode == plain.stat().st_mode
+    out.chmod(0o640)
+    run_tool(tools["bcsvCast"], "--static", "0=int64", "--in-place", out)
+    assert out.stat().st_mode & 0o777 == 0o640
+    run_tool(tools["csv2bcsv"], "-f", csv_path, out)
+    assert out.stat().st_mode & 0o777 == 0o640
+
+
+@pytest.mark.parametrize("tool,args", [("bcsvSampler", ["-c", "true", "-f"]), ("bcsv2csv", [])])
+def test_output_must_not_be_the_input(tools, tmp_path, tool, args):
+    """Up to 1.5.27 the input was truncated while it was read."""
+    path = tmp_path / "in.bcsv"
+    run_tool(tools["bcsvGenerator"], "-o", path, "-n", "20000", "--block-size", "64")
+    before = path.read_bytes()
+    for output in (path, f"{tmp_path}/./in.bcsv"):
+        r = run_tool(tools[tool], *args, path, output, check=False)
+        assert r.returncode == 1 and "input file" in r.stderr, r.stderr
+        assert path.read_bytes() == before
+
+
+def test_json_output_with_control_characters(tools, tmp_path):
+    """They have to be escaped in JSON; so do quotes.
+
+    Runs on Windows too: the file name is legal there, the control characters and
+    the quote are column names (POSIX file names with them are tested separately)."""
+    csv_path, path, out = (tmp_path / "control_chars.csv", tmp_path / "control_chars.bcsv",
+                           tmp_path / "out.csv")
+    names = ("x\x02y", 'a"b')
+    csv_path.write_text(f'"{names[0]}","a""b"\n1,2\n', encoding="utf-8")
+
+    def json_line(text):
+        line = next(line for line in text.splitlines() if line.startswith("{"))
+        return line, json.loads(line)
+
+    r = run_tool(tools["csv2bcsv"], "--benchmark", "--json", csv_path, path)
+    line, blob = json_line(r.stderr)
+    assert (blob["input_file"], blob["output_file"], blob["columns"]) == (
+        str(csv_path), str(path), 2)
+    assert json.dumps(str(csv_path), ensure_ascii=False) in line   # backslashes escaped on Windows
+    assert json.dumps(str(path), ensure_ascii=False) in line
+
+    r = run_tool(tools["bcsv2csv"], "--benchmark", "--json", path, out)
+    line, blob = json_line(r.stderr)
+    assert (blob["input_file"], blob["output_file"], blob["columns"]) == (str(path), str(out), 2)
+    assert json.dumps(str(path), ensure_ascii=False) in line
+    assert json.dumps(str(out), ensure_ascii=False) in line
+
+    first_line = out.read_text(encoding="utf-8").splitlines()[0]
+    assert first_line == '"x\x02y","a""b"'   # RFC 4180: a"b becomes "a""b"
+    with open(out, newline="", encoding="utf-8") as f:
+        assert next(csv.reader(f)) == list(names)
+
+    raw = run_tool(tools["bcsvValidate"], "-i", path, "--json").stdout
+    info = json.loads(raw)
+    assert info["file"] == str(path)
+    assert [c["name"] for c in info["columns"]] == list(names)
+    assert json.dumps(str(path), ensure_ascii=False) in raw
+    for name in names:
+        assert json.dumps(name, ensure_ascii=False) in raw
+
+    raw = run_tool(tools["bcsvCast"], "--scan", "--json", path).stdout
+    plan = json.loads(raw)
+    assert plan["input"] == str(path)
+    assert [c["name"] for c in plan["columns"]] == list(names)
+    assert json.dumps(str(path), ensure_ascii=False) in raw
+    for name in names:
+        assert json.dumps(name, ensure_ascii=False) in raw
+
+    raw = run_tool(tools["bcsvRepair"], "-i", path, "--dry-run", "--json").stdout
+    assert json.loads(raw)["input"] == str(path)
+    assert json.dumps(str(path), ensure_ascii=False) in raw
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows file names may not hold control characters or quotes")
+def test_posix_file_name_with_control_characters(tools, tmp_path):
+    """A POSIX path with control characters and quotes is escaped as well."""
+    name = 'a\x01\x1f"b'
+    csv_path, path = tmp_path / f"{name}.csv", tmp_path / f"{name}.bcsv"
+    csv_path.write_text("x\x02y\n1\n2\n", encoding="utf-8")
+
+    def blob(r):
+        return json.loads(next(line for line in r.stderr.splitlines() if line.startswith("{")))
+
+    r = run_tool(tools["csv2bcsv"], "--benchmark", "--json", csv_path, path)
+    assert blob(r)["output_file"] == str(path)
+    r = run_tool(tools["bcsv2csv"], "--benchmark", "--json", path, tmp_path / "out.csv")
+    assert blob(r)["input_file"] == str(path)
+    info = json.loads(run_tool(tools["bcsvValidate"], "-i", path, "--json").stdout)
+    assert (info["file"], info["columns"][0]["name"]) == (str(path), "x\x02y")
+    assert json.loads(run_tool(tools["bcsvRepair"], "-i", path, "--dry-run", "--json").stdout)["input"] == str(path)
+
+
+# Columns a INT32, void VOID, s STRING; rows (7, x0), (8, x1), (9, x2); flat, not compressed.
+# No tool writes a VOID column.
+VOID_FILE = bytes.fromhex(
+    "42435356f8e2356b0000000001051c00000003000000010007ff0b01000400010061766f696473504b435400000000000000"
+    "00a428bfb8400700000002007830400800000002007831400900000002007832fcffffff01fe4841da98019a3b4249445827"
+    "000000000000000000000000000000454944582c0000000300000000000000413dcea53bf46719"
+)
+
+
+def test_void_column(tools, tmp_path):
+    """The tools stopped with "a VOID column has no value"."""
+    path = tmp_path / "void.bcsv"
+    path.write_bytes(VOID_FILE)
+    header, rows = '"a","void","s"', ['7,"","x0"', '8,"","x1"', '9,"","x2"']
+    assert run_tool(tools["bcsvHead"], "-n", "2", path).stdout.splitlines() == [header, *rows[:2]]
+    assert run_tool(tools["bcsvTail"], "-n", "2", path).stdout.splitlines() == [header, *rows[1:]]
+    assert run_tool(tools["bcsv2csv"], path, "-").stdout.splitlines() == [header, *rows]
+    assert run_tool(tools["bcsv2csv"], "--cols", "1,2", path, "-").stdout.splitlines() == [
+        '"void","s"', '"","x0"', '"","x1"', '"","x2"']
+
+    cut = tmp_path / "cut.bcsv"   # without a footer
+    cut.write_bytes(VOID_FILE[:VOID_FILE.rindex(b"BIDX")])
+    assert run_tool(tools["bcsvTail"], "-n", "1", cut).stdout.splitlines() == [header, rows[2]]
+
+    cast, sampled = tmp_path / "cast.bcsv", tmp_path / "sampled.bcsv"
+    run_tool(tools["bcsvCast"], "--static", "0=int64", path, cast)
+    run_tool(tools["bcsvSampler"], "-c", "X[0][0] >= 8", path, sampled)
+    assert run_tool(tools["bcsv2csv"], cast, "-").stdout.splitlines() == [header, *rows]
+    assert run_tool(tools["bcsv2csv"], sampled, "-").stdout.splitlines() == [header, *rows[1:]]
+
+
+def test_json_output_of_a_name_that_is_not_utf8(tools, tmp_path):
+    """JSON is UTF-8: each byte that belongs to no character becomes U+FFFD."""
+    path = tmp_path / "names.bcsv"
+    for name, shown in ((b"\xff\xc3\xa9d", "\ufffd\u00e9d"), (b"ab\xe2\x82", "ab\ufffd\ufffd"),
+                        (b"\xed\xa0\x80d", "\ufffd\ufffd\ufffdd"), (b"\xf0\x9f\x98\x80", "\U0001f600")):
+        path.write_bytes(VOID_FILE.replace(b"void", name, 1))
+        # Raw bytes first: strict UTF-8 decoding must fail on a raw 0xff/0xed, not
+        # be hidden behind the locale's replacement characters.
+        raw = subprocess.run([str(tools["bcsvValidate"]), "-i", str(path), "--json"],
+                             capture_output=True, timeout=30)
+        assert raw.returncode == 0, raw.stderr
+        info = json.loads(raw.stdout.decode("utf-8"))
+        assert info["columns"][1]["name"] == shown
+        assert json.loads(run_tool(tools["bcsvValidate"], "-i", path, "--json").stdout)["columns"][1]["name"] == shown

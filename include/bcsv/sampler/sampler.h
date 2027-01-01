@@ -88,6 +88,9 @@ namespace bcsv {
         Sampler& operator=(Sampler&&) noexcept = default;
 
         // ── Configuration ───────────────────────────────────────────
+        //
+        // Setting an expression discards the current row; call next() before
+        // row(). An expression that does not compile is removed.
 
         SamplerCompileResult setConditional(std::string_view expr);
         const std::string& getConditional() const { return cond_expr_; }
@@ -117,7 +120,8 @@ namespace bcsv {
         /// The projected row, or without a selection the source row X[0]. With a
         /// lookahead the reader is already further on.
         const Row& row() const {
-            if (output_row_) return *output_row_;
+            // The output row can be left over from an earlier selection.
+            if (output_row_ && has_selection_ && (window_ || !sel_passthrough_)) return *output_row_;
             return window_ ? window_->current() : reader_.row();
         }
         /// 1-based position of X[0] in the source.
@@ -203,6 +207,7 @@ namespace bcsv {
         // ── Internal helpers ────────────────────────────────────────
 
         void rebuildWindow();
+        void dropExpression(bool& has_expression);
         bool evalCurrentRow();
         void recalculateOffsets();
 

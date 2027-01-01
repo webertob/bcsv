@@ -137,7 +137,7 @@ def capped(code, timeout=60):
     machine. (Windows has no resource module; macOS does not enforce RLIMIT_AS.)"""
     preexec = _cap_address_space if sys.platform.startswith('linux') else None
     p = subprocess.run([sys.executable, '-c', 'import pybcsv\n' + code], capture_output=True,
-                       text=True, timeout=timeout, preexec_fn=preexec)
+                       text=True, encoding='utf-8', timeout=timeout, preexec_fn=preexec)
     assert p.returncode == 0, p.stderr
     return p.stdout.strip()
 
@@ -173,17 +173,10 @@ def test_rebuild_and_count_rows_terminate(batch_file, tmp_path, where):
                   f"print(da.row_count())") == str(expected)
     assert capped(f"r=pybcsv.Reader(); r.open({path!r}); print(r.count_rows())") == str(expected)
 
-    # The sequential Reader delivers the rows of the complete packets, and
-    # raises at a cut packet.
+    # The sequential Reader delivers the same rows and no error.
     r = pybcsv.Reader()
     r.open(path)
-    got = []
-    try:
-        for row in r:
-            got.append(row[0])
-    except RuntimeError:
-        assert where == 'inside_payload'
-    check_rows(got, expected)
+    check_rows([row[0] for row in r], expected)
 
 
 # ── 2. bcsvRepair: footer rows == sequential rows == dry-run rows ────────────
@@ -236,9 +229,13 @@ def test_bulk_readers_on_inconsistent_footer(batch_file, tmp_path, variant):
     path = str(tmp_path / 'inconsistent.bcsv')
     replace_footer(batch_file, path, new_index, new_rows)
 
-    for name, values in _bulk_reads(path).items():
-        assert len(values) == N_ROWS, name
-        check_rows(values, N_ROWS)
+    if variant == 'rows_long':   # rows are missing
+        with pytest.raises(RuntimeError, match='packets are missing'):
+            _bulk_reads(path)
+    else:
+        for name, values in _bulk_reads(path).items():
+            assert len(values) == N_ROWS, name
+            check_rows(values, N_ROWS)
 
     # Direct access addresses rows through the index. A packet the index
     # assigns rows to but that holds others is an error, never wrong rows; a
@@ -278,17 +275,15 @@ def test_bulk_readers_on_stream_file(tmp_path, level):
         check_rows(values, N_ROWS)
 
 
-def test_bulk_readers_on_cut_file_raise(batch_file, tmp_path):
-    pytest.importorskip('pyarrow')
-    # Like the sequential Reader: a cut packet is an error, not a short result.
+def test_bulk_readers_on_cut_file(batch_file, tmp_path):
+    # An interrupted file is no error: the rows of the complete packets.
     index, _, _ = read_footer(batch_file)
     path = cut(batch_file, tmp_path / 'cut.bcsv', (index[2][0] + index[3][0]) // 2)
-    for read in (lambda: pybcsv.read_to_arrow(path), lambda: pybcsv.read_columns(path),
-                 lambda: pybcsv.read_to_arrow(path, chunk_size=1000)):
-        with pytest.raises(RuntimeError):
-            read()
+    for name, values in _bulk_reads(path).items():
+        assert len(values) == index[2][1], name
+        check_rows(values, index[2][1])
     da = pybcsv.ReaderDirectAccess()
-    da.open(path, rebuild_footer=True)
+    da.open(path)
     got = []
     for b in pybcsv.iter_arrow_batches(da, batch_size=1000, columns=['i']):
         got.extend(b['i'].to_pylist())

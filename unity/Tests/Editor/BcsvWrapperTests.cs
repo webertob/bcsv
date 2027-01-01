@@ -76,6 +76,38 @@ namespace BCSV.Tests
         // ── Layout ──────────────────────────────────────────────────────
 
         [Test]
+        public void TheLayoutOfAnOpenReaderRefusesColumnChanges()
+        {
+            using var reader = new BcsvReader();
+            reader.Open(Recording());
+            var layout = reader.Layout;
+
+            Assert.Throws<BcsvException>(() => layout.SetColumnType(0, ColumnType.Double));
+            Assert.Throws<BcsvException>(() => layout.AddColumn("x", ColumnType.Bool));
+            Assert.Throws<BcsvException>(() => layout.RemoveColumn(0));
+            Assert.Throws<BcsvException>(() => layout.Clear());
+
+            Assert.AreEqual(2, layout.ColumnCount);
+            Assert.AreEqual("id", layout.ColumnName(0));
+            Assert.AreEqual(ColumnType.Int32, layout.ColumnType(0));
+            using var copy = layout.Clone();
+            copy.SetColumnName(0, "renamed");
+            copy.RemoveColumn(1);
+            Assert.AreEqual(1, copy.ColumnCount);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void TryOpenReadsAStreamFile(bool rebuildFooter)
+        {
+            using var reader = new BcsvReader();
+            Assert.IsTrue(reader.TryOpen(Recording(5, FileFlags.StreamMode), rebuildFooter), reader.ErrorMessage);
+            int rows = 0;
+            while (reader.ReadNext()) rows++;
+            Assert.AreEqual(5, rows);
+        }
+
+        [Test]
         public void ALayoutReadBeforeOpenIsEmptyAndDoesNotStick()
         {
             string path = Recording();
@@ -183,6 +215,57 @@ namespace BCSV.Tests
                 Assert.AreEqual(50, reader.RowCount);
                 Assert.IsTrue(reader.Read(41));
                 Assert.AreEqual(41, reader.Row.GetInt32(0));
+            }
+        }
+
+        /// <summary>A recording whose writer was never closed is no error.</summary>
+        [Test]
+        public void AnInterruptedRecordingIsReadUpToItsLastCompleteRow()
+        {
+            foreach (var flags in new[] { FileFlags.BatchCompress, FileFlags.None, FileFlags.StreamMode })
+            {
+                string path = Recording(50000, flags);
+                byte[] bytes = File.ReadAllBytes(path);
+                Array.Resize(ref bytes, bytes.Length * 2 / 3);
+                File.WriteAllBytes(path, bytes);
+                using (var reader = new BcsvReader())
+                {
+                    Assert.IsTrue(reader.TryOpen(path), reader.ErrorMessage);
+                    int rows = 0;
+                    while (reader.ReadNext()) Assert.AreEqual(rows++, reader.Row.GetInt32(0));
+                    Assert.AreEqual("", reader.ErrorMessage);
+                    Assert.AreEqual(rows, reader.RowCount);
+                    Assert.Less(rows, 50000);
+                    // The batch file is a single packet, one compressed block: cut, it has no rows.
+                    if (flags == FileFlags.BatchCompress) Assert.AreEqual(0, rows);
+                    else Assert.Greater(rows, 0);
+                    using (var data = BcsvColumns.ReadColumns(path))
+                        Assert.AreEqual(rows, data.RowCount);
+                }
+            }
+        }
+
+        // ── Strings ─────────────────────────────────────────────────────
+
+        [Test]
+        public void StringsWithANulOrWithoutUtf8ReadInTheirRows()
+        {
+            // From the C++ writer, because C# cannot write these: "a\0b", "x\xFFy", "z".
+            string path = TmpFile("nul.bcsv");
+            File.WriteAllBytes(path, Convert.FromBase64String(
+                "QkNTVsu7NWsAAAAAAQUcARAAAQAAAAEACwEAc1BLQ1QAAAAAAAAAAKQov7g4YAEDAGEAYjhgAQMAeP95KEAB" +
+                "AQB6/P///wFgSKlKlPnCQUJJRFgcAAAAAAAAAAAAAAAAAAAARUlEWCwAAAADAAAAAAAAALasVpcMVSuv"));
+            var expected = new[] { "a", "x\uFFFDy", "z" };
+
+            using (var columns = BcsvColumns.ReadColumns(path))
+                CollectionAssert.AreEqual(expected, columns.GetStringColumn(0));
+
+            using var reader = new BcsvReader();
+            reader.Open(path);
+            foreach (var value in expected)
+            {
+                Assert.IsTrue(reader.ReadNext(), reader.ErrorMessage);
+                Assert.AreEqual(value, reader.Row.GetString(0));
             }
         }
 

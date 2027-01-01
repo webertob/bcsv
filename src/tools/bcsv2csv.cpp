@@ -214,14 +214,20 @@ int main(int argc, char* argv[]) {
             throw std::runtime_error("Input file does not exist: " + config.input_file);
         }
 
+        // Opening the output would truncate the file that is being read.
+        if (std::error_code ec; std::filesystem::equivalent(config.input_file, config.output_file, ec)) {
+            throw std::runtime_error("Output file is the input file: " + config.output_file);
+        }
+
         auto input_file_size = std::filesystem::file_size(config.input_file);
         auto bench_start = std::chrono::steady_clock::now();
 
-        // Open BCSV file — try ReaderDirectAccess first (supports rowCount),
-        // fall back to plain Reader for stream-mode files without a footer.
+        // Open BCSV file — ReaderDirectAccess if there is a footer (supports rowCount),
+        // else a plain Reader, so that the file is not walked twice.
         bcsv::ReaderDirectAccess<bcsv::Layout> da_reader;
         bcsv::Reader<bcsv::Layout> seq_reader;
-        bool has_direct_access = da_reader.open(config.input_file);
+        bool has_direct_access = bcsv_cli::hasFooter(config.input_file)
+                                    && da_reader.open(config.input_file);
 
         // Obtain a reference to the reader we'll actually use for sequential I/O.
         // Both Reader and ReaderDirectAccess expose readNext() / row() / layout().
@@ -235,10 +241,12 @@ int main(int argc, char* argv[]) {
                                          " (" + seq_reader.getErrorMsg() + ")");
             }
             if (config.verbose) {
-                std::cerr << "Using sequential reader (stream-mode file)" << std::endl;
+                std::cerr << "Using sequential reader (no file footer)" << std::endl;
             }
         }
         
+        bcsv_cli::noteIfInterrupted(config.input_file, reader.fileFlags());
+
         const auto& layout = reader.layout();
 
         if (config.verbose) {
@@ -275,7 +283,8 @@ int main(int argc, char* argv[]) {
             for (size_t i = 0; i < n_cols; ++i)
                 out_idx[i] = i;
         }
-        const bcsv::Layout& csv_layout = col_subset ? out_layout : layout;
+        const bcsv::Layout csv_layout = bcsv_cli::csvLayout(col_subset ? out_layout : layout);
+        const auto columns = bcsv_cli::columnsWithValue(layout);
 
         // ── --rows: index-range selection (preferred over legacy flags) ──
         bcsv_cli::IndexRangeSet row_set;
@@ -440,17 +449,17 @@ int main(int argc, char* argv[]) {
             }
 
             if (should_output) {
-                // Copy row data from BCSV reader to CSV writer via visitConst.
+                // Copy row data from BCSV reader to CSV writer.
                 // The subset mapping is kept out of the common path — the
                 // per-cell indirection costs ~10% on wide layouts.
                 if (col_subset) {
-                    reader.row().visitConst([&](size_t col, const auto& val) {
+                    bcsv_cli::visitValues(reader.row(), columns, [&](size_t col, const auto& val) {
                         const size_t k = out_idx[col];
                         if (k != DROPPED)
                             csv_writer.row().set(k, val);
                     });
                 } else {
-                    reader.row().visitConst([&](size_t col, const auto& val) {
+                    bcsv_cli::visitValues(reader.row(), columns, [&](size_t col, const auto& val) {
                         csv_writer.row().set(col, val);
                     });
                 }
@@ -506,8 +515,8 @@ int main(int argc, char* argv[]) {
             if (config.json_output) {
                 // JSON blob — always to stderr to avoid corrupting CSV on stdout
                 std::cerr << "{\"tool\":\"bcsv2csv\""
-                          << ",\"input_file\":\"" << config.input_file << "\""
-                          << ",\"output_file\":\"" << config.output_file << "\""
+                          << ",\"input_file\":" << bcsv_cli::jsonStr(config.input_file)
+                          << ",\"output_file\":" << bcsv_cli::jsonStr(config.output_file)
                           << ",\"rows\":" << output_rows_written
                           << ",\"columns\":" << csv_layout.columnCount()
                           << ",\"input_bytes\":" << input_file_size
