@@ -10,7 +10,7 @@ This project uses [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [1.5.28] - unreleased
+## [1.5.28] - 2027-01-01
 
 Fixes for defects found while 1.6.0 was developed. No change of the file format;
 the API stays compatible.
