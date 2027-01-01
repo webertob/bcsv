@@ -31,6 +31,9 @@ The files that 1.6 writes cannot be read by 1.5.
 - Row codec `"delta_sparse"`, `FileFlags.ZstdCompress`, column types `Float16`,
   `Float8E4M3`, `Float8E5M2`.
 - `BcsvCsvReader.ParseErrorCount`.
+- A creation time for conversions (`BcsvConvertOptions.CreationTime`) and
+  `BcsvColumns.WriteColumns(creationTime:)`, so that equal data can give equal
+  files.
 
 ### Removed
 
