@@ -116,6 +116,7 @@ int main(int argc, char* argv[]) {
     app.add_option("--compression-level", cfg.options.compression_level, "Compression level of the file codec (1-9)")
         ->take_last();
     app.add_option("--block-size", cfg.options.block_size_kb, "Packet size in KB")->take_last();
+    app.add_option("--creation-time", cfg.options.creation_time, "Seconds since 1970, 0 = unknown")->take_last();
 
     // One KEY=VALUE per option, so that INPUT_FILE is not taken for another one.
     const auto pairs = [&app](const char* name, std::vector<std::string>& values, const char* type, const char* help) {

@@ -994,11 +994,13 @@ namespace {
         const std::vector<bcsv::ColumnType>&         col_types,
         size_t                                       compression_level,
         bcsv::FileFlags                              flags,
-        bcsv::Metadata                               metadata) {
+        bcsv::Metadata                               metadata,
+        std::optional<uint64_t>                      creation_time) {
         PyWriter pw(layout, row_codec);
         pw.visit([&](auto& w) {
             nb::gil_scoped_release release;
             w.setMetadata(std::move(metadata));      // refused before the file is touched
+            if (creation_time) w.setCreationTime(*creation_time);
             if (!w.open(filename, true, compression_level, bcsv::DEFAULT_PACKET_SIZE_KB, flags))
                 throw std::runtime_error("Failed to open file for writing: " + filename);
             ColumnStorePlan plan;
@@ -2173,7 +2175,7 @@ NB_MODULE(_bcsv, m) {
 
     // ── Columnar I/O: write_columns ────────────────────────────────────
 
-    m.def("write_columns", [](const std::string& filename, const nb::dict& columns, const nb::list& col_order, const nb::list& col_types_py, const std::string& row_codec, size_t compression_level, bcsv::FileFlags flags, const std::optional<nb::dict>& metadata) {
+    m.def("write_columns", [](const std::string& filename, const nb::dict& columns, const nb::list& col_order, const nb::list& col_types_py, const std::string& row_codec, size_t compression_level, bcsv::FileFlags flags, const std::optional<nb::dict>& metadata, std::optional<uint64_t> creation_time) {
         // Build layout
         const size_t num_cols = col_order.size();
         if (num_cols == 0)
@@ -2228,7 +2230,7 @@ NB_MODULE(_bcsv, m) {
         // Write via shared helper
         write_columnar_core(layout, row_codec, filename, num_rows, num_cols,
                             bufs, string_cols, is_string, col_types,
-                            compression_level, flags, to_metadata(metadata)); }, nb::arg("filename"), nb::arg("columns"), nb::arg("col_order"), nb::arg("col_types"), nb::arg("row_codec") = "delta", nb::arg("compression_level") = bcsv::DEFAULT_COMPRESSION_LEVEL, nb::arg("flags") = DEFAULT_FILE_FLAGS, nb::kw_only(), nb::arg("metadata") = nb::none(), "Write a dict of numpy arrays/lists to a BCSV file");
+                            compression_level, flags, to_metadata(metadata), creation_time); }, nb::arg("filename"), nb::arg("columns"), nb::arg("col_order"), nb::arg("col_types"), nb::arg("row_codec") = "delta", nb::arg("compression_level") = bcsv::DEFAULT_COMPRESSION_LEVEL, nb::arg("flags") = DEFAULT_FILE_FLAGS, nb::kw_only(), nb::arg("metadata") = nb::none(), nb::arg("creation_time") = nb::none(), "Write a dict of numpy arrays/lists to a BCSV file");
 
     // ── Arrow C Data Interface: read_to_arrow ──────────────────────────
 
@@ -2423,7 +2425,7 @@ NB_MODULE(_bcsv, m) {
 
     // ── Arrow C Data Interface: write_from_arrow ───────────────────────
 
-    m.def("write_from_arrow", [](nb::object table, nb::object filename, const std::string& row_codec, size_t compression_level, bcsv::FileFlags flags, const std::optional<std::string>& null_policy, const std::optional<nb::dict>& metadata) {
+    m.def("write_from_arrow", [](nb::object table, nb::object filename, const std::string& row_codec, size_t compression_level, bcsv::FileFlags flags, const std::optional<std::string>& null_policy, const std::optional<nb::dict>& metadata, std::optional<uint64_t> creation_time) {
         // The argument order of 1.5, told apart by type: no table is a str.
         if (nb::isinstance<nb::str>(table)) {
             if (PyErr_WarnEx(PyExc_DeprecationWarning, "write_from_arrow(filename, table) is deprecated; "
@@ -2527,7 +2529,7 @@ NB_MODULE(_bcsv, m) {
                             static_cast<size_t>(num_rows),
                             static_cast<size_t>(num_cols),
                             bufs, string_cols, is_string, col_types,
-                             compression_level, flags, to_metadata(metadata)); }, nb::arg("table"), nb::arg("filename"), nb::arg("row_codec") = "delta", nb::arg("compression_level") = bcsv::DEFAULT_COMPRESSION_LEVEL, nb::arg("flags") = DEFAULT_FILE_FLAGS, nb::arg("null_policy") = nb::none(), nb::kw_only(), nb::arg("metadata") = nb::none(), "Write a pyarrow Table/RecordBatch to a BCSV file.\n"
+                             compression_level, flags, to_metadata(metadata), creation_time); }, nb::arg("table"), nb::arg("filename"), nb::arg("row_codec") = "delta", nb::arg("compression_level") = bcsv::DEFAULT_COMPRESSION_LEVEL, nb::arg("flags") = DEFAULT_FILE_FLAGS, nb::arg("null_policy") = nb::none(), nb::kw_only(), nb::arg("metadata") = nb::none(), nb::arg("creation_time") = nb::none(), "Write a pyarrow Table/RecordBatch to a BCSV file.\n"
         "null_policy: 'reject', 'nan' or 'zero' as in parquet_to_bcsv(). None: nulls are refused in\n"
         "integer and bool columns, and written as NaN and \"\" in float and string columns.");
 
@@ -2537,7 +2539,8 @@ NB_MODULE(_bcsv, m) {
                              const std::optional<std::string>& row_codec, const std::optional<std::string>& file_codec,
                              std::optional<int> compression_level, std::optional<int> block_size_kb,
                              const std::optional<nb::dict>& metadata, const std::optional<nb::dict>& footer_metadata,
-                             bool drop_metadata, bool widen_small_floats, bool salvage, bool overwrite) {
+                             bool drop_metadata, bool widen_small_floats, bool salvage, bool overwrite,
+                             std::optional<uint64_t> creation_time) {
             bcsv::ConvertOptions options;
             if (to == "1.5") options.target = bcsv::FormatTarget::V1_5;
             else if (to != "1.6") throw nb::value_error(("to must be \"1.6\" or \"1.5\", not \"" + to + "\"").c_str());
@@ -2551,6 +2554,7 @@ NB_MODULE(_bcsv, m) {
             options.widen_small_floats = widen_small_floats;
             options.salvage            = salvage;
             options.overwrite          = overwrite;
+            options.creation_time      = creation_time;
 
             bcsv::ConvertReport report;
             {
@@ -2567,7 +2571,7 @@ NB_MODULE(_bcsv, m) {
         nb::arg("compression_level") = nb::none(), nb::arg("block_size_kb") = nb::none(),
         nb::arg("metadata") = nb::none(), nb::arg("footer_metadata") = nb::none(),
         nb::arg("drop_metadata") = false, nb::arg("widen_small_floats") = false,
-        nb::arg("salvage") = false, nb::arg("overwrite") = false,
+        nb::arg("salvage") = false, nb::arg("overwrite") = false, nb::arg("creation_time") = nb::none(),
         "Write a BCSV file of any readable version again, as a file of 1.6 or, with to=\"1.5\", as one that\n"
         "every program of bcsv 1.5 can read. Returns {'rows', 'packets_copied', 'changes'}.");
 }

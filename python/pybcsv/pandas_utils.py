@@ -115,7 +115,8 @@ def write_dataframe(df,
                     type_hints: Optional[Dict[str, ColumnType]] = None,
                     strict: bool = False,
                     nan_policy: str = "preserve",
-                    metadata: Optional[Dict[str, Any]] = None) -> None:
+                    metadata: Optional[Dict[str, Any]] = None,
+                    creation_time: Optional[int] = None) -> None:
     """
     Write a pandas DataFrame to a BCSV file via the C++ columnar path.
 
@@ -142,6 +143,7 @@ def write_dataframe(df,
               with a warning.
             - "raise": raise ValueError when any column contains NaN/None.
         metadata: Pairs for the file header, as for Writer.open().
+        creation_time: Seconds since 1970, 0 = unknown, as for Writer.open(); None: now.
 
     Note: pandas cannot distinguish float NaN from missing (None becomes NaN
     in float columns), so with "preserve" both are written as NaN. Reading
@@ -223,7 +225,7 @@ def write_dataframe(df,
             columns[col_name] = np.ascontiguousarray(col.values)
 
     _write_columns(filename, columns, col_order, col_types,
-                   row_codec, compression_level, metadata=metadata)
+                   row_codec, compression_level, metadata=metadata, creation_time=creation_time)
 
 
 def _widen_to_inferred_types(table):
@@ -444,6 +446,7 @@ def from_csv(csv_filename: str,
             bcsv_filename: str,
             compression_level: int = DEFAULT_COMPRESSION_LEVEL,
             type_hints: Optional[Dict[str, ColumnType]] = None,
+            creation_time: Optional[int] = None,
             **csv_kwargs) -> None:
     """
     Convert a CSV file to BCSV format.
@@ -454,6 +457,7 @@ def from_csv(csv_filename: str,
         compression_level: Compression level (0=no compression, 1-9 of the file codec; 6+ selects
             LZ4HC on the default batch codec, default: 6)
         type_hints: Optional dictionary mapping column names to specific BCSV types
+        creation_time: Seconds since 1970, 0 = unknown, as for Writer.open(); None: now.
         **csv_kwargs: Additional arguments passed to pandas.read_csv()
 
     A STRING column (hinted, or found to be text) holds the text of the file:
@@ -481,4 +485,5 @@ def from_csv(csv_filename: str,
     df = pd.read_csv(csv_filename, **csv_params)
     if _CELL_OPTIONS.issuperset(csv_params) and os.path.isfile(os.path.expanduser(csv_filename)):
         _restore_texts(df, csv_filename, csv_params, type_hints or {})
-    write_dataframe(df, bcsv_filename, compression_level=compression_level, type_hints=type_hints)
+    write_dataframe(df, bcsv_filename, compression_level=compression_level, type_hints=type_hints,
+                    creation_time=creation_time)

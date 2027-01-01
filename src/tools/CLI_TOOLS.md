@@ -166,6 +166,7 @@ csv2bcsv --benchmark data.csv output.bcsv             # Measure throughput
 | `--block-size N` | Block size in KB | `8192` |
 | `--metadata KEY=VALUE` | Add a text to the metadata in the file header; repeatable | |
 | `--metadata-json KEY=JSON` | The same for JSON text, which is stored unchecked | |
+| `--creation-time N` | Creation time in the header, seconds since 1970, 0 = unknown | now |
 | `-f, --overwrite` | Overwrite an existing output file | |
 | `-v, --verbose` | Verbose output | |
 | `--benchmark` | Print timing stats to stderr | |
@@ -392,6 +393,7 @@ bcsvConvert --salvage damaged.bcsv rest.bcsv                     # The rows befo
 | `--file-codec NAME` | `packet_lz4_batch`, `packet_zstd_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | as in the input |
 | `--compression-level N` | 1-9 | as in the input; 6 if the input is not compressed or changes between LZ4 and zstd |
 | `--block-size KB` | Packet size | as in the input |
+| `--creation-time N` | Creation time in the header, seconds since 1970, 0 = unknown | as in the input |
 | `--metadata KEY=VALUE` | Set a text in the header metadata (repeatable) | |
 | `--metadata-json KEY=JSON` | The same for JSON text, stored unchecked | |
 | `--footer-metadata KEY=VALUE`, `--footer-metadata-json KEY=JSON` | The same for the footer | |

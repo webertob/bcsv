@@ -336,6 +336,26 @@ namespace BCSV.Tests
         }
 
         [Test]
+        public void ConvertWithCreationTimeZeroGivesEqualBytes()
+        {
+            string input = Source(), first = TmpFile("a.bcsv"), second = TmpFile("b.bcsv");
+            BcsvFile.Convert(input, first, new BcsvConvertOptions { CreationTime = 0 });
+            BcsvFile.Convert(input, second, new BcsvConvertOptions { CreationTime = 0 });
+            CollectionAssert.AreEqual(File.ReadAllBytes(first), File.ReadAllBytes(second));
+            using (var reader = new BcsvReader())
+            {
+                reader.Open(first);
+                Assert.AreEqual(0L, reader.CreationTime);
+            }
+
+            using var layout = IdText();
+            var columns = new Dictionary<int, Array> { [0] = new[] { 1, 2 }, [1] = new[] { "a", "b" } };
+            BcsvColumns.WriteColumns(first, layout, columns, 2, overwrite: true, creationTime: 0);
+            BcsvColumns.WriteColumns(second, layout, columns, 2, overwrite: true, creationTime: 0);
+            CollectionAssert.AreEqual(File.ReadAllBytes(first), File.ReadAllBytes(second));
+        }
+
+        [Test]
         public void ConvertTo16WithOtherCodecs()
         {
             string input = Source("delta");

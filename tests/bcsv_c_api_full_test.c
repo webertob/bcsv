@@ -2508,10 +2508,28 @@ static void test_convert_file(void) {
     free(a);
     free(b);
 
-    /* Refused: nothing is written, the report keeps its values */
+    /* creation_time replaces that of the input, 0 = unknown: then equal data gives equal bytes */
     bcsv_convert_options_t options;
     memset(&options, 0, sizeof(options));
     options.struct_size = sizeof(options);
+    options.overwrite = true;
+    const uint64_t unknown = 0;
+    options.creation_time = &unknown;
+    TEST_ASSERT(bcsv_convert_file(in, out, &options, &report) && has_change(&report, "creation time: 1234 -> 0"), "creation time 0");
+    a = load_file(out, &out_size);
+    TEST_ASSERT(bcsv_convert_file(in, out, &options, NULL), "again");
+    size_t again_size = 0;
+    b = load_file(out, &again_size);
+    TEST_ASSERT(a && b && again_size == out_size && memcmp(a, b, out_size) == 0, "identical bytes");
+    free(a);
+    free(b);
+    TEST_ASSERT(bcsv_convert_file(in, out, NULL, NULL) == false, "without options the output exists");
+    options.overwrite = false;
+    options.creation_time = NULL;
+    remove(out);
+    TEST_ASSERT(bcsv_convert_file(in, out, &options, NULL), "NULL: that of the input");
+
+    /* Refused: nothing is written, the report keeps its values */
     report.rows = 99;
     FAILS(bcsv_convert_file(in, out, NULL, &report), "exists", "an existing output is refused");
     TEST_ASSERT_EQ_INT(count_v16_rows(out, NULL), 40, "and unchanged");

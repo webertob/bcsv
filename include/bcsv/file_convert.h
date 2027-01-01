@@ -42,6 +42,7 @@ namespace bcsv {
         /// an interrupted recording, see convertFile().
         bool                    salvage = false;
         bool                    overwrite = false;                  ///< replace an existing output file
+        std::optional<uint64_t> creation_time{};                    ///< seconds since 1970, 0 = unknown; empty: as in the input
     };
 
     struct ConvertReport {
@@ -58,7 +59,8 @@ namespace bcsv {
      * byte of a copy, every value after recoding. Only then it gets its name; after an error neither
      * the output nor a temporary file is left, and an existing output is unchanged.
      *
-     * The creation time stays. Without options a file of this version gives identical bytes.
+     * The creation time stays unless creation_time is given. Without options a file of this version gives
+     * identical bytes.
      *
      * An interrupted recording simply ends: it has no footer, may end in the middle of a packet or row, and
      * zero bytes may follow. It is converted without an error: all complete rows, and `changes` has the

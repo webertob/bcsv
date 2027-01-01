@@ -130,6 +130,30 @@ public class BcsvConvertTests : IDisposable
     }
 
     [Fact]
+    public void CreationTime_ZeroGivesEqualBytes()
+    {
+        var input = Source();
+        string first = TmpFile("a.bcsv"), second = TmpFile("b.bcsv");
+        BcsvFile.Convert(input, first, new BcsvConvertOptions { CreationTime = 0 });
+        BcsvFile.Convert(input, second, new BcsvConvertOptions { CreationTime = 0 });
+        Assert.Equal(File.ReadAllBytes(first), File.ReadAllBytes(second));
+        using (var reader = new BcsvReader())
+        {
+            reader.Open(first);
+            Assert.Equal(0, reader.CreationTime);
+        }
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            BcsvFile.Convert(input, second, new BcsvConvertOptions { CreationTime = -1, Overwrite = true }));
+
+        using var layout = new BcsvLayout();
+        layout.AddColumn("id", ColumnType.Int32);
+        var columns = new Dictionary<int, Array> { [0] = new[] { 1, 2, 3 } };
+        BcsvColumns.WriteColumns(first, layout, columns, 3, overwrite: true, creationTime: 0);
+        BcsvColumns.WriteColumns(second, layout, columns, 3, overwrite: true, creationTime: 0);
+        Assert.Equal(File.ReadAllBytes(first), File.ReadAllBytes(second));
+    }
+
+    [Fact]
     public void To15_LosesNothingWithoutAnOption()
     {
         var input = Source();

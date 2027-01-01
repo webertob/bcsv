@@ -1000,6 +1000,7 @@ def parquet_to_bcsv(
     null_policy: str = "reject",
     source_hash: bool = True,
     metadata: Optional[Dict[str, Any]] = None,
+    creation_time: Optional[int] = None,
 ) -> dict:
     """Convert a Parquet file to BCSV with streaming batches.
 
@@ -1036,6 +1037,9 @@ def parquet_to_bcsv(
             them.  File name, converter, null policy and the nullability of each
             column are recorded in any case, and the number of filled nulls in
             the footer, which stream codecs do not have.
+        creation_time: Seconds since 1970 for the header, 0 = unknown; None:
+            now.  With 0 and source_hash=False, equal data from a file of the
+            same name gives equal bytes (with one release of bcsv).
 
     Returns:
         dict with ``rows``, ``elapsed_s`` and ``nulls_filled``.
@@ -1108,6 +1112,7 @@ def parquet_to_bcsv(
             block_size_kb=packet_size_kb,
             flags=flags,
             metadata={**header, **metadata},
+            creation_time=creation_time,
         )
         for batch in pf.iter_batches(batch_size=chunk_size):
             flat = flatten_batch(batch, flat_schema, flat_arrow_schema)
@@ -1373,6 +1378,11 @@ def parquet2bcsv_cli() -> None:
         help="Do not store the file-level key/value metadata of the source",
     )
     parser.add_argument(
+        "--creation-time",
+        type=int,
+        help="Creation time in the header, seconds since 1970, 0 = unknown (default: now)",
+    )
+    parser.add_argument(
         "--no-source-hash",
         action="store_true",
         help="Do not record the SHA-256 of the input (faster on large inputs)",
@@ -1396,6 +1406,8 @@ def parquet2bcsv_cli() -> None:
     )
 
     args = parser.parse_args()
+    if args.creation_time is not None and args.creation_time < 0:
+        parser.error("--creation-time must be 0 or more")
     output = args.output or f"{args.input}.bcsv"
 
     try:
@@ -1414,6 +1426,7 @@ def parquet2bcsv_cli() -> None:
             null_policy=args.null_policy,
             source_hash=not args.no_source_hash,
             metadata={} if args.no_metadata else None,
+            creation_time=args.creation_time,
         )
     except (ValueError, FileExistsError, FileNotFoundError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

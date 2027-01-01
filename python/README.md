@@ -180,6 +180,7 @@ parquet2bcsv input.parquet -o output.bcsv
 #   --null-policy {reject,nan,zero}       Parquet nulls (default: reject)
 #   --no-metadata                         do not store the key/value metadata of the source
 #   --no-source-hash                      do not record the source's SHA-256 (saves reading it twice)
+#   --creation-time N                     header time in seconds since 1970, 0 = unknown (default: now)
 #   -f/--force                            overwrite an existing output
 
 # BCSV → Parquet
@@ -415,7 +416,8 @@ with pybcsv.Reader() as reader:
   of newer releases. If the columns differ, `metadata_columns=` names the source column of each column of the
   writer, or `None`: `metadata_columns=["speed", None, 0]`. Pairs in `metadata=` and `column_metadata=` are
   set on top of the copy.
-- `write_columns()`, `write_dataframe()`, `write_polars()` and `write_from_arrow()` take `metadata=` for the header.
+- `write_columns()`, `write_dataframe()`, `write_polars()` and `write_from_arrow()` take `metadata=` for the header
+  and, like `parquet_to_bcsv()` and `from_csv()`, `creation_time=`.
   Column attributes go in there as `"bcsv.col.<index>.<attribute>"`.
 
 ### Converting files
@@ -429,7 +431,8 @@ pybcsv.convert_file(src, dst, *, to="1.6", row_codec=None, file_codec=None,
                     compression_level=None, block_size_kb=None,  # None: as in the input
                     metadata=None, footer_metadata=None,         # replace those of the input
                     drop_metadata=False, widen_small_floats=False,   # only for to="1.5"
-                    salvage=False, overwrite=False) -> {"rows": int, "packets_copied": bool, "changes": list[str]}
+                    salvage=False, overwrite=False,
+                    creation_time=None) -> {"rows": int, "packets_copied": bool, "changes": list[str]}
 ```
 
 - Row codecs: `flat`, `zoh`, `delta`, `delta_sparse`. File codecs: `stream`, `stream_lz4`, `packet`, `packet_lz4`,
@@ -589,7 +592,8 @@ pybcsv.write_dataframe(df, filename,
                        type_hints=None,          # dict[str, ColumnType]
                        strict=False,             # True == nan_policy="raise"
                        nan_policy="preserve",    # "preserve" | "coerce" | "raise"
-                       metadata=None)            # pairs for the file header (1.6)
+                       metadata=None,            # pairs for the file header (1.6)
+                       creation_time=None)       # as Writer.open(): 0 = unknown, None = now (1.6)
 pybcsv.read_dataframe(filename, columns=None,
                       optimize_dtypes=True)      # -> pd.DataFrame
 #   columns: names to read, in the order you want them. A name the file does not
@@ -602,14 +606,14 @@ pybcsv.read_to_arrow(filename, columns=None, chunk_size=0, *, dictionary=False) 
 #   dictionary=True: string columns as Arrow dictionary arrays (1.6). Saves memory if values repeat.
 
 # CSV conversion (requires pandas)
-pybcsv.from_csv(csv_file, bcsv_file, compression_level=6, type_hints=None)
+pybcsv.from_csv(csv_file, bcsv_file, compression_level=6, type_hints=None, creation_time=None)
 pybcsv.to_csv(bcsv_file, csv_file)
 
 # Columnar I/O (numpy arrays)
 pybcsv.read_columns(filename) -> dict[str, np.ndarray | list[str]]
 pybcsv.write_columns(filename, columns, col_order, col_types,
                      row_codec="delta", compression_level=6,
-                     flags=FileFlags.BATCH_COMPRESS, *, metadata=None)
+                     flags=FileFlags.BATCH_COMPRESS, *, metadata=None, creation_time=None)
 # Type utilities
 pybcsv.type_to_string(column_type) -> str
 ```

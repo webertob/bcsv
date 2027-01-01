@@ -109,11 +109,11 @@ namespace BCSV
             }
         }
 
-        /// <summary>Write column arrays to a BCSV file.</summary>
+        /// <summary>Write column arrays to a BCSV file. creationTime as for SetCreationTime; null: now.</summary>
         public static void WriteColumns(string filename, BcsvLayout layout,
             IDictionary<int, Array> columns, int rowCount,
             string rowCodec = "delta", int compression = BcsvDefaults.CompressionLevel,
-            FileFlags flags = FileFlags.BatchCompress, bool overwrite = false)
+            FileFlags flags = FileFlags.BatchCompress, bool overwrite = false, long? creationTime = null)
         {
             int numCols = layout.ColumnCount;
             var types = new ColumnType[numCols];
@@ -125,6 +125,7 @@ namespace BCSV
             }
 
             using var writer = new BcsvWriter(layout, rowCodec);
+            if (creationTime is long time) writer.SetCreationTime(time);
             writer.Open(filename, overwrite: overwrite, compression: compression, flags: flags);
 
             var gcHandles = new GCHandle[numCols];

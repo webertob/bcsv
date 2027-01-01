@@ -508,7 +508,7 @@ Struct read_sized_struct(const Struct* from) {
     return known;
 }
 // A field that is added later must not lie in what is padding for callers of today.
-static_assert(offsetof(bcsv_convert_options_t, overwrite) + sizeof(bool) == sizeof(bcsv_convert_options_t));
+static_assert(offsetof(bcsv_convert_options_t, creation_time) + sizeof(const uint64_t*) == sizeof(bcsv_convert_options_t));
 
 bcsv::ConvertOptions convert_options(const bcsv_convert_options_t& from) {
     if (from.target != BCSV_FORMAT_1_6 && from.target != BCSV_FORMAT_1_5) throw std::invalid_argument("Invalid target");
@@ -524,6 +524,7 @@ bcsv::ConvertOptions convert_options(const bcsv_convert_options_t& from) {
     to.widen_small_floats = from.widen_small_floats;
     to.salvage            = from.salvage;
     to.overwrite          = from.overwrite;
+    if (from.creation_time) to.creation_time = *from.creation_time;
     return to;
 }
 

@@ -379,6 +379,7 @@ def write_columns(
     flags: FileFlags = FileFlags.BATCH_COMPRESS,
     *,
     metadata: dict[str, Any] | None = None,
+    creation_time: int | None = None,
 ) -> None:
     """Write a dict of numpy arrays/lists to a BCSV file"""
 
@@ -404,6 +405,7 @@ def write_from_arrow(
     null_policy: str | None = None,
     *,
     metadata: dict[str, Any] | None = None,
+    creation_time: int | None = None,
 ) -> None:
     """
     Write a pyarrow Table/RecordBatch to a BCSV file.
@@ -426,6 +428,7 @@ def convert_file(
     widen_small_floats: bool = False,
     salvage: bool = False,
     overwrite: bool = False,
+    creation_time: int | None = None,
 ) -> dict[str, Any]:
     """
     Write a BCSV file of any readable version again, as a file of 1.6 or, with to="1.5", as one that

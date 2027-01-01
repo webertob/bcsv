@@ -1514,6 +1514,19 @@ class TestMetadata:
         assert "--metadata" in r.stderr
         assert list(tmp_path.iterdir()) == [csv_path]
 
+    def test_creation_time_0_gives_equal_bytes(self, tools, source, tmp_path):
+        outputs = [tmp_path / "a.bcsv", tmp_path / "b.bcsv"]
+        commands = [["csv2bcsv", "--creation-time", "0", tmp_path / "m.csv"],
+                    ["bcsvConvert", "--creation-time", "0", "--overwrite", source]]
+        for tool, *args in commands:
+            for out in outputs:
+                run_tool(tools[tool], *args, out)
+                assert validate_json(tools, out)["creation_time"] == 0
+            assert outputs[0].read_bytes() == outputs[1].read_bytes()
+            outputs[0].unlink()     # csv2bcsv does not replace it
+            outputs[1].unlink()
+            assert run_tool(tools[tool], *[a if a != "0" else "-1" for a in args], outputs[0], check=False).returncode == 2
+
     def test_header_shows_version_and_sections(self, tools, source):
         out = run_tool(tools["bcsvHeader"], "-v", source).stdout
         assert "(magic BCS1)" in out

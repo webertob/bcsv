@@ -196,6 +196,84 @@ def test_creation_time(tmp_path, time):
         assert f.read() == first
 
 
+def _write_columns(path, **kwargs):
+    pybcsv.write_columns(str(path), {'i': np.arange(100)}, ['i'], [CT.INT64], **kwargs)
+
+
+def _write_from_arrow(path, **kwargs):
+    pa = pytest.importorskip('pyarrow')
+    pybcsv.write_from_arrow(pa.table({'i': [1, 2]}), str(path), **kwargs)
+
+
+def _write_dataframe(path, **kwargs):
+    pd = pytest.importorskip('pandas')
+    pybcsv.write_dataframe(pd.DataFrame({'i': [1, 2]}), path, **kwargs)
+
+
+def _write_polars(path, **kwargs):
+    pl = pytest.importorskip('polars')
+    pytest.importorskip('pyarrow')
+    pybcsv.write_polars(pl.DataFrame({'i': [1, 2]}), path, **kwargs)
+
+
+def _from_csv(path, **kwargs):
+    pytest.importorskip('pandas')
+    source = path.parent.parent / 'x.csv'
+    source.write_text('i\n1\n2\n')
+    pybcsv.from_csv(source, path, **kwargs)
+
+
+def _parquet(path):
+    pa = pytest.importorskip('pyarrow')
+    source = path.parent.parent / 'x.parquet'
+    if not source.exists():
+        pytest.importorskip('pyarrow.parquet').write_table(pa.table({'i': [1, 2]}), source)
+    return str(source)
+
+
+def _parquet_to_bcsv(path, **kwargs):
+    pybcsv.parquet_to_bcsv(_parquet(path), str(path), **kwargs)
+
+
+def _parquet2bcsv(path, creation_time):
+    source = _parquet(path)
+    from pybcsv.parquet_utils import parquet2bcsv_cli
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr('sys.argv', ['parquet2bcsv', source, '-o', str(path), '--creation-time', str(creation_time)])
+        parquet2bcsv_cli()
+
+
+@pytest.mark.parametrize('write_file', [_write_columns, _write_from_arrow, _write_dataframe, _write_polars,
+                                        _from_csv, _parquet_to_bcsv, _parquet2bcsv])
+def test_creation_time_0_gives_equal_bytes(tmp_path, write_file):
+    paths = [tmp_path / folder / 'x.bcsv' for folder in 'ab']
+    for path in paths:
+        path.parent.mkdir()
+        write_file(path, creation_time=0)
+        assert reader(path).creation_time() == 0
+    assert paths[0].read_bytes() == paths[1].read_bytes()
+
+
+def test_parquet2bcsv_refuses_a_negative_creation_time(tmp_path):
+    (tmp_path / 'a').mkdir()
+    with pytest.raises(SystemExit) as e:
+        _parquet2bcsv(tmp_path / 'a' / 'x.bcsv', creation_time=-1)
+    assert e.value.code == 2 and not (tmp_path / 'a' / 'x.bcsv').exists()
+
+
+def test_convert_creation_time(tmp_path):
+    sources = [write(tmp_path / f'{time}.bcsv', creation_time=time) for time in (1, 2)]
+    outputs = [str(tmp_path / f'out{i}.bcsv') for i in (0, 1)]
+    for source, output in zip(sources, outputs):
+        report = pybcsv.convert_file(source, output, creation_time=0)
+        assert report['changes'][0].startswith('creation time: ') and reader(output).creation_time() == 0
+    with open(outputs[0], 'rb') as a, open(outputs[1], 'rb') as b:
+        assert a.read() == b.read()
+    pybcsv.convert_file(outputs[0], sources[0], creation_time=7, overwrite=True)
+    pybcsv.convert_file(sources[0], outputs[0], overwrite=True)                   # None: that of the input
+    assert reader(outputs[0]).creation_time() == 7
+
+
 # ── Copying metadata ─────────────────────────────────────────────────
 
 def xxh(data, bits):

@@ -797,6 +797,7 @@ namespace BCSV
             public BcsvFormat target;
             public int compression_level, block_size_kb;
             public byte drop_metadata, widen_small_floats, salvage, overwrite;
+            public IntPtr creation_time;   // const uint64_t*
         }
 
         [StructLayout(LayoutKind.Sequential)]

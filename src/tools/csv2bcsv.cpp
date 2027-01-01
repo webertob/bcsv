@@ -78,6 +78,7 @@ struct Config {
     size_t compression_level = bcsv::DEFAULT_COMPRESSION_LEVEL;
     size_t block_size_kb     = bcsv::DEFAULT_PACKET_SIZE_KB;
 
+    std::optional<uint64_t>  creation_time;                 // --creation-time; empty: now
     std::vector<std::string> metadata_text, metadata_json;  // --metadata, --metadata-json
     bcsv::Metadata metadata;  // of both, for the file header
 };
@@ -480,6 +481,7 @@ static WriteResult writePass(const Config& config, std::vector<ColumnPlan>& plan
     bool write_ok = true;
     auto write_rows = [&](auto& writer) {
         writer.setMetadata(config.metadata);
+        if (config.creation_time) writer.setCreationTime(*config.creation_time);
         if (!writer.open(tmp_path.string(), /*overwrite=*/true,
                          codec_settings.comp_level, config.block_size_kb,
                          codec_settings.flags)) {
@@ -627,6 +629,8 @@ int main(int argc, char* argv[]) {
     app.add_option("--metadata-json", config.metadata_json,
                    "The same for a value that is JSON text; it is stored unchecked")
         ->type_name("KEY=JSON")->allow_extra_args(false);
+    app.add_option("--creation-time", config.creation_time,
+                   "Creation time in the header, seconds since 1970, 0 = unknown (default: now)");
     bcsv_cli::addCodecOptions(app, config.row_codec, config.file_codec,
                               config.compression_level, config.block_size_kb);
     app.add_option("INPUT_FILE", config.input_file, "Input CSV file path")

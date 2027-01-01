@@ -596,6 +596,7 @@ typedef struct {
     bool                  widen_small_floats;  // only for 1.5: store FLOAT16 and FLOAT8 columns as FLOAT instead of failing
     bool                  salvage;             // convert the rows before the first damage instead of failing
     bool                  overwrite;           // replace an existing output file
+    const uint64_t*       creation_time;       // seconds since 1970, 0 = unknown; NULL: as in the input
 } bcsv_convert_options_t;
 
 typedef struct {

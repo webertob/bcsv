@@ -365,8 +365,10 @@ namespace bcsv {
                             packetSize != oldPacketSize || widen;
         report.packets_copied = !recode;
         const TemporaryFile result(out);
+        const uint64_t created = options.creation_time.value_or(source.header.getCreationTime());
         const auto copyFrom = [&](StoredFile& file) {
             FileHeader header = file.header;
+            header.setCreationTime(created);
             header.setMetadata(headerMetadata);
             if (rowCodec == RowCodecId::DELTA002) header.clearFlag(FileFlags::ZERO_ORDER_HOLD);   // 1.5 allows both
             copyPackets(file, std::move(header), footerSection, options.target, result.path);
@@ -412,7 +414,7 @@ namespace bcsv {
             if (!isStream(fileCodec)) flags = flags | (source.header.getFlags() & FileFlags::NO_FILE_INDEX);
             RowHash written(layout), stored(layout);
             visitWriter(layout, rowCodec, [&](auto& writer) {
-                writer.setCreationTime(source.header.getCreationTime());
+                writer.setCreationTime(created);
                 writer.setMetadata(headerMetadata);
                 writer.setFooterMetadata(footerMetadata);
                 const size_t kb = packetSize == 0 ? DEFAULT_PACKET_SIZE_KB : (size_t{packetSize} + 1023) / 1024;
@@ -444,6 +446,7 @@ namespace bcsv {
                 if (from != to) report.changes.push_back(text.str());
             };
             compare("file version", source.header.versionString(), file.header.versionString());
+            compare("creation time", source.header.getCreationTime(), file.header.getCreationTime());
             compare("row codec", toString(oldRowCodec), toString(file.rowCodec()));
             compare("file codec", toString(oldFileCodec), toString(file.fileCodec()));
             compare("compression level", oldLevel, int{file.header.getCompressionLevel()});

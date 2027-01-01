@@ -385,6 +385,21 @@ TEST_F(FileConvert, ReplacesMetadata) {
     expectRefused({.file_codec = "stream"}, "A stream file has no footer");
 }
 
+/// Equal data and creation_time give equal bytes: copied and encoded again, as 1.6 and as 1.5.
+TEST_F(FileConvert, CreationTime) {
+    const fs::path other = dir_.path() / "other.bcsv";
+    write(in_, {.created = 1});
+    write(other, {.created = 2});
+    for (ConvertOptions options : {ConvertOptions{}, ConvertOptions{.row_codec = "flat"}, ConvertOptions{.target = FormatTarget::V1_5}}) {
+        options.overwrite = true;
+        options.creation_time = 0;
+        EXPECT_TRUE(reports(convertFile(in_, out_, options), "creation time: 1 -> 0"));
+        convertFile(other, back_, options);
+        EXPECT_EQ(readFile(out_), readFile(back_));
+        EXPECT_EQ(Facts(out_).header.getCreationTime(), 0u);
+    }
+}
+
 // ── 1.5 ─────────────────────────────────────────────────────────────────────
 
 TEST_F(FileConvert, To1_5FromEveryCodec) {

@@ -33,6 +33,8 @@ public sealed class BcsvConvertOptions
     public bool Salvage { get; set; }
     /// <summary>Replace an existing output file.</summary>
     public bool Overwrite { get; set; }
+    /// <summary>Seconds since 1970 for the header, 0 = unknown; null: as in the input.</summary>
+    public long? CreationTime { get; set; }
 }
 
 /// <summary>What <see cref="BcsvFile.Convert"/> did.</summary>
@@ -76,6 +78,7 @@ public static class BcsvFile
         if (input == null) throw new ArgumentNullException(nameof(input));
         if (output == null) throw new ArgumentNullException(nameof(output));
         options ??= new BcsvConvertOptions();
+        if (options.CreationTime < 0) throw new ArgumentOutOfRangeException(nameof(options), "CreationTime is negative");
 
         var native = new NativeMethods.ConvertOptions
         {
@@ -96,6 +99,11 @@ public static class BcsvFile
         {
             native.row_codec = Marshal.StringToCoTaskMemUTF8(options.RowCodec);
             native.file_codec = Marshal.StringToCoTaskMemUTF8(options.FileCodec);
+            if (options.CreationTime is long time)
+            {
+                native.creation_time = Marshal.AllocCoTaskMem(sizeof(long));
+                Marshal.WriteInt64(native.creation_time, time);
+            }
             if (options.HeaderMetadata != null) native.header_metadata = options.HeaderMetadata.ToNative();
             if (options.FooterMetadata != null) native.footer_metadata = options.FooterMetadata.ToNative();
 
@@ -112,6 +120,7 @@ public static class BcsvFile
         {
             Marshal.FreeCoTaskMem(native.row_codec);
             Marshal.FreeCoTaskMem(native.file_codec);
+            Marshal.FreeCoTaskMem(native.creation_time);
             if (native.header_metadata != 0) NativeMethods.bcsv_metadata_destroy(native.header_metadata);
             if (native.footer_metadata != 0) NativeMethods.bcsv_metadata_destroy(native.footer_metadata);
         }

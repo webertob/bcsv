@@ -57,6 +57,7 @@ def write_dataframe(
     strict: bool = False,
     nan_policy: str = "preserve",
     metadata: Optional[Dict[str, Any]] = None,
+    creation_time: Optional[int] = None,
 ) -> None: ...
 def read_dataframe(
     filename: str,
@@ -69,6 +70,7 @@ def from_csv(
     bcsv_filename: str,
     compression_level: int = 6,
     type_hints: Optional[Dict[str, ColumnType]] = None,
+    creation_time: Optional[int] = None,
     **csv_kwargs: object,
 ) -> None: ...
 def parquet_to_bcsv(
@@ -86,6 +88,7 @@ def parquet_to_bcsv(
     null_policy: str = "reject",
     source_hash: bool = True,
     metadata: Optional[Dict[str, Any]] = None,
+    creation_time: Optional[int] = None,
 ) -> Dict[str, Any]: ...
 def bcsv_to_parquet(
     input_path: str,
@@ -114,6 +117,7 @@ def write_polars(
     row_codec: str = "delta",
     compression_level: int = 6,
     metadata: Optional[Dict[str, Any]] = None,
+    creation_time: Optional[int] = None,
 ) -> None: ...
 def iter_arrow_batches(
     reader: ReaderDirectAccess,
