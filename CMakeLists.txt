@@ -169,6 +169,15 @@ if(BCSV_ENABLE_BATCH_CODEC)
     target_compile_definitions(bcsv INTERFACE BCSV_HAS_BATCH_CODEC=1)
 endif()
 
+# AsyncWriter (1.6.1, ADR-0017): a Writer whose back end runs on a worker thread.
+# Off for bare-metal targets without <thread>; Writer itself never uses it.
+option(BCSV_ENABLE_ASYNC_WRITER "Enable bcsv::AsyncWriter (requires threading)" ON)
+if(BCSV_ENABLE_ASYNC_WRITER)
+    find_package(Threads REQUIRED)
+    target_link_libraries(bcsv INTERFACE Threads::Threads)
+    target_compile_definitions(bcsv INTERFACE BCSV_HAS_ASYNC_WRITER=1)
+endif()
+
 # zstd for the batch codec: always the bundled copy (docs/adr/0013). Hidden
 # symbols, because the process may contain another zstd (PyArrow brings one).
 include(CMakeDependentOption)
