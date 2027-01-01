@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <fstream>
 #include <filesystem>
+#include <stdexcept>
 #include <string>
 #include <vector>
 #include "layout.h"
@@ -91,6 +92,17 @@ namespace bcsv {
         bool                    readNext();
         const RowType&          row() const                 { return row_; }
         size_t                  rowPos() const              { return row_pos_; } // sequential: rows consumed (1 after first row); direct: 0-based index of last read()
+
+        /// Column-projected decode for the delta row codec (ADR-0018, 1.6.1):
+        /// decode only the columns flagged true in `wanted` (layout order) on
+        /// subsequent readNext() calls; the others keep stale values in row().
+        /// Call after open() and before the first readNext(); the mask is fixed
+        /// for the stream, and an empty mask decodes every column. Other row
+        /// codecs (flat, zoh, delta_sparse) ignore it and decode every column;
+        /// ReaderDirectAccess::read() decodes every column as well. Throws
+        /// std::logic_error if the file is not open or reading has started, and
+        /// std::invalid_argument if the mask size differs from the column count.
+        void                    setDecodeMask(const std::vector<bool>& wanted);
         
     protected:
         bool                    openFile(const FilePath& filepath);   // open() that keeps the packet index

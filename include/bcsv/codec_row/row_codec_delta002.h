@@ -122,6 +122,9 @@ public:
         , cols_double_(other.cols_double_)
         , str_offsets_(other.str_offsets_)
         , rows_seen_(other.rows_seen_)
+        , skip_data_(other.skip_data_)
+        , skip_strg_(other.skip_strg_)
+        , masked_(other.masked_)
     {}
 
     RowCodecDelta002& operator=(const RowCodecDelta002& other) {
@@ -147,6 +150,9 @@ public:
             cols_double_  = other.cols_double_;
             str_offsets_  = other.str_offsets_;
             rows_seen_    = other.rows_seen_;
+            skip_data_    = other.skip_data_;
+            skip_strg_    = other.skip_strg_;
+            masked_       = other.masked_;
             guard_ = std::move(newGuard);
         }
         return *this;
@@ -172,6 +178,14 @@ public:
     /// An instance encodes or decodes; call reset() before changing direction.
     void deserialize(
         std::span<const std::byte> buffer, RowType& row);
+
+    /// Column-projected decode (ADR-0018, 1.6.1): decode only the columns
+    /// flagged true in `wanted` (layout order); the others are skipped by their
+    /// length code and keep stale values in the row. Call before the first
+    /// deserialize() of a stream and leave fixed; empty = decode every column.
+    /// BOOL columns always decode. Throws std::invalid_argument if wanted.size()
+    /// differs from the column count.
+    void setDecodeMask(const std::vector<bool>& wanted);
 
 private:
     LayoutGuard guard_;
@@ -210,6 +224,12 @@ private:
     std::vector<uint32_t> str_offsets_;
 
     size_t rows_seen_{0};                    ///< 0=first row, >=2 means FoC valid
+
+    // Column decode mask (setDecodeMask): skip flag per data byte offset (only
+    // a column's first byte is consulted) and per string column; false = all.
+    std::vector<uint8_t> skip_data_;
+    std::vector<uint8_t> skip_strg_;
+    bool                 masked_{false};
 
     /// Invoke fn.template operator()<T>(cols_T) for each scalar ColumnType.
     template<typename Fn>
@@ -345,6 +365,8 @@ public:
         : layout_(other.layout_)
         , row_header_(other.row_header_)
         , rows_seen_(other.rows_seen_)
+        , skip_col_(other.skip_col_)
+        , masked_(other.masked_)
     {
         detail::assignElements(prev_data_, other.prev_data_);
         detail::assignElements(grad_data_, other.grad_data_);
@@ -353,6 +375,8 @@ public:
         : layout_(other.layout_)
         , row_header_(other.row_header_)
         , rows_seen_(other.rows_seen_)
+        , skip_col_(std::move(other.skip_col_))
+        , masked_(other.masked_)
     {
         detail::assignElements(prev_data_, std::move(other.prev_data_));
         detail::assignElements(grad_data_, std::move(other.grad_data_));
@@ -375,6 +399,10 @@ public:
     void deserialize(
         std::span<const std::byte> buffer, RowType& row);
 
+    /// Column-projected decode (ADR-0018, 1.6.1): see the dynamic codec. The
+    /// mask is per layout column; BOOL columns always decode.
+    void setDecodeMask(const std::vector<bool>& wanted);
+
 private:
     const LayoutType* layout_{nullptr};
     mutable Bitset<TOTAL_HEADER_BITS> row_header_;
@@ -384,6 +412,10 @@ private:
     TupleType grad_data_{};
 
     size_t rows_seen_{0};
+
+    // Column decode mask (setDecodeMask): 1 = skip column, per layout column.
+    std::vector<uint8_t> skip_col_;
+    bool                 masked_{false};
 
     // ── forEachScalarType (fold-expression dispatch) ─────────────────────
 

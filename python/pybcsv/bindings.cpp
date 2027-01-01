@@ -2428,6 +2428,16 @@ NB_MODULE(_bcsv, m) {
         }
         const size_t out_cols = col_indices.size();
 
+        // Column-projected decode (ADR-0018, 1.6.1): with a column selection,
+        // decode only the selected columns where the row codec supports it
+        // (delta / Delta002). Other row codecs decode every column and give
+        // the same output; the packet is still read and decompressed whole.
+        if (columns.has_value() && out_cols > 0) {
+            std::vector<bool> wanted(num_cols, false);
+            for (size_t idx : col_indices) wanted[idx] = true;
+            reader.setDecodeMask(wanted);
+        }
+
         auto finish = [&](nb::object table) {
             for (size_t c = 0; dictionary && c < out_cols; ++c) {
                 if (col_types[c] == bcsv::ColumnType::STRING)
