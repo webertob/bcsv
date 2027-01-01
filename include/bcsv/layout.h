@@ -400,7 +400,15 @@ namespace bcsv {
         size_t                          columnIndex(const std::string& name) const      { return data_->columnIndex(name); }
                                         // Zero columns: checkRange() always throws, so the data_ access would be
                                         // unreachable (MSVC C4702 at /W4 /WX). Split at compile time, same message.
-        const std::string&              columnName(size_t index) const                  { if constexpr (sizeof...(ColumnTypes) == 0) { (void)index; throw std::out_of_range("LayoutStatic::Column index out of range"); } else { checkRange(index); return data_->columnName(index); } }
+        const std::string&              columnName(size_t index) const {
+            if constexpr (sizeof...(ColumnTypes) == 0) {
+                (void)index;
+                throw std::out_of_range("LayoutStatic::Column index out of range");
+            } else {
+                checkRange(index);
+                return data_->columnName(index);
+            }
+        }
                                         template<size_t Index>
         static constexpr ColumnType     columnType()                                    { return COLUMN_TYPES[Index]; }          // compile-time version
 
