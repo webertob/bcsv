@@ -681,7 +681,8 @@ The same for bcsvSampler, bcsvGrep and bcsvSed.
 | Texts | `==`, `!=`, `contains(text, part)`, `starts_with(text, part)`, `ends_with(text, part)`, `glob(text, 'a*b?')` |
 
 - Of integers `/` has no fraction: `7 / 2` is 3, and `7 / 2.0` is 3.5. Arithmetic of integers has 64 bits. What
-  does not fit wraps around in bcsvSampler and bcsvGrep, and is an error in bcsvSed.
+  does not fit wraps around in bcsvSampler and bcsvGrep. bcsvSed is exact from -2^63 to 2^64 - 1, and beyond that it is
+  an error.
 - A number that is compared with a float column is rounded like its values: `gain == 0.1` finds 0.1.
 - A range is `12 < x && x < 13`; `12 < x < 13` is an error.
 - In single quotes each character stands for itself (`'D:\new'`), and `''` for one quote. In double quotes
@@ -853,6 +854,7 @@ bcsvMerge base.bcsv ours.bcsv theirs.bcsv -o merged.bcsv --prefer theirs
 | made the same change | once |
 | changed the same row differently, or one deleted it | conflict |
 | added rows at the same place, also at the end | conflict: their order is unknown |
+| added the same row, next to changes that differ | conflict: it can be one row or two |
 | metadata | key by key, by the same rules |
 | one changed the columns | taken, if the other one changed only metadata; else a conflict |
 

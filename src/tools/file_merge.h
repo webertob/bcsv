@@ -14,11 +14,14 @@
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <initializer_list>
 #include <iterator>
 #include <optional>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -100,11 +103,16 @@ public:
     Side(const std::string& base, const std::string& side, size_t memory) : Side(base, side, rowsInEqualPackets(base, side), memory) {}
     const Change* next() const { return more_ ? &change_ : nullptr; }
     void pop() { more_ = diff_.next(change_, [](const RowBytes&) {}); }
+    Change take() {
+        Change change = std::move(change_);
+        pop();
+        return change;
+    }
     /// For a change that the other side also has something to do with: all of it if it goes on to the end of the file.
     void completeChange() {
         if (change_.open)
-            throw std::runtime_error("from row " + std::to_string(change_.base_row) + " of the base on the files are too different to be merged: they "
-                                     "have no row in common within " + std::to_string(change_.removed.size()) + " rows");
+            throw std::runtime_error("from row " + std::to_string(change_.base_row) + " of the base on the files are too different to be merged: no place "
+                                     "was found within " + std::to_string(change_.removed.size()) + " rows from which on both have the same rows");
         while (change_.goes_on) {
             Change rest;
             diff_.next(rest, [](const RowBytes&) {});
@@ -125,33 +133,52 @@ private:
 };
 
 inline uint64_t endOf(const Change& change) { return change.base_row + change.removed.size(); }
+inline bool onlyChangesRows(const Change& change) { return change.added.size() == change.removed.size(); }
+
+/// Whether changes that touch each other can have added one and the same row: `3 -> 4` on one side, and `4` behind `3` on the other
+/// one. If both only changed rows, and rows are equal there anyway, as labels are, it is no sign of that.
+inline bool mayShareRow(const Change& a, const Change& b) {
+    if (endOf(a) != b.base_row && endOf(b) != a.base_row) return false;
+    bool repeated = false;
+    const auto hashes = [&repeated](std::initializer_list<const std::vector<RowBytes>*> lists) {
+        std::unordered_set<uint64_t> set;
+        for (const auto* rows : lists)
+            for (const RowBytes& row : *rows) repeated |= !set.insert(row.hash).second;
+        return set;
+    };
+    const auto added = hashes({&a.added});
+    hashes({&b.added});
+    hashes({&a.removed, &b.removed});
+    return !(repeated && onlyChangesRows(a) && onlyChangesRows(b)) &&
+           std::any_of(b.added.begin(), b.added.end(), [&added](const RowBytes& row) { return added.contains(row.hash); });
+}
 
 /// Whether both changes cannot be made: they change the same row, or both add rows at the same place, which has no order.
 inline bool collide(const Change& a, const Change& b) {
     if (endOf(a) < b.base_row || endOf(b) < a.base_row) return false;
     if (endOf(a) > b.base_row && endOf(b) > a.base_row) return true;
-    return a.added.size() > a.removed.size() && b.added.size() > b.removed.size();
+    return (a.added.size() > a.removed.size() && b.added.size() > b.removed.size()) || mayShareRow(a, b);
 }
 
 /// The rows that `changes` make of the base rows, which start with row `begin`.
-inline std::vector<RowBytes> applied(const std::vector<RowBytes>& base, uint64_t begin, const std::vector<Change>& changes) {
+inline std::vector<RowBytes> applied(const std::vector<RowBytes>& base, uint64_t begin, std::vector<Change> changes) {
     std::vector<RowBytes> rows;
     uint64_t at = begin;
     const auto copyUntil = [&](uint64_t end) {
         for (; at < end; ++at) rows.push_back(base[static_cast<size_t>(at - begin)]);
     };
-    for (const Change& change : changes) {
+    for (Change& change : changes) {
         copyUntil(change.base_row);
-        rows.insert(rows.end(), change.added.begin(), change.added.end());
+        rows.insert(rows.end(), std::make_move_iterator(change.added.begin()), std::make_move_iterator(change.added.end()));
         at = endOf(change);
     }
     copyUntil(begin + base.size());
     return rows;
 }
 
-inline void addRowConflict(Merge& merge, RowPacker& packer, uint64_t begin, const std::vector<RowBytes>& base,
-                           const std::vector<RowBytes>& ours, const std::vector<RowBytes>& theirs) {
-    const auto pointers = [](const std::vector<RowBytes>& rows) {
+inline void addRowConflict(Merge& merge, RowPacker& packer, uint64_t begin, std::span<const RowBytes> base, std::span<const RowBytes> ours,
+                           std::span<const RowBytes> theirs) {
+    const auto pointers = [](std::span<const RowBytes> rows) {
         std::vector<const RowBytes*> out;
         for (const RowBytes& row : rows) out.push_back(&row);
         return out;
@@ -221,41 +248,40 @@ void mergeRows(Merge& merge, Write&& write, size_t memory = RowDiff::MEMORY) {
         std::vector<Change> mine, other;
         const uint64_t begin = std::min(a->base_row, b->base_row);
         uint64_t end = begin;
-        const auto add = [&end](Side& side, std::vector<Change>& changes) {
+        bool row_by_row = true;   // if rows were only changed, and none inserted or deleted
+        const auto add = [&](Side& side, std::vector<Change>& changes, const std::vector<Change>& others) {
             side.completeChange();
-            changes.push_back(*side.next());
-            end = std::max(end, endOf(changes.back()));
-            side.pop();
+            const Change& change = changes.emplace_back(side.take());
+            row_by_row &= onlyChangesRows(change) && (others.empty() || !mayShareRow(change, others.back()));
+            end = std::max(end, endOf(change));
         };
-        add(ours, mine);
-        add(theirs, other);
+        add(ours, mine, other);
+        add(theirs, other, mine);
         for (bool more = true; more;) {
             more = false;
-            if (ours.next() && (ours.next()->base_row < end || collide(*ours.next(), other.back()))) more = true, add(ours, mine);
-            if (theirs.next() && (theirs.next()->base_row < end || collide(*theirs.next(), mine.back()))) more = true, add(theirs, other);
+            if (ours.next() && (ours.next()->base_row < end || collide(*ours.next(), other.back()))) more = true, add(ours, mine, other);
+            if (theirs.next() && (theirs.next()->base_row < end || collide(*theirs.next(), mine.back()))) more = true, add(theirs, other, mine);
         }
         copyUntil(begin);
         std::vector<RowBytes> rows;
         while (base.position() < end && base.next(row)) rows.push_back(row);
-        const std::vector<RowBytes> as_ours = applied(rows, begin, mine), as_theirs = applied(rows, begin, other);
+        const std::vector<RowBytes> as_ours = applied(rows, begin, std::move(mine)), as_theirs = applied(rows, begin, std::move(other));
 
-        // If rows were only changed, and none inserted or deleted, each is decided for itself, else all are decided together.
-        const auto onlyChanges = [](const std::vector<Change>& changes) {
-            return std::all_of(changes.begin(), changes.end(), [](const Change& change) { return change.removed.size() == change.added.size(); });
-        };
-        const size_t step = onlyChanges(mine) && onlyChanges(other) ? 1 : std::max({rows.size(), as_ours.size(), as_theirs.size(), size_t{1}});
+        // Each row is decided for itself, or all are decided together.
+        const size_t step = row_by_row ? 1 : std::max({rows.size(), as_ours.size(), as_theirs.size(), size_t{1}});
         bool from_ours = false, from_theirs = false;
         for (size_t i = 0; i < std::max({rows.size(), as_ours.size(), as_theirs.size()}); i += step) {
             const auto part = [&](const std::vector<RowBytes>& all) {
-                const auto at = [&](size_t n) { return all.begin() + static_cast<std::ptrdiff_t>(std::min(n, all.size())); };
-                return std::vector<RowBytes>(at(i), at(i + step));
+                const size_t first = std::min(i, all.size());
+                return std::span(all).subspan(first, std::min(step, all.size() - first));
             };
-            const std::vector<RowBytes> before = part(rows), o = part(as_ours), t = part(as_theirs);
-            const bool conflict = o != t && o != before && t != before;
+            const std::span<const RowBytes> before = part(rows), o = part(as_ours), t = part(as_theirs);
+            const bool same = std::ranges::equal(o, t), by_ours = !std::ranges::equal(o, before), by_theirs = !std::ranges::equal(t, before);
+            const bool conflict = !same && by_ours && by_theirs;
             if (conflict) addRowConflict(merge, base.packer(), begin + i, before, o, t);
-            const bool take_theirs = conflict ? merge.prefer == Prefer::THEIRS : o == before && t != before;
+            const bool take_theirs = conflict ? merge.prefer == Prefer::THEIRS : !by_ours && by_theirs;
             for (const RowBytes& r : take_theirs ? t : o) put(r);
-            (take_theirs ? from_theirs : from_ours) |= o != t || o != before;
+            (take_theirs ? from_theirs : from_ours) |= !same || by_ours;
         }
         merge.from_ours += from_ours;
         merge.from_theirs += from_theirs;

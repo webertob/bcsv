@@ -60,14 +60,16 @@ private:
         std::vector<uint64_t> a = part(first_, end_a), b = part(second_, end_b);   // of each row and the run - 1 rows behind it
         Pairs anchors;
         size_t length = 1;
-        bool common = true;   // are there sequences of `run` rows that both lists have? If not there are no longer ones
-        for (size_t run = 1; run <= 64 && !certain_ && common; run *= 2) {
+        size_t common = 1;   // how many sequences of `run` rows both lists have. If none, there are no longer ones
+        for (size_t run = 1; run <= 64 && !certain_ && common > 0; run *= 2) {
             if (run > 1) {
                 doubleRuns(a, run / 2);
                 doubleRuns(b, run / 2);
             }
             const Pairs unique = uniqueInBoth(a, b, run == 1, common), ordered = longestIncreasing(unique);
-            if (2 * ordered.size() < unique.size() || ordered.size() <= anchors.size()) continue;   // chance, or fewer than before
+            const bool keys = run == 1 && 2 * unique.size() >= common;   // rows that have a time or a number are no chance
+            const bool chance = ordered.size() * ordered.size() <= 16 * unique.size();   // of n in random order about 2 * sqrt(n) increase
+            if ((!keys && (chance || 4 * ordered.size() < 3 * unique.size())) || ordered.size() <= anchors.size()) continue;
             anchors = ordered;
             length = run;
             certain_ = anchors.size() >= 32;
@@ -100,8 +102,8 @@ private:
 
     /// Where the hashes are that both lists have once, in the order of the first list.
     /// @param rows    they are those of single rows: notes which of these both lists have
-    /// @param common  set to whether both lists have any of them
-    Pairs uniqueInBoth(const std::vector<uint64_t>& a, const std::vector<uint64_t>& b, bool rows, bool& common) {
+    /// @param common  set to how many of `a` are also in `b`
+    Pairs uniqueInBoth(const std::vector<uint64_t>& a, const std::vector<uint64_t>& b, bool rows, size_t& common) {
         struct Count { size_t in_a = 0, in_b = 0, at_b = 0; };
         std::unordered_map<uint64_t, Count> counts;
         counts.reserve(a.size() + b.size());
@@ -112,10 +114,10 @@ private:
             count.at_b = i;
         }
         Pairs unique;
-        common = false;
+        common = 0;
         for (size_t i = 0; i < a.size(); ++i) {
             const Count& count = counts[a[i]];
-            common |= count.in_b > 0;
+            common += count.in_b > 0;
             if (count.in_a == 1 && count.in_b == 1) unique.emplace_back(i, count.at_b);
         }
         if (rows) {
@@ -132,7 +134,7 @@ private:
         b_.clear();
         for (size_t i = from_a; i < to_a; ++i) if (common_a_[i - begin]) a_.push_back(i);
         for (size_t i = from_b; i < to_b; ++i) if (common_b_[i - begin]) b_.push_back(i);
-        shortestWay(0, a_.size(), 0, b_.size());
+        shortestWay();
     }
 
     /// The most pairs, which are sorted by their first numbers, whose second numbers increase, too.
@@ -154,23 +156,27 @@ private:
     bool same(size_t a, size_t b) const { return first_[a_[a]] == second_[b_[b]]; }
     void match(size_t a, size_t b) { matches_.emplace_back(a_[a], b_[b]); }
 
-    /// The matches from a_[a0, a1) to b_[b0, b1). Equal rows at both ends are taken first: rows that were inserted stay together.
-    void shortestWay(size_t a0, size_t a1, size_t b0, size_t b1) {
-        while (a0 < a1 && b0 < b1 && same(a0, b0)) match(a0++, b0++);
-        size_t tail = 0;
-        while (a0 < a1 && b0 < b1 && same(a1 - 1, b1 - 1)) --a1, --b1, ++tail;
-        if (a0 < a1 && b0 < b1) {
+    /// The matches between a_ and b_. Equal rows at both ends of a part are taken first: rows that were inserted stay together.
+    void shortestWay() {
+        struct Part { size_t a0, a1, b0, b1; bool equal; };
+        std::vector<Part> parts{{0, a_.size(), 0, b_.size(), false}};   // the next one is the last. Recursion could need too much stack
+        while (!parts.empty()) {
+            auto [a0, a1, b0, b1, equal] = parts.back();
+            parts.pop_back();
+            while (a0 < a1 && b0 < b1 && (equal || same(a0, b0))) match(a0++, b0++);
+            size_t tail = 0;
+            while (a0 < a1 && b0 < b1 && same(a1 - 1, b1 - 1)) --a1, --b1, ++tail;
+            if (tail > 0) parts.push_back({a1, a1 + tail, b1, b1 + tail, true});
+            if (a0 == a1 || b0 == b1) continue;
             const auto [a, b] = middle(a0, a1, b0, b1);
-            if (a + b > a0 + b0 && a + b < a1 + b1) {
-                shortestWay(a0, a, b0, b);
-                shortestWay(a, a1, b, b1);
-            }
+            if (a + b == a0 + b0 || a + b == a1 + b1) continue;
+            parts.push_back({a, a1, b, b1, false});
+            parts.push_back({a0, a, b0, b, false});
         }
-        for (size_t i = 0; i < tail; ++i) match(a1 + i, b1 + i);
     }
 
     /// A point near the middle of the shortest way: where the search from the start meets that from the end. If that takes more
-    /// than MAX_STEPS steps it is the point that is farthest from the start.
+    /// than MAX_STEPS steps it is the farthest point of the search that got farther.
     std::pair<size_t, size_t> middle(size_t a0, size_t a1, size_t b0, size_t b1) {
         using Index = std::ptrdiff_t;
         constexpr Index MAX_STEPS = 256;
@@ -184,7 +190,7 @@ private:
         at(forward, 1) = 0;
         at(backward, -1) = n;                                    // its diagonals count from that of (n, m)
         for (Index steps = 0;; ++steps) {
-            std::pair<Index, Index> farthest{-1, 0};             // x + y, k
+            std::pair<Index, Index> farthest{-1, 0}, nearest{n + m + 1, 0};   // x + y, k
             for (Index k = -steps; k <= steps; k += 2) {
                 Index x = k == -steps || (k != steps && at(forward, k - 1) < at(forward, k + 1)) ? at(forward, k + 1) : at(forward, k - 1) + 1;
                 if (x < 0 || x > n || x - k < 0 || x - k > m) {
@@ -206,9 +212,12 @@ private:
                 }
                 while (x > 0 && x - k > 0 && equal(x - 1, x - k - 1)) --x;
                 at(backward, other) = x;
+                nearest = std::min(nearest, {2 * x - k, k});
                 if (difference % 2 == 0 && std::abs(k) <= steps && at(forward, k) >= x) return point(x, k);
             }
-            if (steps == MAX_STEPS || steps > n + m) return point((farthest.first + farthest.second) / 2, farthest.second);
+            if (steps < MAX_STEPS && steps <= n + m) continue;
+            const auto [sum, k] = farthest.first >= n + m - nearest.first ? farthest : nearest;
+            return point((sum + k) / 2, k);
         }
     }
 

@@ -230,6 +230,7 @@ private:
         size_t size() const { return rows_.size(); }
         size_t memory() const { return memory_; }
         uint64_t position() const { return source_.position() - rows_.size(); }
+        uint64_t rowsLeft() const { return source_.reader().rowCount() - position(); }
         std::vector<uint64_t> hashes(size_t most) const {
             std::vector<uint64_t> hashes(std::min(most, rows_.size()));
             for (size_t i = 0; i < hashes.size(); ++i) hashes[i] = rows_[i].hash;
@@ -258,11 +259,33 @@ private:
         bool   ended_ = false;
     };
 
+    static constexpr size_t STRONG = 64;   ///< equal rows in a sequence are no chance, also if rows repeat
+
+    /// The step to the place where both files go on with the same rows if only one block of rows was added, removed or replaced.
+    /// The alignment can miss it where rows repeat with a period: there is no row that both have once. Empty if there is none.
+    AlignmentStep findBlock(const std::vector<uint64_t>& base, const std::vector<uint64_t>& changed) const {
+        constexpr size_t NONE = SIZE_MAX;
+        const auto find = [](const std::vector<uint64_t>& rows, const std::vector<uint64_t>& in) {   // the first STRONG rows
+            if (rows.size() < STRONG) return NONE;
+            const auto at = std::search(in.begin(), in.end(), rows.begin(), rows.begin() + STRONG);
+            return at == in.end() ? NONE : static_cast<size_t>(at - in.begin());
+        };
+        const size_t added = find(base, changed), removed = find(changed, base), size = std::min(added, removed);
+        if (size == NONE) return {};
+        const AlignmentStep block = added <= removed ? AlignmentStep{0, size, STRONG} : AlignmentStep{size, 0, STRONG};
+        if (std::min(base.size(), changed.size()) >= size + STRONG) {
+            // It may as well have been replaced, unless one file has that many rows more than the other one
+            const auto at = static_cast<std::ptrdiff_t>(size);
+            if (std::equal(base.begin() + at, base.begin() + at + STRONG, changed.begin() + at) &&
+                changed_.rowsLeft() + block.removed != base_.rowsLeft() + block.added) return {size, size, STRONG};
+        }
+        return block;
+    }
+
     /// The next steps from one file to the other. The first rows of both differ.
     void findSteps() {
         constexpr size_t PIECE = 1024, FIRST_WINDOW = 128;
-        constexpr size_t STRONG = 64;                   // equal rows in a sequence are no chance, also if rows repeat
-        constexpr size_t WINDOW_OF_REPEATS = 16 * 1024;   // a larger one does not help if rows repeat and many of them changed
+        constexpr size_t WINDOW_OF_REPEATS = 128 * 1024;   // if rows repeat and many of them changed there is no end that is sure
         if (!base_.fill(1) || !changed_.fill(1)) {      // the rest of one file
             base_.fill(PIECE);
             changed_.fill(PIECE);
@@ -286,6 +309,16 @@ private:
             const auto& steps = alignment.steps();
             const auto accept = [&](size_t count) { for (size_t i = 0; i < count; ++i) steps_.push_back({steps[i]}); };
 
+            // One block, if the alignment needs more changes to get that far
+            if (const AlignmentStep block = findBlock(base, changed); block.equal > 0) {
+                size_t changes = 0, at_base = 0, at_changed = 0;
+                for (size_t i = 0; i < steps.size() && (at_base < block.removed || at_changed < block.added); ++i) {
+                    changes += steps[i].removed + steps[i].added;
+                    at_base += steps[i].removed + steps[i].equal;
+                    at_changed += steps[i].added + steps[i].equal;
+                }
+                if (block.removed + block.added < changes) return steps_.push_back({block});
+            }
             if (!more_base && !more_changed) return accept(steps.size());
             // Up to many equal rows in a sequence the way is right
             for (size_t i = 0; i < steps.size(); ++i)
@@ -297,7 +330,7 @@ private:
                 a += steps[i].removed + steps[i].equal;
                 if (steps[i].equal > 0 && (last == 0 || 4 * a <= 3 * base.size())) last = i + 1;
             }
-            if (alignment.isCertain() || (rows >= WINDOW_OF_REPEATS && equal > rows / 8)) return accept(last);
+            if (alignment.isCertain() || ((rows >= WINDOW_OF_REPEATS || full) && equal > rows / 8)) return accept(last);
             if (!full) continue;
             if (more_base && more_changed) {
                 steps_.push_back({{base.size(), changed.size()}, false, true});

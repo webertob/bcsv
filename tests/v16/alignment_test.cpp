@@ -125,6 +125,36 @@ TEST_F(AlignmentTest, ManySmallChangesStaySmall) {
     }
 }
 
+TEST_F(AlignmentTest, RowsWithANumberGetTheShortestWayAlsoIfBlocksMoved) {
+    for (int round = 0; round < 40; ++round) {
+        List a(600);
+        for (size_t i = 0; i < a.size(); ++i) a[i] = i;
+        List b = a;
+        for (size_t moves = 1 + random(4); moves > 0; --moves) {
+            const auto at = b.begin() + static_cast<std::ptrdiff_t>(random(300)), end = at + static_cast<std::ptrdiff_t>(1 + random(300));
+            const List block(at, end);
+            b.erase(at, end);
+            b.insert(b.begin() + static_cast<std::ptrdiff_t>(random(b.size() + 1)), block.begin(), block.end());
+        }
+        EXPECT_EQ(check(a, b, Alignment(a, b, true).steps()), least(a, b)) << round;
+    }
+}
+
+TEST_F(AlignmentTest, ChanceDoesNotMislead) {
+    for (const size_t values : {2, 3, 5, 20}) {
+        for (const size_t every : {3, 7, 20}) {   // too many changes for anchors: what both lists have once is chance then
+            size_t changed = 0, real = 0;
+            for (int round = 0; round < 10; ++round) {
+                const List a = randomList(1000, values);
+                List b = a;
+                for (size_t i = every - 1; i < b.size(); i += every, real += 2) b[i] = (b[i] + 1 + random(values - 1)) % values;
+                changed += check(a, b, Alignment(a, b, false).steps());
+            }
+            EXPECT_LE(4 * changed, 5 * real) << values << " values, every " << every << "th changed";
+        }
+    }
+}
+
 TEST_F(AlignmentTest, ChanceIsNotCertain) {
     for (const size_t values : {size_t{2}, size_t{30}, size_t{100}, size_t{1000}}) {
         for (int round = 0; round < 10; ++round) {

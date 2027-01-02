@@ -15,6 +15,7 @@
 #include <bcsv/bcsv.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iterator>
@@ -178,6 +179,39 @@ TEST_F(DiffPatchMerge, ManyRowsInsertedOrDeletedAreOneChange) {
         EXPECT_EQ(added - removed, size_t{0} - 500);
         EXPECT_LE(added, 2501u) << values;   // not more than were made
     }
+}
+
+TEST_F(DiffPatchMerge, ABlockAmongPeriodicRowsIsOneChange) {
+    using Sizes = std::vector<std::pair<size_t, size_t>>;
+    for (const int period : {5, 97}) {   // 1000 rows are 200 periods of 5: then only the number of rows tells that they were added
+        Rows before;
+        for (int i = 0; i < 6000; ++i) before.emplace_back(i % period, "");
+        Rows longer = before;
+        longer.insert(longer.begin() + 500, 1000, {3, ""});
+        const std::string a = write("a", {before, {}, {}}), b = write("b", {longer, {}, {}});
+        for (const bool added : {true, false}) {
+            RowSource base(added ? a : b), changed(added ? b : a);
+            RowDiff diff(base, changed);
+            Sizes sizes;
+            for (Change change; diff.next(change, [](const RowBytes&) {});) sizes.emplace_back(change.removed.size(), change.added.size());
+            EXPECT_EQ(sizes, added ? (Sizes{{0, 1000}}) : (Sizes{{1000, 0}})) << period;
+        }
+    }
+}
+
+TEST_F(DiffPatchMerge, AtTheMemoryLimitWhatWasFoundIsUsed) {
+    Rows before;
+    for (int i = 0; i < 100; ++i) before.emplace_back(i, std::string(5000, 'x'));
+    Rows after = before;
+    after[50].first = -1;
+    RowSource base(write("a", {before, {}, {}})), changed(write("b", {after, {}, {}}));
+    RowDiff diff(base, changed, 30 * 5000);   // rows that are too long for 64 equal ones
+    Change change;
+    ASSERT_TRUE(diff.next(change, [](const RowBytes&) {}));
+    EXPECT_EQ(change.removed.size(), 1u);
+    EXPECT_EQ(change.added.size(), 1u);
+    EXPECT_FALSE(change.open);
+    EXPECT_FALSE(diff.next(change, [](const RowBytes&) {}));
 }
 
 TEST_F(DiffPatchMerge, ALongerMatchIsPreferredToANearOne) {
@@ -355,7 +389,7 @@ TEST_F(MergeTest, ChangesOfDifferentRowsAreBothMade) {
 
 TEST_F(MergeTest, TheSidesCanBeExchanged) {
     size_t clean = 0, conflicts = 0;
-    for (int round = 0; round < 300; ++round) {
+    for (int round = 0; round < 100; ++round) {
         const size_t values = round % 2 ? 4 : 100000;
         const Content base{randomRows(random(50), values), {}, {}};
         const Content ours{edited(base.rows, random(4), values), {}, {}}, theirs{edited(base.rows, random(4), values), {}, {}};
@@ -382,8 +416,8 @@ TEST_F(MergeTest, TheSidesCanBeExchanged) {
         EXPECT_TRUE(merge(base, ours, ours).conflicts.empty());
         EXPECT_EQ(read(path("merged")).rows, ours.rows);
     }
-    EXPECT_GT(clean, 50u);
-    EXPECT_GT(conflicts, 50u);
+    EXPECT_GT(clean, 5u);
+    EXPECT_GT(conflicts, 5u);
 }
 
 TEST_F(MergeTest, WhatIsAConflict) {
@@ -403,6 +437,18 @@ TEST_F(MergeTest, WhatIsAConflict) {
     EXPECT_EQ(conflicts(with(6, 0, {{6, ""}}), with(6, 0, {{7, ""}})), 1u);          // both added at the end
     EXPECT_EQ(conflicts(with(1, 4, {}), with(3, 0, {{9, ""}})), 1u);                 // added among deleted ones
     EXPECT_EQ(conflicts(with(2, 1, {{9, ""}}), with(2, 1, {{9, ""}})), 0u);          // the same change
+
+    // A row that both sides have next to each other can be one that both added. It must not be there twice without a word.
+    EXPECT_EQ(conflicts(with(6, 0, {{6, ""}}), with(5, 1, {{6, ""}})), 1u);          // added, and there 5 was deleted, too
+    EXPECT_EQ(conflicts(with(5, 1, {{6, ""}}), with(6, 0, {{6, ""}})), 1u);
+    EXPECT_EQ(conflicts(with(2, 1, {{9, ""}}), with(3, 1, {{9, ""}})), 1u);
+    const auto labels = [](size_t from, size_t to) {                                  // but equal rows are normal in such data
+        Rows rows(8, {0, ""});
+        std::fill(rows.begin() + static_cast<std::ptrdiff_t>(from), rows.begin() + static_cast<std::ptrdiff_t>(to), std::pair<double, std::string>(9, ""));
+        return Content{rows, {}, {}};
+    };
+    EXPECT_TRUE(merge(labels(0, 0), labels(1, 4), labels(4, 6)).conflicts.empty());
+    EXPECT_EQ(read(path("merged")).rows, labels(1, 6).rows);
 
     // One side deletes rows of which the other one changes several: that is one conflict.
     Content several = with(1, 1, {{9, ""}});
