@@ -28,6 +28,8 @@ sequentially and captures the context, options considered, and rationale.
 | [016](0016-reading-files-of-1-0-to-1-2.md) | Files of release 1.2 are read through a small header adapter; 1.0 and 1.1 are refused | Accepted | 2026-12-29 |
 | [017](0017-async-writer.md) | AsyncWriter: a bounded row queue in front of an unchanged Writer | Accepted | 2027-01-01 |
 | [018](0018-column-projected-decode.md) | Column-projected Delta002 decode for selected columns | Accepted | 2027-01-01 |
+| [019](0019-pipes.md) | Reader and Writer on streams that cannot seek | Accepted | 2027-01-02 |
+| [020](0020-diff-patch-merge.md) | Diff, patch and merge of rows | Accepted | 2027-01-02 |
 
-ADRs 008–016 belong to 1.6.0; 017–018 belong to 1.6.1. How the parts fit together is in
+ADRs 008–016 belong to 1.6.0; 017–020 belong to 1.6.1. How the parts fit together is in
 [ARCHITECTURE.md](../../ARCHITECTURE.md), the file format in [FORMAT.md](../FORMAT.md).

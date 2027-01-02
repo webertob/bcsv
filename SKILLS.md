@@ -35,6 +35,7 @@ Declared in `include/bcsv/`:
 | `FileCodecDispatch` | codec_file/file_codec_dispatch.h | Runtime file-codec selection for Reader/Writer. |
 | `FileHeader` / `FileFooter` | file_header.h, file_footer.h | Fixed header, schema, header metadata; footer metadata, index and row count. |
 | `Sampler<Layout>` | sampler/sampler.h | Bytecode VM for row filtering and column projection. |
+| `SamplerEdits<Layout>` | sampler/sampler_edits.h | Deletes rows and assigns values to cells by expressions (1.6.1; not in `bcsv.h`). |
 | `Metadata` | metadata.h | Typed key/value pairs of a file header or footer, column attributes. |
 | `convertFile()` | file_convert.h | Writes a file again: other codecs or metadata, format 1.6 or 1.5. |
 
@@ -90,6 +91,7 @@ manual builds must supply both (see `README.md` § Installation).
 | `reader.h` / `reader.hpp` | `Reader<>`, `ReaderDirectAccess<>` |
 | `writer.h` / `writer.hpp` | `Writer<>` (default Delta002), codec aliases, `visitWriter()` for a codec chosen at run time |
 | `async_writer.h` / `async_writer.hpp` | `AsyncWriter<>` (1.6.1; needs `BCSV_HAS_ASYNC_WRITER`) |
+| `pipe_buffer.h` | Lets `Reader` and `Writer` use streams that cannot seek (internal, 1.6.1) |
 | `codec_names.h` | `toString()`, `rowCodecId()`, `fileCodecId()`, `fileCodecFlags()` — codec names of all APIs and tools |
 | `file_convert.h` / `file_convert.hpp` | `convertFile()` — other codecs or metadata, downgrade to 1.5; the only code that writes a 1.5 header |
 | `csv_cell.h` | `parseCell<T>()`, `CellStatus`: the rules for typed CSV cells (`CsvReader` and `csv2bcsv`) |
@@ -137,14 +139,14 @@ manual builds must supply both (see `README.md` § Installation).
 
 `sampler.h` / `sampler.hpp` (public `Sampler<>`), `sampler_types.h`, `sampler_ast.h`,
 `sampler_tokenizer.h`, `sampler_parser.h`, `sampler_compiler.h`, `sampler_vm.h` /
-`sampler_vm.hpp`, `sampler_window.h`.
+`sampler_vm.hpp`, `sampler_window.h`, `sampler_edits.h` (public `SamplerEdits<>`).
 
 ### Implementation (`src/`)
 
 | File | Purpose |
 |------|---------|
 | `src/bcsv_c_api.cpp` | C API implementation wrapping the C++ classes |
-| `src/tools/*.cpp` | 12 CLI tools + shared `cli_app.h`, `cli_common.h`, `spec_parse.h`, `type_probe.h` |
+| `src/tools/*.cpp` | 16 CLI tools + shared headers, listed in `src/tools/CLI_TOOLS.md` |
 | `src/shared/` | Benchmark/test shared `test_datasets.hpp`, `validation.h`, `comparison.h` |
 
 `include/bcsv/version_generated.h` is generated (gitignored in the source tree)
@@ -197,7 +199,7 @@ is written from `VERSION.txt` at configure time.
 | Group | Targets |
 |---|---|
 | Tests | `bcsv_gtest`, `test_c_api`, `test_row_api`, `test_c_api_full`, `test_c_api_defects_1520`, `test_c_api_matrix` |
-| CLI tools (12) | `csv2bcsv`, `bcsv2csv`, `bcsvHead`, `bcsvTail`, `bcsvHeader`, `bcsvSampler`, `bcsvGenerator`, `bcsvValidate`, `bcsvRepair`, `bcsvCompare`, `bcsvCast`, `bcsvConvert` |
+| CLI tools (16) | `csv2bcsv`, `bcsv2csv`, `bcsvHead`, `bcsvTail`, `bcsvHeader`, `bcsvSampler`, `bcsvGenerator`, `bcsvValidate`, `bcsvRepair`, `bcsvCompare`, `bcsvCast`, `bcsvConvert`, `bcsvGrep`, `bcsvSed`, `bcsvPatch`, `bcsvMerge` |
 | Examples (11) | `quickstart`, `example`, `example_static`, `example_zoh`, `example_zoh_static`, `example_delta`, `example_direct_access`, `example_error_handling`, `c_api_vectorized_example`, `visitor_examples`, `example_sampler` |
 | Benchmarks | `bench_macro_datasets`, `bench_generate_csv`, `bench_codec_compare`, `bench_micro_types`, `bench_micro_bitset`, `bench_direct_access`, `bench_c_api`, `bench_gate_workloads`, `bench_sampler` (micro group behind `BCSV_BUILD_MICRO_BENCHMARKS`), `bench_external_csv` (optional), `bench_external_parquet` (optional) |
 | Shared library | `bcsv_c_api` → `libbcsv_c_api.so`/`.dylib` (Unix build dir) or `bin/bcsv_c_api.dll` (Windows) |

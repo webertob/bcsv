@@ -174,7 +174,7 @@ int main() {
 | [docs/THREAD_SAFETY.md](docs/THREAD_SAFETY.md) | threading model |
 | [VERSIONING.md](VERSIONING.md) | version and compatibility rules |
 | [CHANGELOG.md](CHANGELOG.md) | what changed |
-| [src/tools/CLI_TOOLS.md](src/tools/CLI_TOOLS.md) | command-line tools |
+| [src/tools/CLI_TOOLS.md](src/tools/CLI_TOOLS.md) | command-line tools, pipes, git |
 | [examples/](examples/README.md) | C++ examples |
 | [python/README.md](python/README.md), [csharp/README.md](csharp/README.md), [unity/README.md](unity/README.md) | the packages |
 
@@ -272,9 +272,10 @@ bcsv/
 │
 ├── docs/                  # 📚 Documentation, format and design decisions
 ├── examples/              # 🎯 C++ and C examples
-├── src/tools/             # 🔧 12 CLI tools (csv2bcsv, bcsv2csv, bcsvConvert, bcsvHeader,
-│                          #    bcsvHead, bcsvTail, bcsvSampler, bcsvCast, bcsvValidate,
-│                          #    bcsvRepair, bcsvCompare, bcsvGenerator)
+├── src/tools/             # 🔧 16 CLI tools (csv2bcsv, bcsv2csv, bcsvConvert, bcsvHeader,
+│                          #    bcsvHead, bcsvTail, bcsvSampler, bcsvGrep, bcsvSed, bcsvCast,
+│                          #    bcsvValidate, bcsvRepair, bcsvCompare, bcsvPatch, bcsvMerge,
+│                          #    bcsvGenerator)
 ├── tests/                 # ✅ GTest suite, C API, CLI and package tests
 ├── python/                # 🐍 Python package (pip install pybcsv)
 ├── csharp/                # 💼 C# NuGet package (dotnet add package Bcsv)

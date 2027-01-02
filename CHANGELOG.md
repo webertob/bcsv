@@ -26,6 +26,28 @@ This project uses [Semantic Versioning](https://semver.org/).
   pybcsv `read_to_arrow(columns=...)` and `read_dataframe(columns=...)` use it.
   No format change and no I/O reduction; other row codecs decode all columns
   ([ADR-0018](docs/adr/0018-column-projected-decode.md)).
+- **Four command-line tools** ([CLI_TOOLS.md](src/tools/CLI_TOOLS.md)), with the flags and exit
+  codes of their models for text:
+  - `bcsvGrep` searches the rows or the metadata of many files;
+  - `bcsvSed` changes metadata or rows, in place or to standard output;
+  - `bcsvPatch` applies a patch, or undoes it;
+  - `bcsvMerge` combines the changes that two files made to a common base.
+- **`bcsvCompare --diff`** shows the rows and metadata that differ, also inserted and
+  deleted rows, as text or JSON, or writes a patch. A patch is a BCSV file
+  ([PATCH_FORMAT.md](docs/PATCH_FORMAT.md), [ADR-0020](docs/adr/0020-diff-patch-merge.md)).
+- **git**: `bcsvCompare --git` and `bcsvMerge --git` as diff and merge drivers.
+- **Pipes**: `Reader::open(std::istream&)` and `Writer::open(std::ostream&)` for streams that
+  cannot seek ([ADR-0019](docs/adr/0019-pipes.md)). All tools take `-` for standard input
+  and output, and pipes with a name.
+- **Expressions** of the sampler, in all languages: column names without `X[0][...]`
+  (`voltage > 12`), texts in single quotes, `contains()`, `starts_with()`, `ends_with()`,
+  `glob()`. C++ and the tools: `$parameters` (`--param`), and `SamplerEdits` changes rows.
+- `bcsvSampler` and `bcsvGenerator`: `--creation-time`, for the same bytes every time.
+
+### Changed
+
+- `bcsvHead` stops after the last row that it shows; it read one more.
+- An expression that is not valid is reported with its position also if a type does not fit.
 
 ---
 

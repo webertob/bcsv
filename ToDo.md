@@ -13,8 +13,8 @@ says so.
   `columns=`), which skips decoding unselected columns but still reads and
   decompresses whole packets; other row codecs still decode the whole row, and
   real I/O savings need Packet002.
-- **E7, stream I/O API**: readers and writers on `std::istream` / `std::ostream`,
-  for pipes and networks, and with it piping in the tools.
+- **Pipes in the other languages**: `Reader::open(std::istream&)` and its counterpart of
+  the writer (1.6.1) are C++ only.
 - **E14, read-ahead and strided reads** (requested for real-time replay in Unity):
   - The batch codec reads ahead, except for the first packet boundary of a file.
     Starting its thread in `setupRead` is wrong, because `ReaderDirectAccess`
@@ -54,8 +54,10 @@ release.
   either way.
 - Sampler: conditional assignments, wildcards, index-based conditions;
   performance phase 2.
-- CLI tools: ideas for `bcsvInspect` (validate, repair and info in one) and
-  `bcsvMore` / `bcsvCat` / `bcsvSed` (needs E7).
+- CLI tools: ideas for `bcsvInspect` (validate, repair and info in one), `bcsvMore`, `bcsvCat`, and
+  `bcsvCatalog` (the metadata of a directory tree in one BCSV file, for repeated searches).
+- `bcsvMerge`: merge rows also if one side added or reordered columns.
+- `bcsvGrep`: search the packets of one file with several threads, if the condition has no `X[-1]`.
 - C# and Unity: SafeHandle or finaliser fallback; Unity UTF-8 and IL2CPP
   readiness.
 - pybcsv free-threaded wheels (`cp314t`): build the extension with nanobind's
