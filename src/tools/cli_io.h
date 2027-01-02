@@ -349,7 +349,7 @@ inline void checkOutput(const std::string& output, const std::vector<std::string
 /// Throws if a program has the file open to write to it. If such a file were replaced, a recording would go on in one that
 /// has no name any more. Only Linux can tell, and only of files on its own disks. Windows does not replace an open file.
 inline void requireNoWriter([[maybe_unused]] const std::filesystem::path& path) {
-#ifdef F_SETLEASE
+#ifdef __linux__
     struct statfs system;
     if (::statfs(path.c_str(), &system) != 0) return;
     switch (static_cast<uint32_t>(system.f_type)) {   // of a file on a server (NFS, CIFS) the answer below is always "written"
