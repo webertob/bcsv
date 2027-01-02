@@ -184,7 +184,8 @@ echo ""
 echo "CLI tools installed to $PREFIX/bin:"
 for tool in csv2bcsv bcsv2csv bcsvHead bcsvTail bcsvHeader \
             bcsvSampler bcsvGenerator bcsvValidate bcsvRepair \
-            bcsvCast bcsvCompare bcsvConvert; do
+            bcsvCast bcsvCompare bcsvConvert \
+            bcsvGrep bcsvSed bcsvPatch bcsvMerge; do
     if [[ -x "$PREFIX/bin/$tool" ]]; then
         echo "  $tool  $PREFIX/bin/$tool"
     else

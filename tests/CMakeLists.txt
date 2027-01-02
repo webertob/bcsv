@@ -104,7 +104,8 @@ target_compile_definitions(bcsv_gtest PRIVATE $<$<CONFIG:Debug>:_GLIBCXX_ASSERTI
 # them too (when tools are enabled).
 if(TARGET bcsvRepair)
     add_dependencies(bcsv_gtest csv2bcsv bcsv2csv bcsvHead bcsvTail bcsvHeader bcsvSampler
-                     bcsvValidate bcsvRepair bcsvCompare bcsvCast bcsvConvert)
+                     bcsvValidate bcsvRepair bcsvCompare bcsvCast bcsvConvert
+                     bcsvGrep bcsvSed bcsvPatch bcsvMerge)
     target_compile_definitions(bcsv_gtest PRIVATE BCSV_TOOL_DIR="$<TARGET_FILE_DIR:bcsvRepair>")
 endif()
 
@@ -150,6 +151,18 @@ if(Python3_FOUND)
             ENVIRONMENT "BCSV_BUILD_DIR=${CMAKE_BINARY_DIR}"
         )
     endif()
+
+    foreach(_suite pipes grep_sed diff_merge_git)
+        add_test(NAME pytest_${_suite}
+            COMMAND ${Python3_EXECUTABLE} -m pytest
+                "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_${_suite}.py" -v
+            WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+        )
+        set_tests_properties(pytest_${_suite} PROPERTIES
+            TIMEOUT 300
+            ENVIRONMENT "BCSV_BUILD_DIR=${CMAKE_BINARY_DIR}"
+        )
+    endforeach()
 
     add_test(NAME pytest_sampler
         COMMAND ${Python3_EXECUTABLE} -m pytest -x

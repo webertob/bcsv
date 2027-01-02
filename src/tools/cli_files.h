@@ -1,0 +1,165 @@
+/*
+ * Copyright (c) 2025-2026 Tobias Weber <weber.tobias.md@gmail.com>
+ *
+ * This file is part of the BCSV library.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root
+ * for full license information.
+ */
+
+#pragma once
+
+/** @file cli_files.h  Tools for many files, bcsvGrep and bcsvSed: which files, and which of them by their metadata. */
+
+#include <algorithm>
+#include <charconv>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <variant>
+#include <vector>
+
+#include <bcsv/bcsv.h>
+#include <bcsv/sampler/sampler_vm.h>   // globMatches()
+#include "cli_app.h"
+#include "cli_io.h"
+
+namespace bcsv_cli {
+
+/// The files on the command line, in --files-from and in directories.
+struct FileArguments {
+    std::vector<std::string> paths;
+    bool        recursive = false;
+    bool        null = false;
+    std::string glob = "*.bcsv";
+    std::string files_from;
+
+    void addOptions(CLI::App& app) {
+        app.add_option("FILES", paths, "BCSV files; \"-\", or none: standard input");
+        app.add_flag("-r,--recursive", recursive, "Take the files in directories and below (default: the current one)");
+        app.add_option("--glob", glob, "With -r: names of the files to take, with * and ?")->capture_default_str();
+        app.add_option("--files-from", files_from, "Read more file names from FILE, one per line; \"-\": standard input")->type_name("FILE");
+        app.add_flag("--null", null, "File names in lists, read or written, end with NUL (for xargs -0, find -print0)");
+    }
+
+    /// All files. Those of each directory are sorted, so that the result does not depend on the file system.
+    std::vector<std::string> collect() const {
+        std::vector<std::string> given = paths;
+        if (!files_from.empty()) readList(given);
+        if (given.empty() && files_from.empty()) given.push_back(recursive ? "." : "-");
+        if (given == std::vector<std::string>{"-"} && isTerminal(STDIN_FD)) {
+            throw std::invalid_argument("no input: give FILES, use -r or a pipe");
+        }
+        std::vector<std::string> files;
+        for (const std::string& path : given) {
+            if (path == "-" || !std::filesystem::is_directory(path)) {
+                files.push_back(path);
+            } else if (recursive) {
+                addDirectory(path, files);
+            } else {
+                throw std::invalid_argument(path + " is a directory; use -r for the files in it");
+            }
+        }
+        return files;
+    }
+
+private:
+    void readList(std::vector<std::string>& names) const {
+        std::ifstream file;
+        if (files_from != "-") {
+            file.open(files_from, std::ios::binary);
+            if (!file) throw std::invalid_argument("--files-from: cannot open " + files_from);
+        }
+        std::istream& list = files_from == "-" ? std::cin : file;
+        for (std::string name; std::getline(list, name, null ? '\0' : '\n');) {
+            if (!null && name.ends_with('\r')) name.pop_back();   // a list that was made on Windows
+            if (!name.empty()) names.push_back(name);
+        }
+    }
+
+    void addDirectory(const std::string& path, std::vector<std::string>& files) const {
+        namespace fs = std::filesystem;
+        const size_t first = files.size();
+        constexpr auto options = fs::directory_options::skip_permission_denied;
+        for (auto it = fs::recursive_directory_iterator(path, options); it != fs::recursive_directory_iterator(); ++it) {
+            const std::string name = it->path().filename().string();
+            if (name.starts_with('.')) {   // such as .git
+                if (it->is_directory()) it.disable_recursion_pending();
+            } else if (it->is_regular_file() && bcsv::globMatches(glob, name)) {
+                files.push_back(it->path().generic_string());
+            }
+        }
+        std::sort(files.begin() + static_cast<std::ptrdiff_t>(first), files.end());
+    }
+};
+
+/// The text that patterns for a metadata value are compared with: as bcsvHeader -m prints it, but without quotes.
+inline std::string metadataText(const bcsv::MetadataValue& value) {
+    if (const auto* text = std::get_if<std::string>(&value)) return *text;
+    if (const auto* json = std::get_if<bcsv::Json>(&value)) return json->text;
+    const std::string text = metadataValue(value);
+    return text.starts_with('"') ? text.substr(1, text.size() - 2) : text;
+}
+
+/// Whether the text of a value matches a pattern, or both are the same number.
+inline bool metadataMatches(const bcsv::MetadataValue& value, const std::string& pattern) {
+    if (bcsv::globMatches(pattern, metadataText(value))) return true;
+    double wanted = 0;
+    const char* const end = pattern.data() + pattern.size();
+    const auto [last, error] = bcsv::compat::from_chars(pattern.data(), end, wanted);
+    if (error != std::errc{} || last != end) return false;
+    return std::visit([wanted](const auto& v) {
+        using T = std::decay_t<decltype(v)>;
+        if constexpr (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) return static_cast<double>(v) == wanted;
+        else return false;
+    }, value);
+}
+
+/// A condition of --where-meta: [header:|footer:]KEY[=VALUE], where KEY and VALUE can have * and ?.
+class MetadataCondition {
+public:
+    explicit MetadataCondition(const std::string& text) : key_(text) {
+        if (key_.starts_with("header:"))      in_footer_ = false;
+        else if (key_.starts_with("footer:")) in_header_ = false;
+        if (!in_header_ || !in_footer_) key_.erase(0, 7);
+        const size_t eq = key_.find('=');
+        has_value_ = eq != std::string::npos;
+        if (has_value_) {
+            value_ = key_.substr(eq + 1);
+            key_.erase(eq);
+        }
+        if (key_.empty()) throw std::invalid_argument("--where-meta: expected [header:|footer:]KEY[=VALUE], got '" + text + "'");
+    }
+
+    bool holds(const bcsv::Metadata& header, const bcsv::Metadata& footer) const {
+        const auto found = [this](const bcsv::Metadata& metadata) {
+            return std::any_of(metadata.begin(), metadata.end(), [this](const auto& entry) {
+                return bcsv::globMatches(key_, entry.first) && (!has_value_ || metadataMatches(entry.second, value_));
+            });
+        };
+        return (in_header_ && found(header)) || (in_footer_ && found(footer));
+    }
+
+    static void addOption(CLI::App& app, std::vector<std::string>& conditions) {
+        app.add_option("--where-meta", conditions,
+                       "Only files with this metadata, [header:|footer:]KEY[=VALUE], where * and ? are wildcards (repeatable: all must hold)")
+            ->type_name("KEY=VALUE")->allow_extra_args(false);
+    }
+
+    /// Whether all conditions hold for a file, of which only header and footer are read.
+    static bool allHold(const std::vector<MetadataCondition>& conditions, const bcsv::detail::StoredFile& file) {
+        return std::all_of(conditions.begin(), conditions.end(), [&file](const MetadataCondition& condition) {
+            return condition.holds(file.header.metadata(), file.footer.metadata());
+        });
+    }
+
+private:
+    std::string key_, value_;
+    bool        has_value_ = false, in_header_ = true, in_footer_ = true;
+};
+
+} // namespace bcsv_cli

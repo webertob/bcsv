@@ -231,7 +231,8 @@ if(PYBCSV_BUILD_TOOLS AND BCSV_TOOLS_DIR AND EXISTS "${CLI11_INCLUDE_DIR}/CLI11.
     # Keep in sync with pybcsv/tools.py::TOOLS.
     set(PYBCSV_TOOLS
         csv2bcsv bcsv2csv bcsvHeader bcsvCast bcsvValidate
-        bcsvHead bcsvTail bcsvSampler bcsvCompare bcsvRepair bcsvGenerator bcsvConvert)
+        bcsvHead bcsvTail bcsvSampler bcsvCompare bcsvRepair bcsvGenerator bcsvConvert
+        bcsvGrep bcsvSed bcsvPatch bcsvMerge)
 
     # Compile the vendored LZ4 once, shared by every tool (the extension
     # module compiles its own copy because nanobind owns that target).

@@ -95,3 +95,13 @@ def expect_fail(tool_path: Path, *args: str, timeout: float = 30) -> bool:
 def line_count(path: Path) -> int:
     """Count total lines in a file."""
     return len(path.read_text(encoding="utf-8").strip().splitlines())
+
+
+def run_bytes(tool_path: Path, *args, stdin: bytes = b"", code: int = 0, timeout: float = 30) -> bytes:
+    """Run a tool with bytes on standard input; return what it writes to standard output."""
+    result = subprocess.run([str(tool_path), *(str(a) for a in args)], input=stdin, capture_output=True, timeout=timeout)
+    error = result.stderr.decode("utf-8", errors="replace")
+    if "BCSV_ENABLE_BATCH_CODEC=OFF" in error:
+        pytest.skip("this build has no batch codec")
+    assert result.returncode == code, f"{tool_path.name} {args}: exit code {result.returncode}\n{error}"
+    return result.stdout

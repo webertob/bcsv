@@ -378,6 +378,10 @@ if(BUILD_TOOLS)
             bcsvCast
             bcsvCompare
             bcsvConvert
+            bcsvGrep
+            bcsvSed
+            bcsvPatch
+            bcsvMerge
         RUNTIME DESTINATION bin
     )
 endif()

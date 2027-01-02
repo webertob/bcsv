@@ -18,6 +18,8 @@
  *
  * Modes are combined with commas: --mode "names,types,values" or alias "--mode all".
  *
+ * --diff shows which rows and metadata differ instead, as text, JSON or a patch for bcsvPatch.
+ *
  * Exit codes: 0 = identical, 1 = different, 2 = error
  */
 
@@ -31,6 +33,8 @@
 #include <bcsv/bcsv.h>
 #include "cli_app.h"
 #include "../shared/comparison.h"
+#include "file_diff.h"
+#include "cli_io.h"
 #include <sstream>
 
 // ================================================================
@@ -294,11 +298,33 @@ static int compareFiles(const Config& cfg) {
 }
 
 // ================================================================
+// --diff
+// ================================================================
+
+/// As git runs it: diff.<name>.command. Always 0, or git takes it for a failure.
+static int diffForGit(const bcsv_cli::DiffOptions& options, const std::vector<std::string>& git) {
+    const std::string& path = git[0];
+    const std::string &old_file = git[1], &new_file = git[4];
+    std::cout << "diff --git a/" << path << " b/" << (git.size() > 7 ? git[7] : path) << "\n";
+    const bool created = git[2] == ".", deleted = git[5] == ".";   // the file is /dev/null then
+    if (created || deleted) {
+        const bcsv::detail::StoredFile file(created ? new_file : old_file);
+        std::cout << (created ? "new" : "deleted") << " file: " << file.layout.columnCount() << " columns, "
+                  << (file.has_footer ? std::to_string(file.footer.rowCount()) : "unknown number of") << " rows\n";
+    } else if (!bcsv_cli::diffFiles(options, old_file, new_file, "a/" + path, "b/" + path, "")) {
+        std::cout << "The content is the same; only the encoding differs.\n";
+    }
+    return 0;
+}
+
+// ================================================================
 // Entry
 // ================================================================
 
 int main(int argc, char* argv[]) {
     Config      cfg;
+    bcsv_cli::DiffOptions    diff;
+    std::vector<std::string> git;   // PATH OLD-FILE OLD-HEX OLD-MODE NEW-FILE NEW-HEX NEW-MODE
     std::string mode_str;
 
     CLI::App app{"Compare two BCSV files and report whether they are identical.", "bcsvCompare"};
@@ -307,18 +333,33 @@ int main(int argc, char* argv[]) {
 
     // Positionals kept optional so a missing/absent-file error exits 2
     // (bcsvCompare's convention), not CLI11's required-error code.
-    app.add_option("FILE_A", cfg.file_a, "First BCSV file");
-    app.add_option("FILE_B", cfg.file_b, "Second BCSV file");
+    app.add_option("FILE_A", cfg.file_a, "First BCSV file, or - for standard input");
+    app.add_option("FILE_B", cfg.file_b, "Second BCSV file, or - for standard input");
+
+    const char* const DIFF = "Show the differences";
+    auto* show = app.add_flag("--diff", diff.enabled, "Show which rows and metadata differ, bit by bit, also inserted and deleted rows")->group(DIFF);
+    app.add_option("--format", diff.format, "unified (text), json or patch (for bcsvPatch)")
+        ->check(CLI::IsMember({"unified", "json", "patch"}))->capture_default_str()->needs(show)->group(DIFF);
+    app.add_option("-o,--output", diff.output, "Write to this file instead of standard output")->needs(show)->group(DIFF);
+    app.add_flag("--overwrite", diff.overwrite, "-o: replace an existing file")->needs(show)->group(DIFF);
+    auto* context = app.add_option("-U,--context", diff.context, "Equal rows to show around differences (patch: 1)")->capture_default_str()->needs(show)->group(DIFF);
+    app.add_option("--max-hunks", diff.max_hunks, "Stop after this many places with differences; 0: all")->capture_default_str()->needs(show)->group(DIFF);
+    app.add_option("--window", diff.window, "Rows to look ahead for where the files are equal again")->capture_default_str()->needs(show)->group(DIFF);
+    app.add_option("--color", diff.color, "auto, always or never")->check(CLI::IsMember({"auto", "always", "never"}))->capture_default_str()->group(DIFF);
+    app.add_flag("--stats", diff.stats, "Counters on standard error")->needs(show)->group(DIFF);
+    app.add_option("--git", git, "For git config diff.bcsv.command \"bcsvCompare --git\": the 7 arguments that git gives")
+        ->expected(7, 9)->excludes(show)->group(DIFF);
+
     app.add_option("--mode", mode_str,
-                   "Check modes (comma-separated): names,types,values or all/strict/compatible/value");
+                   "Check modes (comma-separated): names,types,values or all/strict/compatible/value")->excludes(show);
     app.add_flag("--string-to-value", cfg.flags.stringToValue,
-                 "In values mode: parse STRING cells as numbers for comparison");
+                 "In values mode: parse STRING cells as numbers for comparison")->excludes(show);
     app.add_flag("--allow-imprecise", cfg.flags.allowImprecise,
-                 "Allow int-vs-float comparison beyond the float mantissa range (>+/-2^53)");
+                 "Allow int-vs-float comparison beyond the float mantissa range (>+/-2^53)")->excludes(show);
     app.add_option("--tolerance", cfg.tolerance,
-                   "Absolute epsilon for float/double (default: 0.0)");
-    app.add_option("--rows", cfg.rows_str, "Row indices to compare, e.g. 0:99,-10:");
-    app.add_option("--cols", cfg.cols_str, "Column indices to compare");
+                   "Absolute epsilon for float/double (default: 0.0)")->excludes(show);
+    app.add_option("--rows", cfg.rows_str, "Row indices to compare, e.g. 0:99,-10:")->excludes(show);
+    app.add_option("--cols", cfg.cols_str, "Column indices to compare; with --diff also names");
     app.add_flag("--metadata", cfg.metadata,
                  "Header and footer metadata must be equal too");
     app.add_flag("-v,--verbose", cfg.verbose, "Report mismatch details to stdout");
@@ -331,15 +372,35 @@ int main(int argc, char* argv[]) {
         "  float vs double         widen to double — always exact\n"
         "  string vs string        exact match\n"
         "  string vs numeric       mismatch (unless --string-to-value)\n\n"
-        "Exit codes: 0 = identical, 1 = different, 2 = error");
+        "Exit codes: 0 = identical, 1 = different, 2 = error\n\n"
+        "Examples:\n"
+        "  bcsvCompare a.bcsv b.bcsv && echo same\n"
+        "  bcsvCompare --diff a.bcsv b.bcsv\n"
+        "  bcsvCompare --diff --format patch -o fix.bcsvpatch a.bcsv b.bcsv\n"
+        "  bcsvCompare --diff <(git show HEAD~1:a.bcsv) a.bcsv");
 
     if (auto rc = bcsv_cli::parseHandled(app, argc, argv, 2)) return *rc;
 
     try {
+        if (!git.empty())
+            return diffForGit(diff, git);
         if (cfg.file_a.empty())
             throw std::runtime_error("FILE_A and FILE_B are required (-h for help)");
         if (cfg.file_b.empty())
             throw std::runtime_error("FILE_B is required");
+        const std::string name_a = cfg.file_a, name_b = cfg.file_b;
+        const bcsv_cli::FileInput a(name_a), b(name_b);
+        cfg.file_a = a.path();
+        cfg.file_b = b.path();
+        if (diff.enabled) {
+            if (diff.format == "patch") {
+                if (!cfg.cols_str.empty() || diff.max_hunks != 0) throw std::runtime_error("A patch needs all differences: no --cols and --max-hunks");
+                if (context->count() == 0) diff.context = 1;
+            }
+            if (diff.output != "-" && std::filesystem::exists(diff.output) && !diff.overwrite)
+                throw std::runtime_error(diff.output + " exists; use --overwrite to replace it");
+            return bcsv_cli::diffFiles(diff, cfg.file_a, cfg.file_b, name_a, name_b, cfg.cols_str) ? 1 : 0;
+        }
 
         if (!mode_str.empty()) {
             auto m                = parseMode(mode_str);

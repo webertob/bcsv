@@ -36,6 +36,8 @@ TOOLS = (
     "csv2bcsv", "bcsv2csv", "bcsvConvert",       # converters
     "bcsvHeader", "bcsvHead", "bcsvTail",        # inspection
     "bcsvCast", "bcsvSampler",                   # transform / filter
+    "bcsvGrep", "bcsvSed",                       # search / change, many files
+    "bcsvPatch", "bcsvMerge",                    # replay and combine changes
     "bcsvValidate", "bcsvRepair", "bcsvCompare", # integrity & ops
     "bcsvGenerator",                             # synthetic test data
 )

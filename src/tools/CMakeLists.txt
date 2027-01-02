@@ -21,6 +21,10 @@
 #
 # Processing:
 #   bcsvSampler   - Filter & project BCSV files using expressions
+#   bcsvGrep      - Search rows or metadata in many files
+#   bcsvSed       - Change metadata or rows
+#   bcsvPatch     - Apply the patches of bcsvCompare --diff
+#   bcsvMerge     - Three-way merge, also as git merge driver
 #   bcsvGenerator - Generate synthetic BCSV test datasets
 
 # ── Vendored third-party: CLI11 (header-only argument parser, tools-only) ──
@@ -86,7 +90,23 @@ target_link_libraries(bcsvCast PRIVATE bcsv cli11)
 add_executable(bcsvConvert bcsvConvert.cpp)
 target_link_libraries(bcsvConvert PRIVATE bcsv cli11)
 
+# Search rows and metadata in many files
+add_executable(bcsvGrep bcsvGrep.cpp)
+target_link_libraries(bcsvGrep PRIVATE bcsv cli11)
+
+# Change metadata and rows
+add_executable(bcsvSed bcsvSed.cpp)
+target_link_libraries(bcsvSed PRIVATE bcsv cli11)
+
+# Apply the patches of bcsvCompare --diff
+add_executable(bcsvPatch bcsvPatch.cpp)
+target_link_libraries(bcsvPatch PRIVATE bcsv cli11)
+
+# Three-way merge, also for git
+add_executable(bcsvMerge bcsvMerge.cpp)
+target_link_libraries(bcsvMerge PRIVATE bcsv cli11)
+
 # Set output directory for all tools
-set_target_properties(csv2bcsv bcsv2csv bcsvHead bcsvTail bcsvHeader bcsvSampler bcsvGenerator bcsvValidate bcsvRepair bcsvCompare bcsvCast bcsvConvert PROPERTIES
+set_target_properties(csv2bcsv bcsv2csv bcsvHead bcsvTail bcsvHeader bcsvSampler bcsvGenerator bcsvValidate bcsvRepair bcsvCompare bcsvCast bcsvConvert bcsvGrep bcsvSed bcsvPatch bcsvMerge PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
