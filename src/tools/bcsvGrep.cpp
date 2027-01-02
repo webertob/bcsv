@@ -305,7 +305,9 @@ int main(int argc, char* argv[]) {
         "--where-meta alone prints the names of the files for which it holds.\n\n") + bcsv_cli::EXPRESSION_HELP +
         "\nOutput: FILE:ROW: name=value ..., with rows counted from 0, or for --meta\n"
         "FILE:SECTION: key (type) = value. FILE: is left out if only one file is\n"
-        "searched, as grep does; -H prints it.\n\n"
+        "searched, as grep does; -H prints it. With --jsonl each line is an object:\n"
+        "  {\"file\":...,\"row\":...,\"match\":{\"column\":value,...}}\n"
+        "  {\"file\":...,\"section\":...,\"key\":...,\"type\":...,\"value\":...}\n\n"
         "Exit codes: 0 = something found, 1 = nothing found, 2 = error, also if\n"
         "something was found, but not with -q. Files without the columns of\n"
         "--conditional have no match.\n\n"
@@ -316,7 +318,9 @@ int main(int argc, char* argv[]) {
         "  bcsvGrep --where-meta operator=me --conditional 'rpm > 9000' -l -r .\n"
         "  bcsvGrep --meta --key 'bcsv.col.*.unit' --jsonl -r . | jq -r .value | sort -u\n"
         "  bcsvGrep --meta --key operator --value me -l --null -r . |\n"
-        "    xargs -0 -r bcsvSed --metadata seen=1 -i");
+        "    xargs -0 -r bcsvSed --footer-metadata seen=1 -i\n"
+        "  tail -c +1 -f live.bcsv | bcsvGrep --conditional 'rpm > 9000' -\n"
+        "    (a file that grows: rows come when the packet that has them is complete)");
 
     if (auto rc = bcsv_cli::parseHandled(app, argc, argv, 2)) return *rc;
     Statistics stats;

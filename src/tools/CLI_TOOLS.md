@@ -100,9 +100,10 @@ bcsvCompare --diff <(git show HEAD~1:data.bcsv) data.bcsv
 
 - Data goes to standard output, everything else to standard error. In a pipe the tools are silent.
 - bcsv2csv, bcsvHead, bcsvTail, bcsvSampler, bcsvGrep and the row edits of bcsvSed
-  work while the other program still writes. Text is passed on at once, BCSV data packet by
-  packet, or row by row with `--file-codec stream`. The other tools, csv2bcsv among them, and
-  negative `--rows` copy the pipe to a temporary file first (`TMPDIR`).
+  work while the other program still writes. Rows come when the packet that has them is complete, from
+  `stream` files at once. Text is passed on at once, BCSV data packet by packet, or row by row with
+  `--file-codec stream`. The other tools, csv2bcsv among them, and negative `--rows` copy the pipe to a
+  temporary file first (`TMPDIR`).
 - The metadata of the footer comes behind the rows. In a pipe it is passed on, except to an output
   without packets (`stream`), which has no footer. `bcsvGrep --where-meta` has to copy the input to see it.
 - If a tool stops with an error, its output has no footer: the next one sees an interrupted file. The exit

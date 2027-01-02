@@ -24,11 +24,13 @@
 
 using namespace bcsv_cli;
 
-static void report(const Merge& merge, const std::string& name, bool json, bool quiet, std::ostream& os) {
+/// @param name    of OURS
+/// @param output  what was written
+static void report(const Merge& merge, const std::string& name, const std::string& output, bool json, bool quiet, std::ostream& os) {
     const size_t conflicts = merge.conflicts.size();
     const bool written = (merge.decided() || merge.keep_ours) && !merge.dry_run;
     if (json) {
-        os << "{\"tool\":\"bcsvMerge\",\"schema\":1,\"file\":" << jsonStr(name) << ",\"clean\":" << (conflicts == 0 ? "true" : "false") << ",\"written\":" << (written ? "true" : "false")
+        os << "{\"tool\":\"bcsvMerge\",\"schema\":1,\"file\":" << jsonStr(output) << ",\"clean\":" << (conflicts == 0 ? "true" : "false") << ",\"written\":" << (written ? "true" : "false")
            << ",\"rows\":" << merge.rows << ",\"changes_from_ours\":" << merge.from_ours << ",\"changes_from_theirs\":" << merge.from_theirs << ",\"conflicts\":[";
         for (size_t i = 0; i < conflicts; ++i) os << (i ? ",\n" : "\n") << merge.conflicts[i].json;
         os << "]}\n";
@@ -39,10 +41,11 @@ static void report(const Merge& merge, const std::string& name, bool json, bool 
     for (size_t i = 0; i < std::min(conflicts, SHOWN); ++i) std::cerr << "CONFLICT" << taken << " " << name << ": " << merge.conflicts[i].text << "\n";
     if (conflicts > SHOWN) std::cerr << "... and " << conflicts - SHOWN << " more conflicts; --json shows all\n";
     if (!merge.decided()) {
-        std::cerr << "bcsvMerge: " << name << ": " << conflicts << (conflicts == 1 ? " conflict" : " conflicts")
+        std::cerr << "bcsvMerge: " << name << ": " << counted(conflicts, "conflict", "conflicts")
                   << (merge.keep_ours ? ", where the file has our side; all other changes are merged\n" : ", nothing written; --prefer ours or theirs decides them\n");
     } else if (!quiet) {
-        os << name << ": " << merge.rows << " rows, " << merge.from_ours << " changes from ours, " << merge.from_theirs << " from theirs"
+        os << output << ": " << counted(merge.rows, "row", "rows") << ", " << counted(merge.from_ours, "change", "changes") << " from ours, "
+           << merge.from_theirs << " from theirs"
            << (merge.dry_run ? " (dry run)" : "") << "\n";
     }
 }
@@ -79,7 +82,10 @@ int main(int argc, char* argv[]) {
         "Exit codes: 0 = merged, 1 = conflicts, 2 = error\n\n"
         "Examples:\n"
         "  bcsvMerge base.bcsv ours.bcsv theirs.bcsv -o merged.bcsv\n"
-        "  bcsvMerge base.bcsv ours.bcsv theirs.bcsv -i --prefer theirs");
+        "  bcsvMerge base.bcsv ours.bcsv theirs.bcsv -i --prefer theirs\n"
+        "After a conflict in git, to take their side there and keep all other changes (bash):\n"
+        "  bcsvMerge <(git show :1:FILE) <(git show :2:FILE) <(git show :3:FILE) \\\n"
+        "            --prefer theirs --overwrite -o FILE && git add FILE");
     if (auto rc = parseHandled(app, argc, argv, 2)) return *rc;
 
     try {
@@ -104,7 +110,7 @@ int main(int argc, char* argv[]) {
         FileOutput out(in_place || merge.dry_run ? ours.path() : output);
         mergeFiles(merge, out.path());
         if (merge.decided()) out.deliver();
-        report(merge, name, json, quiet || !git.empty() || out.isStdout(), out.isStdout() ? std::cerr : std::cout);
+        report(merge, name, in_place || merge.dry_run || output == "-" ? name : output, json, quiet || !git.empty() || out.isStdout(), out.isStdout() ? std::cerr : std::cout);
         return merge.decided() ? 0 : 1;
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << "\n";

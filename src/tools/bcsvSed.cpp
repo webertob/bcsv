@@ -212,9 +212,9 @@ static void print(const Config& cfg, const std::string& file, const Report& repo
         return;
     }
     os << file << ": ";
-    const auto number = [](uint64_t n, const char* one, const char* more) { return std::to_string(n) + (n == 1 ? one : more); };
-    if (cfg.editsRows()) os << number(report.cells_changed, " cell", " cells") << " changed, " << number(report.rows_deleted, " row", " rows") << " deleted";
-    else                 os << number(report.metadata_changed, " metadata entry", " metadata entries") << " changed";
+    using bcsv_cli::counted;
+    if (cfg.editsRows()) os << counted(report.cells_changed, "cell", "cells") << " changed, " << counted(report.rows_deleted, "row", "rows") << " deleted";
+    else                 os << counted(report.metadata_changed, "metadata entry", "metadata entries") << " changed";
     os << (cfg.dry_run ? " (dry run)" : " (" + report.how + ")") << "\n";
 }
 

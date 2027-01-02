@@ -488,6 +488,11 @@ inline bcsv::Layout csvLayout(const bcsv::Layout& layout) {
     return csv;
 }
 
+/// "1 row", "2 rows"
+inline std::string counted(uint64_t count, const char* one, const char* more) {
+    return std::to_string(count) + " " + (count == 1 ? one : more);
+}
+
 // ── JSON string escaping ──────────────────────────────────────────
 
 /// A string as a JSON string literal, including the surrounding quotes.

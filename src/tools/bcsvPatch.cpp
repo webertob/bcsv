@@ -104,8 +104,8 @@ int main(int argc, char* argv[]) {
         const auto [removed, added] = applyPatch(patch, in.path(), out.path(), dry_run);
         out.deliver();
         if (!quiet && !out.isStdout()) {
-            std::cout << (in_place || dry_run ? base : output) << ": " << removed << " rows removed, " << added << " rows added, "
-                      << patch.files().header.size() + patch.files().footer.size() << " metadata entries changed"
+            std::cout << (in_place || dry_run ? base : output) << ": " << counted(removed, "row", "rows") << " removed, " << counted(added, "row", "rows")
+                      << " added, " << counted(patch.files().header.size() + patch.files().footer.size(), "metadata entry", "metadata entries") << " changed"
                       << (dry_run ? " (dry run: the patch fits)" : "") << "\n";
         }
         return 0;

@@ -147,6 +147,8 @@ class TestMerge:
         conflict, = report["conflicts"]
         assert (conflict["kind"], conflict["base_start"], conflict["ours"], conflict["theirs"]) == ("rows", 10, [{"t": 10, "v": 99.5, "s": "FAULT"}], [{"t": 10, "v": 55.5, "s": "FAULT"}])
         assert json.loads(run_bytes(tools["bcsvMerge"], "-n", *args, "--json", code=1))["written"] is False
+        assert b"out: 31 rows, 2 changes from ours, 0 from theirs" in run_bytes(tools["bcsvMerge"], *args, "-o", files / "out", "--prefer", "ours")
+        (files / "out").unlink()
         run_bytes(tools["bcsvMerge"], *args, "-o", files / "out", "--prefer", "theirs")
         assert b"10,55.5," in run_bytes(tools["bcsv2csv"], "-", stdin=(files / "out").read_bytes())
 
