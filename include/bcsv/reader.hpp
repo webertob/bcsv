@@ -21,6 +21,7 @@
 #include "codec_file/packet_scan.h"
 #include "layout.h"
 #include "packet_header.h"
+#include "pipe_buffer.h"
 #include "definitions.h"
 #include "vle.hpp"
 #include <algorithm>
@@ -41,7 +42,6 @@ namespace bcsv {
     : err_msg_()
     , file_header_()
     , file_path_()
-    , stream_()
     , file_codec_()
     , row_pos_(0)
     , row_(LayoutType())
@@ -84,7 +84,9 @@ namespace bcsv {
         // (Writer::close() already has the correct ordering.)
         file_codec_.destroy();
         row_codec_.destroy();  // Deletes inner codec; inner codec's destructor releases the structural lock
-        stream_.close();
+        stream_.rdbuf(nullptr);
+        buffer_.reset();
+        is_pipe_ = false;
         file_header_.setMetadata({});
         file_footer_.clear();
         has_footer_ = false;
@@ -106,17 +108,17 @@ namespace bcsv {
     }
 
     template<LayoutConcept LayoutType>
-    bool Reader<LayoutType>::openFile(const FilePath& filepath) {
-        err_msg_.clear();
-        if(isOpen()) {
-            err_msg_ = "Warning: File is already open: " + file_path_.string();
-            if constexpr (DEBUG_OUTPUTS) {
-                std::cerr << err_msg_ << std::endl;
-            }
-            return false;
-        }
+    bool Reader<LayoutType>::open(std::istream& source) {
+        return openBuffer([&] {
+            if (!source.rdbuf() || !source.good()) throw std::runtime_error("Error: The stream to read from is not good");
+            buffer_ = std::make_unique<detail::PipeReadBuffer>(*source.rdbuf());
+            is_pipe_ = true;
+        });
+    }
 
-        try {
+    template<LayoutConcept LayoutType>
+    bool Reader<LayoutType>::openFile(const FilePath& filepath) {
+        return openBuffer([&] {
             // Convert to absolute path for consistent handling
             FilePath absolutePath = std::filesystem::absolute(filepath);
             
@@ -138,13 +140,31 @@ namespace bcsv {
             }
 
             // Open the binary file
-            stream_.open(absolutePath, std::ios::binary);
-            if (!stream_.is_open()) {
+            auto file = std::make_unique<std::filebuf>();
+            if (!file->open(absolutePath, std::ios::in | std::ios::binary)) {
                 throw std::runtime_error("Error: Cannot open file for reading: " + absolutePath.string());
             }
-            
+            buffer_ = std::move(file);
             file_path_ = absolutePath;
-            
+        });
+    }
+
+    template<LayoutConcept LayoutType>
+    template<typename Connect>
+    bool Reader<LayoutType>::openBuffer(Connect&& connect) {
+        err_msg_.clear();
+        if(isOpen()) {
+            err_msg_ = "Warning: File is already open: " + file_path_.string();
+            if constexpr (DEBUG_OUTPUTS) {
+                std::cerr << err_msg_ << std::endl;
+            }
+            return false;
+        }
+
+        try {
+            connect();
+            stream_.rdbuf(buffer_.get());
+
             // Read file header
             if(!readFileHeader()) {
                 // readFileHeader() has already recorded *why* it failed --
@@ -158,7 +178,7 @@ namespace bcsv {
             }
 
             // Before the file codec, which may use the stream in its own thread.
-            if (!file_header_.hasFlag(FileFlags::STREAM_MODE)) {
+            if (!is_pipe_ && !file_header_.hasFlag(FileFlags::STREAM_MODE)) {
                 has_footer_ = file_footer_.read(stream_, file_header_.headerSize());
                 stream_.clear();
                 stream_.seekg(static_cast<std::streamoff>(file_header_.headerSize()));
@@ -347,6 +367,12 @@ namespace bcsv {
     /// up to 1.5.24 wrote such footers.)
     template<LayoutConcept LayoutType>
     void Reader<LayoutType>::endOfData() {
+        if (is_pipe_ && !has_footer_ && !row_failed_ && !file_header_.hasFlag(FileFlags::STREAM_MODE)) {
+            file_codec_.waitForStream();
+            stream_.clear();
+            has_footer_ = file_footer_.read(stream_, file_header_.headerSize());
+            file_footer_.setIndex({}, file_footer_.rowCount());
+        }
         if (!row_failed_ && has_footer_ && file_footer_.rowCount() > row_pos_ + missing_rows_) {
             throw std::runtime_error("Error: The data end after row " + std::to_string(row_pos_ + missing_rows_)
                 + ", the file footer says " + std::to_string(file_footer_.rowCount()) + " rows: packets are missing");

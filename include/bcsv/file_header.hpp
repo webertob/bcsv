@@ -21,6 +21,7 @@
 #include "checksum.hpp"
 #include "file_header.h"
 #include "legacy_1x.h"
+#include "pipe_buffer.h"
 #include "section.h"
 
 namespace bcsv {
@@ -102,15 +103,6 @@ namespace bcsv {
             for (size_t i = 0; i < columnCount; ++i) total += schemaNameLength(block, columnCount, i);
             requireNameBytes(total);
             return total;
-        }
-
-        /// Number of bytes from the position of the stream to its end.
-        inline uint64_t bytesLeft(std::istream& stream) {
-            const auto position = stream.tellg();
-            stream.seekg(0, std::ios::end);
-            const auto end = stream.tellg();
-            stream.seekg(position);
-            return stream.good() ? static_cast<uint64_t>(end - position) : 0;
         }
 
         /// Whether the stream holds `count` more bytes. Those in its buffer cost no seek.

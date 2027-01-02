@@ -12,8 +12,11 @@
 #include <cstdint>
 #include <fstream>
 #include <filesystem>
+#include <memory>
 #include <optional>
+#include <ostream>
 #include <stdexcept>
+#include <streambuf>
 #include <string>
 
 #include "definitions.h"
@@ -80,7 +83,8 @@ namespace bcsv {
         Metadata                footer_metadata_;            // Set for the next close()
         void                    forgetSettings();            // Of the three above
         FilePath                file_path_;                  // Always present
-        std::ofstream           stream_;                     // Always binary file stream
+        std::unique_ptr<std::streambuf> buffer_;             // The file or pipe; none if nothing is open
+        std::ostream            stream_{nullptr};            // Writes to buffer_
 
         // File-level codec (framing, compression, checksums, packet lifecycle)
         FileCodecDispatch       file_codec_;                 // Runtime-selected file codec
@@ -88,6 +92,8 @@ namespace bcsv {
         RowCodec                row_codec_;                  // Compile-time selected row codec
         uint64_t                row_cnt_ = 0;                // Total rows written across all packets
         RowType                 row_;
+        template<typename Connect>
+        bool                    openBuffer(size_t compressionLevel, size_t blockSizeKB, FileFlags flags, Connect&& connect);   // the steps that files and pipes share
         bool                    write_poisoned_ = false;     // Set while a row is being written, and left set if that failed: the row codec's reference state is unknown; cleared by flush() (packet boundary) or open()
         
 
@@ -121,7 +127,7 @@ namespace bcsv {
         const std::string&      getErrorMsg() const             { return err_msg_; }
         const FilePath&         filePath() const                { return file_path_; }
         const LayoutType&       layout() const                  { return row_.layout(); }
-        bool                    isOpen() const                  { return stream_.is_open(); }
+        bool                    isOpen() const                  { return buffer_ != nullptr; }
         /// True after writeRow() failed on a row (longer than MAX_ROW_LENGTH, or an
         /// exception while it was serialized or passed on): the row codec's
         /// reference state may no longer match what a reader will reconstruct,
@@ -147,6 +153,9 @@ namespace bcsv {
         /// it open() takes the current time. close() forgets it. Throws std::logic_error if the file is open.
         void                    setCreationTime(uint64_t epochSeconds);
         bool                    open(const FilePath& filepath, bool overwrite = false, size_t compressionLevel = DEFAULT_COMPRESSION_LEVEL, size_t blockSizeKB = DEFAULT_PACKET_SIZE_KB, FileFlags flags = detail::DEFAULT_WRITE_FLAGS);
+        /// Write to a pipe, a socket or any other stream, from its current position on. It need not be able to seek.
+        /// `sink` must live until close(), which flushes it.
+        bool                    open(std::ostream& sink, size_t compressionLevel = DEFAULT_COMPRESSION_LEVEL, size_t blockSizeKB = DEFAULT_PACKET_SIZE_KB, FileFlags flags = detail::DEFAULT_WRITE_FLAGS);
         RowType&                row()                           { return row_; }
         const RowType&          row() const                     { return row_; }
         size_t                  rowCount() const                { return row_cnt_; }

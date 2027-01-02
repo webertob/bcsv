@@ -13,6 +13,9 @@
 #include <cstdint>
 #include <fstream>
 #include <filesystem>
+#include <istream>
+#include <memory>
+#include <streambuf>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -44,7 +47,9 @@ namespace bcsv {
         FileFooter              file_footer_;            // empty if there is no valid one; the packet index only in ReaderDirectAccess
         bool                    has_footer_ = false;     // a valid footer was found in the file
         FilePath                file_path_;              // points to the input file
-        std::ifstream           stream_;                // input file binary stream
+        std::unique_ptr<std::streambuf> buffer_;        // the file or pipe; none if nothing is open
+        std::istream            stream_{nullptr};       // reads buffer_
+        bool                    is_pipe_ = false;       // cannot seek: the footer is read after the last row
 
         // File-level codec (framing, decompression, checksums, packet lifecycle)
         FileCodecDispatch       file_codec_;             // Runtime-selected file codec
@@ -69,6 +74,7 @@ namespace bcsv {
         const FilePath&         filePath() const            { return file_path_; }
         /// Whether the file ends with a valid footer. Interrupted files (the writer never reached close())
         /// and stream files have none, and are read like any other: rows can be missing at their end. A damaged footer counts as none.
+        /// Of a pipe this, and footerMetadata(), are known only when readNext() has returned false.
         bool                    hasFooter() const           { return has_footer_; }
         /// The metadata in the header and in the footer, with the reserved keys ("bcsv.") for
         /// column attributes and provenance. Empty when no file is open.
@@ -79,10 +85,13 @@ namespace bcsv {
         const LayoutType&       layout() const              { return row_.layout(); }
         const std::string&      getErrorMsg() const         { return err_msg_; }
         
-        bool                    isOpen() const              { return stream_.is_open(); }
+        bool                    isOpen() const              { return buffer_ != nullptr; }
         /// An interrupted file (no footer, and the last packet or row may be cut) opens and is
         /// read like any other. hasFooter() tells the difference.
         bool                    open(const FilePath& filepath);
+        /// Read from a pipe, a socket or any other stream, from its current position to its end. It need not be
+        /// able to seek. About one packet of it is held in memory. `source` must live until close().
+        bool                    open(std::istream& source);
         /// False at the end of the file (no error message), also if the file is
         /// interrupted: behind its last complete row. False with an error
         /// message right after a failed row, or after ReaderDirectAccess::read();
@@ -106,6 +115,8 @@ namespace bcsv {
         
     protected:
         bool                    openFile(const FilePath& filepath);   // open() that keeps the packet index
+        template<typename Connect>
+        bool                    openBuffer(Connect&& connect);        // the steps that files and pipes share
         void                    release();                            // back to the state without a file
         bool                    readFileHeader();
         // Out of line: rare, and not in the way of the row-by-row path.

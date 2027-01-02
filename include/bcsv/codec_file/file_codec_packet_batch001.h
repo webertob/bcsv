@@ -62,6 +62,7 @@
 #include "../file_header.h"
 #include "../file_footer.h"
 #include "../packet_header.h"
+#include "../pipe_buffer.h"
 #include "../vle.hpp"
 
 #include <cassert>
@@ -785,32 +786,19 @@ private:
             throw std::runtime_error(std::string("FileCodecPacketBatch001: ") + error);
         }
 
-        // The compressed block must lie within the file: a tiny crafted file
-        // must not cause a huge allocation.
-        const std::streampos block_pos = is.tellg();
-        if (block_pos == std::streampos(-1)) {
-            throw std::runtime_error(
-                "FileCodecPacketBatch001: failed to determine compressed data position");
+        // 3. Read the compressed block and the checksum. They must lie within the
+        // file: a tiny crafted file must not cause a huge allocation. How much a
+        // pipe still has shows only when it is read.
+        uint64_t expected_checksum = 0;
+        bool complete = detail::bytesLeft(is) >= uint64_t{compressed_size} + sizeof(expected_checksum);
+        if (complete) {
+            compressed_read_buf_.resize(compressed_size);
+            is.read(reinterpret_cast<char*>(compressed_read_buf_.data()),
+                    static_cast<std::streamsize>(compressed_size));
+            is.read(reinterpret_cast<char*>(&expected_checksum), sizeof(expected_checksum));
+            complete = is.good();
         }
-        is.clear();
-        is.seekg(0, std::ios::end);
-        const std::streampos end_pos = is.tellg();
-        if (end_pos == std::streampos(-1)) {
-            throw std::runtime_error(
-                "FileCodecPacketBatch001: failed to determine file size");
-        }
-        const std::streamoff block_off = static_cast<std::streamoff>(block_pos);
-        const std::streamoff end_off   = static_cast<std::streamoff>(end_pos);
-        const uint64_t remaining_bytes = (end_off > block_off)
-            ? static_cast<uint64_t>(end_off - block_off) : 0;
-        is.clear();
-        is.seekg(block_pos);
-        if (!is.good()) {
-            throw std::runtime_error(
-                "FileCodecPacketBatch001: failed to seek to compressed data");
-        }
-        if (compressed_size > remaining_bytes ||
-            remaining_bytes - compressed_size < sizeof(uint64_t)) {
+        if (!complete) {
             is.setstate(std::ios::eofbit);
             if (endsHere() && !wholeDespiteItsSizes(is, static_cast<uint64_t>(std::streamoff(pos)) + sizeof(PacketHeader),
                                                     algorithm_, packet_size_limit_)) {
@@ -821,28 +809,11 @@ private:
                 "FileCodecPacketBatch001: packet truncated (compressed block exceeds file size)");
         }
 
-        // 3. Read compressed block.
-        compressed_read_buf_.resize(compressed_size);
-        is.read(reinterpret_cast<char*>(compressed_read_buf_.data()),
-                static_cast<std::streamsize>(compressed_size));
-        if (!is || is.gcount() != static_cast<std::streamsize>(compressed_size)) {
-            throw std::runtime_error(
-                "FileCodecPacketBatch001: failed to read compressed data");
-        }
-
-        // 4. Read expected checksum.
-        uint64_t expected_checksum = 0;
-        is.read(reinterpret_cast<char*>(&expected_checksum), sizeof(expected_checksum));
-        if (!is || is.gcount() != sizeof(expected_checksum)) {
-            throw std::runtime_error(
-                "FileCodecPacketBatch001: failed to read packet checksum");
-        }
-
-        // 5. Decompress — to exactly the declared size.
+        // 4. Decompress — to exactly the declared size.
         dst.resize(uncompressed_size);
         BlockCodec::decompress(algorithm_, compressed_read_buf_, dst);
 
-        // 6. Verify checksum of uncompressed data.
+        // 5. Verify checksum of uncompressed data.
         Checksum::Streaming hash;
         hash.update(dst.data(), uncompressed_size);
         uint64_t actual_checksum = hash.finalize();

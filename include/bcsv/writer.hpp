@@ -21,6 +21,7 @@
 #include "definitions.h"
 #include "file_header.h"
 #include "layout.h"
+#include "pipe_buffer.h"
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
@@ -57,7 +58,7 @@ namespace bcsv {
      */
     template<LayoutConcept LayoutType, typename CodecType>
     void Writer<LayoutType, CodecType>::close() {
-        if (!stream_.is_open()) {
+        if (!isOpen()) {
             forgetSettings();   // of an open() that failed
             return;
         }
@@ -83,7 +84,7 @@ namespace bcsv {
         // Force buffered bytes to the OS before inspecting stream state:
         // for small files the physical write happens right here, and a
         // disk-full failure would otherwise surface only as a silently-set
-        // badbit inside stream_.close() after this check.
+        // badbit inside the closing of the file after this check.
         bool flush_error = false;
         if (!finalize_error) {
             stream_.flush();
@@ -93,7 +94,8 @@ namespace bcsv {
             }
         }
 
-        stream_.close();
+        stream_.rdbuf(nullptr);
+        buffer_.reset();
         row_codec_ = CodecType();  // Move-assign default; old codec's destructor releases the structural lock
         file_codec_.destroy();
         file_path_.clear();
@@ -125,7 +127,7 @@ namespace bcsv {
     ///       by a Reader even if the process crashes.
     template<LayoutConcept LayoutType, typename CodecType>
     void Writer<LayoutType, CodecType>::flush() {
-        if (!stream_.is_open()) {
+        if (!isOpen()) {
             return;
         }
         // Close the current packet (terminator + checksum), flush the OS stream,
@@ -148,7 +150,7 @@ namespace bcsv {
     ///        row-codec reset as flush(); only when the bytes reach the OS differs.
     template<LayoutConcept LayoutType, typename CodecType>
     void Writer<LayoutType, CodecType>::flushAsync() {
-        if (!stream_.is_open()) {
+        if (!isOpen()) {
             return;
         }
         if (file_codec_.isSetup()) {
@@ -191,6 +193,63 @@ namespace bcsv {
      */
     template<LayoutConcept LayoutType, typename CodecType>
     bool Writer<LayoutType, CodecType>::open(const FilePath& filepath, bool overwrite, size_t compressionLevel, size_t blockSizeKB, FileFlags flags) {
+        return openBuffer(compressionLevel, blockSizeKB, flags, [&](bool& created) {
+            // Convert to absolute path for consistent handling
+            FilePath absolutePath = std::filesystem::absolute(filepath);
+
+            // Check if parent directory exists, create if needed
+            FilePath parentDir = absolutePath.parent_path();
+            if (!parentDir.empty() && !std::filesystem::exists(parentDir)) {
+                std::error_code ec;
+                if (!std::filesystem::create_directories(parentDir, ec)) {
+                    err_msg_ = "Error: Cannot create directory: " + parentDir.string() +
+                              " (Error: " + ec.message() + ")";
+                    throw std::runtime_error(err_msg_);
+                }
+            }
+
+            // Check if file already exists
+            const bool existed = std::filesystem::exists(absolutePath);
+            if (existed) {
+                if (!overwrite) {
+                    err_msg_ = "Warning: File already exists: " + absolutePath.string() +
+                              ". Use overwrite=true to replace it.";
+                    throw std::runtime_error(err_msg_);
+                }
+            }
+
+            // Check parent directory write permissions
+            std::error_code ec;
+            auto perms = std::filesystem::status(parentDir, ec).permissions();
+            if (ec || (perms & std::filesystem::perms::owner_write) == std::filesystem::perms::none) {
+                err_msg_ = "Error: No write permission for directory: " + parentDir.string();
+                throw std::runtime_error(err_msg_);
+            }
+
+            // Open the binary file
+            auto file = std::make_unique<std::filebuf>();
+            if (!file->open(absolutePath, std::ios::out | std::ios::binary)) {
+                err_msg_ = "Error: Cannot open file for writing: " + absolutePath.string() +
+                          " (Check permissions and disk space)";
+                throw std::runtime_error(err_msg_);
+            }
+            buffer_ = std::move(file);
+            created = !existed;
+            file_path_ = absolutePath;
+        });
+    }
+
+    template<LayoutConcept LayoutType, typename CodecType>
+    bool Writer<LayoutType, CodecType>::open(std::ostream& sink, size_t compressionLevel, size_t blockSizeKB, FileFlags flags) {
+        return openBuffer(compressionLevel, blockSizeKB, flags, [&](bool&) {
+            if (!sink.rdbuf() || !sink.good()) throw std::runtime_error("The stream to write to is not good");
+            buffer_ = std::make_unique<detail::PipeWriteBuffer>(*sink.rdbuf());
+        });
+    }
+
+    template<LayoutConcept LayoutType, typename CodecType>
+    template<typename Connect>
+    bool Writer<LayoutType, CodecType>::openBuffer(size_t compressionLevel, size_t blockSizeKB, FileFlags flags, Connect&& connect) {
         err_msg_.clear();
         
         if(isOpen()) {
@@ -206,8 +265,8 @@ namespace bcsv {
         auto abandon = [&]() noexcept {
             file_codec_.destroy();
             row_codec_ = CodecType();
-            if (stream_.is_open()) stream_.close();
-            stream_.clear();
+            stream_.rdbuf(nullptr);
+            buffer_.reset();
             std::error_code ec;
             if (created) std::filesystem::remove(file_path_, ec);
             file_path_.clear();
@@ -250,52 +309,11 @@ namespace bcsv {
             row_codec_.setup(layout());
             row_codec_.reset();
 
-            // Convert to absolute path for consistent handling
-            FilePath absolutePath = std::filesystem::absolute(filepath);
-
-            // Check if parent directory exists, create if needed
-            FilePath parentDir = absolutePath.parent_path();
-            if (!parentDir.empty() && !std::filesystem::exists(parentDir)) {
-                std::error_code ec;
-                if (!std::filesystem::create_directories(parentDir, ec)) {
-                    err_msg_ = "Error: Cannot create directory: " + parentDir.string() +
-                              " (Error: " + ec.message() + ")";
-                    throw std::runtime_error(err_msg_);
-                }
-            }
-
-            // Check if file already exists
-            const bool existed = std::filesystem::exists(absolutePath);
-            if (existed) {
-                if (!overwrite) {
-                    err_msg_ = "Warning: File already exists: " + absolutePath.string() +
-                              ". Use overwrite=true to replace it.";
-                    throw std::runtime_error(err_msg_);
-                }
-            }
-
-            // Check parent directory write permissions
-            std::error_code ec;
-            auto perms = std::filesystem::status(parentDir, ec).permissions();
-            if (ec || (perms & std::filesystem::perms::owner_write) == std::filesystem::perms::none) {
-                err_msg_ = "Error: No write permission for directory: " + parentDir.string();
-                throw std::runtime_error(err_msg_);
-            }
-
-            // Open the binary file
-            stream_.open(absolutePath, std::ios::binary);
-            if (!stream_.good()) {
-                err_msg_ = "Error: Cannot open file for writing: " + absolutePath.string() +
-                          " (Check permissions and disk space)";
-                throw std::runtime_error(err_msg_);
-            }
-
-            created = !existed;
-            file_path_ = absolutePath;
-
+            connect(created);
+            stream_.rdbuf(buffer_.get());
             const std::string headerBytes = header.str();
             if (!stream_.write(headerBytes.data(), static_cast<std::streamsize>(headerBytes.size()))) {
-                throw std::runtime_error("Failed to write BCSV header to " + absolutePath.string());
+                throw std::runtime_error("Failed to write BCSV header" + (file_path_.empty() ? "" : " to " + file_path_.string()));
             }
             row_cnt_ = 0;
 
@@ -328,7 +346,7 @@ namespace bcsv {
     /// @brief Write the Writer's internal row (populated via row()) to the file.
     template<LayoutConcept LayoutType, typename CodecType>
     void Writer<LayoutType, CodecType>::writeRow() {
-        if (!stream_.is_open()) {
+        if (!isOpen()) {
             throw std::runtime_error("File is not open");
         }
         if (write_poisoned_) [[unlikely]] {
