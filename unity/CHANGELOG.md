@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Expressions: uint64 values from 2^63 on were compared as negative numbers.
+- Expressions: a bool with an unsigned column (`flag == count`, `count + flag`) gave wrong results.
 
 ## [1.6.0] - 2027-01-01
 

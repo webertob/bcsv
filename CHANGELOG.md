@@ -56,6 +56,7 @@ This project uses [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - Expressions: uint64 values from 2^63 on were compared as negative numbers.
+- Expressions: a bool with an unsigned column (`flag == count`, `count + flag`) gave wrong results.
 - `csv2bcsv -f x x` destroyed its input.
 - Tools: a value like `[a]` of an option that can be repeated was taken for a list.
 

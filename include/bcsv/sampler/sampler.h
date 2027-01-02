@@ -20,6 +20,8 @@
 #include "../layout.h"
 #include "../row.h"
 
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -120,6 +122,9 @@ namespace bcsv {
         // ── Iteration ───────────────────────────────────────────────
 
         bool next();
+        /// next() ends behind this many rows of the source, so that it does not go on reading for rows that nobody wants.
+        void setRowLimit(uint64_t rows) { row_limit_ = rows; }
+
         /// The projected row, or without a selection the source row X[0]. With a
         /// lookahead the reader is already further on.
         const Row& row() const {
@@ -166,6 +171,12 @@ namespace bcsv {
         size_t windowCapacity() const { return window_ ? window_->capacity() : 0; }
 
     private:
+        /// reader_.readNext() within the row limit; what the expressions look ahead comes on top of that.
+        bool readRow() {
+            const uint64_t rows = reader_.rowPos();
+            return (rows < row_limit_ || (window_ && rows - row_limit_ < static_cast<uint64_t>(window_->lookahead()))) && reader_.readNext();
+        }
+
         Reader<LayoutType>&    reader_;
         SamplerMode            mode_;
         SamplerErrorPolicy     error_policy_;
@@ -201,6 +212,7 @@ namespace bcsv {
 
         // State
         size_t                 source_row_pos_;
+        uint64_t               row_limit_ = std::numeric_limits<uint64_t>::max();
         bool                   eof_;
         bool                   draining_ = false;  // B3: draining phase after EOF
 

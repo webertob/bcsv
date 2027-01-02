@@ -86,9 +86,12 @@ public:
             const char* what = value.resolved_type == ExprType::UNRESOLVED ? "a whole row" : toString(value.resolved_type);
             return {false, std::string("cannot assign ") + what + " to a column of type " + std::string(toString(layout_.columnType(column))), value.source_pos};
         }
-        // The result of a calculation with an uint64 and, for example, 1 is an int64, unless it is for an uint64
-        if (layout_.columnType(column) == bcsv::ColumnType::UINT64 && value.resolved_type == ExprType::INT && (value.is_binary() || value.is_unary()))
-            value.resolved_type = ExprType::UINT;
+        // The result of an uint64 and, for example, -1 is an int64, unless it is for an uint64. Then the whole range can be used.
+        const auto isUint = [](const bcsv::AstNode& node) { return node.resolved_type == ExprType::UINT; };
+        const bool fits = value.is_unary()  ? value.as_unary().op == bcsv::UnaryOp::NEG
+                        : value.is_binary() ? value.as_binary().op <= bcsv::BinaryOp::MOD || isUint(*value.as_binary().left) || isUint(*value.as_binary().right)
+                                            : false;
+        if (layout_.columnType(column) == bcsv::ColumnType::UINT64 && value.resolved_type == ExprType::INT && fits) value.resolved_type = ExprType::UINT;
         const bcsv::ColumnType type = bcsv::detail::exprTypeToColumnType(value.resolved_type);
         assignments_.push_back({column, bcsv::BytecodeCompiler<bcsv::Layout>(layout_, true).compileSelection(sides), bcsv::Row(bcsv::Layout({{"value", type}}))});
         return {};

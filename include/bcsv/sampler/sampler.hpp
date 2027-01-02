@@ -218,7 +218,7 @@ namespace bcsv {
         // Fast-path: both conditional and selection are passthrough.
         // Skip VM entirely — just read rows and return them directly.
         if (cond_fast && sel_fast && !window_) {
-            if (!reader_.readNext()) {
+            if (!readRow()) {
                 eof_ = true;
                 return false;
             }
@@ -231,7 +231,7 @@ namespace bcsv {
         // selection needs VM evaluation. Skip conditional VM call.
         if (cond_fast && !window_) {
             while (true) {
-                if (!reader_.readNext()) {
+                if (!readRow()) {
                     eof_ = true;
                     return false;
                 }
@@ -264,7 +264,7 @@ namespace bcsv {
             }
 
             // Read a row from the source
-            if (!reader_.readNext()) {
+            if (!readRow()) {
                 // Enter draining phase if EXPAND mode with lookahead (B3)
                 if (window_ && window_->lookahead() > 0 &&
                     mode_ == SamplerMode::EXPAND) {

@@ -14,6 +14,7 @@
 #include "../row.hpp"
 #include "../definitions.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -116,7 +117,23 @@ namespace bcsv {
         const Number x(a), y(b);
         Number result = x;
         bool fits = true;
+        const auto asBits = [as_uint](uint64_t bits) {
+            return as_uint ? SamplerValue::makeUint(bits) : SamplerValue::makeInt(static_cast<int64_t>(bits));
+        };
         switch (op) {
+            case BinaryOp::BIT_AND: return asBits(a.u & b.u);
+            case BinaryOp::BIT_OR:  return asBits(a.u | b.u);
+            case BinaryOp::BIT_XOR: return asBits(a.u ^ b.u);
+            case BinaryOp::SHR:
+                if (y.negative) throw std::runtime_error("shift by " + y.text() + " bits");
+                if (x.negative) result = Number(SamplerValue::makeInt(a.i >> std::min<uint64_t>(y.size, 63)));
+                else            result.size = y.size < 64 ? x.size >> y.size : 0;
+                break;
+            case BinaryOp::SHL:
+                if (y.negative) throw std::runtime_error("shift by " + y.text() + " bits");
+                result.size = y.size < 64 ? x.size << y.size : 0;
+                fits = y.size < 64 ? result.size >> y.size == x.size : x.size == 0;
+                break;
             case BinaryOp::ADD:
             case BinaryOp::SUB:
                 if (x.negative == (y.negative != (op == BinaryOp::SUB))) {
@@ -146,11 +163,9 @@ namespace bcsv {
         constexpr uint64_t INT_MAX_SIZE = std::numeric_limits<int64_t>::max();
         const uint64_t limit = as_uint ? (result.negative ? 0 : std::numeric_limits<uint64_t>::max()) : INT_MAX_SIZE + result.negative;
         if (!fits || result.size > limit) {
-            static constexpr const char* SIGNS[] = {" + ", " - ", " * ", " / ", " % "};
-            throw std::runtime_error(x.text() + SIGNS[static_cast<size_t>(op)] + y.text() + " is out of the range of " + (as_uint ? "uint64" : "int64"));
+            throw std::runtime_error(x.text() + " " + toString(op) + " " + y.text() + " is out of the range of " + (as_uint ? "uint64" : "int64"));
         }
-        const uint64_t bits = result.negative ? 0 - result.size : result.size;
-        return as_uint ? SamplerValue::makeUint(bits) : SamplerValue::makeInt(static_cast<int64_t>(bits));
+        return asBits(result.negative ? 0 - result.size : result.size);
     }
 
     // ── Unified dispatch loop ───────────────────────────────────────

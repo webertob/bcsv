@@ -73,6 +73,12 @@ namespace bcsv {
         CONTAINS, STARTS_WITH, ENDS_WITH, GLOB,
     };
 
+    inline const char* toString(BinaryOp op) {
+        static constexpr const char* NAMES[] = {"+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "&&", "||",
+                                                "&", "|", "^", "<<", ">>", "contains", "starts_with", "ends_with", "glob"};
+        return NAMES[static_cast<size_t>(op)];
+    }
+
     enum class UnaryOp : uint8_t {
         NEG,        // -x  (arithmetic negation)
         NOT,        // !x  (logical negation)

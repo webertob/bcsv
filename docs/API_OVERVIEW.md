@@ -473,7 +473,8 @@ can do that on another thread. See [ADR-0019](adr/0019-pipes.md).
 
 `Sampler::setConditional()` and `setSelection()` take column names (`voltage > 12`), `X[0]["any name"]` or
 `X[0][2]`, and other rows as `X[-1]["voltage"]`; the [syntax](../src/tools/CLI_TOOLS.md#expression-syntax)
-is that of the tools. `setParameter("limit", 12.0)` gives `$limit` a value.
+is that of the tools. `setParameter("limit", 12.0)` gives `$limit` a value. `setRowLimit(100)` ends `next()` behind the
+first 100 rows of the file, where it would go on searching.
 
 ---
 

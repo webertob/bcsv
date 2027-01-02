@@ -103,6 +103,27 @@ TEST_F(SamplerExpressions, Uint64AboveInt64) {
     EXPECT_EQ(matches("big > X[-1]['big']"), (Rows{1, 2, 3}));
     EXPECT_EQ(matches("count < 9223372036854775808"), (Rows{0, 1, 2, 3}));
     EXPECT_EQ(matches("X[-1]['small'] - small < 0"), (Rows{1, 2, 3}));   // computed values are signed
+    EXPECT_EQ(matches("!ok == small"), (Rows{0, 1}));                     // a bool is 0 or 1
+    EXPECT_EQ(matches("(small != 2) == (small - 0)"), (Rows{1}));
+    EXPECT_EQ(matches("small + ok == 3"), (Rows{2}));
+}
+
+TEST_F(SamplerExpressions, ARowLimitEndsTheSearch) {
+    for (const char* condition : {"count >= 0", "count >= X[-1]['count']", "count <= X[1]['count']", "true"}) {
+        for (const SamplerMode mode : {SamplerMode::TRUNCATE, SamplerMode::EXPAND}) {
+            Reader<Layout> reader;
+            ASSERT_TRUE(reader.open(path_));
+            Sampler<Layout> sampler(reader);
+            sampler.setMode(mode);
+            ASSERT_TRUE(sampler.setConditional(condition).success);
+            sampler.setRowLimit(2);
+            Rows rows;
+            while (sampler.next()) if (sampler.sourceRowPos() <= 2) rows.push_back(sampler.row().get<int32_t>(0));
+            const bool first = mode == SamplerMode::EXPAND || std::string(condition).find("-1") == std::string::npos;
+            EXPECT_EQ(rows, first ? (Rows{0, 1}) : (Rows{1})) << condition;
+            EXPECT_LE(reader.rowPos(), 3u) << condition;   // one more for X[1]
+        }
+    }
 }
 
 TEST_F(SamplerExpressions, NumbersAreRoundedLikeTheColumn) {
@@ -271,6 +292,23 @@ TEST_F(RowEditsTest, IntegersDoNotWrapAround) {
     EXPECT_EQ(value("wide = wide / 2", 7), "-2");
     EXPECT_EQ(value("wide = wide % 3", 7), "-2");
     EXPECT_EQ(value("wide = -9223372036854775807 - 1", 7), "-9223372036854775808");
+
+    // Bits: of an uint64 all 64 count
+    EXPECT_EQ(value("big = big >> 1", 6), "9223372036854775807");
+    EXPECT_EQ(value("big = (big >> 1) << 1", 6), "18446744073709551614");
+    EXPECT_EQ(value("big = big & ~1", 6), "18446744073709551614");
+    EXPECT_EQ(value("big = (big & 0xFF00) | 1", 6), "65281");
+    EXPECT_EQ(value("big = ~big", 6), "0");
+    EXPECT_EQ(value("big = ok | small", 6), "251");
+    EXPECT_EQ(value("wide = ok + small", 7), "251");
+    EXPECT_EQ(value("wide = wide >> 1", 7), "-3");
+    EXPECT_EQ(value("wide = wide << 2", 7), "-20");
+    EXPECT_EQ(value("wide = wide & 6", 7), "2");
+    EXPECT_EQ(value("big = small >> 64", 6), "0");
+    EXPECT_EQ(unfit("big = big << 1"), "18446744073709551615 << 1 is out of the range of uint64");
+    EXPECT_EQ(unfit("wide = 1 << 63"), "1 << 63 is out of the range of int64");
+    EXPECT_EQ(unfit("big = big >> wide"), "shift by -5 bits");
+    EXPECT_NE(unfit("big = wide | 1").find("The value -5 does not fit column 6"), std::string::npos);
 
     ASSERT_TRUE(edits_.setDelete("big / 2 > 9223372036854775806").success);
     EXPECT_FALSE(edits_.apply(row_));

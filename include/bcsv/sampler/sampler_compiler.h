@@ -65,7 +65,7 @@ namespace bcsv {
         CMP_GT_INT,  CMP_GT_FLOAT,
         CMP_GE_INT,  CMP_GE_FLOAT,
         CMP_UINT,        // integers of which one can be larger than INT64_MAX (u8 BinaryOp)
-        EXACT_INT,       // arithmetic of integers, with an error if the result does not fit (u8 BinaryOp, u8: as UINT)
+        EXACT_INT,       // any other operation with integers, with an error if the result does not fit (u8 BinaryOp, u8: as UINT)
 
         // Boolean / Control
         POP,
@@ -174,6 +174,12 @@ namespace bcsv {
                 depth += info.effect;
                 if (depth > static_cast<int>(SAMPLER_MAX_STACK)) return Error::STACK_OVERFLOW;
 
+                // A comparison for CMP_UINT, and for EXACT_INT an operation that gives a number
+                const auto of = static_cast<BinaryOp>(info.operand_bytes > 0 ? bc.code[ip + 1] : 0);
+                if ((op == SamplerOpcode::CMP_UINT && (of < BinaryOp::EQ || of > BinaryOp::GE)) ||
+                    (op == SamplerOpcode::EXACT_INT && of > BinaryOp::MOD && (of < BinaryOp::BIT_AND || of > BinaryOp::SHR))) {
+                    return Error::UNKNOWN_OPCODE;
+                }
                 const auto operand = [&bc, ip] {
                     return static_cast<uint16_t>(bc.code[ip + 1] | (bc.code[ip + 2] << 8));
                 };
@@ -318,8 +324,7 @@ namespace bcsv {
 
                     case SamplerOpcode::CMP_UINT:
                     case SamplerOpcode::EXACT_INT: {
-                        static constexpr const char* SIGNS[] = {"+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">="};
-                        out << " " << SIGNS[bc.code[ip]];
+                        out << " " << toString(static_cast<BinaryOp>(bc.code[ip]));
                         ip += samplerOpcodeInfo(op).operand_bytes;
                         break;
                     }
@@ -516,7 +521,7 @@ namespace bcsv {
             }
 
             const bool integers = eff == ExprType::INT || eff == ExprType::UINT;
-            const bool exact = exact_ && integers && isArithmeticOp(bn.op);
+            const bool exact = exact_ && integers && !isComparisonOp(bn.op);
             if (exact || (integers && isComparisonOp(bn.op) && (isWide(*bn.left) || isWide(*bn.right)))) {
                 for (const AstNode* side : {bn.left.get(), bn.right.get()}) {
                     compileNode(*side);
@@ -563,6 +568,14 @@ namespace bcsv {
                 return;
             }
             compileNode(*un.operand);
+            if (exact_ && un.op == UnaryOp::BIT_NOT && ot == ExprType::UINT) {   // x ^ 0xFFFF...
+                emit(SamplerOpcode::CONST_UINT);
+                emitI64(-1);
+                emit(SamplerOpcode::EXACT_INT);
+                emitU8(static_cast<uint8_t>(BinaryOp::BIT_XOR));
+                emitU8(1);
+                return;
+            }
 
             switch (un.op) {
                 case UnaryOp::NEG:
@@ -610,7 +623,7 @@ namespace bcsv {
             if (from == ExprType::INT  && to == ExprType::FLOAT) emit(SamplerOpcode::PROMOTE_INT_TO_FLOAT);
             if (from == ExprType::UINT && to == ExprType::INT)   emit(SamplerOpcode::PROMOTE_UINT_TO_INT);
             if (from == ExprType::UINT && to == ExprType::FLOAT) emit(SamplerOpcode::PROMOTE_UINT_TO_FLOAT);
-            if (from == ExprType::BOOL && to == ExprType::INT)   emit(SamplerOpcode::PROMOTE_BOOL_TO_INT);
+            if (from == ExprType::BOOL && (to == ExprType::INT || to == ExprType::UINT)) emit(SamplerOpcode::PROMOTE_BOOL_TO_INT);
             if (from == ExprType::BOOL && to == ExprType::FLOAT) {
                 emit(SamplerOpcode::PROMOTE_BOOL_TO_INT);
                 emit(SamplerOpcode::PROMOTE_INT_TO_FLOAT);

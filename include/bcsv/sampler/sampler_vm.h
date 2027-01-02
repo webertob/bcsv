@@ -156,7 +156,8 @@ namespace bcsv {
         /// Runs CMP_UINT: compares two integers, int64 or uint64, by their values.
         static SamplerValue compareIntegers(BinaryOp op, SamplerValue a, SamplerValue b);
 
-        /// Runs EXACT_INT: `a` op `b` as an uint64 or int64. Throws if that cannot hold the result.
+        /// Runs EXACT_INT: `a` op `b` as an uint64 or int64. Throws if that cannot hold the result of arithmetic or of <<.
+        /// The other bit operations take both values as 64 bits.
         static SamplerValue exactInteger(BinaryOp op, SamplerValue a, SamplerValue b, bool as_uint);
 
         /// Runs STR_xxx: whether string `a` contains, starts with, ends with or matches string `b`.

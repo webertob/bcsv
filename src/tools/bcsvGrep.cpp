@@ -133,6 +133,7 @@ static size_t searchRows(const Config& cfg, const std::string& file, bool print,
     const bool fixed = !cfg.cols.empty() || cfg.format == "csv" || cfg.invert || (cfg.texts.empty() && std::find(used.begin(), used.end(), true) == used.end());
 
     bcsv_cli::IndexRangeCursor cursor(cfg.row_ranges);
+    if (cfg.row_ranges.active() && cfg.row_ranges.ranges.back().second < SIZE_MAX) sampler.setRowLimit(cfg.row_ranges.ranges.back().second + 1);
 
     if (cfg.format == "csv" && print) {
         out.header = "file,row";
@@ -368,7 +369,7 @@ int main(int argc, char* argv[]) {
         if (stats.files_unfit > 0 && !(cfg.quiet && found))
             std::cerr << "bcsvGrep: " << (stats.files_unfit < files.size() ? std::to_string(stats.files_unfit) + " of " + std::to_string(files.size()) +
                          " files have no match because --conditional does not fit them. The first one is " : "") << stats.why_unfit << "\n";
-        const bool failed = stats.files_failed > 0 || unreadable > 0 || (stats.files_unfit > 0 && stats.files_unfit == files.size());
+        const bool failed = stats.files_failed > 0 || unreadable > 0 || (stats.files_unfit > 0 && stats.files_unfit + stats.files_skipped == files.size());
         if (failed && !(cfg.quiet && found)) return 2;   // as grep
         return found ? 0 : 1;
     } catch (const std::exception& e) {

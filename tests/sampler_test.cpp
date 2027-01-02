@@ -1011,8 +1011,23 @@ TEST(SamplerBytecodeVerifier, RejectsMalformedPrograms) {
     const auto op = [](Op o) { return static_cast<uint8_t>(o); };
     const uint8_t T = op(Op::CONST_BOOL), JF = op(Op::JUMP_IF_FALSE), HC = op(Op::HALT_COND),
                   POP = op(Op::POP), AND = op(Op::BOOL_AND);
+    const auto withTwoNumbers = [&](std::initializer_list<uint8_t> end) {
+        std::vector<uint8_t> code;
+        for (int i = 0; i < 2; ++i) {
+            code.push_back(op(Op::CONST_UINT));
+            code.insert(code.end(), 8, 1);
+        }
+        code.insert(code.end(), end);
+        return code;
+    };
+    const auto of = [](BinaryOp o) { return static_cast<uint8_t>(o); };
     struct Case { const char* name; std::vector<uint8_t> code; Error want; };
     std::vector<Case> cases = {
+        {"comparison of uint64", withTwoNumbers({op(Op::CMP_UINT), of(BinaryOp::GE), HC}), Error::NONE},
+        {"calculation as a comparison", withTwoNumbers({op(Op::CMP_UINT), of(BinaryOp::ADD), HC}), Error::UNKNOWN_OPCODE},
+        {"exact shift", withTwoNumbers({op(Op::EXACT_INT), of(BinaryOp::SHR), 1, POP, T, 1, HC}), Error::NONE},
+        {"comparison as a calculation", withTwoNumbers({op(Op::EXACT_INT), of(BinaryOp::EQ), 1, POP, T, 1, HC}), Error::UNKNOWN_OPCODE},
+        {"unknown calculation", withTwoNumbers({op(Op::EXACT_INT), 0xFF, 1, POP, T, 1, HC}), Error::UNKNOWN_OPCODE},
         {"valid", {T, 1, HC}, Error::NONE},
         {"valid short circuit", {T, 1, JF, 3, 0, POP, T, 0, HC}, Error::NONE},
         {"empty", {}, Error::EMPTY},
