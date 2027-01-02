@@ -8,10 +8,12 @@
 
 1. **Rows are compared as the bytes of the flat codec**, and by an xxHash of them first. They are equal if and only if all
    values are equal bit by bit, whatever the files' codecs are. So a patch restores every value, also -0.0 and NaN payloads.
-2. **Alignment from change to change.** Both files are read once. From the first row that differs on, the shortest way
-   from one file to the other is searched (Myers, as in git) until 64 equal rows follow each other. If that takes more than
-   128 steps, as after many inserted rows, the nearest place is searched where both files go on with the same rows. The
-   work and the memory go by the size of the change, not of the files, up to 256 MB of rows.
+2. **Alignment from change to change.** Both files are read once. From the first row that differs on, the next rows of both
+   are aligned. Anchors are rows, or sequences of up to 64 rows, that each side has exactly once (as in a patience diff);
+   between them the shortest way is searched (Myers, as in git). This window of 128 rows doubles until what follows cannot
+   change the result: until there are 64 equal rows in sequence or 32 anchors, or, where rows repeat so much that there are
+   no anchors, at 16384 rows. So the work and the memory go by the size of the change, not of the files. 256 MB of rows that
+   have none in common are one change.
 3. **Packets at the start of both files with the same bytes are skipped.** The alignment would take their rows as equal
    anyway, so this changes no result. Packets further behind are not skipped: after a change their boundaries move.
 4. **A patch is a BCSV file** ([PATCH_FORMAT.md](../PATCH_FORMAT.md)): a unified diff as a table, with the changed metadata as
@@ -32,3 +34,5 @@
 - **A diff of the whole files in memory.** Shorter results for moved blocks, but memory grows with the file.
 - **The nearest row that both have, at most 1024 rows ahead** (the second draft). Rejected: after more inserted rows the
   files were compared out of step, and merges could lose changes; in data with many equal rows also after few.
+- **The shortest way without anchors** (the third draft). Rejected: if many rows differ and values repeat, as states do, it
+  took more than a minute and gave one change for everything.

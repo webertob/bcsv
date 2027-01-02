@@ -12,7 +12,7 @@ optional `bcsvCatalog`. Differences from the plan:
 | `StreamReader`, `StreamWriter` (WP8) | `Reader` and `Writer` open streams | one implementation for files and pipes |
 | Same-size patch of the header, tier T2 (WP3) | header changes copy the file | values of the same length are rare, and a damaged header costs the column names |
 | Diff, patch and merge in `include/bcsv/` | in `src/tools/` | no consumer but the tools yet |
-| Fixed window for the alignment of rows (WP2) | the shortest way, then a far look-ahead up to 256 MB | with a window merges lost changes after larger insertions |
+| Fixed window for the alignment of rows (WP2) | rows that both files have once as anchors, and a window that grows up to 256 MB | with a fixed one merges lost changes after larger insertions |
 | `bcsvSed --row-codec`, `--file-codec`, ... | the encoding stays | `bcsvSed ... \| bcsvConvert --row-codec flat - out.bcsv` does it |
 | `bcsvMerge --by-name`, `--by-index`; merging columns | one side may change the columns if the other one changes only metadata | rows without a value for a new column need a decision of the user |
 | `bcsvGrep`: `-e, --expr`; `--cols` also limits the search | `-e, --pattern`; `--cols` only selects what is printed | `--expr` for a text, beside `--conditional` for an expression, misleads; a search that is limited by what is printed finds nothing without a word |

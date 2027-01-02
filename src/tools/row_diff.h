@@ -25,11 +25,11 @@
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include <bcsv/bcsv.h>
+#include "alignment.h"
 #include "cli_common.h"
 
 namespace bcsv_cli {
@@ -170,9 +170,9 @@ struct Change {
 /**
  * The differences between two files as a sequence of changes.
  *
- * From the first row that differs on it looks for the shortest way from one file to the other (Myers 1986, as git does), until
- * STRONG equal rows follow each other. If that takes too many steps, as after the insertion of many rows, it goes in one step to
- * the nearest place where both files have the same rows again. It holds the rows up to there, at most MEMORY bytes of them.
+ * From the first row that differs on, the next rows of both files are aligned. The window of rows starts small, and doubles until
+ * the alignment is sure to be right whatever follows. So work and memory go by the size of a change, not of the files. If MEMORY
+ * bytes of rows are not enough, they are one change: a longer way than necessary from one file to the other, but never a wrong one.
  */
 class RowDiff {
 public:
@@ -183,29 +183,32 @@ public:
     /// The next change; false after the last one. The equal rows before it are passed to onEqual(row) first.
     template<typename OnEqual>
     bool next(Change& change, OnEqual&& onEqual) {
-        while (base_.fill(1) && changed_.fill(1) && base_[0] == changed_[0]) {
-            onEqual(base_[0]);
-            base_.drop();
-            changed_.drop();
+        for (;;) {
+            while ((equal_ > 0 || steps_.empty()) && base_.fill(1) && changed_.fill(1)) {
+                if (!(base_[0] == changed_[0])) {
+                    if (equal_ > 0) steps_.clear();   // two rows with the same hash
+                    break;
+                }
+                onEqual(base_[0]);
+                base_.drop();
+                changed_.drop();
+                if (equal_ > 0) --equal_;
+            }
+            equal_ = 0;
+            if (steps_.empty()) findSteps();
+            if (steps_.empty()) return false;
+            const Step step = steps_.front();
+            steps_.pop_front();
+            equal_ = step.equal;
+            if (step.removed + step.added == 0) continue;
+            change = {base_.position(), changed_.position(), base_.take(step.removed), changed_.take(step.added), step.goes_on, step.open};
+            return true;
         }
-        if (steps_.empty()) findSteps();
-        if (steps_.empty()) return false;
-        const Step step = steps_.front();
-        steps_.pop_front();
-        change = {base_.position(), changed_.position(), base_.take(step.removed), changed_.take(step.added), step.goes_on, step.open};
-        return true;
     }
 
 private:
-    static constexpr size_t STRONG = 64;      // that many equal rows are no chance
-    static constexpr size_t MAX_STEPS = 128;  // rows to remove or to add on the shortest way; the time goes by its square
-    static constexpr size_t PIECE = 1024;
-
-    /// A change whose rows are not taken yet.
-    struct Step {
-        size_t removed = 0, added = 0;
-        bool   goes_on = false, open = false;
-        size_t equal = 0;   ///< rows that follow
+    struct Step : AlignmentStep {
+        bool goes_on = false, open = false;
     };
 
     /// The next rows of a file.
@@ -227,6 +230,11 @@ private:
         size_t size() const { return rows_.size(); }
         size_t memory() const { return memory_; }
         uint64_t position() const { return source_.position() - rows_.size(); }
+        std::vector<uint64_t> hashes(size_t most) const {
+            std::vector<uint64_t> hashes(std::min(most, rows_.size()));
+            for (size_t i = 0; i < hashes.size(); ++i) hashes[i] = rows_[i].hash;
+            return hashes;
+        }
         void drop() {
             memory_ -= needs(rows_.front());
             rows_.pop_front();
@@ -242,7 +250,7 @@ private:
         }
 
     private:
-        static size_t needs(const RowBytes& row) { return row.bytes.size() + 120; }   // with its entry in goFar()
+        static size_t needs(const RowBytes& row) { return row.bytes.size() + 120; }   // with what the alignment needs
 
         RowSource& source_;
         std::deque<RowBytes> rows_;
@@ -250,149 +258,61 @@ private:
         bool   ended_ = false;
     };
 
-    bool same(size_t in_base, size_t in_changed) {
-        return base_.fill(in_base + 1) && changed_.fill(in_changed + 1) && base_[in_base].hash == changed_[in_changed].hash;
-    }
-    bool atEnd(size_t in_base, size_t in_changed) { return !base_.fill(in_base + 1) && !changed_.fill(in_changed + 1); }
-    bool memoryIsUsedUp() const { return base_.memory() + changed_.memory() > memory_; }
-
+    /// The next steps from one file to the other. The first rows of both differ.
     void findSteps() {
-        if (!base_.fill(1) || !changed_.fill(1)) {
+        constexpr size_t PIECE = 1024, FIRST_WINDOW = 128;
+        constexpr size_t STRONG = 64;                   // equal rows in a sequence are no chance, also if rows repeat
+        constexpr size_t WINDOW_OF_REPEATS = 16 * 1024;   // a larger one does not help if rows repeat and many of them changed
+        if (!base_.fill(1) || !changed_.fill(1)) {      // the rest of one file
             base_.fill(PIECE);
             changed_.fill(PIECE);
             const size_t removed = std::min(base_.size(), PIECE), added = std::min(changed_.size(), PIECE);
-            if (removed + added > 0) steps_.push_back({removed, added, base_.fill(PIECE + 1) || changed_.fill(PIECE + 1)});
+            if (removed + added > 0) steps_.push_back({{removed, added}, base_.fill(PIECE + 1) || changed_.fill(PIECE + 1)});
             return;
         }
-        std::deque<Step> part;   // of the way, if it is too long
-        size_t equal = 0;
-        if (goShortestWay(part, equal)) return;
-        const bool similar = equal > MAX_STEPS / 8;   // many small changes, and not one large one
-        if (similar && base_.position() < searched_to_) steps_ = std::move(part);
-        else if (!goFar(similar)) steps_ = std::move(part);
-    }
-
-    /// The shortest way to STRONG equal rows or to the end of both files. False if it has more than MAX_STEPS steps; then the
-    /// part of it that came farthest, up to its last equal row, is in `part`, and the number of its equal rows in `equal`.
-    bool goShortestWay(std::deque<Step>& part, size_t& equal) {
-        // reach[steps][k]: how many rows of the base file are passed with that many steps if k more of them than of the other
-        // one are, or NONE. Index 0 is k = -steps - 1, so that both neighbours of each k exist.
-        constexpr int NONE = -1;
-        std::vector<std::vector<int>> reach{{NONE, 0, NONE}};
-        const auto before = [&](int steps, int k) {   // the step to k, without the equal rows behind it: {passed, removed}
-            const std::vector<int>& from = reach[static_cast<size_t>(steps) - 1];
-            const auto at = [&](int i) { return i < 0 || i >= static_cast<int>(from.size()) ? NONE : from[static_cast<size_t>(i)]; };
-            int by_removing = at(k - 1 + steps), by_adding = at(k + 1 + steps);
-            if (by_removing != NONE) by_removing = base_.fill(static_cast<size_t>(by_removing) + 1) ? by_removing + 1 : NONE;
-            if (by_adding != NONE && !changed_.fill(static_cast<size_t>(by_adding - k))) by_adding = NONE;
-            return std::pair(std::max(by_removing, by_adding), by_removing > by_adding);
-        };
-        int steps = 0, k_end = 0;
-        bool arrived = false;
-        while (!arrived && steps < static_cast<int>(MAX_STEPS) && !memoryIsUsedUp()) {
-            ++steps;
-            reach.emplace_back(static_cast<size_t>(2 * steps + 3), NONE);
-            int farthest = -1;
-            for (int k = -steps; k <= steps && !arrived; k += 2) {
-                int passed = before(steps, k).first;
-                if (passed == NONE) continue;
-                const int start = passed;
-                while (passed - start < static_cast<int>(STRONG) && same(static_cast<size_t>(passed), static_cast<size_t>(passed - k))) ++passed;
-                reach.back()[static_cast<size_t>(k + steps + 1)] = passed;
-                arrived = passed - start == static_cast<int>(STRONG) || atEnd(static_cast<size_t>(passed), static_cast<size_t>(passed - k));
-                if (arrived || 2 * passed - k > farthest) {
-                    farthest = 2 * passed - k;
-                    k_end = k;
-                }
-            }
-            if (farthest < 0) break;
+        if (base_[0].hash == changed_[0].hash) {        // and yet they differ
+            steps_.push_back({{1, 1}});
+            return;
         }
-        // Back to the start
-        std::deque<Step>& way = arrived ? steps_ : part;
-        bool separated = true;   // by equal rows from the step that follows
-        for (int k = k_end, n = steps; n > 0; --n) {
-            const auto [passed, removed] = before(n, k);
-            const int equal_rows = reach[static_cast<size_t>(n)][static_cast<size_t>(k + n + 1)] - passed;
-            equal += static_cast<size_t>(equal_rows);
-            if (equal_rows > 0) separated = true;
-            if (arrived || equal > 0) {
-                if (separated) {
-                    way.push_front({});
-                    way.front().equal = static_cast<size_t>(equal_rows);
-                }
-                separated = false;
-                ++(removed ? way.front().removed : way.front().added);
+        for (size_t window = FIRST_WINDOW;; window *= 2) {
+            size_t rows = 0;
+            while (rows < window && (rows == 0 || base_.memory() + changed_.memory() <= memory_ || rows < std::min(base_.size(), changed_.size()))) {
+                ++rows;
+                if (!base_.fill(rows) && !changed_.fill(rows)) break;
             }
-            k += removed ? -1 : 1;
-        }
-        joinSteps(way);
-        return arrived;
-    }
+            const bool more_base = base_.fill(rows + 1), more_changed = changed_.fill(rows + 1), full = rows < window;
+            const std::vector<uint64_t> base = base_.hashes(rows), changed = changed_.hashes(rows);
+            const Alignment alignment(base, changed, !more_base && !more_changed);
+            const auto& steps = alignment.steps();
+            const auto accept = [&](size_t count) { for (size_t i = 0; i < count; ++i) steps_.push_back({steps[i]}); };
 
-    /// Where rows are alike it is not clear which of them was added or removed. If it can as well be one right behind the change
-    /// before, both are one change, as in git: a row that got the value of its neighbour was changed there, and nowhere else.
-    void joinSteps(std::deque<Step>& way) {
-        size_t in_base = 0, in_changed = 0;   // where the step starts
-        for (size_t i = 0; i + 1 < way.size();) {
-            Step &step = way[i], &next = way[i + 1];
-            const size_t next_base = in_base + step.removed + step.equal, next_changed = in_changed + step.added + step.equal;
-            const Lookahead& rows = next.added > 0 ? changed_ : base_;
-            const size_t at = next.added > 0 ? next_changed : next_base, count = next.added + next.removed;
-            bool movable = next.added == 0 || next.removed == 0;
-            for (size_t n = 1; movable && n <= step.equal; ++n) movable = rows[at - n].hash == rows[at + count - n].hash;
-            if (movable) {
-                step = {step.removed + next.removed, step.added + next.added, false, false, step.equal + next.equal};
-                way.erase(way.begin() + static_cast<std::ptrdiff_t>(i) + 1);
+            if (!more_base && !more_changed) return accept(steps.size());
+            // Up to many equal rows in a sequence the way is right
+            for (size_t i = 0; i < steps.size(); ++i)
+                if (steps[i].equal >= STRONG) return accept(i + 1);
+            // Up to the last equal rows, or better those before the last quarter: near the end the rows that belong together can be missing
+            size_t equal = 0, last = 0, a = 0;
+            for (size_t i = 0; i < steps.size(); ++i) {
+                equal += steps[i].equal;
+                a += steps[i].removed + steps[i].equal;
+                if (steps[i].equal > 0 && (last == 0 || 4 * a <= 3 * base.size())) last = i + 1;
+            }
+            if (alignment.isCertain() || (rows >= WINDOW_OF_REPEATS && equal > rows / 8)) return accept(last);
+            if (!full) continue;
+            if (more_base && more_changed) {
+                steps_.push_back({{base.size(), changed.size()}, false, true});
             } else {
-                in_base = next_base;
-                in_changed = next_changed;
-                ++i;
+                accept(steps.size());
+                steps_.back().goes_on = steps_.back().equal == 0;
             }
+            return;
         }
-    }
-
-    /// One step to the nearest place where both files go on with the same rows, or over everything that is held if there is
-    /// none. @param strong  only if there are STRONG equal rows, else false
-    bool goFar(bool strong) {
-        std::unordered_map<uint64_t, size_t> in_base, in_changed;   // the first row with a hash
-        Step best;
-        size_t longest = 0, rows = 0, limit = strong ? 64 * PIECE : SIZE_MAX;
-        bool full = false;
-        for (; rows < limit && longest < STRONG && !full && !atEnd(rows, rows); ++rows) {
-            const auto consider = [&](size_t at_base, size_t at_changed) {
-                size_t length = 0;
-                while (length < STRONG && same(at_base + length, at_changed + length)) ++length;
-                if (atEnd(at_base + length, at_changed + length)) length = STRONG;
-                if (length <= longest) return;
-                longest = length;
-                best = {at_base, at_changed};
-                limit = std::min(limit, (rows + PIECE) * STRONG / length);   // the longer, the less it can be chance
-            };
-            if (base_.fill(rows + 1)) in_base.try_emplace(base_[rows].hash, rows);
-            if (changed_.fill(rows + 1)) {
-                in_changed.try_emplace(changed_[rows].hash, rows);
-                if (const auto at = in_base.find(changed_[rows].hash); at != in_base.end()) consider(at->second, rows);
-            }
-            if (base_.fill(rows + 1))
-                if (const auto at = in_changed.find(base_[rows].hash); at != in_changed.end()) consider(rows, at->second);
-            full = memoryIsUsedUp() && rows + 1 >= std::max(base_.size(), changed_.size());   // all that is held is compared
-        }
-        if (strong && longest < STRONG) {
-            searched_to_ = base_.position() + rows / 2;
-            return false;
-        }
-        if (longest == 0) {
-            const bool more_base = base_.fill(rows + 1), more_changed = changed_.fill(rows + 1);
-            best = {std::min(base_.size(), rows), std::min(changed_.size(), rows), more_base != more_changed, more_base && more_changed};
-        }
-        steps_.push_back(best);
-        return true;
     }
 
     Lookahead        base_, changed_;
     size_t           memory_;
     std::deque<Step> steps_;
-    uint64_t         searched_to_ = 0;   ///< up to this row of the base file goFar() has found no STRONG equal rows
+    size_t           equal_ = 0;   ///< rows that are equal according to the last step
 };
 
 } // namespace bcsv_cli

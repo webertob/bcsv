@@ -154,7 +154,8 @@ Expressions with column names and single quotes in a pair of double quotes work 
 Only `$name` of `--param` needs single quotes outside, except in cmd. JSON lines and CSV can be
 piped in every shell. Where the shell does not expand `*.bcsv`, bcsvGrep and bcsvSed do. In git's
 configuration write the path of a tool that is not on the `PATH` with `/`, and in quotes if it
-has spaces. `scripts/demo_tools.ps1` is a tour of these tools in PowerShell; CI runs it, and its job
+has spaces. Windows does not remove open files: after Ctrl-C a `*.tmp` can stay beside the output.
+`scripts/demo_tools.ps1` is a tour of these tools in PowerShell; CI runs it, and its job
 "Tools in the shells of Windows" has the tools as an artifact.
 
 ## Build
@@ -193,7 +194,7 @@ build/ninja-release/bin/csv2bcsv data.csv data.bcsv
 | `cli_io.h` | `-` and pipes |
 | `cli_files.h`, `cli_expressions.h`, `cli_cells.h` | File lists and `--where-meta`; expressions; cells as text |
 | `cli_edit.h`, `row_edits.h` | Writing a changed file, or only its footer; changing rows by expressions |
-| `row_diff.h`, `change_set.h`, `file_diff.h`, `file_patch.h`, `file_merge.h` | Which rows differ; how that is printed; patches; three-way merge |
+| `alignment.h`, `row_diff.h`, `change_set.h`, `file_diff.h`, `file_patch.h`, `file_merge.h` | Which rows differ; how that is printed; patches; three-way merge |
 | `CMakeLists.txt` | Build definitions for all 16 tools |
 
 ---
@@ -860,9 +861,10 @@ them, row by row if both sides only changed rows. `--json` gives `clean`, `writt
 `changes_from_theirs` and `conflicts`, each with `kind` and the values of all three files. `--overwrite` replaces the
 FILE of `-o`, and `-q` reports only conflicts. The result has the encoding of OURS. For git see [above](#git).
 
-OURS and THEIRS must have a footer: rows that an interrupted file lacks would count as deleted. In data without
-a column such as the time, in which many rows are equal, it is not always clear which of them was deleted or inserted,
-as with equal lines in git.
+OURS and THEIRS must be complete: rows that an interrupted file lacks would count as deleted. So a file without a
+footer is refused, and a stream file that ends inside a row; one that ends between two rows looks complete. In data
+without a column such as the time, in which many rows are equal, it is not always clear which of them was deleted or
+inserted, as with equal lines in git.
 
 Exit codes: 0 = merged, 1 = conflicts, 2 = error.
 
