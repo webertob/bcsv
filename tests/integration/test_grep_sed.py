@@ -56,6 +56,8 @@ class TestGrep:
         make(tools, corpus / "log.bcsv", [(0, 1, "[ERROR] pump"), (1, 2, "ERROR")], "--metadata", "tag=[1]")
         for args in (["[ERROR]"], ["-e", "[ERROR]"], ["--pattern=[ERROR]"]):
             assert grep(tools, corpus, *args, "log.bcsv") == ['0: status="[ERROR] pump"']
+        for args in (["-ie", "[error]"], ["-ie[error]"]):
+            assert grep(tools, corpus, *args, "log.bcsv") == ['0: status="[ERROR] pump"']
         grep(tools, corpus, "[x,y]", "log.bcsv", code=1)
         assert grep(tools, corpus, "--meta", "--value", "[1]", "-l", "log.bcsv") == ["log.bcsv"]
         sed(tools, "--remove-metadata", "[tag]", "-i", corpus / "log.bcsv")      # there is no such key
@@ -83,6 +85,7 @@ class TestGrep:
             (corpus / "sub").chmod(0)
             try:
                 assert len(grep(tools, corpus, "-l", "-r", "--conditional", "true", code=2)) == 2
+                assert grep(tools, corpus, "-l", "--conditional", "true", "sub/x.bcsv", "b.bcsv", code=2) == ["b.bcsv"]
                 sed(tools, "--metadata", "x=1", "-i", "-r", corpus, code=1)
             finally:
                 (corpus / "sub").chmod(0o755)
@@ -160,6 +163,7 @@ class TestGrep:
         assert result.returncode == 0 and result.stdout == "a.bcsv:0\nb.bcsv:1\nother.bcsv:0\n"
         assert "1 of 3 files have no match" in result.stderr and "other.bcsv" in result.stderr
         grep(tools, corpus, "--conditional", "speed > 1", "a.bcsv", "b.bcsv", code=2)          # in none of them: a mistake
+        grep(tools, corpus, "--where-meta", "operator=me", "--conditional", "speed > 1", "a.bcsv", "b.bcsv", code=2)   # nor in those that are searched
 
 
 class TestLists:
@@ -340,10 +344,13 @@ class TestFilesInUse:
     def test_edits_at_the_same_time_come_one_after_the_other(self, tools, corpus):
         path = corpus / "b.bcsv"
         edits = [["--footer-metadata", f"f{i}={'x' * i}"] for i in range(6)] + [["--metadata", f"h{i}=1"] for i in range(3)] + [["-e", "voltage = voltage + 1"]] * 3
-        running = [subprocess.Popen([tools["bcsvSed"], *args, "-q", "-i", path]) for args in edits]
-        assert [process.wait() for process in running] == [0] * len(edits)
+        edits = [["bcsvSed", "-q", "-i", path, *args] for args in edits]
+        others = [["bcsvConvert", "--in-place", "--metadata", "h3=1", path], ["bcsvCast", "--in-place", "--static", "time=int64", path], ["bcsvRepair", "--in-place", path]]
+        running = [subprocess.Popen([tools[name], *args], stderr=subprocess.DEVNULL) for name, *args in [*edits[:6], *others, *edits[6:]]]
+        assert [process.wait() for process in running] == [0] * len(running)
         keys = {key for _, key in metadata(tools, path)}
-        assert keys >= {f"f{i}" for i in range(6)} | {f"h{i}" for i in range(3)} and csv(tools, path)[0] == '0,14.5,"OK"'
+        assert keys >= {f"f{i}" for i in range(6)} | {f"h{i}" for i in range(4)} and csv(tools, path)[0] == '0,14.5,"OK"'
+        assert b"int64" in run_bytes(tools["bcsvHeader"], path)
 
     def test_a_full_disk_leaves_the_old_footer(self, tools, corpus):
         import resource

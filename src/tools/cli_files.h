@@ -60,7 +60,7 @@ struct FileArguments {
             const size_t first = files.size();
             if (isPattern(path)) {
                 addMatches(path, files);
-            } else if (path == "-" || !std::filesystem::is_directory(path)) {
+            } else if (std::error_code ignored; path == "-" || !std::filesystem::is_directory(path, ignored)) {
                 files.push_back(path);
             } else if (recursive) {
                 addDirectory(path, files, unreadable);

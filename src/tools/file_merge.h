@@ -295,11 +295,11 @@ inline void mergeFiles(Merge& merge, const std::string& out) {
         merge.base = merge.prefer == Prefer::THEIRS ? merge.ours : merge.theirs;   // so that the other side has all the changes
     }
     bcsv::detail::StoredFile base = openStored(merge.base, "BASE"), ours = openStored(merge.ours, "OURS"), theirs = openStored(merge.theirs, "THEIRS");
-    for (auto* file : {&base, &ours, &theirs}) file->stream.close();   // Windows does not replace an open file
     for (const auto& [name, file] : {std::pair("OURS", &ours), std::pair("THEIRS", &theirs)})
-        if (!file->has_footer && !file->header.hasFlag(bcsv::FileFlags::STREAM_MODE))
-            throw std::runtime_error(std::string(name) + " has no footer, like an interrupted recording. Rows that are missing at its end would count as "
-                                     "deleted. If it is complete, bcsvRepair --in-place writes one");
+        if (mayLackRows(*file))
+            throw std::runtime_error(std::string(name) + " was cut off, like an interrupted recording. Rows that are missing at its end would count as "
+                                     "deleted. If none are, bcsvRepair --in-place completes it");
+    for (auto* file : {&base, &ours, &theirs}) file->stream.close();   // Windows does not replace an open file
 
     // Columns: rows can be merged if all have the same. Else the side that changed them is taken, if the other one left the rows alone.
     const std::string* rows_from = nullptr;

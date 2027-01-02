@@ -458,6 +458,13 @@ inline bcsv::detail::StoredFile openStored(const std::string& path, const std::s
     }
 }
 
+/// Whether rows can be missing at the end: the file has no footer or, if it is a stream file, which never has one, ends inside a row.
+inline bool mayLackRows(bcsv::detail::StoredFile& file) {
+    if (!file.header.hasFlag(bcsv::FileFlags::STREAM_MODE)) return !file.has_footer;
+    const auto scan = bcsv::detail::scanStreamRows(file.stream, file.header, file.header.headerSize(), bcsv::detail::dataColumnCount(file.layout));
+    return scan.damaged || scan.end != file.size;
+}
+
 // ── VOID columns ──────────────────────────────────────────────────
 
 /// The columns that have a value, as runs of (first, count). A VOID column has none, and

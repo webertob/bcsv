@@ -59,6 +59,8 @@ static void editMetadata(Config& cfg, const std::string& in) {
 
 /// Convert to OUTPUT_FILE, or with --in-place beside the input and then over it.
 static bcsv::ConvertReport convert(Config& cfg) {
+    std::optional<bcsv_cli::EditLock> lock;
+    if (cfg.in_place) lock.emplace(cfg.input_file);
     const bcsv_cli::FileInput input(cfg.input_file);
     bcsv_cli::FileOutput output(cfg.output_file);
     if (output.isStdout()) cfg.options.overwrite = true;   // the temporary file exists

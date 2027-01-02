@@ -110,6 +110,9 @@ class TestPatch:
         for options in (["-i"], ["-n"]):
             run_bytes(tools["bcsvPatch"], files / "clash.bcsv", patch, *options, code=1)
         assert (files / "clash.bcsv").read_bytes() == before
+        shorter = make(tools, files / "shorter.bcsv", BASE[:10], "--metadata", "operator=me", "--file-codec", "stream")
+        assert b"ends at row 10" in subprocess.run([tools["bcsvPatch"], shorter, patch, "-n"], capture_output=True).stderr
+        run_bytes(tools["bcsvPatch"], shorter, patch, "-n", code=1)
         cut, damaged = files / "cut", files / "damaged"
         cut.write_bytes(patch.read_bytes()[:-30])
         damaged.write_bytes(patch.read_bytes()[:-100] + b"xxxx" + patch.read_bytes()[-96:])
@@ -152,10 +155,14 @@ class TestMerge:
         run_bytes(tools["bcsvMerge"], *args, "-o", files / "out", "--prefer", "theirs")
         assert b"10,55.5," in run_bytes(tools["bcsv2csv"], "-", stdin=(files / "out").read_bytes())
 
-    def test_an_interrupted_side_is_an_error(self, tools, files):
+    @pytest.mark.parametrize("codec", ["packet_lz4", "stream"])
+    def test_an_interrupted_side_is_an_error(self, tools, files, codec):
         """Its missing rows would count as deleted."""
         cut = files / "cut.bcsv"
-        cut.write_bytes((files / "theirs.bcsv").read_bytes()[:-20])
+        content = run_bytes(tools["bcsvConvert"], "--file-codec", codec, files / "theirs.bcsv", "-")
+        cut.write_bytes(content)
+        run_bytes(tools["bcsvMerge"], files / "base.bcsv", files / "ours.bcsv", cut, "-n")
+        cut.write_bytes(content[:-5])
         for sides in ((files / "ours.bcsv", cut), (cut, files / "ours.bcsv")):
             run_bytes(tools["bcsvMerge"], files / "base.bcsv", *sides, "-o", files / "out", "--prefer", "ours", code=2)
         assert not (files / "out").exists()

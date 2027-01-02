@@ -122,7 +122,7 @@ def test_rows_arrive_while_the_writer_still_runs(tools, tmp_path, command, lines
 
 @posix_only
 @pytest.mark.parametrize("command", [["bcsvHead", "-63"], ["bcsvGrep", "-q", "--conditional", "time == 62"], ["bcsvGrep", "-m", "1", "--conditional", "time == 62"],
-                                     ["bcsv2csv", "--rows", "0:62"]])
+                                     ["bcsv2csv", "--rows", "0:62"], ["bcsvGrep", "--rows", "0:9,62", "--conditional", "time < 5"]])
 def test_a_tool_that_has_enough_does_not_wait(tools, command):
     """The batch codec reads ahead: a packet that may come much later."""
     many = b"time,text\n" + b"".join(b"%d,%s\n" % (i, b"%d" % i * 400) for i in range(1000))
@@ -211,6 +211,20 @@ def test_temporary_copies_are_removed_if_a_signal_ends_the_tool(tools, tmp_path)
     tool.stdout.close()                               # as `| head -1` does
     assert tool.wait(timeout=20) == -signal.SIGPIPE
     assert list(tmp_path.iterdir()) == []
+
+
+@posix_only
+@pytest.mark.parametrize("command", [["bcsvSed", "--metadata", "a=b", "-i"], ["bcsvSed", "-d", "false", "-i"], ["bcsvConvert", "--in-place", "--file-codec", "packet"]])
+def test_ctrl_c_leaves_the_file_as_it_was(tools, tmp_path, command):
+    path = tmp_path / "big.bcsv"
+    run_bytes(tools["bcsvGenerator"], "-n", 100000, "--file-codec", "stream", "-o", path)
+    before = path.read_bytes()
+    tool = subprocess.Popen([str(tools[command[0]]), *command[1:], str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    while tool.poll() is None and len(list(tmp_path.iterdir())) == 1:   # until the new file is there
+        time.sleep(0.001)
+    tool.send_signal(signal.SIGINT)
+    assert tool.wait(timeout=20) == 0 or path.read_bytes() == before    # 0: it was faster
+    assert list(tmp_path.iterdir()) == [path]
 
 
 @posix_only

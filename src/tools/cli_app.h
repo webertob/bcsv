@@ -26,11 +26,20 @@
  */
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <csignal>
+#include <filesystem>
 #include <iterator>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
+
+#ifndef _WIN32
+#  include <unistd.h>
+#endif
 
 // CLI11 transitively includes <windows.h> on Windows. Suppress its min/max
 // macros before that happens so std::min/std::max in project headers compile.
@@ -110,6 +119,36 @@ inline void setupOutput() {
 #endif
 }
 
+#ifndef _WIN32   // Windows does not remove open files
+inline std::array<std::atomic<const char*>, 16> temporary_files{};
+
+inline void removeTemporaryFiles(int signal) {
+    for (const auto& file : temporary_files)
+        if (const char* name = file) ::unlink(name);
+    std::signal(signal, SIG_DFL);
+    ::raise(signal);
+}
+
+/// Keeps the names of temporary files, so that they are removed if a signal ends the program: Ctrl-C, or the end of `| head`.
+inline void watchTemporaryFile(const std::filesystem::path& path, bool exists) {
+    static std::mutex mutex;
+    static std::array<std::string, std::tuple_size_v<decltype(temporary_files)>> names;
+    [[maybe_unused]] static const bool installed = [] {
+        for (const int signal : {SIGINT, SIGTERM, SIGHUP, SIGPIPE})
+            if (std::signal(signal, removeTemporaryFiles) == SIG_IGN) std::signal(signal, SIG_IGN);   // nohup
+        return true;
+    }();
+    const std::lock_guard lock(mutex);
+    for (size_t i = 0; i < names.size(); ++i) {
+        if (exists ? temporary_files[i] != nullptr : names[i] != path.string()) continue;
+        temporary_files[i] = nullptr;
+        names[i] = exists ? path.string() : "";
+        if (exists) temporary_files[i] = names[i].c_str();
+        return;
+    }
+}
+#endif
+
 /// Run app.parse(); handle --help/--version and parse errors uniformly.
 /// On --help/--version this prints the message and returns exit code 0.
 /// On a genuine parse error it prints the message and returns `error_code`
@@ -119,11 +158,15 @@ inline void setupOutput() {
 inline std::optional<int> parseHandled(CLI::App& app, int argc, char** argv,
                                        int error_code) {
     setupOutput();
+#ifndef _WIN32
+    bcsv::detail::TemporaryFile::watch = watchTemporaryFile;
+#endif
     // CLI11 takes a value like [x,y] for a list. This is its own escape for a text that only looks like one.
     std::vector<std::string> arguments(argv + 1, argv + argc);
     for (std::string& argument : arguments) {
-        const size_t value = argument.starts_with("--") ? argument.find('=') + 1 : argument.starts_with('-') ? 2 : 0;   // npos + 1 is 0
-        if (argument.size() <= value || argument[value] != '[') continue;
+        const size_t value = argument.starts_with("--") ? argument.find('=') + 1   // npos + 1 is 0
+                           : argument.starts_with('-') ? argument.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", 1) : 0;
+        if (value >= argument.size() || argument[value] != '[') continue;
         std::string text = argument.substr(value);
         CLI::detail::handle_secondary_array(text);
         argument.replace(value, std::string::npos, text);

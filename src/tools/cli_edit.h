@@ -12,7 +12,6 @@
 /** @file cli_edit.h  Writes a changed version of a file, with the same encoding: bcsvSed, bcsvPatch and bcsvMerge. */
 
 #include <filesystem>
-#include <fstream>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -53,29 +52,6 @@ void writeLike(const bcsv::FileHeader& like, const bcsv::Layout& layout, std::op
     });
 }
 
-/// Replaces the footer. The old one is not cut off first, so that it can be put back if the disk is full.
-inline void replaceFooter(const std::string& path, bcsv::detail::StoredFile& file, bcsv::FileFooter& footer) {
-    std::string old(static_cast<size_t>(file.size - file.end), '\0');
-    file.stream.clear();
-    file.stream.seekg(static_cast<std::streamoff>(file.end));
-    file.stream.read(old.data(), static_cast<std::streamsize>(old.size()));
-    file.stream.close();
-    requireNoWriter(path);
-    std::ostringstream bytes;
-    footer.write(bytes);
-    const auto store = [&](const std::string& text) {
-        std::fstream os(path, std::ios::binary | std::ios::in | std::ios::out);
-        os.seekp(static_cast<std::streamoff>(file.end));
-        os.write(text.data(), static_cast<std::streamsize>(text.size()));
-        os.close();
-        return !os.fail();
-    };
-    const bool stored = store(bytes.str());
-    if (!stored) store(old);
-    std::filesystem::resize_file(path, file.end + (stored ? bytes.str() : old).size());
-    if (!stored) throw std::runtime_error("cannot write the footer (disk full?); the file is as it was");
-}
-
 /**
  * Writes `in` with other metadata to `out`, which can be the same path.
  *
@@ -95,7 +71,11 @@ inline std::string replaceMetadata(const std::string& in, const std::string& out
         bcsv::ByteBuffer section;
         bcsv::detail::appendMetadataSection(footer, section);
         bcsv::FileFooter replacement(file.footer.packetIndex(), file.footer.rowCount(), std::move(section));
-        replaceFooter(in, file, replacement);
+        std::ostringstream bytes;
+        replacement.write(bytes);
+        file.stream.close();
+        const std::string error = replaceTail(in, file.size, file.end, bytes.str());
+        if (!error.empty()) throw std::runtime_error(error);
         return "footer replaced";
     }
     file.stream.close();

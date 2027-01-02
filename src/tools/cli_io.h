@@ -21,7 +21,7 @@
  *   - EditLock       — for a file that is read and then changed
  */
 
-#include <array>
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -232,46 +232,9 @@ private:
     bcsv::Reader<bcsv::Layout>  reader_;
 };
 
-/// A temporary file beside `target`, with its permissions. It is removed also if a signal ends the program: Ctrl-C, or
-/// the end of `| head`.
-class TemporaryFile : public bcsv::detail::TemporaryFile {
-public:
-    explicit TemporaryFile(const std::filesystem::path& target) : bcsv::detail::TemporaryFile(target), name_(path.string()) {
-#ifndef _WIN32   // does not remove open files
-        [[maybe_unused]] static const bool installed = [] {
-            for (const int signal : {SIGINT, SIGTERM, SIGHUP, SIGPIPE})
-                if (std::signal(signal, removeAll) == SIG_IGN) std::signal(signal, SIG_IGN);   // nohup
-            return true;
-        }();
-        for (auto& slot : names_) {
-            const char* none = nullptr;
-            if (!slot.compare_exchange_strong(none, name_.c_str())) continue;
-            slot_ = &slot;
-            break;
-        }
-#endif
-    }
-    ~TemporaryFile() {
-        if (slot_) *slot_ = nullptr;
-    }
-
-private:
-#ifndef _WIN32
-    static void removeAll(int signal) {
-        for (const auto& slot : names_)
-            if (const char* name = slot) ::unlink(name);
-        std::signal(signal, SIG_DFL);
-        ::raise(signal);
-    }
-#endif
-    static inline std::array<std::atomic<const char*>, 8> names_{};
-    std::atomic<const char*>* slot_ = nullptr;
-    std::string               name_;
-};
-
 /// A temporary file for the content of a pipe. Only its owner can read it, as others may use the directory, too.
-struct PipeCopy : TemporaryFile {
-    PipeCopy() : TemporaryFile(std::filesystem::temp_directory_path() / "bcsv-pipe") {
+struct PipeCopy : bcsv::detail::TemporaryFile {
+    PipeCopy() : bcsv::detail::TemporaryFile(std::filesystem::temp_directory_path() / "bcsv-pipe") {
         using std::filesystem::perms;
         std::filesystem::permissions(path, perms::owner_read | perms::owner_write);
     }
@@ -404,6 +367,61 @@ private:
     int fd_ = -1;
 };
 
+/// Flush and close an output file, so that a full disk shows here and not in the
+/// destructor, which would drop it. Returns false if any write failed.
+template<typename Stream>
+bool closeChecked(Stream& os) {
+    os.flush();
+    const bool ok = os.good();
+    os.close();
+    return ok && !os.fail();
+}
+
+/// Makes a file of `size` bytes end with `tail` at `offset`, in place. The new bytes are written first and the file is cut to its
+/// new length last, so what is in front of `offset` is never at risk; a write that fails (a full disk, when the file has to
+/// grow) is undone. Returns an error message, empty on success.
+inline std::string replaceTail(const std::string& path, uint64_t size, uint64_t offset, const std::string& tail) {
+    try {
+        requireNoWriter(path);
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+    // The bytes about to be overwritten.
+    std::string old(static_cast<size_t>(std::min<uint64_t>(tail.size(), size - offset)), '\0');
+    std::error_code ec;
+    {
+        std::ifstream is(path, std::ios::binary);
+        is.seekg(static_cast<std::streamoff>(offset));
+        is.read(old.data(), static_cast<std::streamsize>(old.size()));
+        if (is.gcount() != static_cast<std::streamsize>(old.size()) || std::filesystem::file_size(path, ec) != size) {
+            return "Cannot read the end of the file, or another program changed it. It was not modified.";
+        }
+    }
+    if (size == offset + tail.size() && old == tail) return {};   // nothing to change
+    const auto writeAt = [&](const std::string& bytes) {
+        std::fstream os(path, std::ios::binary | std::ios::in | std::ios::out);
+        if (!os) return false;
+        os.seekp(static_cast<std::streamoff>(offset));
+        os.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        return closeChecked(os);
+    };
+    if (!std::fstream(path, std::ios::binary | std::ios::in | std::ios::out)) {
+        return "Cannot open the file for writing. It was not modified.";
+    }
+    std::string problem;
+    if (!writeAt(tail)) {
+        problem = "Cannot write the end of the file (disk full?).";
+    } else {
+        std::filesystem::resize_file(path, offset + tail.size(), ec);
+        if (!ec) return {};
+        problem = "Cannot set the length of the file: " + ec.message() + ".";
+    }
+    const bool restored = writeAt(old);
+    std::filesystem::resize_file(path, size, ec);
+    return problem + (restored && !ec ? " The file is as it was."
+                                      : " Undoing that failed as well; the rows are intact, bcsvRepair writes a new footer.");
+}
+
 /// Lets write(temp_path) create a file beside `target`, or beside the file that `target` is a link to, and then renames it.
 /// If write() throws or returns false, `target` stays as it was. The new file has the permissions and the owner of the old one.
 template<typename Write>
@@ -412,7 +430,7 @@ void writeViaTemp(const std::filesystem::path& target, Write&& write) {
     const bool exists = fs::exists(target);
     const fs::path path = exists ? fs::canonical(target) : target;
     if (exists) requireNoWriter(path);
-    const TemporaryFile temporary(path);
+    const bcsv::detail::TemporaryFile temporary(path);
     if constexpr (std::is_void_v<decltype(write(temporary.path))>) write(temporary.path);
     else if (!write(temporary.path)) return;
     if (exists) {

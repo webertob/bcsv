@@ -789,7 +789,7 @@ int main(int argc, char* argv[]) {
         WriteResult wres;
         for (int attempt = 0; ; ++attempt) {
             bcsv::Layout layout = buildLayout(probe.plan);
-            const bcsv_cli::TemporaryFile tmp(config.output_file);
+            const bcsv::detail::TemporaryFile tmp(config.output_file);
             wres = writePass(config, probe.plan, probe.n_csv_cols, layout, tmp.path);
             if (wres.ok) {
                 fs::rename(tmp.path, config.output_file);

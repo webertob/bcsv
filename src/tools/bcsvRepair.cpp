@@ -61,6 +61,7 @@
 #include <bcsv/section.h>
 #include <bcsv/checksum.hpp>
 #include "cli_app.h"
+#include "cli_io.h"
 
 // ── Configuration ───────────────────────────────────────────────────
 
@@ -161,16 +162,6 @@ static bool checksumMatchesUpTo(const std::string& path, uint64_t start, uint64_
 
 // ── Output helpers ──────────────────────────────────────────────────
 
-/// Flush and close an output file, so that a full disk shows here and not in the
-/// destructor, which would drop it. Returns false if any write failed.
-template<typename Stream>
-static bool closeChecked(Stream& os) {
-    os.flush();
-    const bool ok = os.good();
-    os.close();
-    return ok && !os.fail();
-}
-
 /// True if two path strings resolve to the same file (lexically, via
 /// canonicalization, or via filesystem equivalence for existing files).
 static bool pathsReferToSameFile(const std::string& a, const std::string& b) {
@@ -212,53 +203,6 @@ static std::string makeBackup(const std::string& path, std::string& backup_path)
         return error;
     }
     return {};
-}
-
-/// Make the file end with `tail` at `offset`, in place. The new bytes are written
-/// first and the file is cut to its new length last, so what is in front of
-/// `offset` is never at risk; a write that fails (a full disk, when the file has
-/// to grow) is undone. Returns an error message, empty on success.
-static std::string replaceTail(const std::string& path, uint64_t offset, const std::string& tail) {
-    std::error_code ec;
-    const uint64_t old_size = std::filesystem::file_size(path, ec);
-    if (ec) return "Cannot read the file size: " + ec.message();
-
-    // The bytes about to be overwritten.
-    std::string old(static_cast<size_t>(std::min<uint64_t>(tail.size(), old_size - offset)), '\0');
-    {
-        std::ifstream is(path, std::ios::binary);
-        is.seekg(static_cast<std::streamoff>(offset));
-        is.read(old.data(), static_cast<std::streamsize>(old.size()));
-        if (is.gcount() != static_cast<std::streamsize>(old.size())) {
-            return "Cannot read the end of the file. It was not modified.";
-        }
-    }
-    if (old_size == offset + tail.size() && old == tail) return {};   // nothing to change
-    if (!std::fstream(path, std::ios::binary | std::ios::in | std::ios::out)) {
-        return "Cannot open the file for writing. It was not modified.";
-    }
-
-    auto writeAt = [&](const std::string& bytes) {
-        std::fstream os(path, std::ios::binary | std::ios::in | std::ios::out);
-        if (!os) return false;
-        os.seekp(static_cast<std::streamoff>(offset));
-        os.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        return closeChecked(os);
-    };
-
-    std::string problem;
-    if (!writeAt(tail)) {
-        problem = "Cannot write the end of the repaired file (disk full?).";
-    } else {
-        std::filesystem::resize_file(path, offset + tail.size(), ec);
-        if (!ec) return {};
-        problem = "Cannot set the length of the repaired file: " + ec.message() + ".";
-    }
-    const bool restored = writeAt(old);
-    std::filesystem::resize_file(path, old_size, ec);
-    return problem + (restored && !ec
-        ? " The file is as it was."
-        : " Undoing that failed as well; the recoverable rows are intact, repair the file again.");
 }
 
 /// How many of the rows from `first_row` on, all of which a repair would drop, the
@@ -711,7 +655,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
             result.error = ex.what();
         }
         dst.write(tail_bytes.data(), static_cast<std::streamsize>(tail_bytes.size()));
-        if (!closeChecked(dst) && result.error.empty()) {
+        if (!bcsv_cli::closeChecked(dst) && result.error.empty()) {
             result.error = "Cannot write the output file completely (disk full?).";
         }
         if (!result.error.empty()) {
@@ -745,7 +689,7 @@ static RepairResult analyzeAndRepair(const Config& cfg) {
             std::cerr << "Warning: --in-place modifies the file directly. "
                          "Consider --backup to keep a copy.\n";
         }
-        result.error = replaceTail(cfg.input_file, trunc_point, tail_bytes);
+        result.error = bcsv_cli::replaceTail(cfg.input_file, result.file_size_original, trunc_point, tail_bytes);
     }
 
     return result;
@@ -920,6 +864,8 @@ int main(int argc, char* argv[]) {
             std::cerr << "bcsvRepair: analyzing " << cfg.input_file << " ...\n";
         }
 
+        std::optional<bcsv_cli::EditLock> lock;
+        if (cfg.in_place && !cfg.dry_run) lock.emplace(cfg.input_file);
         RepairResult result = analyzeAndRepair(cfg);
 
         if (cfg.json) {

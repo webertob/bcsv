@@ -707,6 +707,8 @@ int main(int argc, char* argv[]) {
         if (config.in_place && bcsv_cli::isPipe(config.input_file))
             throw ArgError("--in-place needs a file");
 
+        std::optional<bcsv_cli::EditLock> lock;
+        if (config.in_place) lock.emplace(config.input_file);
         const bcsv_cli::FileInput input(config.input_file);
         bcsv_cli::FileOutput output(config.output_file);
         config.input_file = input.path();

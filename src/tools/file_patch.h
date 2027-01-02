@@ -204,7 +204,8 @@ std::pair<uint64_t, uint64_t> applyRows(PatchReader& patch, RowSource& base, Wri
             continue;
         }
         while (base.position() < change.row) copyRow();
-        if (!base.next(row) || !(row == change.bytes))
+        if (!base.next(row)) throw Refused("The file ends at row " + std::to_string(base.position()) + ", before the place of a change");
+        if (!(row == change.bytes))
             throw Refused("Row " + std::to_string(change.row) + " is not as the patch expects:\n  file:  " +
                           cellsAsText(patch.packer().unpack(row), columns) + "\n  patch: " + cellsAsText(patch.packer().unpack(change.bytes), columns));
         if (change.op == '-') {
