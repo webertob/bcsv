@@ -271,7 +271,8 @@ std::span<std::byte> RowCodecDelta002<LayoutType>::serialize(
 // ════════════════════════════════════════════════════════════════════════════
 
 template<typename LayoutType>
-void RowCodecDelta002<LayoutType>::deserialize(
+template<bool MASKED>
+void RowCodecDelta002<LayoutType>::decode(
     std::span<const std::byte> buffer, RowType& row)
 {
     using namespace delta_detail;
@@ -283,10 +284,6 @@ void RowCodecDelta002<LayoutType>::deserialize(
             "RowCodecDelta002::deserialize() failed! Buffer too small for head Bitset.");
 
     row_header_.readFrom(buffer.data(), headBytes);
-
-    // Column decode mask (ADR-0018): see setDecodeMask().
-    const bool             masked   = masked_;
-    const uint8_t* const   skipData = skip_data_.data();
 
     // ── Bool values ──────────────────────────────────────────────────────
     if (bool_count_ > 0) {
@@ -320,6 +317,7 @@ void RowCodecDelta002<LayoutType>::deserialize(
         std::byte*       const rowData  = row.data_.data();
         std::byte*       const prevData = prev_data_.data();
         std::byte*       const gradData = grad_data_.data();
+        [[maybe_unused]] const uint8_t* const skipData = skip_data_.data();
         const std::byte* const src      = buffer.data();
         const size_t           srcSize  = buffer.size();
         size_t                 dataPos  = dataOff;
@@ -331,16 +329,18 @@ void RowCodecDelta002<LayoutType>::deserialize(
 
             // Column decode mask (ADR-0018): a skipped column only advances
             // the data position; its state and output value stay stale.
-            if (masked && skipData[off]) {
-                if (code >= 2) {
-                    const size_t deltaBytes = code - 1;
-                    delta002ValidateLengthCode(deltaBytes, sizeof(T));
-                    if (dataPos + deltaBytes > srcSize)
-                        throw std::runtime_error(
-                            "RowCodecDelta002::deserialize() failed! Buffer too small for delta.");
-                    dataPos += deltaBytes;
+            if constexpr (MASKED) {
+                if (skipData[off]) {
+                    if (code >= 2) {
+                        const size_t deltaBytes = code - 1;
+                        delta002ValidateLengthCode(deltaBytes, sizeof(T));
+                        if (dataPos + deltaBytes > srcSize)
+                            throw std::runtime_error(
+                                "RowCodecDelta002::deserialize() failed! Buffer too small for delta.");
+                        dataPos += deltaBytes;
+                    }
+                    continue;
                 }
-                continue;
             }
 
             // ── code 0: ZoH ──────────────────────────────────────────────
@@ -394,7 +394,7 @@ void RowCodecDelta002<LayoutType>::deserialize(
             dataOff += 2;
 
             // Column decode mask (ADR-0018): skip the payload, keep the value.
-            if (masked_ && skip_strg_[s]) {
+            if (MASKED && skip_strg_[s]) {
                 if (dataOff + len > buffer.size())
                     throw std::runtime_error(
                         "RowCodecDelta002::deserialize() failed! Buffer too small for string payload.");
@@ -598,7 +598,8 @@ RowCodecDelta002<LayoutStatic<ColumnTypes...>>::serialize(
 // ── deserialize ──────────────────────────────────────────────────────────
 
 template<typename... ColumnTypes>
-void RowCodecDelta002<LayoutStatic<ColumnTypes...>>::deserialize(
+template<bool MASKED>
+void RowCodecDelta002<LayoutStatic<ColumnTypes...>>::decode(
     std::span<const std::byte> buffer, RowType& row)
 {
     using namespace delta_detail;
@@ -641,7 +642,7 @@ void RowCodecDelta002<LayoutStatic<ColumnTypes...>>::deserialize(
 
                 // Column decode mask (ADR-0018): validate and skip the
                 // payload; prev and gradient stay untouched.
-                if (masked_ && skip_col_[ColIdx]) {
+                if (MASKED && skip_col_[ColIdx]) {
                     if (code >= 2) {
                         const size_t deltaBytes = code - 1;
                         delta002ValidateLengthCode(deltaBytes, sizeof(T));
@@ -696,7 +697,7 @@ void RowCodecDelta002<LayoutStatic<ColumnTypes...>>::deserialize(
                     dataOff += 2;
 
                     // Column decode mask (ADR-0018): skip the payload.
-                    if (masked_ && skip_col_[ColIdx]) {
+                    if (MASKED && skip_col_[ColIdx]) {
                         if (dataOff + len > buffer.size())
                             throw std::runtime_error(
                                 "RowCodecDelta002::deserialize() failed! Buffer too small for string payload.");

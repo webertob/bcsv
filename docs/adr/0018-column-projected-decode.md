@@ -56,5 +56,8 @@ Delta003's active-slot state and string dictionary need a separate design.
   and verify that damaged skipped lengths are still reported.
 - Other row codecs keep full decode (safe fallback); `Layout` and `LayoutStatic`
   both skip.
+- Reading without a mask costs nothing extra: whether there is one is decided once
+  per row, by a template parameter of the decoder. A check per column in its inner
+  loop made all reading of delta files 8 to 27 % slower.
 - General E6 stays in `ToDo.md`: I/O savings and a public projection API belong
   with Packet002 / 1.7.

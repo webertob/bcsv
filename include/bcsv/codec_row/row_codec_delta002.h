@@ -176,8 +176,10 @@ public:
     /// Non-const: updates internal state (prev, gradient) for next row.
     /// Pass the same row every time: unchanged strings are left in it.
     /// An instance encodes or decodes; call reset() before changing direction.
-    void deserialize(
-        std::span<const std::byte> buffer, RowType& row);
+    void deserialize(std::span<const std::byte> buffer, RowType& row) {
+        if (masked_) decode<true>(buffer, row);
+        else         decode<false>(buffer, row);
+    }
 
     /// Column-projected decode (ADR-0018, 1.6.1): decode only the columns
     /// flagged true in `wanted` (layout order); the others are skipped by their
@@ -224,6 +226,10 @@ private:
     std::vector<uint32_t> str_offsets_;
 
     size_t rows_seen_{0};                    ///< 0=first row, >=2 means FoC valid
+
+    /// @tparam MASKED  some columns are skipped. Decided once per row: a check per column slows down all reading by a fifth.
+    template<bool MASKED>
+    void decode(std::span<const std::byte> buffer, RowType& row);
 
     // Column decode mask (setDecodeMask): skip flag per data byte offset (only
     // a column's first byte is consulted) and per string column; false = all.
@@ -396,8 +402,10 @@ public:
     [[nodiscard]] std::span<std::byte> serialize(
         const RowType& row, ByteBuffer& buffer);
 
-    void deserialize(
-        std::span<const std::byte> buffer, RowType& row);
+    void deserialize(std::span<const std::byte> buffer, RowType& row) {
+        if (masked_) decode<true>(buffer, row);
+        else         decode<false>(buffer, row);
+    }
 
     /// Column-projected decode (ADR-0018, 1.6.1): see the dynamic codec. The
     /// mask is per layout column; BOOL columns always decode.
@@ -412,6 +420,9 @@ private:
     TupleType grad_data_{};
 
     size_t rows_seen_{0};
+
+    template<bool MASKED>   ///< see the dynamic codec
+    void decode(std::span<const std::byte> buffer, RowType& row);
 
     // Column decode mask (setDecodeMask): 1 = skip column, per layout column.
     std::vector<uint8_t> skip_col_;
