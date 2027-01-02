@@ -49,8 +49,8 @@
 #  include <io.h>
 #  include <share.h>
 #else
-#  include <poll.h>
 #  include <sys/file.h>
+#  include <sys/select.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
 #endif
@@ -147,8 +147,12 @@ private:
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
         return false;
 #else
-        pollfd request{fd_, POLLIN, 0};
-        return ::poll(&request, 1, 100) != 0;
+        if (fd_ >= FD_SETSIZE) return true;
+        fd_set reading;
+        FD_ZERO(&reading);
+        FD_SET(fd_, &reading);
+        timeval moment{0, 100000};
+        return ::select(fd_ + 1, &reading, nullptr, nullptr, &moment) != 0;   // poll() on macOS does not tell of the end of a FIFO
 #endif
     }
 
