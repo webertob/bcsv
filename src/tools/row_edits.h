@@ -56,7 +56,7 @@ std::optional<To> convert(const From& from) {
 
 /**
  * Changes one row after the other. All expressions see only the row that is being changed, with the changes made to it so
- * far. Integers are exact: what does not fit 64 bits is an error, and so is a value that does not fit its column.
+ * far. Integers are exact from -2^63 to 2^64 - 1: what is beyond that is an error, and so is a value that does not fit its column.
  */
 class RowEdits {
 public:
@@ -74,26 +74,18 @@ public:
         using bcsv::ExprType;
         auto [sides, parsed] = bcsv::SamplerParser::parseAssignment(assignment, parameters_);
         if (!parsed.success) return {false, parsed.error_msg, parsed.error_position};
-        const auto result = checkResolved(bcsv::TypeResolver<bcsv::Layout>(layout_, true).resolveSelection(sides));
+        const auto result = checkResolved(bcsv::TypeResolver<bcsv::Layout>(layout_).resolveSelection(sides));
         if (!result.success) return result;
 
         const size_t column = sides.items[0]->as_cell_ref().col_index;
         const ExprType to = sides.items[0]->resolved_type;
-        sides.items.erase(sides.items.begin());
-        bcsv::AstNode& value = *sides.items[0];
+        const bcsv::AstNode& value = *sides.items[1];
         const auto isNumber = [](ExprType type) { return type == ExprType::INT || type == ExprType::UINT || type == ExprType::FLOAT; };
         if (value.resolved_type != to && !(isNumber(value.resolved_type) && isNumber(to))) {
             const char* what = value.resolved_type == ExprType::UNRESOLVED ? "a whole row" : toString(value.resolved_type);
             return {false, std::string("cannot assign ") + what + " to a column of type " + std::string(toString(layout_.columnType(column))), value.source_pos};
         }
-        // The result of an uint64 and, for example, -1 is an int64, unless it is for an uint64. Then the whole range can be used.
-        const auto isUint = [](const bcsv::AstNode& node) { return node.resolved_type == ExprType::UINT; };
-        const bool fits = value.is_unary()  ? value.as_unary().op == bcsv::UnaryOp::NEG
-                        : value.is_binary() ? value.as_binary().op <= bcsv::BinaryOp::MOD || isUint(*value.as_binary().left) || isUint(*value.as_binary().right)
-                                            : false;
-        if (layout_.columnType(column) == bcsv::ColumnType::UINT64 && value.resolved_type == ExprType::INT && fits) value.resolved_type = ExprType::UINT;
-        const bcsv::ColumnType type = bcsv::detail::exprTypeToColumnType(value.resolved_type);
-        assignments_.push_back({column, bcsv::BytecodeCompiler<bcsv::Layout>(layout_, true).compileSelection(sides), bcsv::Row(bcsv::Layout({{"value", type}}))});
+        assignments_.emplace_back(column, bcsv::BytecodeCompiler<bcsv::Layout>(layout_, true).compileValue(value));
         return {};
     }
 
@@ -110,11 +102,17 @@ public:
         };
         if (delete_ && holds(*delete_)) return false;
         if (condition_ && !holds(*condition_)) return true;
-        for (Assignment& assignment : assignments_) {
-            require(vm_.evalSelection(assignment.code, current, assignment.value));
-            if (!store(assignment.value, row, assignment.column))
-                throw std::runtime_error("The value " + cellText(assignment.value, 0) + " does not fit column " + std::to_string(assignment.column) + " \"" +
-                                         std::string(layout_.columnName(assignment.column)) + "\" of type " + std::string(toString(layout_.columnType(assignment.column))));
+        for (const auto& [column, code] : assignments_) {
+            using Tag = bcsv::SamplerValue::Tag;
+            bcsv::SamplerValue value;
+            require(vm_.evalValue(code, current, value));
+            switch (value.tag) {
+                case Tag::BOOL:   store(value.b, row, column); break;
+                case Tag::INT:    store(value.i, row, column); break;
+                case Tag::UINT:   store(value.u, row, column); break;
+                case Tag::FLOAT:  store(value.f, row, column); break;
+                case Tag::STRING: store(vm_.text(value, code), row, column); break;
+            }
         }
         return true;
     }
@@ -123,16 +121,10 @@ public:
     uint64_t changedCells() const noexcept { return changed_cells_; }
 
 private:
-    struct Assignment {
-        size_t                column;
-        bcsv::SamplerBytecode code;
-        bcsv::Row             value;   ///< one cell with the result of the expression
-    };
-
     bcsv::SamplerCompileResult compile(std::string_view condition, std::optional<bcsv::SamplerBytecode>& code) {
         auto [ast, parsed] = bcsv::SamplerParser::parseConditional(condition, parameters_);
         if (!parsed.success) return {false, parsed.error_msg, parsed.error_position};
-        const auto result = checkResolved(bcsv::TypeResolver<bcsv::Layout>(layout_, true).resolve(*ast));
+        const auto result = checkResolved(bcsv::TypeResolver<bcsv::Layout>(layout_).resolve(*ast));
         if (result.success) code = bcsv::BytecodeCompiler<bcsv::Layout>(layout_, true).compileConditional(*ast);
         return result;
     }
@@ -144,30 +136,28 @@ private:
         return {};
     }
 
-    /// Assigns the only cell of `value` to a cell of `row`. False if the type of that cell cannot hold it.
-    bool store(const bcsv::Row& value, bcsv::Row& row, size_t column) {
-        bool fits = false;
-        value.visitConst(0, [&](size_t, const auto& from) {
-            bcsv::visitColumnType(layout_.columnType(column), [&]<typename To>() {
-                const std::optional<To> to = convert<To>(from);
-                fits = to.has_value();
-                if (!fits) return;
-                const To old = row.get<To>(column);
-                bool same;
-                if constexpr (bcsv::detail::is_float_v<To>) same = std::memcmp(&old, &*to, sizeof(To)) == 0;   // NaN, -0.0
-                else                                        same = old == *to;
-                if (same) return;
-                row.set(column, *to);
-                ++changed_cells_;
-            });
+    /// Assigns a value to a cell of `row`. Throws if its type cannot hold it.
+    template<typename From>
+    void store(const From& value, bcsv::Row& row, size_t column) {
+        bcsv::visitColumnType(layout_.columnType(column), [&]<typename To>() {
+            const std::optional<To> to = convert<To>(value);
+            if (!to)
+                throw std::runtime_error("The value " + valueText(value) + " does not fit column " + std::to_string(column) + " \"" + std::string(layout_.columnName(column)) +
+                                         "\" of type " + std::string(toString(layout_.columnType(column))));
+            const To old = row.get<To>(column);
+            bool same;
+            if constexpr (bcsv::detail::is_float_v<To>) same = std::memcmp(&old, &*to, sizeof(To)) == 0;   // NaN, -0.0
+            else                                        same = old == *to;
+            if (same) return;
+            row.set(column, *to);
+            ++changed_cells_;
         });
-        return fits;
     }
 
     const bcsv::Layout&                  layout_;
     bcsv::SamplerParameters              parameters_;
     std::optional<bcsv::SamplerBytecode> delete_, condition_;
-    std::vector<Assignment>              assignments_;
+    std::vector<std::pair<size_t, bcsv::SamplerBytecode>> assignments_;   ///< the column, and its value
     bcsv::SamplerVM                      vm_;
     uint64_t                             changed_cells_ = 0;
 };

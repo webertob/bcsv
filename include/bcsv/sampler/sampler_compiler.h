@@ -65,7 +65,8 @@ namespace bcsv {
         CMP_GT_INT,  CMP_GT_FLOAT,
         CMP_GE_INT,  CMP_GE_FLOAT,
         CMP_UINT,        // integers of which one can be larger than INT64_MAX (u8 BinaryOp)
-        EXACT_INT,       // any other operation with integers, with an error if the result does not fit (u8 BinaryOp, u8: as UINT)
+        EXACT_INT,       // any other operation with integers: gives an INT or UINT, or an error if 64 bits cannot hold it (u8 BinaryOp)
+        EXACT_TO_FLOAT,  // an INT or UINT: which one only the value itself tells
 
         // Boolean / Control
         POP,
@@ -120,8 +121,8 @@ namespace bcsv {
         if (op <= Op::LAST_LOAD) return {4, 0, +1};   // row offset i16 + column u16
         switch (op) {
             case Op::CONST_BOOL:    return {1, 0, +1};
-            case Op::CMP_UINT:      return {1, 2, -1};
-            case Op::EXACT_INT:     return {2, 2, -1};
+            case Op::CMP_UINT:
+            case Op::EXACT_INT:     return {1, 2, -1};
             case Op::CONST_INT:
             case Op::CONST_UINT:
             case Op::CONST_FLOAT:   return {8, 0, +1};
@@ -130,6 +131,7 @@ namespace bcsv {
             case Op::BIT_NOT:               case Op::BOOL_NOT:
             case Op::PROMOTE_INT_TO_FLOAT:  case Op::PROMOTE_UINT_TO_INT:
             case Op::PROMOTE_UINT_TO_FLOAT: case Op::PROMOTE_BOOL_TO_INT:
+            case Op::EXACT_TO_FLOAT:
             case Op::INT_TO_BOOL:           case Op::UINT_TO_BOOL:
             case Op::FLOAT_TO_BOOL:
             case Op::HALT_COND:     return {0, 1, 0};
@@ -216,7 +218,7 @@ namespace bcsv {
     template<typename LayoutType>
     class BytecodeCompiler {
     public:
-        /// @param exact  integers do not wrap around: a result that does not fit its type is an error at run time
+        /// @param exact  integers do not wrap around: they are right from INT64_MIN to UINT64_MAX, and beyond that an error at run time
         explicit BytecodeCompiler(const LayoutType& layout, bool exact = false)
             : layout_(layout), exact_(exact) {}
 
@@ -226,6 +228,14 @@ namespace bcsv {
             compileNode(root);
             // Ensure top of stack is bool
             ensureBool(root);
+            emit(SamplerOpcode::HALT_COND);
+            return finish();
+        }
+
+        /// Compile an expression for SamplerVM::evalValue()
+        SamplerBytecode compileValue(const AstNode& root) {
+            bc_ = {};
+            compileNode(root);
             emit(SamplerOpcode::HALT_COND);
             return finish();
         }
@@ -324,8 +334,7 @@ namespace bcsv {
 
                     case SamplerOpcode::CMP_UINT:
                     case SamplerOpcode::EXACT_INT: {
-                        out << " " << toString(static_cast<BinaryOp>(bc.code[ip]));
-                        ip += samplerOpcodeInfo(op).operand_bytes;
+                        out << " " << toString(static_cast<BinaryOp>(bc.code[ip++]));
                         break;
                     }
 
@@ -520,62 +529,64 @@ namespace bcsv {
                 eff = node.resolved_type;
             }
 
-            const bool integers = eff == ExprType::INT || eff == ExprType::UINT;
-            const bool exact = exact_ && integers && !isComparisonOp(bn.op);
-            if (exact || (integers && isComparisonOp(bn.op) && (isWide(*bn.left) || isWide(*bn.right)))) {
-                for (const AstNode* side : {bn.left.get(), bn.right.get()}) {
-                    compileNode(*side);
-                    if (!isWide(*side)) emitPromotion(side->resolved_type, ExprType::INT);
-                }
-                emit(exact ? SamplerOpcode::EXACT_INT : SamplerOpcode::CMP_UINT);
+            const bool comparison = isComparisonOp(bn.op);
+            if (isInteger(eff) && (comparison ? isWide(*bn.left) || isWide(*bn.right) : exact_)) {
+                compileInteger(*bn.left);
+                compileInteger(*bn.right);
+                emit(comparison ? SamplerOpcode::CMP_UINT : SamplerOpcode::EXACT_INT);
                 emitU8(static_cast<uint8_t>(bn.op));
-                if (exact) emitU8(eff == ExprType::UINT);
                 return;
             }
 
-            // Compile left, then promote left while it's TOS
-            compileNode(*bn.left);
-            if (isArithmeticOp(bn.op) || isComparisonOp(bn.op) || isBitwiseOp(bn.op)) {
-                emitPromotion(lt, eff);
+            // Each side is promoted while it is on top of the stack
+            for (const AstNode* side : {bn.left.get(), bn.right.get()}) {
+                compileNode(*side);
+                if (eff == ExprType::FLOAT && isExact(*side)) emit(SamplerOpcode::EXACT_TO_FLOAT);
+                else                                          emitPromotion(side->resolved_type, eff);
             }
-
-            // Compile right, then promote right while it's TOS
-            compileNode(*bn.right);
-            if (isArithmeticOp(bn.op) || isComparisonOp(bn.op) || isBitwiseOp(bn.op)) {
-                emitPromotion(rt, eff);
-            }
-
             emitBinaryOp(bn.op, eff);
+        }
+
+        static bool isInteger(ExprType type) { return type == ExprType::INT || type == ExprType::UINT; }
+
+        /// Whether a value is the result of EXACT_INT: an INT or an UINT, whatever its resolved type is.
+        bool isExact(const AstNode& node) const {
+            return exact_ && isInteger(node.resolved_type) && !node.is_cell_ref() && !node.is_literal();
         }
 
         /// Whether a value can be larger than INT64_MAX. Without exact integers a computed one counts as
         /// signed, as the difference of two UINT can be negative.
         bool isWide(const AstNode& node) const {
-            if (node.resolved_type != ExprType::UINT) return false;
-            return exact_ || node.is_literal() ||
-                   (node.is_cell_ref() && layout_.columnType(node.as_cell_ref().col_index) == ColumnType::UINT64);
+            if (node.is_cell_ref()) return layout_.columnType(node.as_cell_ref().col_index) == ColumnType::UINT64;
+            return node.is_literal() ? node.resolved_type == ExprType::UINT : isExact(node);
+        }
+
+        /// Whether a value is an uint64 by the rules of C, in which smaller types become int64.
+        bool isUint64(const AstNode& node) const {
+            if (!isInteger(node.resolved_type)) return false;
+            if (node.is_unary())  return isUint64(*node.as_unary().operand);
+            if (node.is_binary()) return isUint64(*node.as_binary().left) || isUint64(*node.as_binary().right);
+            return isWide(node);
+        }
+
+        /// Compiles an integer whose sign the instruction behind it takes from the value itself.
+        void compileInteger(const AstNode& node) {
+            compileNode(node);
+            if (!isWide(node)) emitPromotion(node.resolved_type, ExprType::INT);
         }
 
         void compileUnary(const AstNode& node, const UnaryNode& un) {
             ExprType ot = un.operand->resolved_type;
-            if (exact_ && un.op == UnaryOp::NEG && ot != ExprType::FLOAT) {   // 0 - x
-                emit(SamplerOpcode::CONST_INT);
-                emitI64(0);
-                compileNode(*un.operand);
+            if (isExact(node)) {   // -x is 0 - x, and ~x is -1 - x or, of an uint64, UINT64_MAX - x
+                const bool invert = un.op == UnaryOp::BIT_NOT;
+                emit(invert && isUint64(*un.operand) ? SamplerOpcode::CONST_UINT : SamplerOpcode::CONST_INT);
+                emitI64(invert ? -1 : 0);
+                compileInteger(*un.operand);
                 emit(SamplerOpcode::EXACT_INT);
                 emitU8(static_cast<uint8_t>(BinaryOp::SUB));
-                emitU8(node.resolved_type == ExprType::UINT);
                 return;
             }
             compileNode(*un.operand);
-            if (exact_ && un.op == UnaryOp::BIT_NOT && ot == ExprType::UINT) {   // x ^ 0xFFFF...
-                emit(SamplerOpcode::CONST_UINT);
-                emitI64(-1);
-                emit(SamplerOpcode::EXACT_INT);
-                emitU8(static_cast<uint8_t>(BinaryOp::BIT_XOR));
-                emitU8(1);
-                return;
-            }
 
             switch (un.op) {
                 case UnaryOp::NEG:
@@ -689,14 +700,6 @@ namespace bcsv {
             return op >= BinaryOp::EQ && op <= BinaryOp::GE;
         }
 
-        static bool isArithmeticOp(BinaryOp op) {
-            return op >= BinaryOp::ADD && op <= BinaryOp::MOD;
-        }
-
-        static bool isBitwiseOp(BinaryOp op) {
-            return op >= BinaryOp::BIT_AND && op <= BinaryOp::SHR;
-        }
-
         static ExprType promoteForComparison(ExprType a, ExprType b) {
             if (a == ExprType::STRING && b == ExprType::STRING) return ExprType::STRING;
             if (a == ExprType::FLOAT || b == ExprType::FLOAT) return ExprType::FLOAT;
@@ -711,6 +714,7 @@ namespace bcsv {
             switch (op) {
                 case SamplerOpcode::CMP_UINT:      return "CMP_UINT";
                 case SamplerOpcode::EXACT_INT:     return "EXACT_INT";
+                case SamplerOpcode::EXACT_TO_FLOAT: return "EXACT_TO_FLOAT";
                 case SamplerOpcode::LOAD_BOOL:     return "LOAD_BOOL";
                 case SamplerOpcode::LOAD_INT8:     return "LOAD_INT8";
                 case SamplerOpcode::LOAD_INT16:    return "LOAD_INT16";

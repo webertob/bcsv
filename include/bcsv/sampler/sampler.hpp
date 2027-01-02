@@ -259,6 +259,10 @@ namespace bcsv {
                 }
                 window_->advanceDrain();
                 source_row_pos_ = reader_.rowPos() - window_->drainsRemaining();
+                if (source_row_pos_ > row_limit_) {   // it was read only for the rows before it
+                    eof_ = true;
+                    return false;
+                }
                 if (window_->ready() && evalCurrentRow()) return true;
                 continue;
             }

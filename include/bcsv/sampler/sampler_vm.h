@@ -121,6 +121,16 @@ namespace bcsv {
             const Accessor& rows,
             Row& output_row);
 
+        /// Evaluate a program of BytecodeCompiler::compileValue().
+        template<typename Accessor>
+        SamplerVMResult evalValue(
+            const SamplerBytecode& bc,
+            const Accessor& rows,
+            SamplerValue& value);
+
+        /// The text of a STRING from `bc`, until the next evaluation.
+        const std::string& text(const SamplerValue& value, const SamplerBytecode& bc) const { return getString(value.string_idx, bc); }
+
     private:
         SamplerErrorPolicy policy_;
 
@@ -136,9 +146,9 @@ namespace bcsv {
 
         // ── Eval mode (I1) ──────────────────────────────────────────
 
-        enum class EvalMode : uint8_t { CONDITIONAL, SELECTION };
+        enum class EvalMode : uint8_t { CONDITIONAL, SELECTION, VALUE };   // a VALUE stays in stack_[0]
 
-        /// Unified dispatch loop — handles both conditional and selection
+        /// Unified dispatch loop for all of them
         template<EvalMode Mode, typename Accessor>
         SamplerVMResult dispatch(
             const SamplerBytecode& bc,
@@ -156,9 +166,8 @@ namespace bcsv {
         /// Runs CMP_UINT: compares two integers, int64 or uint64, by their values.
         static SamplerValue compareIntegers(BinaryOp op, SamplerValue a, SamplerValue b);
 
-        /// Runs EXACT_INT: `a` op `b` as an uint64 or int64. Throws if that cannot hold the result of arithmetic or of <<.
-        /// The other bit operations take both values as 64 bits.
-        static SamplerValue exactInteger(BinaryOp op, SamplerValue a, SamplerValue b, bool as_uint);
+        /// Runs EXACT_INT: `a` op `b` as an int64 or, if it is larger, as an uint64. Throws if neither can hold it.
+        static SamplerValue exactInteger(BinaryOp op, SamplerValue a, SamplerValue b);
 
         /// Runs STR_xxx: whether string `a` contains, starts with, ends with or matches string `b`.
         SamplerValue matchStrings(SamplerOpcode op, SamplerValue a, SamplerValue b, const SamplerBytecode& bc) const;
@@ -178,7 +187,7 @@ namespace bcsv {
         /// violations throw, anything else malformed is returned as an error.
         template<EvalMode Mode>
         SamplerVMResult verifyUntrusted(const SamplerBytecode& bc) {
-            constexpr bool cond = Mode == EvalMode::CONDITIONAL;
+            constexpr bool cond = Mode != EvalMode::SELECTION;
             switch (verifySamplerBytecode(bc)) {
                 case SamplerBytecodeError::NONE:
                     return SamplerVMResult{};

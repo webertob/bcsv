@@ -1025,9 +1025,9 @@ TEST(SamplerBytecodeVerifier, RejectsMalformedPrograms) {
     std::vector<Case> cases = {
         {"comparison of uint64", withTwoNumbers({op(Op::CMP_UINT), of(BinaryOp::GE), HC}), Error::NONE},
         {"calculation as a comparison", withTwoNumbers({op(Op::CMP_UINT), of(BinaryOp::ADD), HC}), Error::UNKNOWN_OPCODE},
-        {"exact shift", withTwoNumbers({op(Op::EXACT_INT), of(BinaryOp::SHR), 1, POP, T, 1, HC}), Error::NONE},
-        {"comparison as a calculation", withTwoNumbers({op(Op::EXACT_INT), of(BinaryOp::EQ), 1, POP, T, 1, HC}), Error::UNKNOWN_OPCODE},
-        {"unknown calculation", withTwoNumbers({op(Op::EXACT_INT), 0xFF, 1, POP, T, 1, HC}), Error::UNKNOWN_OPCODE},
+        {"exact shift", withTwoNumbers({op(Op::EXACT_INT), of(BinaryOp::SHR), POP, T, 1, HC}), Error::NONE},
+        {"comparison as a calculation", withTwoNumbers({op(Op::EXACT_INT), of(BinaryOp::EQ), POP, T, 1, HC}), Error::UNKNOWN_OPCODE},
+        {"unknown calculation", withTwoNumbers({op(Op::EXACT_INT), 0xFF, POP, T, 1, HC}), Error::UNKNOWN_OPCODE},
         {"valid", {T, 1, HC}, Error::NONE},
         {"valid short circuit", {T, 1, JF, 3, 0, POP, T, 0, HC}, Error::NONE},
         {"empty", {}, Error::EMPTY},

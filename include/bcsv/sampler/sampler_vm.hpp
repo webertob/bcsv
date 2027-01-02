@@ -46,6 +46,19 @@ namespace bcsv {
         return dispatch<EvalMode::SELECTION>(bc, rows, dummy, &output_row);
     }
 
+    template<typename Accessor>
+    SamplerVMResult SamplerVM::evalValue(
+        const SamplerBytecode& bc, const Accessor& rows, SamplerValue& value)
+    {
+        sp_ = 0;
+        strings_.clear();
+        string_dedup_.clear();
+        bool dummy = false;
+        SamplerVMResult result = dispatch<EvalMode::VALUE>(bc, rows, dummy, nullptr);
+        value = stack_[0];
+        return result;
+    }
+
     // ── Cells ───────────────────────────────────────────────────────
 
     template<typename T, typename Accessor>
@@ -107,7 +120,7 @@ namespace bcsv {
         return SamplerValue::makeBool(b_is_uint ? compare(a.i, b.u) : compare(a.i, b.i));
     }
 
-    inline SamplerValue SamplerVM::exactInteger(BinaryOp op, SamplerValue a, SamplerValue b, bool as_uint) {
+    inline SamplerValue SamplerVM::exactInteger(BinaryOp op, SamplerValue a, SamplerValue b) {
         struct Number {
             bool     negative = false;
             uint64_t size = 0;
@@ -117,13 +130,17 @@ namespace bcsv {
         const Number x(a), y(b);
         Number result = x;
         bool fits = true;
-        const auto asBits = [as_uint](uint64_t bits) {
-            return as_uint ? SamplerValue::makeUint(bits) : SamplerValue::makeInt(static_cast<int64_t>(bits));
-        };
         switch (op) {
-            case BinaryOp::BIT_AND: return asBits(a.u & b.u);
-            case BinaryOp::BIT_OR:  return asBits(a.u | b.u);
-            case BinaryOp::BIT_XOR: return asBits(a.u ^ b.u);
+            case BinaryOp::BIT_AND:
+            case BinaryOp::BIT_OR:
+            case BinaryOp::BIT_XOR: {   // as if a negative number had ones in front of its 64 bits without end
+                const auto combined = [op](uint64_t p, uint64_t q) { return op == BinaryOp::BIT_AND ? p & q : op == BinaryOp::BIT_OR ? p | q : p ^ q; };
+                const uint64_t bits = combined(a.u, b.u);
+                result.negative = combined(x.negative, y.negative) != 0;
+                result.size = result.negative ? 0 - bits : bits;
+                fits = !result.negative || bits != 0;
+                break;
+            }
             case BinaryOp::SHR:
                 if (y.negative) throw std::runtime_error("shift by " + y.text() + " bits");
                 if (x.negative) result = Number(SamplerValue::makeInt(a.i >> std::min<uint64_t>(y.size, 63)));
@@ -160,12 +177,11 @@ namespace bcsv {
                     result.size /= y.size;
                 }
         }
-        constexpr uint64_t INT_MAX_SIZE = std::numeric_limits<int64_t>::max();
-        const uint64_t limit = as_uint ? (result.negative ? 0 : std::numeric_limits<uint64_t>::max()) : INT_MAX_SIZE + result.negative;
-        if (!fits || result.size > limit) {
-            throw std::runtime_error(x.text() + " " + toString(op) + " " + y.text() + " is out of the range of " + (as_uint ? "uint64" : "int64"));
-        }
-        return asBits(result.negative ? 0 - result.size : result.size);
+        constexpr uint64_t LARGEST_INT = std::numeric_limits<int64_t>::max();
+        if (!fits || (result.negative && result.size > LARGEST_INT + 1))
+            throw std::runtime_error(x.text() + " " + toString(op) + " " + y.text() + " does not fit in 64 bits");
+        if (!result.negative && result.size > LARGEST_INT) return SamplerValue::makeUint(result.size);
+        return SamplerValue::makeInt(static_cast<int64_t>(result.negative ? 0 - result.size : result.size));
     }
 
     // ── Unified dispatch loop ───────────────────────────────────────
@@ -222,7 +238,7 @@ namespace bcsv {
             &&L_CMP_LE_INT,     &&L_CMP_LE_FLOAT,
             &&L_CMP_GT_INT,     &&L_CMP_GT_FLOAT,
             &&L_CMP_GE_INT,     &&L_CMP_GE_FLOAT,
-            &&L_CMP_UINT,       &&L_EXACT_INT,
+            &&L_CMP_UINT,       &&L_EXACT_INT,      &&L_EXACT_TO_FLOAT,
             &&L_POP,            &&L_BOOL_NOT,       &&L_BOOL_AND,
             &&L_BOOL_OR,
             &&L_JUMP_IF_FALSE,  &&L_JUMP_IF_TRUE,
@@ -411,7 +427,8 @@ namespace bcsv {
         L_CMP_GE_INT:   { auto b = pop(); auto& a = top(); a = SamplerValue::makeBool(a.i >= b.i); VM_DISPATCH(); }
         L_CMP_GE_FLOAT: { auto b = pop(); auto& a = top(); a = SamplerValue::makeBool(a.f >= b.f); VM_DISPATCH(); }
         L_CMP_UINT:  { auto b = pop(); top() = compareIntegers(static_cast<BinaryOp>(*ip++), top(), b); VM_DISPATCH(); }
-        L_EXACT_INT: { auto b = pop(); top() = exactInteger(static_cast<BinaryOp>(ip[0]), top(), b, ip[1] != 0); ip += 2; VM_DISPATCH(); }
+        L_EXACT_INT: { auto b = pop(); top() = exactInteger(static_cast<BinaryOp>(*ip++), top(), b); VM_DISPATCH(); }
+        L_EXACT_TO_FLOAT: { auto& v = top(); v = SamplerValue::makeFloat(v.tag == SamplerValue::Tag::UINT ? static_cast<double>(v.u) : static_cast<double>(v.i)); VM_DISPATCH(); }
 
         // ── Boolean / Control ───────────────────────────────────────
         L_POP:      pop(); VM_DISPATCH();
@@ -445,12 +462,13 @@ namespace bcsv {
 
         // ── Terminators ─────────────────────────────────────────────
         L_HALT_COND: {
-            if constexpr (Mode == EvalMode::CONDITIONAL) {
-                cond_result = top().b;
+            if constexpr (Mode == EvalMode::SELECTION) {
+                return makeError("Sampler: HALT_COND in selection bytecode");
+            } else {
+                if constexpr (Mode == EvalMode::CONDITIONAL) cond_result = top().b;
+                else                                         stack_[0] = top();
                 sp_ = 0;
                 return SamplerVMResult{};
-            } else {
-                return makeError("Sampler: HALT_COND in selection bytecode");
             }
         }
         L_EMIT: {
@@ -746,8 +764,12 @@ namespace bcsv {
             }
             case SamplerOpcode::EXACT_INT: {
                 auto b = pop();
-                top() = exactInteger(static_cast<BinaryOp>(ip[0]), top(), b, ip[1] != 0);
-                ip += 2;
+                top() = exactInteger(static_cast<BinaryOp>(*ip++), top(), b);
+                break;
+            }
+            case SamplerOpcode::EXACT_TO_FLOAT: {
+                auto& v = top();
+                v = SamplerValue::makeFloat(v.tag == SamplerValue::Tag::UINT ? static_cast<double>(v.u) : static_cast<double>(v.i));
                 break;
             }
             case SamplerOpcode::JUMP_IF_FALSE: {
@@ -783,12 +805,13 @@ namespace bcsv {
 
             // ── Terminators ─────────────────────────────────────────
             case SamplerOpcode::HALT_COND: {
-                if constexpr (Mode == EvalMode::CONDITIONAL) {
-                    cond_result = top().b;
+                if constexpr (Mode == EvalMode::SELECTION) {
+                    return makeError("Sampler: HALT_COND in selection bytecode");
+                } else {
+                    if constexpr (Mode == EvalMode::CONDITIONAL) cond_result = top().b;
+                    else                                         stack_[0] = top();
                     sp_ = 0;
                     return SamplerVMResult{};
-                } else {
-                    return makeError("Sampler: HALT_COND in selection bytecode");
                 }
             }
 

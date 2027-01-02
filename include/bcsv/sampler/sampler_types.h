@@ -56,9 +56,7 @@ namespace bcsv {
     template<typename LayoutType>
     class TypeResolver {
     public:
-        /// @param exact  for a BytecodeCompiler with exact integers: the difference of two UINT can be negative
-        explicit TypeResolver(const LayoutType& layout, bool exact = false)
-            : layout_(layout), exact_(exact) {}
+        explicit TypeResolver(const LayoutType& layout) : layout_(layout) {}
 
         TypeResolveResult resolve(AstNode& root) {
             result_ = {};
@@ -105,7 +103,6 @@ namespace bcsv {
 
     private:
         const LayoutType& layout_;
-        const bool        exact_;
         TypeResolveResult result_;
 
         void trackOffset(int16_t offset) {
@@ -212,17 +209,6 @@ namespace bcsv {
 
         // ── Binary operation ────────────────────────────────────────
 
-        /// Whether the result of a bit operation is an UINT: only values that are not negative go into it.
-        static bool hasUintBits(const BinaryNode& bn) {
-            const auto isUint = [](const AstNode& node) { return node.resolved_type == ExprType::UINT; };
-            const auto isPositive = [&](const AstNode& node) {
-                const auto* literal = node.is_literal() ? std::get_if<int64_t>(&node.as_literal().value) : nullptr;
-                return isUint(node) || node.resolved_type == ExprType::BOOL || (literal && *literal >= 0);
-            };
-            if (bn.op == BinaryOp::SHL || bn.op == BinaryOp::SHR) return isUint(*bn.left);
-            return (isUint(*bn.left) || isUint(*bn.right)) && isPositive(*bn.left) && isPositive(*bn.right);
-        }
-
         static bool isComparison(const AstNode& node) {
             return node.is_binary() && node.as_binary().op >= BinaryOp::EQ && node.as_binary().op <= BinaryOp::GE;
         }
@@ -308,7 +294,7 @@ namespace bcsv {
                         error(node, "bitwise operators require integer operands");
                         return;
                     }
-                    node.resolved_type = exact_ && hasUintBits(bn) ? ExprType::UINT : ExprType::INT;
+                    node.resolved_type = ExprType::INT; // bitwise always produces int
                     return;
 
                 // ── Arithmetic operators ─────────────────────────────
@@ -321,7 +307,6 @@ namespace bcsv {
                         return;
                     }
                     node.resolved_type = promoteArithmetic(lt, rt);
-                    if (exact_ && bn.op == BinaryOp::SUB && node.resolved_type == ExprType::UINT) node.resolved_type = ExprType::INT;
                     return;
 
                 case BinaryOp::MOD:
@@ -370,7 +355,7 @@ namespace bcsv {
                         error(node, "bitwise NOT requires integer operand");
                         return;
                     }
-                    node.resolved_type = exact_ && ot == ExprType::UINT ? ExprType::UINT : ExprType::INT;
+                    node.resolved_type = ExprType::INT;
                     return;
             }
         }

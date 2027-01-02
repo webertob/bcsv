@@ -22,27 +22,29 @@
 
 namespace bcsv_cli {
 
-/// The value of a cell as JSON: numbers as short as they can be read back; "nan" and "inf" are texts, as JSON has none.
+/// A value as JSON: numbers as short as they can be read back; "nan" and "inf" are texts, as JSON has none.
+template<typename T>
+std::string valueText(const T& value) {
+    if constexpr (std::is_same_v<T, std::string>) {
+        return jsonStr(value);
+    } else if constexpr (std::is_same_v<T, bool>) {
+        return value ? "true" : "false";
+    } else if constexpr (std::is_integral_v<T>) {
+        return std::to_string(value);
+    } else {
+        char digits[32];
+        using Printed = std::conditional_t<std::is_same_v<T, double>, double, float>;
+        const Printed number = static_cast<Printed>(value);
+        const std::string text(digits, bcsv::compat::to_chars(digits, digits + sizeof(digits), number).ptr);
+        return std::isfinite(number) ? text : '"' + text + '"';
+    }
+}
+
+/// The value of a cell as JSON.
 inline std::string cellText(const bcsv::Row& row, size_t column) {
     if (row.layout().columnType(column) == bcsv::ColumnType::VOID) return "null";
     std::string text;
-    row.visitConst(column, [&text](size_t, const auto& value) {
-        using T = std::decay_t<decltype(value)>;
-        if constexpr (std::is_same_v<T, std::string>) {
-            text = jsonStr(value);
-        } else if constexpr (std::is_same_v<T, bool>) {
-            text = value ? "true" : "false";
-        } else if constexpr (std::is_integral_v<T>) {
-            text = std::to_string(value);
-        } else {
-            char digits[32];
-            using Printed = std::conditional_t<std::is_same_v<T, double>, double, float>;
-            const Printed number = static_cast<Printed>(value);
-            const auto end = bcsv::compat::to_chars(digits, digits + sizeof(digits), number).ptr;
-            text.assign(digits, end);
-            if (!std::isfinite(number)) text = '"' + text + '"';
-        }
-    });
+    row.visitConst(column, [&text](size_t, const auto& value) { text = valueText(value); });
     return text;
 }
 
