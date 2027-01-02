@@ -20,6 +20,7 @@
  */
 
 #include <cerrno>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -49,6 +50,16 @@ inline bool isTerminal(int fd) {
     return _isatty(fd) != 0;
 #else
     return isatty(fd) != 0;
+#endif
+}
+
+/// Whether an environment variable is set.
+inline bool hasEnvironment(const char* name) {
+#ifdef _WIN32
+    size_t size = 0;
+    return getenv_s(&size, nullptr, 0, name) == 0 && size > 0;
+#else
+    return std::getenv(name) != nullptr;
 #endif
 }
 
@@ -134,10 +145,7 @@ inline std::ostream& stdoutForData() {
     if (isTerminal(STDOUT_FD)) {
         throw std::runtime_error("BCSV data is not written to a terminal; give an output file, or use a pipe");
     }
-#ifdef _WIN32
-    _setmode(STDOUT_FD, _O_BINARY);
-#endif
-    return std::cout;
+    return std::cout;   // binary also on Windows: setupOutput()
 }
 
 /// writer.open() for a file, or for "-".

@@ -258,6 +258,7 @@ if(PYBCSV_BUILD_TOOLS AND BCSV_TOOLS_DIR AND EXISTS "${CLI11_INCLUDE_DIR}/CLI11.
         if(MSVC)
             # /bigobj: bcsvCast exceeds the COFF section limit on ARM64 (C1128)
             target_compile_options(${tool} PRIVATE /O2 /std:c++20 /bigobj)
+            target_sources(${tool} PRIVATE "${BCSV_TOOLS_DIR}/utf8.manifest")
         elseif(APPLE)
             target_compile_options(${tool} PRIVATE
                 -O3 -fexperimental-library -mmacosx-version-min=13.3)

@@ -17,7 +17,6 @@
 #include <cstring>
 #include <limits>
 #include <optional>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -25,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "../std_charconv_compat.h"
 #include "sampler.hpp"
 
 namespace bcsv {
@@ -139,9 +139,15 @@ namespace bcsv {
         for (Assignment& assignment : assignments_) {
             require(vm_.evalSelection(assignment.code, current, assignment.value));
             if (!store(assignment.value, row, assignment.column)) {
-                std::ostringstream text;
-                assignment.value.visitConst(0, [&text](size_t, const auto& value) { text << value; });
-                throw std::runtime_error("The value " + text.str() + " does not fit column " + std::to_string(assignment.column) +
+                std::string text;
+                assignment.value.visitConst(0, [&text](size_t, const auto& value) {
+                    using T = std::decay_t<decltype(value)>;
+                    if constexpr (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+                        char digits[32];
+                        text.assign(digits, compat::to_chars(digits, digits + sizeof(digits), value).ptr);
+                    }
+                });
+                throw std::runtime_error("The value " + text + " does not fit column " + std::to_string(assignment.column) +
                                          " \"" + std::string(layout_.columnName(assignment.column)) + "\" of type " +
                                          std::string(toString(layout_.columnType(assignment.column))));
             }

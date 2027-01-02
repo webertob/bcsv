@@ -146,7 +146,7 @@ def sync_headers(project_root=None, force=False, verbose=False):
             target_dir.mkdir(parents=True, exist_ok=True)
             expected: set[str] = set()
             for item in source_dir.glob("*"):
-                if not item.is_file() or item.suffix not in (".cpp", ".h", ".hpp"):
+                if not item.is_file() or item.suffix not in (".cpp", ".h", ".hpp", ".manifest"):
                     continue
                 expected.add(item.name)
                 _sync_file(item, target_dir / item.name, force, verbose)

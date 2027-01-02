@@ -78,6 +78,9 @@ from `BCSV_BUILD_DIR` (`build/<preset>/bin/`):
 |--------|--------|
 | `test_cli_tools.py` | csv2bcsv, bcsv2csv, bcsvHead, bcsvTail, bcsvHeader, bcsvGenerator round-trips |
 | `test_sampler.py` | `bcsvSampler` conditional/selection expressions |
+| `test_pipes.py` | `-` and pipes of all tools, live input, temporary files |
+| `test_grep_sed.py` | `bcsvGrep` and `bcsvSed` |
+| `test_diff_merge_git.py` | `bcsvCompare --diff`, `bcsvPatch`, `bcsvMerge`, and as drivers of git |
 | `test_validate.py` | `bcsvValidate` structure/pattern/comparison modes |
 | `test_cast.py` | `bcsvCast` type conversion/narrowing |
 | `test_compare.py` | `bcsvCompare` tolerance/compare modes |

@@ -106,7 +106,16 @@ target_link_libraries(bcsvPatch PRIVATE bcsv cli11)
 add_executable(bcsvMerge bcsvMerge.cpp)
 target_link_libraries(bcsvMerge PRIVATE bcsv cli11)
 
+set(BCSV_TOOLS csv2bcsv bcsv2csv bcsvHead bcsvTail bcsvHeader bcsvSampler bcsvGenerator bcsvValidate bcsvRepair
+    bcsvCompare bcsvCast bcsvConvert bcsvGrep bcsvSed bcsvPatch bcsvMerge)
+
 # Set output directory for all tools
-set_target_properties(csv2bcsv bcsv2csv bcsvHead bcsvTail bcsvHeader bcsvSampler bcsvGenerator bcsvValidate bcsvRepair bcsvCompare bcsvCast bcsvConvert bcsvGrep bcsvSed bcsvPatch bcsvMerge PROPERTIES
+set_target_properties(${BCSV_TOOLS} PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
+
+if(MSVC)
+    foreach(tool IN LISTS BCSV_TOOLS)
+        target_sources(${tool} PRIVATE utf8.manifest)
+    endforeach()
+endif()

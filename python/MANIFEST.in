@@ -27,3 +27,4 @@ global-exclude .DS_Store
 recursive-include src *.cpp
 recursive-include src *.h
 recursive-include src *.hpp
+recursive-include src *.manifest

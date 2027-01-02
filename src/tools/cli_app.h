@@ -51,6 +51,8 @@
 // tools use no Win32 API, so it is safe to undo these macros before including
 // any project headers or tool code.
 #ifdef _WIN32
+#  include <fcntl.h>
+#  include <io.h>
 #  undef VOID
 #  undef STRICT
 #  undef IN
@@ -88,6 +90,23 @@ inline void setupVersionFlag(CLI::App& app, const std::string& tool) {
         "Show version information and exit");
 }
 
+/// On Windows: UTF-8 and colors on the console, and lines that end with \n in files and pipes, as the programs expect
+/// that read them. The console goes back to its own code page at the end. That arguments and file names are UTF-8 is the
+/// work of utf8.manifest.
+inline void setupOutput() {
+#ifdef _WIN32
+    static const struct CodePage {
+        UINT before = GetConsoleOutputCP();
+        CodePage() { SetConsoleOutputCP(CP_UTF8); }
+        ~CodePage() { SetConsoleOutputCP(before); }
+    } restored_at_exit;
+    _setmode(_fileno(stdout), _O_BINARY);
+    const HANDLE console = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD mode = 0;
+    if (GetConsoleMode(console, &mode)) SetConsoleMode(console, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+#endif
+}
+
 /// Run app.parse(); handle --help/--version and parse errors uniformly.
 /// On --help/--version this prints the message and returns exit code 0.
 /// On a genuine parse error it prints the message and returns `error_code`
@@ -96,6 +115,7 @@ inline void setupVersionFlag(CLI::App& app, const std::string& tool) {
 ///     if (auto rc = bcsv_cli::parseHandled(app, argc, argv, 2)) return *rc;
 inline std::optional<int> parseHandled(CLI::App& app, int argc, char** argv,
                                        int error_code) {
+    setupOutput();
     try {
         app.parse(argc, argv);
         return std::nullopt;

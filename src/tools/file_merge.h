@@ -254,7 +254,8 @@ inline void mergeFiles(Merge& merge, const std::string& out, size_t window) {
         if (merge.prefer == Prefer::FAIL) return;
         merge.base = merge.prefer == Prefer::OURS ? merge.theirs : merge.ours;   // so that the other side has all the changes
     }
-    const bcsv::detail::StoredFile base(merge.base), ours(merge.ours), theirs(merge.theirs);
+    bcsv::detail::StoredFile base(merge.base), ours(merge.ours), theirs(merge.theirs);
+    for (auto* file : {&base, &ours, &theirs}) file->stream.close();   // Windows does not replace an open file
 
     // Columns: rows can be merged if all have the same. Else the side that changed them is taken, if the other one left the rows alone.
     const std::string* rows_from = nullptr;

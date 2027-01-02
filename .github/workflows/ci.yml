@@ -100,6 +100,66 @@ jobs:
         run: python -m pytest python/tests/ -v --tb=short
 
   # ────────────────────────────────────────────────────────────────
+  # The command-line tools in the shells of Windows — every CI run
+  #
+  # ctest runs the tools without a shell. Quotes, pipes and code pages differ
+  # between cmd, Windows PowerShell 5.1, PowerShell 7 and Git Bash, so a tour of
+  # the tools runs in each. The tools are kept as an artifact, built with the
+  # static runtime: they run on a Windows without the Visual C++ redistributable.
+  # ────────────────────────────────────────────────────────────────
+  windows-tools:
+    name: Tools in the shells of Windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+
+      - name: Install Ninja
+        run: choco install ninja -y --no-progress
+
+      - name: Setup MSVC
+        uses: TheMrMilchmann/setup-msvc-dev@368ef7d1ee4d1171b31d4a7f67f4d954f903f5a9 # v4
+        with:
+          arch: x64
+
+      - name: Build the tools
+        run: |
+          cmake -S . -B build/tools -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_BENCHMARKS=OFF
+          cmake --build build/tools --parallel
+          New-Item -ItemType Directory dist\bin | Out-Null
+          Copy-Item build\tools\bin\*.exe dist\bin
+          Copy-Item scripts\demo_tools.ps1, src\tools\CLI_TOOLS.md, LICENSE dist
+
+      - name: Windows PowerShell 5.1
+        shell: powershell
+        run: .\dist\demo_tools.ps1
+
+      - name: PowerShell 7
+        if: always()
+        shell: pwsh
+        run: .\dist\demo_tools.ps1
+
+      - name: Git Bash
+        if: always()
+        shell: bash
+        run: |
+          export PATH="$PWD/dist/bin:$PATH"
+          cd "$(mktemp -d)"
+          printf 'time,voltage,status\n0,11.5,OK\n1,12.5,FAULT\n' | csv2bcsv --metadata operator=me - 'größe 1.bcsv'
+          cat 'größe 1.bcsv' | bcsvSampler -c "status == 'FAULT'" - | bcsv2csv - | tee out.csv
+          test "$(tail -n 1 out.csv)" = '1,12.5,"FAULT"'       # and no \r
+          bcsvGrep --meta --key operator --value me -l --null -r . | xargs -0 bcsvSed --metadata seen=1 -i
+          bcsvGrep --meta --key seen -l -r . | while read -r file; do bcsvHeader -m "$file"; done | grep 'seen (string) = "1"'
+          bcsvCompare --diff <(bcsvSed -e 'voltage = 0' 'größe 1.bcsv') 'größe 1.bcsv' | grep '+\[1\] time=1 voltage=12.5'
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        if: always()
+        with:
+          name: bcsv-tools-windows-x64
+          path: dist
+          retention-days: 30
+
+  # ────────────────────────────────────────────────────────────────
   # CMake floor — the minimum declared in the root CMakeLists.txt must
   # still CONFIGURE and BUILD the default tree. Every CI machine runs a
   # cmake far newer than the floor, so newer-only syntax slips in

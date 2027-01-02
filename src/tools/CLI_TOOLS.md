@@ -1,6 +1,6 @@
 # BCSV CLI Tools
 
-Command-line utilities for CSV ↔ BCSV conversion, data inspection, filtering, validation, comparison, and synthetic dataset generation.
+Command-line utilities for CSV ↔ BCSV conversion, data inspection, search, filtering, editing, validation, comparison, patching, merging, and synthetic dataset generation.
 All tools are built from `src/tools/` and output to `<build-dir>/bin/` (for the
 `ninja-release` preset: `build/ninja-release/bin/`).
 
@@ -15,8 +15,12 @@ All tools are built from `src/tools/` and output to `<build-dir>/bin/` (for the
 | **bcsvHead** | Display first N rows | BCSV | CSV |
 | **bcsvTail** | Display last N rows | BCSV | CSV |
 | **bcsvSampler** | Filter & project rows | BCSV | BCSV |
+| **bcsvGrep** | Search rows or metadata, in many files | BCSV × n | Text, JSON lines, CSV |
+| **bcsvSed** | Change metadata or rows, in many files | BCSV × n | BCSV |
 | **bcsvGenerator** | Generate synthetic datasets | — | BCSV |
-| **bcsvCompare** | Deterministic file comparison | BCSV × 2 | Exit code + report |
+| **bcsvCompare** | Compare two files; `--diff`: show the differences, or make a patch | BCSV × 2 | Exit code, text, JSON, patch |
+| **bcsvPatch** | Apply a patch, or undo it | BCSV + patch | BCSV |
+| **bcsvMerge** | Combine the changes of two files to a common base | BCSV × 3 | BCSV |
 | **bcsvCast** | Cast column types (scan / narrow / static / dynamic) | BCSV | BCSV |
 | **bcsvValidate** | Validate structure & content | BCSV (+CSV) | Report |
 | **bcsvRepair** | Repair damaged/interrupted files | BCSV | BCSV |
@@ -56,10 +60,16 @@ bcsvTail data.bcsv -n 5                 # Preview last rows
 bcsv2csv data.bcsv output.csv           # Convert back to CSV
 bcsvConvert --to 1.5 data.bcsv old.bcsv  # For programs of bcsv 1.5
 bcsvSampler -c 'X[0][0] > 100' data.bcsv filtered.bcsv  # Filter rows
+bcsvGrep overcurrent data.bcsv                         # Rows with a text
+bcsvGrep --conditional 'voltage > 12' -r recordings/   # Rows by a condition, in all files
+bcsvGrep --meta --key operator --value me -l -r .      # Files by their metadata
+bcsvSed --metadata operator=me -i data.bcsv            # Change metadata
+bcsvSed -c "status == 'bad'" -e 'value = 0' -i data.bcsv  # Change rows
 bcsvGenerator -p sensor_noisy -n 100000 -o sensor.bcsv   # Generate test data
 bcsvValidate -i data.bcsv                              # Validate structure
 bcsvValidate -i data.bcsv --compare source.csv         # Compare files
 bcsvCompare a.bcsv b.bcsv                              # Deterministic comparison (strict)
+bcsvCompare --diff a.bcsv b.bcsv                       # Show which rows and metadata differ
 bcsvCompare --mode values a.bcsv b.bcsv                 # Compare values only (coercion)
 bcsvCompare --mode types,values --tolerance 1e-6 a.bcsv b.bcsv # Compatible mode
 bcsvCast data.bcsv                                # Scan for narrowing
@@ -69,21 +79,70 @@ bcsvRepair -i broken.bcsv --dry-run                    # Analyze damage
 bcsvRepair -i broken.bcsv -o repaired.bcsv             # Repair to new file
 ```
 
-## Pipeline Examples
+## Pipes, Other Programs and git
+
+`-` is standard input or standard output, and pipes with a name work as well
+(`<(command)` in bash, FIFOs). If the input is `-` and no output is given, the output
+is standard output.
 
 ```bash
-# Generate → inspect → filter → export
-bcsvGenerator -p weather_timeseries -n 50000 -o weather.bcsv
-bcsvHeader weather.bcsv
-bcsvSampler -c 'X[0][4] > 25.0' -s 'X[0][0], X[0][4]' weather.bcsv hot_days.bcsv
-bcsv2csv hot_days.bcsv hot_days.csv
-
-# Slice and export
-bcsv2csv --slice 100:200 data.bcsv rows_100_to_199.csv
-
-# Batch convert all CSV files
-for file in *.csv; do csv2bcsv "$file" "${file%.csv}.bcsv"; done
+ssh host cat run.bcsv | bcsvSampler -c 'voltage > 12' - | bcsv2csv - | awk -F, '{s += $2} END {print s / NR}'
+zcat data.csv.gz | csv2bcsv - data.bcsv
+tail -c +1 -f live.bcsv | bcsvGrep --conditional "status == 'FAULT'" -        # while it is recorded
+bcsvGrep --meta --key operator --value me -l --null -r . | xargs -0 bcsvSed --footer-metadata seen=yes -i
+find . -name '*.bcsv' -mtime -1 -print0 | bcsvGrep --files-from - --null -l --conditional 'rpm > 9000'
+bcsvGrep --jsonl --conditional 'rpm > 9000' -r . | jq -r '[.file, .row, .match.rpm] | @tsv'
+bcsvGrep --meta --key 'bcsv.col.*.unit' --jsonl -r . | jq -r .value | sort | uniq -c
+bcsvCompare --diff <(git show HEAD~1:data.bcsv) data.bcsv
 ```
+
+- Data goes to standard output, everything else to standard error. In a pipe the tools are silent.
+- bcsv2csv, bcsvHead, bcsvTail, bcsvSampler, bcsvGrep and the row edits of bcsvSed
+  work while the other program still writes. The other tools, csv2bcsv among them, and
+  negative `--rows` copy the pipe to a temporary file first (`TMPDIR`).
+- The metadata of the footer comes behind the rows. In a pipe it is passed on, but
+  `bcsvGrep --where-meta` has to copy the input to see it.
+- BCSV data is not written to a terminal.
+- For outputs with the same bytes every time use `--creation-time 0`.
+- `-r` takes `*.bcsv` (`--glob`), in sorted order, without hidden files and directories.
+- So that `file` knows BCSV, put these two lines into `~/.magic`:
+
+  ```text
+  0  string  BCS1  BCSV data, version 1.6 or later
+  0  string  BCSV  BCSV data, up to version 1.5
+  ```
+
+### git
+
+```bash
+echo '*.bcsv diff=bcsv merge=bcsv' >> .gitattributes
+git config diff.bcsv.command 'bcsvCompare --git'
+git config merge.bcsv.name   'BCSV rows and metadata'
+git config merge.bcsv.driver 'bcsvMerge --git %O %A %B %L %P'
+```
+
+`git diff` then shows [changed rows and metadata](#--diff-show-the-differences), and `git merge`,
+`rebase` and `cherry-pick` [merge them](#bcsvmerge--combine-changes). `git log -p` and `git show`
+need `--ext-diff`. After a conflict the file is that of our side; `git checkout --theirs FILE`
+takes the other one.
+
+For `git show`, `git log -p` and `git grep --textconv` without further options there is another way,
+which compares the files as CSV and does not show metadata:
+`git config diff.bcsv.textconv 'bcsv2csv -o -'` instead of `diff.bcsv.command`.
+
+### Windows
+
+| Shell | Pipes with BCSV data | Quotes in expressions |
+|---|---|---|
+| Git Bash | as on Linux | as on Linux |
+| cmd | work | `"status == 'FAULT'"` |
+| PowerShell 7.4 and later | work | `"status == 'FAULT'"` |
+| PowerShell up to 7.3, with Windows PowerShell 5.1 | **are damaged**: use files, or `cmd /c "... \| ..."` | `"status == 'FAULT'"`; double quotes inside get lost |
+
+Expressions with column names and single quotes in a pair of double quotes work in every shell.
+Only `$name` of `--param` needs single quotes outside, except in cmd.
+JSON lines and CSV can be piped in every shell. In git's configuration write the path of a
+tool that is not on the `PATH` with `/`, and in quotes if it has spaces.
 
 ## Build
 
@@ -114,9 +173,14 @@ build/ninja-release/bin/csv2bcsv data.csv data.bcsv
 | `bcsvRepair.cpp` | Repair damaged/interrupted BCSV files |
 | `bcsvCompare.cpp` | Deterministic file comparison (combining modes: names, types, values) |
 | `bcsvCast.cpp` | Column type cast: scan / narrow / static / dynamic |
+| `bcsvGrep.cpp`, `bcsvSed.cpp` | Search and change, many files |
+| `bcsvPatch.cpp`, `bcsvMerge.cpp` | Shells around `file_patch.h` and `file_merge.h` |
 | `cli_app.h` | Shared CLI11 layer (version flag, parse handling, codec options) |
 | `cli_common.h` | Shared CLI utilities (codec dispatch, formatting, type/range parsing) |
-| `CMakeLists.txt` | Build definitions for all 12 tools |
+| `cli_io.h` | `-` and pipes |
+| `cli_files.h`, `cli_expressions.h`, `cli_cells.h`, `cli_edit.h` | File lists and `--where-meta`; expressions; cells as text; replacing metadata |
+| `row_diff.h`, `change_set.h`, `file_diff.h`, `file_patch.h`, `file_merge.h` | Which rows differ; how that is printed; patches; three-way merge |
+| `CMakeLists.txt` | Build definitions for all 16 tools |
 
 ---
 
@@ -555,9 +619,9 @@ Apply conditional filters and column projections using the Sampler bytecode VM. 
 ### Usage
 
 ```bash
-bcsvSampler -c 'X[0][0] > 100' data.bcsv                           # Filter rows
-bcsvSampler -s 'X[0][0], X[0][2]' data.bcsv projected.bcsv         # Project columns
-bcsvSampler -c 'X[0][1] > 0' -s 'X[0][0], X[0][1]' data.bcsv out.bcsv  # Both
+bcsvSampler -c 'voltage > 100' data.bcsv                           # Filter rows
+bcsvSampler -s 'time, voltage * current' data.bcsv power.bcsv      # Project columns
+bcsvSampler -c 'X[0][1] > 0' -s 'X[0][0], X[0][1]' data.bcsv out.bcsv  # Both, by index
 ```
 
 The output must not be the input file, also with `-f`.
@@ -568,7 +632,9 @@ The output must not be the input file, also with `-f`.
 |--------|-------------|---------|
 | `-c, --conditional EXPR` | Row filter (boolean expression) | none (pass all) |
 | `-s, --selection EXPR` | Column projection (comma-separated) | none (all) |
+| `--param NAME=VALUE` | Value of `$NAME` in the expressions: a number, `true`, `false` or a text (repeatable) | |
 | `-m, --mode MODE` | Boundary mode: `truncate` or `expand` | `truncate` |
+| `--creation-time N` | Creation time in the header, seconds since 1970, 0 = unknown | now |
 | `--row-codec CODEC` | Row codec: `delta`, `delta_sparse`, `zoh`, `flat` | `delta` |
 | `--file-codec CODEC` | File codec: `packet_lz4_batch`, `packet_zstd_batch`, `packet_lz4`, `packet`, `stream_lz4`, `stream` | `packet_lz4_batch` |
 | `--compression-level N` | Compression level, 0-9 (`packet_lz4_batch`: 6+ = LZ4HC; `packet_zstd_batch`: the zstd level, at least 1) | `6` |
@@ -588,11 +654,19 @@ has no footer, so the pairs of the footer go into its header.
 
 ### Expression Syntax
 
-Cells are referenced as `X[row_offset][column_index]`:
+The same for bcsvSampler, bcsvGrep and bcsvSed.
 
-- `X[0][0]` — current row, column 0
-- `X[-1][0]` — previous row, column 0
-- `X[1][0]` — next row, column 0
+| | |
+|---|---|
+| Columns | `voltage`, `imu.acc_x`, or `X[0]["any name"]`, `X[0][2]` (by index) |
+| Other rows | `X[-1]["voltage"]` the row before, `X[1]["voltage"]` the next one; not in bcsvSed |
+| Values | `12`, `0x1F`, `1.5e3`, `true`, `false`, `'text'`, `"text"`, `$name` (`--param name=VALUE`) |
+| Operators, as in C | `+ - * / %` `== != < <= > >=` `&& \|\| !` `& \| ^ ~ << >>` `( )` |
+| Texts | `==`, `!=`, `contains(text, part)`, `starts_with(text, part)`, `ends_with(text, part)`, `glob(text, 'a*b?')` |
+
+Texts are compared byte by byte, with a difference between upper and lower case. In `glob`
+`*` stands for any characters and `?` for one byte; there are no regular expressions. Use names
+with spaces or signs in the form `X[0]["..."]`.
 
 **Conditional examples:**
 
@@ -611,6 +685,146 @@ bcsvSampler -s 'X[0][0], (X[-1][1] + X[0][1] + X[1][1]) / 3.0' data.bcsv  # Movi
 ```
 
 **Boundary mode:** `truncate` (default) skips rows with incomplete windows; `expand` clamps to edge row.
+
+---
+
+## bcsvGrep — Search Rows or Metadata
+
+Prints the rows with a text, or for which a condition is true, or metadata entries. Flags and exit
+codes are those of `grep`; the text is always taken literally, as with `grep -F`.
+
+### Usage
+
+```bash
+bcsvGrep overcurrent run07.bcsv                                  # text in any string column
+bcsvGrep --conditional "status == 'FAULT' && voltage > 12" -r recordings/
+bcsvGrep --where-meta operator=me --conditional 'rpm > 9000' -l -r .   # only files with this metadata
+bcsvGrep --meta --key 'bcsv.col.*.unit' --value 'km/h' -r .      # metadata; no row is read
+```
+
+```text
+run07.bcsv:1234: voltage=14.2 status="FAULT"                     FILE:ROW: name=value ..., rows from 0
+run07.bcsv:operator (string) = "me"                              --meta: FILE:KEY (type) = value
+```
+
+Without `-e`, `--conditional` and `--meta` the first argument is the text. Without files it
+reads standard input; `-r` without files takes the current directory.
+
+### Options
+
+| Option | Description |
+|--------|-------------|
+| `-e, --pattern TEXT` | Rows with this text in a string column; `-i`: A-Z and a-z are the same |
+| `--conditional EXPR` | Rows for which the [expression](#expression-syntax) is true; with `-e`: both. `--param NAME=VALUE` |
+| `--cols RANGES` | Columns to print (default: those of the condition, and those that have the text) |
+| `--rows RANGES` | Only these rows, e.g. `0:99,1000:` |
+| `--where-meta KEY[=VALUE]` | Only files with this metadata. `*` and `?` are wildcards; `header:` or `footer:` in front selects the part; repeatable, all must hold |
+| `--meta` | Search metadata: `--key PATTERN`, `--value PATTERN`, `--type TYPE`, `--section header\|footer`, `--user` (without `bcsv.*`) |
+| `-l`, `-L`, `-c`, `-q`, `-m N` | Files with, or without, a match; number of matches; nothing; at most N matches per file |
+| `--format text\|jsonl\|csv`, `--jsonl` | `{"tool":"bcsvGrep","schema":1,"file":...,"row":...,"match":{...}}` per row, or `"section"`, `"key"`, `"type"`, `"value"` per entry |
+| `-r`, `--glob`, `--files-from FILE`, `--null` | Directories; names to take in them (`*.bcsv`); a list of files; names end with NUL |
+| `-j, --jobs N` | Files to search at the same time; the order of the output stays |
+| `--stats` | Counters on standard error |
+
+A file that cannot be read, or does not have a column of the condition, is reported, and the search
+goes on. Exit codes: 0 = found, 1 = not found, 2 = error and nothing found.
+
+Metadata is found without reading rows: about 40 000 files per second. A condition reads 10 million rows
+of 25 columns per second. For a BCSV file with the rows found use bcsvSampler.
+
+---
+
+## bcsvSed — Change Metadata or Rows
+
+Changes files in place with `-i`, otherwise writes the result to `-o FILE` or to standard output.
+One call changes either metadata or rows.
+
+### Usage
+
+```bash
+bcsvSed --metadata operator=me --metadata-int run=42 -i data.bcsv
+bcsvSed --footer-metadata checked=yes -i -r recordings/           # fast, however large the files are
+bcsvSed --remove-metadata operator --dry-run -i data.bcsv
+bcsvSed -c "status == 'FAULT'" -e 'retries = retries + 1' -i run07.bcsv
+bcsvSed -d 'quality < 0.1' run07.bcsv -o good.bcsv
+```
+
+### Options
+
+| Option | Description |
+|--------|-------------|
+| `--metadata KEY=TEXT` | Set an entry in the header. Other types: `--metadata-json`, `-int`, `-uint`, `-float`, `-bool`, `-null`, `-file` (bytes of a file) |
+| `--footer-metadata KEY=TEXT` | The same in the footer, with the same types |
+| `--remove-metadata KEY`, `--drop-metadata` | Remove an entry, or all, before any is set |
+| `--where-meta KEY[=VALUE]` | Only files with this metadata, as in bcsvGrep |
+| `-e, --edit "column = EXPR"` | Assign a value; repeatable, each sees the results of those before |
+| `-c, --conditional EXPR` | `-e` only in rows for which this is true |
+| `-d, --delete EXPR` | Delete the rows for which this is true |
+| `--rows RANGES`, `--param NAME=VALUE` | Only these rows; values for `$NAME` |
+| `-i`, `-o FILE`, `--overwrite`, `-n, --dry-run` | Change the files; write to FILE; replace it; only report |
+| `--row-codec`, `--file-codec`, `--compression-level`, `--block-size`, `--creation-time` | Default: as in the input |
+| `-q`, `--json` | No report; report as one JSON object per file |
+| `-r`, `--glob`, `--files-from`, `--null` | As in bcsvGrep |
+
+### How files are changed
+
+- **Footer metadata** is replaced in place. If that is interrupted, the file has no footer, like an
+  interrupted recording: all rows are there, and `bcsvRepair --in-place` writes a new footer. `--safe`
+  copies the file instead.
+- **Header metadata:** the file is copied, without decoding the rows, and the copy replaces it.
+- **Rows** are all written again, into a temporary file that replaces the input at the end.
+- A file that would stay the same is not written.
+
+A value that does not fit its column (`300` for uint8, `2.5` for an integer) is an error, and the
+file stays as it was; bcsvCast changes the type of a column. Expressions see only the current row.
+
+Exit codes: 0 = done, 1 = not all files could be changed, 2 = argument error.
+
+---
+
+## bcsvPatch — Apply a Patch
+
+Makes the changes of a patch from `bcsvCompare --diff --format patch`, or undoes them with `-R`.
+
+```bash
+bcsvCompare --diff --format patch -o fix.bcsvpatch old.bcsv new.bcsv
+bcsvPatch --describe fix.bcsvpatch              # what it changes; --json for programs
+bcsvPatch old.bcsv fix.bcsvpatch -n             # does it fit?
+bcsvPatch old.bcsv fix.bcsvpatch -o new.bcsv    # or -i
+bcsvPatch -R -i new.bcsv fix.bcsvpatch
+```
+
+The patch has every row that it removes, one row around each change, and the old metadata values. All of
+them must be in the file, and the number of rows must fit; otherwise nothing is written. Changes in other places of
+the file do not matter. The result has the encoding of the file. A patch is a BCSV file
+([format](../../docs/PATCH_FORMAT.md)), so that `bcsv2csv fix.bcsvpatch -` shows it, too.
+
+Exit codes: 0 = done, 1 = the patch does not fit, 2 = error.
+
+---
+
+## bcsvMerge — Combine Changes
+
+Takes two files that were made from the same base, and makes the changes of both.
+
+```bash
+bcsvMerge base.bcsv ours.bcsv theirs.bcsv -o merged.bcsv         # or -i: into ours.bcsv
+bcsvMerge base.bcsv ours.bcsv theirs.bcsv -o merged.bcsv --prefer theirs
+```
+
+| Both sides | Result |
+|---|---|
+| changed, deleted or added different rows | both changes, also of rows next to each other |
+| made the same change | once |
+| changed the same row differently, or one deleted it | conflict |
+| added rows at the same place, also at the end | conflict: their order is unknown |
+| metadata | key by key, by the same rules |
+| one changed the columns | taken, if the other one changed only metadata; else a conflict |
+
+With a conflict nothing is written, and the report names the rows and keys (`--json`: with all values).
+`--prefer ours|theirs` decides them. The result has the encoding of OURS. For git see [above](#git).
+
+Exit codes: 0 = merged, 1 = conflicts, 2 = error.
 
 ---
 
@@ -797,6 +1011,7 @@ bcsvRepair -i broken.bcsv -o rows.bcsv --ignore-header-checksum   # Save the row
 ## bcsvCompare — Deterministic File Comparison
 
 Compare two BCSV files and return exit code 0 (identical) or 1 (different). Supports combining check modes (names, types, values) for flexible comparison.
+[`--diff`](#--diff-show-the-differences) shows the differences, also inserted and deleted rows.
 
 ### Mode Selection
 
@@ -873,6 +1088,43 @@ bcsvCompare -v a.bcsv b.bcsv                           # verbose mismatch report
 | `--metadata` | Header and footer metadata must be equal too | off |
 | `-v, --verbose` | Report mismatch details to stdout | off |
 | `-h, --help` | Show help message | — |
+
+### `--diff`: show the differences
+
+```text
+$ bcsvCompare --diff old.bcsv new.bcsv
+--- old.bcsv
++++ new.bcsv
+ header metadata:
+-  operator (string) = "me"
++  operator (string) = "you"
+@@ -1199,3 +1199,4 @@
+ [1199] time=11.99 voltage=12.4
+-[1200] time=12 voltage=12.5
++[1200] time=12 voltage=14.2
++[1201] time=12.005 voltage=14.1
+ [1201] time=12.01 voltage=12.5
+```
+
+The form is that of `diff -u`, but rows are counted from 0. The number in brackets is that in the old
+file, for `+` in the new one. If as many rows come as go, only the columns that differ are shown, and the first
+one. Columns that only one file has are listed, and the rows are compared by the others.
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--format unified\|json\|patch` | Text, one JSON object, or a patch for [bcsvPatch](#bcsvpatch--apply-a-patch) | `unified` |
+| `-o, --output FILE`, `--overwrite` | Write to FILE; replace it | standard output |
+| `-U, --context N` | Equal rows around differences | `3`, patch: `1` |
+| `--max-hunks N` | Stop after N places with differences | all |
+| `--window N` | Rows to look ahead for where the files are equal again | `1024` |
+| `--cols RANGES` | Compare only these columns, by index or name | all |
+| `--color auto\|always\|never` | `NO_COLOR` turns it off | `auto` |
+| `--stats` | Counters on standard error | |
+| `--git` | For `diff.<name>.command` of git, see [above](#git) | |
+
+Values are compared bit by bit: 0.0 is not -0.0. Packets at the start of both files that have the same
+bytes are not decoded, so files that differ only in metadata or at their end are compared at 2 GB/s. If more than
+`--window` rows were inserted or moved, the difference is still right, but longer than necessary.
 
 ### Range Syntax
 

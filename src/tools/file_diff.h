@@ -13,7 +13,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -114,12 +113,12 @@ inline bool diffFiles(const DiffOptions& cfg, const std::string& path_a, const s
 
     std::ofstream file;
     if (!patch && cfg.output != "-") {
-        file.open(cfg.output);
+        file.open(cfg.output, std::ios::binary);
         if (!file) throw std::runtime_error("Cannot write " + cfg.output);
     }
     std::ostream& os = file.is_open() ? file : std::cout;
     const bool color = cfg.color == "always" ||
-        (cfg.color == "auto" && !file.is_open() && !std::getenv("NO_COLOR") && (isTerminal(STDOUT_FD) || std::getenv("GIT_PAGER_IN_USE")));
+        (cfg.color == "auto" && !file.is_open() && !hasEnvironment("NO_COLOR") && (isTerminal(STDOUT_FD) || hasEnvironment("GIT_PAGER_IN_USE")));
     UnifiedPrinter unified(os, color);
     JsonPrinter json(os);
     PatchWriter writer(a.packer().layout());
