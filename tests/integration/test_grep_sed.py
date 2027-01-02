@@ -163,6 +163,17 @@ class TestSedMetadata:
         assert "footer replaced" in sed(tools, "--remove-metadata", "checked", "-i", path)
         assert path.read_bytes() == before
 
+    def test_a_file_of_1_5_becomes_one_of_1_6(self, tools, corpus):
+        """The footer metadata would make it unreadable for 1.5 and 1.6."""
+        path = corpus / "old.bcsv"
+        run_bytes(tools["bcsvConvert"], "--to", "1.5", "--drop-metadata", corpus / "b.bcsv", path)
+        rows = csv(tools, path)
+        assert path.read_bytes()[:4] == b"BCSV"
+        sed(tools, "--footer-metadata", "checked=yes", "-i", path)
+        assert path.read_bytes()[:4] == b"BCS1" and metadata(tools, path) == {("footer", "checked"): ("string", "yes")}
+        run_bytes(tools["bcsvValidate"], path)
+        assert csv(tools, path) == rows
+
     def test_an_interrupted_edit_can_be_repaired(self, tools, corpus):
         path, rows = corpus / "b.bcsv", csv(tools, corpus / "b.bcsv")
         content = path.read_bytes()

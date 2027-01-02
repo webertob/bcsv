@@ -35,7 +35,7 @@ inline bool sameMetadata(const bcsv::Metadata& a, const bcsv::Metadata& b) {
 /**
  * Writes `in` with other metadata to `out`, which can be the same path.
  *
- * In place, and if only the footer changes, just the footer is written again. If that is interrupted, the file has none: it
+ * In place, and if only the footer of a 1.6 file changes, just the footer is written again. If that is interrupted, the file has none: it
  * is then read like an interrupted recording, and bcsvRepair writes a footer, but the footer metadata is lost. `safe` copies
  * the file instead, as every other change does: the packets as they are, and then the copy is renamed.
  *
@@ -48,7 +48,8 @@ inline std::string replaceMetadata(const std::string& in, const std::string& out
     const bool in_place = in == out;
     header.requireStorable(footer, file.layout.columnCount());
     footer.requireStorable(header, file.layout.columnCount());
-    if (in_place && !safe && !creation_time && file.has_footer && sameMetadata(header, file.header.metadata())) {
+    if (in_place && !safe && !creation_time && file.has_footer && file.header.getMagic() == bcsv::BCSV_MAGIC_1_6 &&
+        sameMetadata(header, file.header.metadata())) {
         bcsv::ByteBuffer section;
         bcsv::detail::appendMetadataSection(footer, section);
         bcsv::FileFooter replacement(file.footer.packetIndex(), file.footer.rowCount(), std::move(section));
