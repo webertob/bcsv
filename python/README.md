@@ -145,9 +145,12 @@ PATH in an activated venv with no compiler or CMake required:
 | `bcsvConvert` | Other codecs or metadata; a file that bcsv 1.5 can read (`--to 1.5`) |
 | `bcsvCast` | Change/narrow column types |
 | `bcsvSampler` | Filter/project rows with a condition expression |
+| `bcsvGrep` | Search the rows or the metadata of many files |
+| `bcsvSed` | Change metadata or rows, in place or in a pipe |
 | `bcsvValidate` | Integrity-check a file |
 | `bcsvRepair` | Give interrupted files a footer, recover data from damaged files |
-| `bcsvCompare` | Compare two files (with float tolerance) |
+| `bcsvCompare` | Compare two files (with float tolerance), or show what differs (`--diff`) |
+| `bcsvPatch` / `bcsvMerge` | Apply a patch; combine the changes of two files; also for git |
 | `bcsvGenerator` | Generate synthetic test datasets |
 
 ```bash

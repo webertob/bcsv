@@ -35,7 +35,6 @@ Declared in `include/bcsv/`:
 | `FileCodecDispatch` | codec_file/file_codec_dispatch.h | Runtime file-codec selection for Reader/Writer. |
 | `FileHeader` / `FileFooter` | file_header.h, file_footer.h | Fixed header, schema, header metadata; footer metadata, index and row count. |
 | `Sampler<Layout>` | sampler/sampler.h | Bytecode VM for row filtering and column projection. |
-| `SamplerEdits<Layout>` | sampler/sampler_edits.h | Deletes rows and assigns values to cells by expressions (1.6.1; not in `bcsv.h`). |
 | `Metadata` | metadata.h | Typed key/value pairs of a file header or footer, column attributes. |
 | `convertFile()` | file_convert.h | Writes a file again: other codecs or metadata, format 1.6 or 1.5. |
 
@@ -139,7 +138,7 @@ manual builds must supply both (see `README.md` § Installation).
 
 `sampler.h` / `sampler.hpp` (public `Sampler<>`), `sampler_types.h`, `sampler_ast.h`,
 `sampler_tokenizer.h`, `sampler_parser.h`, `sampler_compiler.h`, `sampler_vm.h` /
-`sampler_vm.hpp`, `sampler_window.h`, `sampler_edits.h` (public `SamplerEdits<>`).
+`sampler_vm.hpp`, `sampler_window.h`.
 
 ### Implementation (`src/`)
 

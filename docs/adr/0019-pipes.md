@@ -34,5 +34,5 @@ rows, and at the end of the data, to tell an interrupted file from a damaged one
 
 - A test compares pipe and file for every possible cut and a damaged bit in every byte, with 12 combinations of codecs.
 - `dynamic_cast` in `detail::bytesLeft()`, once per packet.
-- After damage in the middle of a pipe, up to 1 GiB of what follows is read into memory to judge it.
+- After damage in the middle of a pipe, up to 256 MiB of what follows is read into memory to judge it.
 - C++ only. The C API, Python and C# still open files by name.

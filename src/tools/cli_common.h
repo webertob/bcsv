@@ -19,8 +19,7 @@
  *   - encodingDescription()     — row/file codec + level → summary string
  *   - printLayoutSummary()      — tabular layout dump to any ostream
  *   - resolveCodecFlags()       — file codec string → FileFlags + compression level
- *   - printMetadata(), copyMetadata(), addMetadata() — header and footer metadata
- *   - writeViaTemp()            — write beside the target, then rename
+ *   - printMetadata(), compareMetadata(), copyMetadata(), addMetadata() — header and footer metadata
  *
  * Tools opt-in to specific helpers via ordinary #include.
  */
@@ -41,6 +40,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <optional>
 #include <span>
 #include <sstream>
 #include <stdexcept>
@@ -302,6 +302,8 @@ struct IndexRangeSet {
     }
 };
 
+inline std::vector<size_t> allColumns(const bcsv::Layout& layout) { return IndexRangeSet{}.toIndices(layout.columnCount()); }
+
 /** Parse "0:99,200:-10,3" → sorted, merged, inclusive ranges.
  * Single values ("3") expand to a one-element range. Negative indices
  * count from the end (`idx + total`). Open ends (":5", "2:") default to
@@ -431,10 +433,28 @@ struct IndexRangeCursor {
 
 /// One line on stderr if the writer of an open file was interrupted. That is not an
 /// error; the exit code stays 0. Stream-mode files never have a footer.
-inline void noteIfInterrupted(const std::string& path, const bcsv::Reader<bcsv::Layout>& reader) {
-    if (!reader.hasFooter() && !reader.fileHeader().hasFlag(bcsv::FileFlags::STREAM_MODE)) {
+inline void noteIfInterrupted(const std::string& path, const bcsv::FileHeader& header, bool has_footer) {
+    if (!has_footer && !header.hasFlag(bcsv::FileFlags::STREAM_MODE)) {
         std::cerr << "Note: " << path << " has no valid footer (interrupted recording?); "
                      "rows may be missing at its end\n";
+    }
+}
+inline void noteIfInterrupted(const std::string& path, const bcsv::Reader<bcsv::Layout>& reader) {
+    noteIfInterrupted(path, reader.fileHeader(), reader.hasFooter());
+}
+
+/// The message of an error in a file, once with its name and without "Error:", which the tools print.
+inline std::string errorIn(const std::string& name, std::string text) {
+    if (text.starts_with("Error: ")) text.erase(0, 7);
+    return text.find(name) == std::string::npos ? name + ": " + text : text;
+}
+
+/// Header, layout and footer of a file. Errors name it.
+inline bcsv::detail::StoredFile openStored(const std::string& path, const std::string& name) {
+    try {
+        return bcsv::detail::StoredFile(path);
+    } catch (const std::exception& e) {
+        throw std::runtime_error(errorIn(name, e.what()));
     }
 }
 
@@ -558,58 +578,76 @@ inline const char* metadataType(const bcsv::MetadataValue& value) {
     return bcsv::detail::METADATA_TYPE_NAMES[value.index()];
 }
 
-/// One line per pair: "  key (type) = value". Nothing is printed for no pairs.
-inline void printMetadata(std::ostream& os, const char* label, const bcsv::Metadata& metadata) {
-    if (!metadata.empty()) os << label << ":\n";
-    for (const auto& [key, value] : metadata) {
-        const std::string quoted = jsonStr(key);   // no control characters on the terminal
-        os << "  " << quoted.substr(1, quoted.size() - 2) << " (" << metadataType(value)
-           << ") = " << metadataValue(value) << "\n";
-    }
+/// key (type) = value
+inline std::string metadataLine(const std::string& key, const bcsv::MetadataValue& value) {
+    const std::string quoted = jsonStr(key);   // no control characters on the terminal
+    return quoted.substr(1, quoted.size() - 2) + " (" + metadataType(value) + ") = " + metadataValue(value);
 }
 
-/// Set the KEY=VALUE pairs of `option` in `metadata`, as texts or as JSON text.
-inline void addMetadata(bcsv::Metadata& metadata, const std::vector<std::string>& pairs,
-                        const std::string& option, bool json) {
+/// One line per pair. Nothing is printed for no pairs.
+inline void printMetadata(std::ostream& os, const char* label, const bcsv::Metadata& metadata) {
+    if (!metadata.empty()) os << label << ":\n";
+    for (const auto& [key, value] : metadata) os << "  " << metadataLine(key, value) << "\n";
+}
+
+/// Sets the KEY=VALUE pairs of `option` in `metadata`, each with the result of parse(VALUE).
+template<typename Parse>
+void addMetadata(bcsv::Metadata& metadata, const std::vector<std::string>& pairs, const std::string& option, Parse&& parse) {
     for (const std::string& pair : pairs) {
         const size_t eq = pair.find('=');
         if (eq == std::string::npos)
             throw std::invalid_argument(option + ": expected KEY=VALUE, got '" + pair + "'");
-        const std::string value = pair.substr(eq + 1);
         try {
-            metadata.set(pair.substr(0, eq), json ? bcsv::MetadataValue(bcsv::Json{value})
-                                                  : bcsv::MetadataValue(value));
+            metadata.set(pair.substr(0, eq), parse(pair.substr(eq + 1)));
         } catch (const std::invalid_argument& e) {
             throw std::invalid_argument(option + ": " + e.what());
         }
     }
 }
 
+inline bcsv::MetadataValue textValue(const std::string& text) { return text; }
+inline bcsv::MetadataValue jsonValue(const std::string& text) { return bcsv::Json{text}; }
+
+/// {"type": "double", "value": 1.5}
+inline std::string metadataJson(const bcsv::MetadataValue& value) {
+    return std::string("{\"type\": \"") + metadataType(value) + "\", \"value\": " + metadataValue(value) + "}";
+}
+
 /// {"key": {"type": "double", "value": 1.5}, ...}
 inline std::string metadataJson(const bcsv::Metadata& metadata) {
     std::string out;
-    for (const auto& [key, value] : metadata)
-        out += (out.empty() ? "" : ", ") + jsonStr(key) + ": {\"type\": \"" + metadataType(value) +
-               "\", \"value\": " + metadataValue(value) + "}";
+    for (const auto& [key, value] : metadata) out += (out.empty() ? "" : ", ") + jsonStr(key) + ": " + metadataJson(value);
     return "{" + out + "}";
 }
 
+struct MetadataChange {
+    std::string                        key;
+    std::optional<bcsv::MetadataValue> from, to;   ///< none: the key is not there
+};
+
+inline bool sameValue(const bcsv::MetadataValue& a, const bcsv::MetadataValue& b) {
+    return a.index() == b.index() && metadataValue(a) == metadataValue(b);   // as text: a NaN equals itself then
+}
+
+/// What differs, sorted by the keys.
+inline std::vector<MetadataChange> compareMetadata(const bcsv::Metadata& from, const bcsv::Metadata& to) {
+    std::map<std::string, MetadataChange> changes;
+    for (const auto& [key, value] : from) changes[key].from = value;
+    for (const auto& [key, value] : to) changes[key].to = value;
+    std::vector<MetadataChange> different;
+    for (auto& [key, change] : changes) {
+        if (change.from && change.to && sameValue(*change.from, *change.to)) continue;
+        change.key = key;
+        different.push_back(std::move(change));
+    }
+    return different;
+}
+
 /// What differs between the header and footer metadata of two files, one line per key.
-inline std::vector<std::string> metadataDifferences(const bcsv::Reader<bcsv::Layout>& a,
-                                                    const bcsv::Reader<bcsv::Layout>& b) {
+inline std::vector<std::string> metadataDifferences(const bcsv::Reader<bcsv::Layout>& a, const bcsv::Reader<bcsv::Layout>& b) {
     std::vector<std::string> out;
-    const auto compare = [&out](const char* part, const bcsv::Metadata& ma, const bcsv::Metadata& mb) {
-        std::map<std::string, std::string> of_a, of_b;
-        // As text, not by operator==: a NaN equals itself then.
-        for (const auto& [key, value] : ma) of_a[key] = metadataType(value) + metadataValue(value);
-        for (const auto& [key, value] : mb) of_b[key] = metadataType(value) + metadataValue(value);
-        for (const auto& [key, text] : of_b) of_a.try_emplace(key);
-        for (const auto& [key, text] : of_a)
-            if (of_b[key] != text)
-                out.push_back(std::string(part) + " metadata differs: " + jsonStr(key));
-    };
-    compare("header", a.headerMetadata(), b.headerMetadata());
-    compare("footer", a.footerMetadata(), b.footerMetadata());
+    for (const auto& change : compareMetadata(a.headerMetadata(), b.headerMetadata())) out.push_back("header metadata differs: " + jsonStr(change.key));
+    for (const auto& change : compareMetadata(a.footerMetadata(), b.footerMetadata())) out.push_back("footer metadata differs: " + jsonStr(change.key));
     return out;
 }
 
@@ -701,17 +739,6 @@ inline bcsv::ColumnType parseColumnType(std::string s, bool allow_void = false) 
         "uint8 uint16 uint32 uint64 float double string float16 float8_e4m3 float8_e5m2 "
         "(aliases: i8..i64, ui8..ui64/u8..u64, b, ch/char/byte, f/f32, d/f64, f16/half, "
         "str/s, int=int32, long=int64, uint=uint32, short, ushort, ulong)");
-}
-
-// ── Crash-safe output: temp sibling for atomic rename ─────────────
-
-/// Let write(temp_path) create a file beside `target`, then rename it over
-/// `target`. If it throws, the temp file is removed and `target` stays as it was.
-template<typename Write>
-void writeViaTemp(const std::filesystem::path& target, Write&& write) {
-    const bcsv::detail::TemporaryFile tmp(target);
-    write(tmp.path);
-    std::filesystem::rename(tmp.path, target);
 }
 
 } // namespace bcsv_cli

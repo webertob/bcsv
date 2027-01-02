@@ -49,7 +49,7 @@ try {
     Run 'bcsvSed --footer-metadata checked=yes -i -r' 'footer replaced'
     Copy-Item run1.bcsv fixed.bcsv
     Run 'bcsvSed -c "status == ''FAULT''" -e "voltage = 0" -e "status = ''repaired''" -i fixed.bcsv' '20 cells changed'
-    Run 'bcsvSed -e "time = ''x''" -i fixed.bcsv' 'cannot assign String' 2
+    Run 'bcsvSed -e "time = ''x''" -i fixed.bcsv' 'cannot assign String' 1
 
     Title "Show the difference, and make a patch of it"
     Run 'bcsvCompare --diff run1.bcsv fixed.bcsv --max-hunks 1' '+[42] time=42 voltage=0 status="repaired"' 1
@@ -80,7 +80,7 @@ try {
         Run 'git init -q -b main .'
         git config user.name demo; git config user.email demo@example.com; git config core.pager cat
         git config diff.bcsv.command "bcsvCompare --git"
-        git config merge.bcsv.driver "bcsvMerge --git %O %A %B %L %P"
+        git config merge.bcsv.driver "bcsvMerge --git %O %A %B %P"
         [IO.File]::WriteAllText("$work/repo/.gitattributes", "*.bcsv diff=bcsv merge=bcsv`n")
         Copy-Item ../run1.bcsv data.bcsv; git add -A; git commit -q -m base
         git checkout -q -b side; Copy-Item ../shorter.bcsv data.bcsv -Force; git commit -q -a -m shorter

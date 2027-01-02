@@ -50,6 +50,8 @@ class TestDiff:
         assert diff(tools, files / "base.bcsv", files / "base.bcsv", code=0) == ""
         assert '-[25] t=25 v=12.5\n+[24] t=25 v=77.5\n' in diff(tools, files / "base.bcsv", files / "theirs.bcsv", "-U", 0)   # s is equal
         assert "\x1b[31m-" in diff(tools, files / "base.bcsv", files / "ours.bcsv", "--color", "always")
+        doubled = make(tools, files / "doubled.bcsv", [(t, v * 2, s) for t, v, s in BASE[:3]] + BASE[3:], "--metadata", "operator=me")
+        assert [line[:4] for line in diff(tools, files / "base.bcsv", doubled, "-U", 0).splitlines()[3:]] == ["-[1]", "+[1]", "-[2]", "+[2]"]   # row by row
 
     def test_json(self, tools, files):
         report = json.loads(diff(tools, "--format", "json", files / "base.bcsv", files / "theirs.bcsv"))
@@ -65,12 +67,23 @@ class TestDiff:
                      header="w,t,v,s", types="w=int8,t=int32,v=float,s=string")
         out = diff(tools, files / "base.bcsv", wider)
         assert out.splitlines()[2:] == [" columns:", "-  1 v (double)", "+  0 w (int8)", "+  2 v (float)"]   # no rows: t and s are equal
-        assert "@@" not in diff(tools, files / "base.bcsv", files / "theirs.bcsv", "--cols", "s", code=1).split("@@")[0]
+        assert [line for line in diff(tools, files / "base.bcsv", files / "ours.bcsv", "--cols", "t,s", "-U", 0).splitlines() if "[" in line] == [
+            '-[10] t=10 s="OK"', '+[10] t=10 s="FAULT"', '+[20] t=1000 s="new"']
         run_bytes(tools["bcsvCompare"], "--diff", "--format", "patch", "-o", files / "p", files / "base.bcsv", wider, code=2)
 
     def test_the_comparison_without_diff_is_as_before(self, tools, files):
         assert run_bytes(tools["bcsvCompare"], files / "base.bcsv", files / "clash.bcsv", code=1) == b""
         run_bytes(tools["bcsvCompare"], "--diff", "--tolerance", 1, files / "base.bcsv", files / "clash.bcsv", code=2)   # not together
+
+    def test_the_output_is_no_input(self, tools, files):
+        a, b = files / "base.bcsv", files / "ours.bcsv"
+        before = a.read_bytes()
+        patch = files / "p"
+        diff(tools, "--format", "patch", "-o", patch, a, b)
+        for args in (["bcsvCompare", "--diff", "--overwrite", "-o", a, a, b], ["bcsvCompare", "--diff", "--overwrite", "-o", a, b, a],
+                     ["bcsvPatch", a, patch, "--overwrite", "-o", a], ["bcsvMerge", a, b, files / "theirs.bcsv", "--overwrite", "-o", a]):
+            run_bytes(tools[args[0]], *args[1:], code=2)
+        assert a.read_bytes() == before and sorted(p.name for p in files.glob("*.tmp")) == []
 
 
 class TestPatch:
@@ -103,6 +116,20 @@ class TestPatch:
         for bad in (cut, damaged, files / "base.bcsv"):
             run_bytes(tools["bcsvPatch"], files / "base.bcsv", bad, "-o", files / "out", code=2)
         assert not (files / "out").exists()
+        run_bytes(tools["bcsvCompare"], "--diff", "--format", "patch", "-U", 0, files / "base.bcsv", files / "ours.bcsv", code=2)   # not without context
+
+    def test_no_patch_if_a_file_is_damaged(self, tools, files):
+        rows = [(t, t / 7, f"text {t * 7919}") for t in range(5000)]
+        options = ["--file-codec", "packet", "--block-size", 64]
+        base = make(tools, files / "long.bcsv", rows, *options)
+        changed = make(tools, files / "changed.bcsv", [(t, v + (t % 1000 == 1), s) for t, v, s in rows], *options)
+        content = bytearray(changed.read_bytes())
+        content[len(content) * 2 // 3] ^= 0x55
+        changed.write_bytes(content)
+        run_bytes(tools["bcsvCompare"], "--diff", "--format", "patch", "-o", files / "p", base, changed, code=2)
+        assert not (files / "p").exists() and not list(files.glob("*.tmp"))
+        (files / "p").write_bytes(run_bytes(tools["bcsvCompare"], "--diff", "--format", "patch", base, changed, code=2))   # to a pipe: cut off
+        run_bytes(tools["bcsvPatch"], base, files / "p", "-o", files / "out", code=2)
 
 
 class TestMerge:
@@ -119,8 +146,18 @@ class TestMerge:
         assert not (files / "out").exists() and not report["clean"]
         conflict, = report["conflicts"]
         assert (conflict["kind"], conflict["base_start"], conflict["ours"], conflict["theirs"]) == ("rows", 10, [{"t": 10, "v": 99.5, "s": "FAULT"}], [{"t": 10, "v": 55.5, "s": "FAULT"}])
+        assert json.loads(run_bytes(tools["bcsvMerge"], "-n", *args, "--json", code=1))["written"] is False
         run_bytes(tools["bcsvMerge"], *args, "-o", files / "out", "--prefer", "theirs")
         assert b"10,55.5," in run_bytes(tools["bcsv2csv"], "-", stdin=(files / "out").read_bytes())
+
+    def test_an_interrupted_side_is_an_error(self, tools, files):
+        """Its missing rows would count as deleted."""
+        cut = files / "cut.bcsv"
+        cut.write_bytes((files / "theirs.bcsv").read_bytes()[:-20])
+        for sides in ((files / "ours.bcsv", cut), (cut, files / "ours.bcsv")):
+            run_bytes(tools["bcsvMerge"], files / "base.bcsv", *sides, "-o", files / "out", "--prefer", "ours", code=2)
+        assert not (files / "out").exists()
+        run_bytes(tools["bcsvMerge"], cut, files / "ours.bcsv", files / "theirs.bcsv", "-o", files / "out", "--prefer", "ours")   # the base may be
 
     def test_columns_of_one_side(self, tools, files):
         wider = make(tools, files / "wider.bcsv", [(w, t, v, s) for w, (t, v, s) in enumerate(BASE)], "--metadata", "operator=me", "--metadata", "bcsv.col.0.unit=m",
@@ -157,7 +194,7 @@ class TestGit:
         git("config", "user.email", "t@example.com")
         git("config", "diff.bcsv.command", tool("bcsvCompare") + " --git")
         git("config", "diff.bcsvtext.textconv", tool("bcsv2csv") + " -o -")
-        git("config", "merge.bcsv.driver", tool("bcsvMerge") + " --git %O %A %B %L %P")
+        git("config", "merge.bcsv.driver", tool("bcsvMerge") + " --git %O %A %B %P")
         (path / ".gitattributes").write_text("*.bcsv diff=bcsv merge=bcsv\n")
         commit("base", "base")
         return path, git, commit
@@ -175,6 +212,19 @@ class TestGit:
         git("rm", "-q", "--cached", "my data.bcsv")
         assert "deleted file: 3 columns, 31 rows" in git("diff", "--cached")
 
+    def test_diff_goes_on_after_a_file_that_is_no_bcsv_file(self, files, repo):
+        path, git, commit = repo
+        (path / "a.bcsv").write_text("junk")
+        (path / "b.bcsv").write_text("")
+        git("add", "-A")
+        out = git("diff", "--cached")
+        assert out.count("diff --git") == 2 and out.count("cannot be compared") == 2
+        git("commit", "-q", "-m", "junk")
+        shutil.copy(files / "ours.bcsv", path / "a.bcsv")
+        shutil.copy(files / "ours.bcsv", path / "my data.bcsv")
+        out = git("diff")
+        assert "cannot be compared: a.bcsv" in out.replace("a/a.bcsv", "a.bcsv") and '+[10] t=10 v=99.5 s="FAULT"' in out
+
     def test_textconv(self, files, repo):
         path, git, commit = repo
         (path / ".gitattributes").write_text("*.bcsv diff=bcsvtext\n")
@@ -182,7 +232,7 @@ class TestGit:
         assert '-10,5,"OK"\n+10,99.5,"FAULT"\n' in git("show", "--format=", "HEAD", "--", "my data.bcsv")
         assert 'my data.bcsv:10,99.5,"FAULT"' in git("grep", "--textconv", "FAULT")
 
-    def test_merge(self, files, repo):
+    def test_merge(self, tools, files, repo):
         path, git, commit = repo
         git("checkout", "-q", "-b", "side")
         commit("theirs", "theirs")
@@ -192,9 +242,28 @@ class TestGit:
         commit("ours", "ours")
         git("merge", "-q", "--no-edit", "side")
         assert (path / "my data.bcsv").read_bytes() == (files / "merged.bcsv").read_bytes()
+        # A conflict: ours is kept there, and everything else is merged.
         out = git("merge", "--no-edit", "clash", code=1)
-        assert "CONFLICT my data.bcsv: row 9" in out or "CONFLICT my data.bcsv: row 10" in out
+        assert "CONFLICT (kept ours) my data.bcsv: row 10" in out
         assert git("status", "--short") == 'UU "my data.bcsv"\n'
-        assert (path / "my data.bcsv").read_bytes() == (files / "merged.bcsv").read_bytes()   # ours stays
+        assert (path / "my data.bcsv").read_bytes() == (files / "merged.bcsv").read_bytes()
+        assert "Unmerged path my data.bcsv" in git("diff", "--cached")
+        for number, name in ((1, "base"), (2, "ours"), (3, "theirs")):   # the recipe in CLI_TOOLS.md
+            content = subprocess.run(["git", "show", f":{number}:my data.bcsv"], cwd=path, capture_output=True, check=True).stdout
+            (files / f"version.{name}").write_bytes(content)
+        run_bytes(tools["bcsvMerge"], *(files / f"version.{name}" for name in ("base", "ours", "theirs")), "--prefer", "theirs", "--overwrite", "-o", path / "my data.bcsv")
+        assert b"10,55.5," in run_bytes(tools["bcsv2csv"], path / "my data.bcsv", "-")
         git("merge", "--abort")
+
+    def test_rebase_and_cherry_pick(self, tools, files, repo):
+        path, git, commit = repo
+        git("checkout", "-q", "-b", "side")
+        commit("theirs", "theirs")
+        git("checkout", "-q", "-b", "picked", "main")
+        git("checkout", "-q", "main")
+        commit("ours", "ours")
         git("rebase", "-q", "main", "side")
+        assert (path / "my data.bcsv").read_bytes() == (files / "merged.bcsv").read_bytes()
+        git("checkout", "-q", "picked")
+        git("cherry-pick", "main")
+        assert (path / "my data.bcsv").read_bytes() == (files / "ours.bcsv").read_bytes()

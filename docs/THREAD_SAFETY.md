@@ -90,7 +90,8 @@ all stream I/O. This does **not** change the public contract — `Writer` and
 
 - **Stream ownership**: while a background task is in flight, the background
   thread exclusively owns the file stream. The main thread must not touch it,
-  not even to poll `rdstate()`. `Reader::readNext()` therefore queries
+  not even to poll `rdstate()`. The same holds for a stream that was given to
+  `open()` (a pipe): do not use it until `close()`. `Reader::readNext()` therefore queries
   liveness via `FileCodecDispatch::readGood()`, which the batch codec answers
   from main-thread-owned state.
 - **Error propagation**: exceptions on the background thread are captured in

@@ -13,6 +13,7 @@
 #include "../definitions.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <variant>
@@ -55,8 +56,9 @@ namespace bcsv {
     template<typename LayoutType>
     class TypeResolver {
     public:
-        explicit TypeResolver(const LayoutType& layout)
-            : layout_(layout) {}
+        /// @param exact  for a BytecodeCompiler with exact integers: the difference of two UINT can be negative
+        explicit TypeResolver(const LayoutType& layout, bool exact = false)
+            : layout_(layout), exact_(exact) {}
 
         TypeResolveResult resolve(AstNode& root) {
             result_ = {};
@@ -103,6 +105,7 @@ namespace bcsv {
 
     private:
         const LayoutType& layout_;
+        const bool        exact_;
         TypeResolveResult result_;
 
         void trackOffset(int16_t offset) {
@@ -194,7 +197,24 @@ namespace bcsv {
             }, ln.value);
         }
 
+        /// A number that is compared with a column of a smaller type is rounded like the values in it: x == 0.1 finds 0.1f.
+        void roundLiteral(AstNode& number, const AstNode& column) {
+            if (number.is_unary() && number.as_unary().op == UnaryOp::NEG) return roundLiteral(*number.as_unary().operand, column);
+            double* const value = number.is_literal() ? std::get_if<double>(&number.as_literal().value) : nullptr;
+            if (!value || !column.is_cell_ref()) return;
+            visitColumnType(layout_.columnType(column.as_cell_ref().col_index), [value]<typename T>() {
+                if constexpr (detail::is_float_v<T>) {
+                    const double rounded = static_cast<double>(static_cast<T>(*value));
+                    if (std::isfinite(rounded)) *value = rounded;
+                }
+            });
+        }
+
         // ── Binary operation ────────────────────────────────────────
+
+        static bool isComparison(const AstNode& node) {
+            return node.is_binary() && node.as_binary().op >= BinaryOp::EQ && node.as_binary().op <= BinaryOp::GE;
+        }
 
         void resolveBinary(AstNode& node, BinaryNode& bn) {
             resolveNode(*bn.left);
@@ -207,6 +227,11 @@ namespace bcsv {
             if (lt == ExprType::UNRESOLVED || rt == ExprType::UNRESOLVED) {
                 error(node, "whole-row, wildcard, or unresolved value cannot be used in scalar expression");
                 return;
+            }
+
+            if (isComparison(node)) {
+                roundLiteral(*bn.left, *bn.right);
+                roundLiteral(*bn.right, *bn.left);
             }
 
             switch (bn.op) {
@@ -229,6 +254,10 @@ namespace bcsv {
                 case BinaryOp::GE:
                     if (lt == ExprType::STRING || rt == ExprType::STRING) {
                         error(node, "comparison operators <, <=, >, >= not supported for String operands");
+                        return;
+                    }
+                    if (isComparison(*bn.left) || isComparison(*bn.right)) {   // always true or always false
+                        error(node, "a < b < c compares the result of a < b with c; write a < b && b < c");
                         return;
                     }
                     node.resolved_type = ExprType::BOOL;
@@ -281,6 +310,7 @@ namespace bcsv {
                         return;
                     }
                     node.resolved_type = promoteArithmetic(lt, rt);
+                    if (exact_ && bn.op == BinaryOp::SUB && node.resolved_type == ExprType::UINT) node.resolved_type = ExprType::INT;
                     return;
 
                 case BinaryOp::MOD:

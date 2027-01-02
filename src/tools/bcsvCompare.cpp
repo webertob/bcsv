@@ -301,18 +301,27 @@ static int compareFiles(const Config& cfg) {
 // --diff
 // ================================================================
 
-/// As git runs it: diff.<name>.command. Always 0, or git takes it for a failure.
+/// As git runs it: diff.<name>.command. Errors are part of the output and the exit code is always 0: with another one git
+/// shows none of the files that follow.
 static int diffForGit(const bcsv_cli::DiffOptions& options, const std::vector<std::string>& git) {
     const std::string& path = git[0];
+    if (git.size() < 7) {   // as for a text
+        std::cout << "* Unmerged path " << path << "\n";
+        return 0;
+    }
     const std::string &old_file = git[1], &new_file = git[4];
     std::cout << "diff --git a/" << path << " b/" << (git.size() > 7 ? git[7] : path) << "\n";
     const bool created = git[2] == ".", deleted = git[5] == ".";   // the file is /dev/null then
-    if (created || deleted) {
-        const bcsv::detail::StoredFile file(created ? new_file : old_file);
-        std::cout << (created ? "new" : "deleted") << " file: " << file.layout.columnCount() << " columns, "
-                  << (file.has_footer ? std::to_string(file.footer.rowCount()) : "unknown number of") << " rows\n";
-    } else if (!bcsv_cli::diffFiles(options, old_file, new_file, "a/" + path, "b/" + path, "")) {
-        std::cout << "The content is the same; only the encoding differs.\n";
+    try {
+        if (created || deleted) {
+            const bcsv::detail::StoredFile file = bcsv_cli::openStored(created ? new_file : old_file, path);
+            std::cout << (created ? "new" : "deleted") << " file: " << file.layout.columnCount() << " columns, "
+                      << (file.has_footer ? std::to_string(file.footer.rowCount()) : "unknown number of") << " rows\n";
+        } else if (!bcsv_cli::diffFiles(options, old_file, new_file, "a/" + path, "b/" + path, "")) {
+            std::cout << "The content is the same; only the encoding differs.\n";
+        }
+    } catch (const std::exception& e) {
+        std::cout << "cannot be compared: " << e.what() << "\n";
     }
     return 0;
 }
@@ -344,11 +353,9 @@ int main(int argc, char* argv[]) {
     app.add_flag("--overwrite", diff.overwrite, "-o: replace an existing file")->needs(show)->group(DIFF);
     auto* context = app.add_option("-U,--context", diff.context, "Equal rows to show around differences (patch: 1)")->capture_default_str()->needs(show)->group(DIFF);
     app.add_option("--max-hunks", diff.max_hunks, "Stop after this many places with differences; 0: all")->capture_default_str()->needs(show)->group(DIFF);
-    app.add_option("--window", diff.window, "Rows to look ahead for where the files are equal again")->capture_default_str()->needs(show)->group(DIFF);
     app.add_option("--color", diff.color, "auto, always or never")->check(CLI::IsMember({"auto", "always", "never"}))->capture_default_str()->group(DIFF);
-    app.add_flag("--stats", diff.stats, "Counters on standard error")->needs(show)->group(DIFF);
     app.add_option("--git", git, "For git config diff.bcsv.command \"bcsvCompare --git\", with *.bcsv diff=bcsv in .gitattributes: the arguments that git gives")
-        ->expected(7, 9)->excludes(show)->group(DIFF);
+        ->expected(1, 9)->excludes(show)->group(DIFF);
 
     app.add_option("--mode", mode_str,
                    "Check modes (comma-separated): names,types,values or all/strict/compatible/value")->excludes(show);
@@ -372,9 +379,9 @@ int main(int argc, char* argv[]) {
         "  float vs double         widen to double — always exact\n"
         "  string vs string        exact match\n"
         "  string vs numeric       mismatch (unless --string-to-value)\n\n"
-        "--diff prints a unified diff of the rows, which are counted from 0. Changed rows show only the\n"
-        "columns that differ, and the first one; --cols : shows all.\n\n"
-        "Exit codes, also of --diff: 0 = identical, 1 = different, 2 = error\n\n"
+        "--diff prints a unified diff of the rows, which are counted from 0. Changed rows show\n"
+        "only the columns that differ, and the first one; --cols : shows all.\n\n"
+        "Exit codes, also when a patch is written: 0 = identical, 1 = different, 2 = error\n\n"
         "Examples:\n"
         "  bcsvCompare a.bcsv b.bcsv && echo same\n"
         "  bcsvCompare --diff a.bcsv b.bcsv\n"
@@ -398,9 +405,9 @@ int main(int argc, char* argv[]) {
             if (diff.format == "patch") {
                 if (!cfg.cols_str.empty() || diff.max_hunks != 0) throw std::runtime_error("A patch needs all differences: no --cols and --max-hunks");
                 if (context->count() == 0) diff.context = 1;
+                if (diff.context == 0) throw std::runtime_error("A patch needs the rows around the changes: -U 1 or more");
             }
-            if (diff.output != "-" && std::filesystem::exists(diff.output) && !diff.overwrite)
-                throw std::runtime_error(diff.output + " exists; use --overwrite to replace it");
+            bcsv_cli::checkOutput(diff.output, {name_a, name_b}, diff.overwrite);
             return bcsv_cli::diffFiles(diff, cfg.file_a, cfg.file_b, name_a, name_b, cfg.cols_str) ? 1 : 0;
         }
 

@@ -1,7 +1,7 @@
 # BCSV patch files
 
 A patch (`.bcsvpatch`) says how to get from one BCSV file to another. `bcsvCompare --diff --format patch` writes it and
-`bcsvPatch` applies it. It is an ordinary BCSV 1.6 file ([FORMAT.md](FORMAT.md)), so every BCSV program can read it.
+`bcsvPatch` applies it. It is an ordinary BCSV 1.6 file ([FORMAT.md](FORMAT.md)), so every program of 1.6 can read it.
 
 ## Rows
 
@@ -12,8 +12,8 @@ A unified diff as a table. Two columns come first, then those of the data, with 
 | `patch.op` | STRING | `" "`: the row is in both files; `"-"`: only in the old one; `"+"`: only in the new one |
 | `patch.row` | UINT64 | its number, from 0: in the old file for `" "` and `"-"`, in the new one for `"+"` |
 
-Rows are in the order of the files. Of a place where rows are replaced the `"-"` rows come first. Equal rows are context: at
-least one before and after each place, if there is one. A patch that changes only metadata has no rows.
+Rows are in the order of the files. Where rows are replaced, a `"-"` row comes before the `"+"` row in its place. Equal rows
+are context: at least one before and after each place, if there is one. A patch that changes only metadata has no rows.
 
 ## Header metadata
 

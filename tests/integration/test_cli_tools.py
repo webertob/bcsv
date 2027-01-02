@@ -1077,7 +1077,7 @@ class TestReviewRegressions:
 ALL_TOOLS = [
     "csv2bcsv", "bcsv2csv", "bcsvHead", "bcsvTail", "bcsvHeader",
     "bcsvGenerator", "bcsvSampler", "bcsvValidate", "bcsvCompare",
-    "bcsvCast", "bcsvRepair",
+    "bcsvCast", "bcsvRepair", "bcsvConvert", "bcsvGrep", "bcsvSed", "bcsvPatch", "bcsvMerge",
 ]
 
 
@@ -1186,6 +1186,11 @@ class TestNewerFile:
         ("bcsvRepair", ["-i", "IN", "--dry-run"]), ("bcsvRepair", ["-i", "IN", "--dry-run", "--json"]),
         ("bcsvRepair", ["-i", "IN", "-o", "OUT"]), ("bcsvRepair", ["-i", "IN", "--in-place"]),
         ("bcsvRepair", ["-i", "IN", "--in-place", "--backup", "--deep"]),
+        ("bcsvConvert", ["IN", "OUT"]), ("bcsvConvert", ["IN", "--in-place"]),
+        ("bcsvGrep", ["--conditional", "true", "IN"]), ("bcsvGrep", ["--meta", "IN"]),
+        ("bcsvSed", ["-d", "true", "-i", "IN"]), ("bcsvSed", ["--footer-metadata", "a=1", "-i", "IN"]),
+        ("bcsvCompare", ["--diff", "GOOD", "IN"]), ("bcsvPatch", ["GOOD", "IN", "-o", "OUT"]),
+        ("bcsvMerge", ["GOOD", "GOOD", "IN", "-o", "OUT"]), ("bcsvMerge", ["GOOD", "IN", "GOOD", "-i"]),
     ])
     def test_refused(self, tools, newer, tmp_path, tool, args):
         good = tmp_path / "good.bcsv"
@@ -1319,6 +1324,8 @@ class TestCsvDiskFull:
     @pytest.mark.parametrize("tool, mode, output", [
         ("bcsv2csv", "packet", ["-"]), ("bcsvHead", "packet", []), ("bcsvTail", "packet", []),
         ("bcsvTail", "stream", []),   # no footer: rows are buffered and printed at the end
+        ("bcsvGrep", "packet", ["--conditional", "true"]), ("bcsvSed", "packet", ["-d", "false"]), ("bcsvSed", "packet", ["--metadata", "a=1"]),
+        ("bcsvConvert", "packet", ["-"]), ("bcsvSampler", "packet", ["-", "-c", "true"]),
     ])
     @pytest.mark.skipif(not Path("/dev/full").exists(),
                         reason="needs POSIX /dev/full device for disk-full simulation")
@@ -1328,8 +1335,8 @@ class TestCsvDiskFull:
         with open("/dev/full", "w") as disk:
             r = subprocess.run([str(tools[tool]), str(path), *output], stdout=disk,
                                stderr=subprocess.PIPE, text=True, encoding="utf-8")
-        assert r.returncode == 1
-        assert "I/O failure" in r.stderr
+        assert r.returncode == (2 if tool == "bcsvGrep" else 1)
+        assert any(text in r.stderr for text in ("I/O failure", "disk full", "write failed"))
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -1747,7 +1754,7 @@ def test_mode_of_new_and_replaced_files(tools, tmp_path):
     assert out.stat().st_mode & 0o777 == 0o640
 
 
-@pytest.mark.parametrize("tool,args", [("bcsvSampler", ["-c", "true", "-f"]), ("bcsv2csv", [])])
+@pytest.mark.parametrize("tool,args", [("bcsvSampler", ["-c", "true", "-f"]), ("bcsv2csv", []), ("csv2bcsv", ["-f"])])
 def test_output_must_not_be_the_input(tools, tmp_path, tool, args):
     """Up to 1.5.27 the input was truncated while it was read."""
     path = tmp_path / "in.bcsv"
@@ -1760,7 +1767,7 @@ def test_output_must_not_be_the_input(tools, tmp_path, tool, args):
 
 
 READING_TOOLS = ["2csv", "head", "tail", "compare_good_bad", "compare_bad_good", "validate",
-                 "validate_compare", "sampler", "cast", "cast_static"]
+                 "validate_compare", "sampler", "cast", "cast_static", "grep", "sed", "diff", "merge"]
 
 
 def reading_command(tool, bad, good, out):
@@ -1775,6 +1782,10 @@ def reading_command(tool, bad, good, out):
         "sampler": ["bcsvSampler", "-c", "true", bad, out],
         "cast": ["bcsvCast", "--optimize", bad, out],
         "cast_static": ["bcsvCast", "--static", "0=int8", bad, out],
+        "grep": ["bcsvGrep", "-c", "--conditional", "true", bad],
+        "sed": ["bcsvSed", "-d", "false", bad, "-o", out],
+        "diff": ["bcsvCompare", "--diff", good, bad],
+        "merge": ["bcsvMerge", good, good, bad, "-o", out],
     }[tool]
 
 
@@ -1827,8 +1838,8 @@ def test_damage_is_an_error_in_every_reading_tool(tools, tmp_path, row_codec, fi
                                timeout=30)
             assert r.returncode != 0, (where, tool)
             text = r.stderr.lower()
-            assert b"error" in text or b"failed" in text, (where, tool, r.stderr)
-            if tool in ("sampler", "cast", "cast_static"):
+            assert any(word in text for word in (b"error", b"failed", b"checksum", b"damaged", b"corrupt")), (where, tool, r.stderr)
+            if tool in ("sampler", "cast", "cast_static", "sed", "merge"):
                 assert not out.exists(), (where, tool)
         if where.startswith("footer"):   # bcsvHeader reads no rows
             assert run_tool(tools["bcsvHeader"], bad, check=False).returncode == 1

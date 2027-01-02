@@ -236,9 +236,9 @@ int main(int argc, char* argv[]) {
         // Open BCSV file — ReaderDirectAccess if there is a footer (supports rowCount),
         // else a plain Reader, so that the file is not walked twice.
         bcsv::ReaderDirectAccess<bcsv::Layout> da_reader;
-        bcsv_cli::PipeInput input;
-        bcsv::Reader<bcsv::Layout> seq_reader;
-        if (!input.open(seq_reader, config.input_file)) {
+        bcsv_cli::RowInput input;
+        auto& seq_reader = input.reader();
+        if (!input.open(config.input_file)) {
             throw std::runtime_error("Cannot open BCSV file: " + config.input_file +
                                      " (" + seq_reader.getErrorMsg() + ")");
         }
@@ -497,8 +497,8 @@ int main(int argc, char* argv[]) {
         }
         
         if (pipe && !more) bcsv_cli::noteIfInterrupted(config.input_file, reader);
-        reader.close();
         csv_writer.close();
+        if (to_stdout) bcsv_cli::flushStdout();
 
         auto bench_end = std::chrono::steady_clock::now();
         auto bench_dur_ms = std::chrono::duration_cast<std::chrono::milliseconds>(bench_end - bench_start).count();

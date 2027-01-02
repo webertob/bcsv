@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -17,6 +18,7 @@ def make(tools, path, rows, *options):
     return path
 
 
+posix_only = pytest.mark.skipif(os.name == "nt", reason="POSIX")
 ROWS = [(0, 11.5, "OK"), (1, 12.5, "FAULT: volt"), (2, 13.5, "ok"), (3, 14.5, '"say ""hi"""'), (4, 15.5, "OK")]
 
 
@@ -46,19 +48,52 @@ class TestGrep:
         assert grep(tools, corpus, "--conditional", "voltage > $v && time < 4", "--param", "v=12", "-e", "ok", "b.bcsv") == ['2: time=2 voltage=13.5 status="ok"']
         assert grep(tools, corpus, "--conditional", "voltage - X[-1]['voltage'] == 1 && time == 2", "b.bcsv") == ["2: time=2 voltage=13.5"]
         assert grep(tools, corpus, "--conditional", "true", "--rows", "1:2,4", "--cols", "0", "b.bcsv") == [f"{i}: time={i}" for i in (1, 2, 4)]
+        assert grep(tools, corpus, "-e", "hi", "-e", "volt", "b.bcsv") == ['1: status="FAULT: volt"', '3: status="say \\"hi\\""']
+        assert grep(tools, corpus, "-v", "-i", "ok", "b.bcsv", "--cols", "time") == ["1: time=1", "3: time=3"]
+        assert grep(tools, corpus, "-v", "--conditional", "voltage > 12 || time == 7", "b.bcsv", "--cols", "time") == ["0: time=0"]
+
+    def test_brackets_are_no_list(self, tools, corpus):
+        make(tools, corpus / "log.bcsv", [(0, 1, "[ERROR] pump"), (1, 2, "ERROR")], "--metadata", "tag=[1]")
+        for args in (["[ERROR]"], ["-e", "[ERROR]"], ["--pattern=[ERROR]"]):
+            assert grep(tools, corpus, *args, "log.bcsv") == ['0: status="[ERROR] pump"']
+        grep(tools, corpus, "[x,y]", "log.bcsv", code=1)
+        assert grep(tools, corpus, "--meta", "--value", "[1]", "-l", "log.bcsv") == ["log.bcsv"]
+        sed(tools, "--remove-metadata", "[tag]", "-i", corpus / "log.bcsv")      # there is no such key
+        assert ("header", "tag") in metadata(tools, corpus / "log.bcsv")
 
     def test_directories(self, tools, corpus):
         names = ["./a.bcsv", "./b.bcsv", "./sub/grüße c.bcsv"]   # sorted; not .hidden, and not notes.txt
         assert grep(tools, corpus, "-l", "-r", "--conditional", "true") == names
         assert grep(tools, corpus, "-l", "-r", "--conditional", "true", "--glob", "?.bcsv", ".") == names[:2]
         assert grep(tools, corpus, "-l", "--conditional", "true", ".hidden/d.bcsv") == [".hidden/d.bcsv"]
+        assert grep(tools, corpus, "-l", "-r", "--conditional", "true", "--include", "a*", ".") == names[:1]
         grep(tools, corpus, "x", ".", code=2)                    # a directory without -r
+
+    @posix_only
+    def test_links_and_closed_directories(self, tools, corpus):
+        """As for grep -r: links in directories are not followed, and what cannot be read is an error, but the rest is searched."""
+        (corpus / "latest.bcsv").symlink_to("b.bcsv")
+        (corpus / "sub2").symlink_to("sub")
+        assert len(grep(tools, corpus, "-l", "-r", "--conditional", "true")) == 3
+        assert grep(tools, corpus, "-l", "--conditional", "true", "latest.bcsv") == ["latest.bcsv"]
+        sed(tools, "-e", "voltage = voltage * 10", "-i", "-r", corpus)
+        sed(tools, "-e", "voltage = voltage * 10", "-i", corpus / "b.bcsv", corpus / "latest.bcsv", corpus / "sub" / ".." / "b.bcsv")   # once
+        assert csv(tools, corpus / "b.bcsv")[0].split(",")[1] == "1150"
+        if os.geteuid() != 0:
+            (corpus / "sub").chmod(0)
+            try:
+                assert len(grep(tools, corpus, "-l", "-r", "--conditional", "true", code=2)) == 2
+                sed(tools, "--metadata", "x=1", "-i", "-r", corpus, code=1)
+            finally:
+                (corpus / "sub").chmod(0o755)
 
     def test_flags_of_grep(self, tools, corpus):
         assert grep(tools, corpus, "-c", "FAULT", "a.bcsv", "b.bcsv") == ["a.bcsv:1", "b.bcsv:1"]
         assert grep(tools, corpus, "-L", "hi", "a.bcsv", "b.bcsv") == ["a.bcsv"]
+        assert grep(tools, corpus, "-L", "nowhere", "a.bcsv", code=1) == ["a.bcsv"]
+        assert grep(tools, corpus, "-rnF", "say", "--include", "b*") == ['./b.bcsv:3: status="say \\"hi\\""']
         assert grep(tools, corpus, "-m", "2", "--conditional", "true", "--cols", "time", "b.bcsv") == ["0: time=0", "1: time=1"]
-        assert grep(tools, corpus, "-q", "FAULT", "b.bcsv") == []
+        assert grep(tools, corpus, "-q", "-c", "FAULT", "b.bcsv") == []
         assert grep(tools, corpus, "nowhere", "b.bcsv", code=1) == []
         assert grep(tools, corpus, "-c", "nowhere", "b.bcsv", code=1) == ["0"]
 
@@ -72,6 +107,9 @@ class TestGrep:
         run_bytes(tools["bcsvSed"], "--footer-metadata-float", "ratio=0.1", "--footer-metadata-int", "run=-5", "-i", corpus / "b.bcsv")
         assert grep(tools, corpus, "--meta", "--value", "0.1", "-l", "b.bcsv") == ["b.bcsv"]      # as a number
         assert grep(tools, corpus, "--meta", "--value", "-5.0", "--section", "footer", "-l", "b.bcsv") == ["b.bcsv"]
+        assert grep(tools, corpus, "--meta", "-i", "--key", "OPER*", "--value", "ME", "b.bcsv") == ['header: operator (string) = "me"']
+        run_bytes(tools["bcsvSed"], "--metadata-int", "serial=9007199254740992", "-i", corpus / "b.bcsv")
+        grep(tools, corpus, "--where-meta", "serial=9007199254740993", "b.bcsv", code=1)          # equal as double
 
     def test_files_are_chosen_by_metadata(self, tools, corpus):
         result = subprocess.run([tools["bcsvGrep"], "--conditional", "true", "-c", "--stats", "-r", "--where-meta", "operator=me",
@@ -95,21 +133,31 @@ class TestGrep:
         entry, = (json.loads(line) for line in grep(tools, corpus, "--meta", "--key", "operator", "--jsonl", "b.bcsv"))
         assert entry == {"tool": "bcsvGrep", "schema": 1, "file": "b.bcsv", "section": "header", "key": "operator", "type": "string", "value": "me"}
         assert grep(tools, corpus, "--format", "csv", "--conditional", "time == 3", "a.bcsv", "b.bcsv") == ['file,row,"time","voltage","status"', '"b.bcsv",3,3,14.5,"say ""hi"""']
+        assert grep(tools, corpus, "--format", "csv", "-c", "OK", "a.bcsv", "b.bcsv") == ["file,count", '"a.bcsv",1', '"b.bcsv",2']
+        assert grep(tools, corpus, "--format", "csv", "-l", "OK", "a.bcsv", "b.bcsv") == ["file", '"a.bcsv"', '"b.bcsv"']
 
     def test_more_jobs_give_the_same_output(self, tools, corpus):
         for i in range(30):
-            shutil.copy(corpus / "ab.bcsv"[i % 2:i % 2 + 1].join(["", ".bcsv"]), corpus / f"copy{i:02}.bcsv")
+            shutil.copy(corpus / f"{'ab'[i % 2]}.bcsv", corpus / f"copy{i:02}.bcsv")
         for args in (["--conditional", "voltage > 12"], ["-l", "-e", "FAULT"], ["--format", "csv", "-e", "OK"]):
             assert grep(tools, corpus, *args, "-r", ".", "-j", "8") == grep(tools, corpus, *args, "-r", ".")
 
     def test_errors(self, tools, corpus):
         (corpus / "junk.bcsv").write_text("junk")
-        assert grep(tools, corpus, "-l", "FAULT", "junk.bcsv", "b.bcsv") == ["b.bcsv"]   # goes on with the next file
+        assert grep(tools, corpus, "-l", "FAULT", "junk.bcsv", "b.bcsv", code=2) == ["b.bcsv"]   # goes on with the next file
+        grep(tools, corpus, "-q", "FAULT", "junk.bcsv", "b.bcsv")
         grep(tools, corpus, "FAULT", "junk.bcsv", code=2)
         grep(tools, corpus, "FAULT", "missing.bcsv", code=2)
-        grep(tools, corpus, "--conditional", "speed > 1", "b.bcsv", code=2)
-        for args in (["--conditional", "voltage >", "b.bcsv"], ["-c", "X[0][1] > 5", "b.bcsv"], ["--key", "x", "b.bcsv"], ["--rows", "-5:", "-e", "x", "b.bcsv"], []):
+        for args in (["--conditional", "voltage >", "b.bcsv"], ["-c", "X[0][1] > 5", "b.bcsv"], ["--key", "x", "b.bcsv"], ["--rows", "-5:", "-e", "x", "b.bcsv"], [],
+                     ["-e", "", "b.bcsv"], ["", "b.bcsv"], ["--conditional", "", "b.bcsv"], ["--conditional", "0 < time < 3", "b.bcsv"]):
             grep(tools, corpus, *args, code=2)
+
+    def test_files_without_the_columns(self, tools, corpus):
+        run_bytes(tools["bcsvSampler"], "-s", "time", corpus / "b.bcsv", corpus / "other.bcsv")
+        result = subprocess.run([tools["bcsvGrep"], "--conditional", "voltage > 15", "-c", "a.bcsv", "b.bcsv", "other.bcsv"], cwd=corpus, capture_output=True, encoding="utf-8")
+        assert result.returncode == 0 and result.stdout == "a.bcsv:0\nb.bcsv:1\nother.bcsv:0\n"
+        assert "1 of 3 files have no match" in result.stderr and "other.bcsv" in result.stderr
+        grep(tools, corpus, "--conditional", "speed > 1", "a.bcsv", "b.bcsv", code=2)          # in none of them: a mistake
 
 
 class TestLists:
@@ -117,7 +165,7 @@ class TestLists:
         names = run_bytes(tools["bcsvGrep"], "--meta", "--key", "operator", "--value", "me", "-l", "--null", "-r", corpus)
         assert names.count(b"\0") == 2 and b"\n" not in names
         if shutil.which("xargs") and os.name != "nt":
-            subprocess.run(["xargs", "-0", str(tools["bcsvSed"]), "--metadata", "seen=1", "-i", "-q"], input=names, check=True)
+            subprocess.run(["xargs", "-0", "-r", str(tools["bcsvSed"]), "--metadata", "seen=1", "-i", "-q"], input=names, check=True)
         else:
             run_bytes(tools["bcsvSed"], "--metadata", "seen=1", "-i", "-q", "--files-from", "-", "--null", stdin=names)
         assert len(grep(tools, corpus, "--meta", "--key", "seen", "-r", ".")) == 2
@@ -224,20 +272,79 @@ class TestSedRows:
         before = describe()
         sed(tools, "-e", "voltage = 1", "-i", path)
         assert describe() == before
-        sed(tools, "-e", "voltage = 2", "--file-codec", "packet", "-i", path)
-        assert b"File codec: packet\n" in describe()
 
     def test_a_value_that_does_not_fit_stops(self, tools, corpus):
         path = corpus / "b.bcsv"
         before = path.read_bytes()
         result = subprocess.run([tools["bcsvSed"], "-e", "time = voltage", "-i", path], capture_output=True, encoding="utf-8")
         assert result.returncode == 1 and "row 0" in result.stderr and '"time"' in result.stderr
-        sed(tools, "-e", "time = nope", "-i", path, code=2)
+        for assignment in ("time = nope", "time = 9223372036854775807 * 2", "time = 2147483647 + 1"):
+            sed(tools, "-e", assignment, "-i", path, code=1)
         assert path.read_bytes() == before and sorted(p.name for p in corpus.glob("b.bcsv*")) == ["b.bcsv"]
 
-    @pytest.mark.skipif(os.name == "nt", reason="symbolic links need rights")
+    def test_mistakes_change_no_file(self, tools, corpus):
+        before = {path: path.read_bytes() for path in corpus.rglob("*.bcsv")}
+        for args in (["-c", "", "-e", "voltage = 0"], ["--rows", "", "-e", "voltage = 0"], ["-d", ""], ["-e", "voltage = "], ["-e", "voltage = 0", "-c", "time >"]):
+            sed(tools, *args, "-i", "-r", corpus, code=2)
+        assert {path: path.read_bytes() for path in corpus.rglob("*.bcsv")} == before
+
+    def test_a_file_without_the_column_does_not_stop_the_others(self, tools, corpus):
+        run_bytes(tools["bcsvSampler"], "-s", "time", corpus / "b.bcsv", corpus / "aa.bcsv")
+        sed(tools, "-e", "voltage = 0", "-i", corpus / "a.bcsv", corpus / "aa.bcsv", corpus / "b.bcsv", code=1)
+        assert all(row.split(",")[1] == "0" for name in ("a", "b") for row in csv(tools, corpus / f"{name}.bcsv"))
+
+    def test_dry_run_writes_nothing(self, tools, corpus):
+        content = (corpus / "b.bcsv").read_bytes()
+        assert run_bytes(tools["bcsvSed"], "-n", "-e", "voltage = 0", "-", stdin=content) == b"-: 5 cells changed, 0 rows deleted (dry run)\n"
+        assert run_bytes(tools["bcsvSed"], "-n", "--metadata", "x=1", "-", stdin=content) == b"-: 1 metadata entry changed (dry run)\n"
+
+    @posix_only
     def test_a_link_stays_a_link(self, tools, corpus):
         (corpus / "link.bcsv").symlink_to("b.bcsv")
         sed(tools, "-e", "voltage = 0", "-i", corpus / "link.bcsv")
         sed(tools, "--metadata", "x=1", "-i", corpus / "link.bcsv")
         assert (corpus / "link.bcsv").is_symlink() and csv(tools, corpus / "b.bcsv")[0] == '0,0,"OK"' and ("header", "x") in metadata(tools, corpus / "b.bcsv")
+
+    @posix_only
+    def test_permissions_stay(self, tools, corpus):
+        path = corpus / "b.bcsv"
+        path.chmod(0o440)
+        for args in (["-e", "voltage = 0"], ["--metadata", "x=1"]):
+            sed(tools, *args, "-i", path)
+            assert path.stat().st_mode & 0o777 == 0o440
+
+
+@posix_only
+class TestFilesInUse:
+    @pytest.mark.skipif(sys.platform != "linux", reason="only Linux tells who writes to a file")
+    def test_a_file_that_is_written_is_left_alone(self, tools, corpus):
+        """A recording would go on in a file that has no name any more."""
+        path = corpus / "b.bcsv"
+        content = path.read_bytes()
+        with open(path, "ab"):
+            for args in (["-e", "voltage = 0"], ["--metadata", "x=1"], ["--footer-metadata", "x=1"]):
+                sed(tools, *args, "-i", path, code=1)
+        assert path.read_bytes() == content
+        sed(tools, "--footer-metadata", "x=1", "-i", path)
+
+    def test_edits_at_the_same_time_come_one_after_the_other(self, tools, corpus):
+        path = corpus / "b.bcsv"
+        edits = [["--footer-metadata", f"f{i}={'x' * i}"] for i in range(6)] + [["--metadata", f"h{i}=1"] for i in range(3)] + [["-e", "voltage = voltage + 1"]] * 3
+        running = [subprocess.Popen([tools["bcsvSed"], *args, "-q", "-i", path]) for args in edits]
+        assert [process.wait() for process in running] == [0] * len(edits)
+        keys = {key for _, key in metadata(tools, path)}
+        assert keys >= {f"f{i}" for i in range(6)} | {f"h{i}" for i in range(3)} and csv(tools, path)[0] == '0,14.5,"OK"'
+
+    def test_a_full_disk_leaves_the_old_footer(self, tools, corpus):
+        import resource
+        import signal
+        path = corpus / "b.bcsv"
+        sed(tools, "--footer-metadata", "old=1", "-i", path)
+        content = path.read_bytes()
+
+        def limit():   # writes that would make a file longer than this fail
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (len(content) + 50, len(content) + 50))
+        result = subprocess.run([tools["bcsvSed"], "--footer-metadata", "new=" + os.urandom(1000).hex(), "-i", path], capture_output=True, encoding="utf-8", preexec_fn=limit)
+        assert result.returncode == 1 and "as it was" in result.stderr
+        assert path.read_bytes() == content

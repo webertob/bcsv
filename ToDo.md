@@ -52,8 +52,9 @@ release.
   (there are three implementations).
 - Is the ZoH writer still needed beside `delta_sparse`? Its files stay readable
   either way.
-- Sampler: conditional assignments, wildcards, index-based conditions;
-  performance phase 2.
+- Sampler: wildcards, index-based conditions; performance phase 2. Arithmetic of
+  integers wraps around, also `a - b` of unsigned columns in a selection (as in
+  1.6.0); bcsvSed has an exact variant, which a selection could use, too.
 - CLI tools: ideas for `bcsvInspect` (validate, repair and info in one), `bcsvMore`, `bcsvCat`, and
   `bcsvCatalog` (the metadata of a directory tree in one BCSV file, for repeated searches).
 - `bcsvMerge`: merge rows also if one side added or reordered columns.

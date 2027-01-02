@@ -38,11 +38,11 @@ inline constexpr size_t PATCH_COLUMNS = 2;   ///< patch.op and patch.row, before
 inline constexpr uint64_t PATCH_VERSION = 1;
 
 /// Writes the differences between two files with the same columns as a patch.
-class PatchWriter {
+class PatchWriter : public DiffWriter {
 public:
-    explicit PatchWriter(const bcsv::Layout& data) : writer_(patchLayout(data)) {}
+    PatchWriter(const bcsv::Layout& data, std::string path) : path_(std::move(path)), writer_(patchLayout(data)) {}
 
-    void open(const std::string& path, const FileChanges& files) {
+    void begin(const FileChanges& files) override {
         bcsv::Metadata manifest;
         manifest.set("patch.version", PATCH_VERSION);
         manifest.set("patch.base_rows", files.rows_base);
@@ -59,9 +59,9 @@ public:
         }
         writer_.setMetadata(std::move(manifest));
         writer_.setCreationTime(0);   // the same differences give the same bytes
-        openOutput(writer_, path, true, bcsv::DEFAULT_COMPRESSION_LEVEL, bcsv::DEFAULT_PACKET_SIZE_KB, resolveCodecFlags(DEFAULT_FILE_CODEC, 1).flags);
+        openOutput(writer_, path_, true, bcsv::DEFAULT_COMPRESSION_LEVEL, bcsv::DEFAULT_PACKET_SIZE_KB, resolveCodecFlags(DEFAULT_FILE_CODEC, 1).flags);
     }
-    void hunk(const Hunk& hunk, RowPacker& packer) {
+    void hunk(const Hunk& hunk, RowPacker& packer) override {
         for (const HunkRow& row : hunk.rows) {
             const bcsv::Row& data = packer.unpack(row.bytes);
             writer_.row().set(0, std::string(1, row.op));
@@ -73,7 +73,7 @@ public:
             writer_.writeRow();
         }
     }
-    void close() { writer_.close(); }
+    void end(bool, bool) override { writer_.close(); }
 
 private:
     static bcsv::Layout patchLayout(const bcsv::Layout& data) {
@@ -88,6 +88,7 @@ private:
         return layout;
     }
 
+    std::string                     path_;
     bcsv::WriterDelta<bcsv::Layout> writer_;
 };
 
@@ -188,26 +189,24 @@ template<typename Write>
 std::pair<uint64_t, uint64_t> applyRows(PatchReader& patch, RowSource& base, Write&& write) {
     uint64_t written = 0, removed = 0, added = 0;
     RowBytes row;
-    const auto copyUntil = [&](const uint64_t& position, uint64_t end) {
-        while (position < end) {
-            if (!base.next(row)) throw Refused("The file ends at row " + std::to_string(base.position()) + ", before the place of a change");
-            write(row);
-            ++written;
-        }
+    const std::vector<size_t> columns = allColumns(patch.packer().layout());
+    const auto copyRow = [&] {
+        if (!base.next(row)) throw Refused("The file ends at row " + std::to_string(base.position()) + ", before the place of a change");
+        write(row);
+        ++written;
     };
     for (HunkRow change; patch.next(change);) {
         if (change.op == '+') {
-            copyUntil(written, change.row);
+            while (written < change.row) copyRow();
             write(change.bytes);
             ++written;
             ++added;
             continue;
         }
-        while (base.position() < change.row) copyUntil(written, written + 1);
+        while (base.position() < change.row) copyRow();
         if (!base.next(row) || !(row == change.bytes))
             throw Refused("Row " + std::to_string(change.row) + " is not as the patch expects:\n  file:  " +
-                          cellsAsText(patch.packer().unpack(row), selectedColumns("", patch.packer().layout())) + "\n  patch: " +
-                          cellsAsText(patch.packer().unpack(change.bytes), selectedColumns("", patch.packer().layout())));
+                          cellsAsText(patch.packer().unpack(row), columns) + "\n  patch: " + cellsAsText(patch.packer().unpack(change.bytes), columns));
         if (change.op == '-') {
             ++removed;
         } else {
@@ -226,7 +225,6 @@ std::pair<uint64_t, uint64_t> applyRows(PatchReader& patch, RowSource& base, Wri
 /// Writes `in` with the changes of the patch to `out`, which can be the same path. Throws Refused if the patch does not fit.
 /// @return the numbers of rows removed and added
 inline std::pair<uint64_t, uint64_t> applyPatch(PatchReader& patch, const std::string& in, const std::string& out, bool dry_run) {
-    namespace fs = std::filesystem;
     const FileChanges& files = patch.files();
     bcsv::Metadata header, footer;
     {
@@ -245,18 +243,13 @@ inline std::pair<uint64_t, uint64_t> applyPatch(PatchReader& patch, const std::s
     auto base = std::make_unique<RowSource>(in);
     if (dry_run) return applyRows(patch, *base, [](const RowBytes&) {});
     std::pair<uint64_t, uint64_t> counts;
-    const auto& reader = base->reader();
-    const Encoding encoding(reader.fileHeader());
-    const auto codec = resolveCodecFlags(encoding.file_codec, encoding.compression_level);
-    writeViaTemp(in == out ? fs::canonical(in) : fs::path(out), [&](const fs::path& path) {
-        bcsv::visitWriter(reader.layout(), bcsv::rowCodecId(encoding.row_codec), [&](auto& writer) {
-            writer.setMetadata(header);
-            writer.setFooterMetadata(footer);
-            writer.setCreationTime(creation_time.value_or(reader.fileHeader().getCreationTime()));
-            openOutput(writer, path.string(), true, codec.comp_level, encoding.block_size_kb, codec.flags);
-            counts = applyRows(patch, *base, [&](const RowBytes& row) { writer.write(base->packer().unpack(row)); });
-            writer.close();
-        });
+    writeViaTemp(out, [&](const std::filesystem::path& path) {
+        writeLike(base->reader().fileHeader(), base->reader().layout(), creation_time, path.string(),
+                  [&](auto& writer) {
+                      writer.setMetadata(header);
+                      writer.setFooterMetadata(footer);
+                  },
+                  [&](auto& writer) { counts = applyRows(patch, *base, [&](const RowBytes& row) { writer.write(base->packer().unpack(row)); }); });
         base.reset();   // Windows does not replace an open file
     });
     return counts;

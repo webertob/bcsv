@@ -14,8 +14,10 @@
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <iterator>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -38,9 +40,13 @@ struct Conflict {
 struct Merge {
     std::string base, ours, theirs;   // paths
     Prefer prefer = Prefer::FAIL;
+    bool   keep_ours = false;         ///< write the result also if there are conflicts: with ours at their places
+    bool   dry_run = false;
     std::vector<Conflict> conflicts;
     bool     like_ours = true;        ///< the result has the content of ours
     uint64_t rows = 0, from_ours = 0, from_theirs = 0;   ///< rows of the result, changes that were taken
+
+    bool decided() const { return conflicts.empty() || prefer != Prefer::FAIL; }
 };
 
 // ── Metadata ────────────────────────────────────────────────────────
@@ -56,7 +62,7 @@ inline bool same(const Value& a, const Value& b) { return a && b ? sameValue(*a,
 inline void addMetadataConflict(Merge& merge, const std::string& section, const std::string& key,
                                 const Value& base, const Value& ours, const Value& theirs) {
     const auto text = [](const Value& v) { return v ? std::string("(") + metadataType(*v) + ") " + metadataValue(*v) : std::string("removed or missing"); };
-    const auto json = [](const Value& v) { return v ? std::string("{\"type\":\"") + metadataType(*v) + "\",\"value\":" + metadataValue(*v) + "}" : std::string("null"); };
+    const auto json = [](const Value& v) { return v ? metadataJson(*v) : std::string("null"); };
     merge.conflicts.push_back({section + " metadata " + jsonStr(key) + "\n  base:   " + text(base) + "\n  ours:   " + text(ours) + "\n  theirs: " + text(theirs),
                                "{\"kind\":\"metadata\",\"section\":" + jsonStr(section) + ",\"key\":" + jsonStr(key) + ",\"base\":" + json(base) +
                                ",\"ours\":" + json(ours) + ",\"theirs\":" + json(theirs) + "}"});
@@ -91,12 +97,27 @@ inline bcsv::Metadata mergeMetadata(Merge& merge, const char* section, const bcs
 /// The changes from the base to one side, one after the other.
 class Side {
 public:
-    Side(const std::string& base, const std::string& side, uint64_t first, size_t window)
-        : base_(base, {}, first), side_(side, {}, first), diff_(base_, side_, window) { pop(); }
+    Side(const std::string& base, const std::string& side, size_t memory) : Side(base, side, rowsInEqualPackets(base, side), memory) {}
     const Change* next() const { return more_ ? &change_ : nullptr; }
     void pop() { more_ = diff_.next(change_, [](const RowBytes&) {}); }
+    /// For a change that the other side also has something to do with: all of it if it goes on to the end of the file.
+    void completeChange() {
+        if (change_.open)
+            throw std::runtime_error("from row " + std::to_string(change_.base_row) + " of the base on the files are too different to be merged: they "
+                                     "have no row in common within " + std::to_string(change_.removed.size()) + " rows");
+        while (change_.goes_on) {
+            Change rest;
+            diff_.next(rest, [](const RowBytes&) {});
+            std::move(rest.removed.begin(), rest.removed.end(), std::back_inserter(change_.removed));
+            std::move(rest.added.begin(), rest.added.end(), std::back_inserter(change_.added));
+            change_.goes_on = rest.goes_on;
+        }
+    }
 
 private:
+    Side(const std::string& base, const std::string& side, uint64_t first, size_t memory)
+        : base_(base, {}, first), side_(side, {}, first), diff_(base_, side_, memory) { pop(); }
+
     RowSource base_, side_;
     RowDiff   diff_;
     Change    change_;
@@ -139,16 +160,17 @@ inline void addRowConflict(Merge& merge, RowPacker& packer, uint64_t begin, cons
     for (const size_t column : differingColumns(pointers(base), pointers(theirs), packer)) columns.push_back(column);
     std::sort(columns.begin(), columns.end());
     columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
-    const std::vector<size_t> all = selectedColumns("", packer.layout());
+    const std::vector<size_t> all = allColumns(packer.layout());
 
     std::string text = base.empty() ? "rows added before row " + std::to_string(begin)
                                     : base.size() == 1 ? "row " + std::to_string(begin)
                                     : "rows " + std::to_string(begin) + ".." + std::to_string(begin + base.size() - 1);
-    std::string json = "{\"kind\":\"rows\",\"base_start\":" + std::to_string(begin) + ",\"base_len\":" + std::to_string(base.size());
+    std::string json = "{\"kind\":\"rows\",\"base_start\":" + std::to_string(begin) + ",\"base_len\":" + std::to_string(base.size()) +
+                       ",\"ours_len\":" + std::to_string(ours.size()) + ",\"theirs_len\":" + std::to_string(theirs.size());
     for (const auto& [name, rows] : {std::pair("base", &base), std::pair("ours", &ours), std::pair("theirs", &theirs)}) {
-        constexpr size_t SHOWN = 5;
+        constexpr size_t SHOWN = 5, IN_JSON = 100;
         std::string list;
-        for (size_t i = 0; i < rows->size(); ++i) {
+        for (size_t i = 0; i < std::min(rows->size(), IN_JSON); ++i) {
             if (i < SHOWN) text += std::string("\n  ") + name + ":" + std::string(7 - std::string(name).size(), ' ') + cellsAsText(packer.unpack((*rows)[i]), columns);
             list += (list.empty() ? "" : ",") + cellsAsJson(packer.unpack((*rows)[i]), all);
         }
@@ -160,11 +182,11 @@ inline void addRowConflict(Merge& merge, RowPacker& packer, uint64_t begin, cons
 }
 
 /// Passes the merged rows to write(row).
+/// @param memory  see RowDiff
 template<typename Write>
-void mergeRows(Merge& merge, size_t window, Write&& write) {
+void mergeRows(Merge& merge, Write&& write, size_t memory = RowDiff::MEMORY) {
     RowSource base(merge.base);
-    Side ours(merge.base, merge.ours, rowsInEqualPackets(merge.base, merge.ours), window);
-    Side theirs(merge.base, merge.theirs, rowsInEqualPackets(merge.base, merge.theirs), window);
+    Side ours(merge.base, merge.ours, memory), theirs(merge.base, merge.theirs, memory);
     RowBytes row;
     const auto put = [&](const RowBytes& r) {
         write(r);
@@ -177,11 +199,15 @@ void mergeRows(Merge& merge, size_t window, Write&& write) {
         copyUntil(side.next()->base_row);
         for (const RowBytes& r : side.next()->added) put(r);
         while (base.position() < endOf(*side.next()) && base.next(row)) {}
-        ++count;
+        count += !side.next()->goes_on;
         side.pop();
     };
     while (ours.next() || theirs.next()) {
         const Change *a = ours.next(), *b = theirs.next();
+        if (a && b) {
+            if (endOf(*b) >= a->base_row) ours.completeChange();
+            if (endOf(*a) >= b->base_row) theirs.completeChange();
+        }
         if (!a || !b || !collide(*a, *b)) {
             if (a && (!b || endOf(*a) <= b->base_row)) {
                 take(ours, merge.from_ours);
@@ -196,6 +222,7 @@ void mergeRows(Merge& merge, size_t window, Write&& write) {
         const uint64_t begin = std::min(a->base_row, b->base_row);
         uint64_t end = begin;
         const auto add = [&end](Side& side, std::vector<Change>& changes) {
+            side.completeChange();
             changes.push_back(*side.next());
             end = std::max(end, endOf(changes.back()));
             side.pop();
@@ -211,12 +238,28 @@ void mergeRows(Merge& merge, size_t window, Write&& write) {
         std::vector<RowBytes> rows;
         while (base.position() < end && base.next(row)) rows.push_back(row);
         const std::vector<RowBytes> as_ours = applied(rows, begin, mine), as_theirs = applied(rows, begin, other);
-        const bool equal = as_ours == as_theirs;
-        if (!equal) addRowConflict(merge, base.packer(), begin, rows, as_ours, as_theirs);
-        const bool take_theirs = !equal && merge.prefer == Prefer::THEIRS;
-        for (const RowBytes& r : take_theirs ? as_theirs : as_ours) put(r);
-        ++(take_theirs ? merge.from_theirs : merge.from_ours);
-        if (take_theirs) merge.like_ours = false;
+
+        // If rows were only changed, and none inserted or deleted, each is decided for itself, else all are decided together.
+        const auto onlyChanges = [](const std::vector<Change>& changes) {
+            return std::all_of(changes.begin(), changes.end(), [](const Change& change) { return change.removed.size() == change.added.size(); });
+        };
+        const size_t step = onlyChanges(mine) && onlyChanges(other) ? 1 : std::max({rows.size(), as_ours.size(), as_theirs.size(), size_t{1}});
+        bool from_ours = false, from_theirs = false;
+        for (size_t i = 0; i < std::max({rows.size(), as_ours.size(), as_theirs.size()}); i += step) {
+            const auto part = [&](const std::vector<RowBytes>& all) {
+                const auto at = [&](size_t n) { return all.begin() + static_cast<std::ptrdiff_t>(std::min(n, all.size())); };
+                return std::vector<RowBytes>(at(i), at(i + step));
+            };
+            const std::vector<RowBytes> before = part(rows), o = part(as_ours), t = part(as_theirs);
+            const bool conflict = o != t && o != before && t != before;
+            if (conflict) addRowConflict(merge, base.packer(), begin + i, before, o, t);
+            const bool take_theirs = conflict ? merge.prefer == Prefer::THEIRS : o == before && t != before;
+            for (const RowBytes& r : take_theirs ? t : o) put(r);
+            (take_theirs ? from_theirs : from_ours) |= o != t || o != before;
+        }
+        merge.from_ours += from_ours;
+        merge.from_theirs += from_theirs;
+        if (from_theirs) merge.like_ours = false;
     }
     copyUntil(UINT64_MAX);
 }
@@ -243,19 +286,20 @@ inline bcsv::Metadata forLayout(const bcsv::Metadata& metadata, const bcsv::Layo
 
 // ── Files ───────────────────────────────────────────────────────────
 
-/// Thrown to keep the output as it is.
-struct NotWritten {};
-
-/// Writes the merged file to `out`. It is not written if there is a conflict, or if it is ours and has the same content.
-inline void mergeFiles(Merge& merge, const std::string& out, size_t window) {
+/// Writes the merged file to `out`. It is not written if there is a conflict that is not decided, or if it is ours and stays as it is.
+inline void mergeFiles(Merge& merge, const std::string& out) {
     namespace fs = std::filesystem;
     if (fs::file_size(merge.base) == 0) {   // git: both sides added the file
         merge.conflicts.push_back({"there is no common version: both sides added the file", "{\"kind\":\"no base\"}"});
-        if (merge.prefer == Prefer::FAIL) return;
-        merge.base = merge.prefer == Prefer::OURS ? merge.theirs : merge.ours;   // so that the other side has all the changes
+        if (!merge.decided() && !merge.keep_ours) return;
+        merge.base = merge.prefer == Prefer::THEIRS ? merge.ours : merge.theirs;   // so that the other side has all the changes
     }
-    bcsv::detail::StoredFile base(merge.base), ours(merge.ours), theirs(merge.theirs);
+    bcsv::detail::StoredFile base = openStored(merge.base, "BASE"), ours = openStored(merge.ours, "OURS"), theirs = openStored(merge.theirs, "THEIRS");
     for (auto* file : {&base, &ours, &theirs}) file->stream.close();   // Windows does not replace an open file
+    for (const auto& [name, file] : {std::pair("OURS", &ours), std::pair("THEIRS", &theirs)})
+        if (!file->has_footer && !file->header.hasFlag(bcsv::FileFlags::STREAM_MODE))
+            throw std::runtime_error(std::string(name) + " has no footer, like an interrupted recording. Rows that are missing at its end would count as "
+                                     "deleted. If it is complete, bcsvRepair --in-place writes one");
 
     // Columns: rows can be merged if all have the same. Else the side that changed them is taken, if the other one left the rows alone.
     const std::string* rows_from = nullptr;
@@ -287,29 +331,22 @@ inline void mergeFiles(Merge& merge, const std::string& out, size_t window) {
         else                                                    header.erase(key);
     }
 
-    const Encoding encoding(ours.header);
-    const auto codec = resolveCodecFlags(encoding.file_codec, encoding.compression_level);
-    try {
-        writeViaTemp(out == merge.ours ? fs::canonical(out) : fs::path(out), [&](const fs::path& path) {
-            bcsv::visitWriter(layout, bcsv::rowCodecId(encoding.row_codec), [&](auto& writer) {
-                writer.setMetadata(header);
-                writer.setFooterMetadata(footer);
-                writer.setCreationTime(ours.header.getCreationTime());
-                openOutput(writer, path.string(), true, codec.comp_level, encoding.block_size_kb, codec.flags);
-                RowPacker packer(layout, selectedColumns("", layout));
-                const auto write = [&](const RowBytes& row) { writer.write(packer.unpack(row)); };
-                if (by_rows) {
-                    mergeRows(merge, window, write);
-                } else {
-                    RowSource source(*rows_from);
-                    for (RowBytes row; source.next(row); ++merge.rows) write(row);
-                }
-                writer.close();
-            });
-            if ((merge.prefer == Prefer::FAIL && !merge.conflicts.empty()) || (out == merge.ours && merge.like_ours)) throw NotWritten();
-        });
-    } catch (const NotWritten&) {
-    }
+    RowPacker packer(layout, allColumns(layout));
+    const auto rowsTo = [&](const auto& write) {
+        if (by_rows) return mergeRows(merge, write);
+        RowSource source(*rows_from);
+        for (RowBytes row; source.next(row); ++merge.rows) write(row);
+    };
+    if (merge.dry_run) return rowsTo([](const RowBytes&) {});
+    writeViaTemp(out, [&](const fs::path& path) {
+        writeLike(ours.header, layout, std::nullopt, path.string(),
+                  [&](auto& writer) {
+                      writer.setMetadata(header);
+                      writer.setFooterMetadata(footer);
+                  },
+                  [&](auto& writer) { rowsTo([&](const RowBytes& row) { writer.write(packer.unpack(row)); }); });
+        return (merge.decided() || merge.keep_ours) && !(out == merge.ours && merge.like_ours);
+    });
 }
 
 } // namespace bcsv_cli

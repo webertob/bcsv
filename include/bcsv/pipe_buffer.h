@@ -85,7 +85,7 @@ namespace bcsv::detail {
     private:
         static constexpr size_t BLOCK = 64 * 1024;
         static constexpr size_t MIN_LOOK_BACK = 64;          // of a row: its length and its checksum
-        static constexpr size_t MAX_KEPT = size_t{1} << 30;  // what follows damage is not read into the memory without end
+        static constexpr size_t MAX_KEPT = size_t{1} << 28;  // what follows damage is not read into the memory without end
 
         /// Appends what the source has, at least one byte. False at its end.
         bool readMore() {

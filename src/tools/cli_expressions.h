@@ -47,8 +47,13 @@ inline void requireCompiled(const std::string& option, const std::string& expres
                           std::string(static_cast<size_t>(columns), ' ') + "^");
 }
 
-inline void addParameterOption(CLI::App& app, std::vector<std::string>& pairs) {
-    app.add_option("--param", pairs, "Value of $NAME in the expressions: a number, true, false or a text (repeatable)")
+/// For the syntax alone, before the columns are known.
+inline void requireCompiled(const std::string& option, const std::string& expression, const bcsv::SamplerParseResult& parsed) {
+    requireCompiled(option, expression, bcsv::SamplerCompileResult{parsed.success, parsed.error_msg, parsed.error_position});
+}
+
+inline CLI::Option* addParameterOption(CLI::App& app, std::vector<std::string>& pairs) {
+    return app.add_option("--param", pairs, "Value of $NAME in the expressions: a number, true, false or a text (repeatable)")
         ->type_name("NAME=VALUE")->allow_extra_args(false);
 }
 

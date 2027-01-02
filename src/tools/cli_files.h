@@ -12,13 +12,12 @@
 /** @file cli_files.h  Tools for many files, bcsvGrep and bcsvSed: which files, and which of them by their metadata. */
 
 #include <algorithm>
-#include <charconv>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <type_traits>
 #include <variant>
 #include <vector>
@@ -41,13 +40,14 @@ struct FileArguments {
     void addOptions(CLI::App& app) {
         app.add_option("FILES", paths, "BCSV files; \"-\", or none: standard input");
         app.add_flag("-r,--recursive", recursive, "Take the files in directories and below (default: the current one)");
-        app.add_option("--glob", glob, "With -r: names of the files to take, with * and ?")->capture_default_str();
+        app.add_option("--glob,--include", glob, "With -r: names of the files to take, with * and ?")->capture_default_str();
         app.add_option("--files-from", files_from, "Read more file names from FILE, one per line; \"-\": standard input")->type_name("FILE");
         app.add_flag("--null", null, "File names in lists, read or written, end with NUL (for xargs -0, find -print0)");
     }
 
     /// All files. Those of each directory or pattern are sorted, so that the result does not depend on the file system.
-    std::vector<std::string> collect() const {
+    /// Directories that cannot be read are reported, and counted in `unreadable`.
+    std::vector<std::string> collect(size_t& unreadable) const {
         std::vector<std::string> given = paths;
         if (!files_from.empty()) readList(given);
         if (given.empty() && files_from.empty()) given.push_back(recursive ? "." : "-");
@@ -62,7 +62,7 @@ struct FileArguments {
             } else if (path == "-" || !std::filesystem::is_directory(path)) {
                 files.push_back(path);
             } else if (recursive) {
-                addDirectory(path, files);
+                addDirectory(path, files, unreadable);
             } else {
                 throw std::invalid_argument(path + " is a directory; use -r for the files in it");
             }
@@ -86,7 +86,7 @@ private:
         const auto directory = pattern.parent_path();
         for (const auto& entry : std::filesystem::directory_iterator(directory.empty() ? "." : directory)) {
             const auto name = entry.path().filename();
-            if (bcsv::globMatches(pattern.filename().string(), name.string())) files.push_back((directory / name).generic_string());
+            if (bcsv::detail::globMatches(pattern.filename().string(), name.string())) files.push_back((directory / name).generic_string());
         }
         if (files.size() == first) throw std::invalid_argument("no file matches " + pattern.string());
     }
@@ -104,16 +104,18 @@ private:
         }
     }
 
-    void addDirectory(const std::string& path, std::vector<std::string>& files) const {
+    void addDirectory(const std::filesystem::path& directory, std::vector<std::string>& files, size_t& unreadable) const {
         namespace fs = std::filesystem;
-        constexpr auto options = fs::directory_options::skip_permission_denied;
-        for (auto it = fs::recursive_directory_iterator(path, options); it != fs::recursive_directory_iterator(); ++it) {
+        std::error_code error, ignored;
+        for (fs::directory_iterator it(directory, error), end; !error && it != end; it.increment(error)) {
             const std::string name = it->path().filename().string();
-            if (name.starts_with('.')) {   // such as .git
-                if (it->is_directory()) it.disable_recursion_pending();
-            } else if (it->is_regular_file() && bcsv::globMatches(glob, name)) {
-                files.push_back(it->path().generic_string());
-            }
+            if (name.starts_with('.') || it->is_symlink(ignored)) continue;   // such as .git; a link would lead to a file twice
+            if (it->is_directory(ignored)) addDirectory(it->path(), files, unreadable);
+            else if (it->is_regular_file(ignored) && bcsv::detail::globMatches(glob, name)) files.push_back(it->path().generic_string());
+        }
+        if (error) {
+            std::cerr << "Error: cannot read " << directory.string() << ": " << error.message() << "\n";
+            ++unreadable;
         }
     }
 };
@@ -126,17 +128,18 @@ inline std::string metadataText(const bcsv::MetadataValue& value) {
     return text.starts_with('"') ? text.substr(1, text.size() - 2) : text;
 }
 
-/// Whether the text of a value matches a pattern, or both are the same number.
+/// Whether the text of a value matches a pattern, or both are the same number, such as 2.1 and 2.10.
 inline bool metadataMatches(const bcsv::MetadataValue& value, const std::string& pattern) {
-    if (bcsv::globMatches(pattern, metadataText(value))) return true;
+    if (bcsv::detail::globMatches(pattern, metadataText(value))) return true;
     double wanted = 0;
     const char* const end = pattern.data() + pattern.size();
     const auto [last, error] = bcsv::compat::from_chars(pattern.data(), end, wanted);
     if (error != std::errc{} || last != end) return false;
     return std::visit([wanted](const auto& v) {
         using T = std::decay_t<decltype(v)>;
-        if constexpr (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) return static_cast<double>(v) == wanted;
-        else return false;
+        if constexpr (!std::is_arithmetic_v<T> || std::is_same_v<T, bool>) return false;
+        else if constexpr (std::is_same_v<T, double>) return v == wanted;
+        else return static_cast<double>(v) == wanted && std::abs(wanted) < 9007199254740992.0;   // 2^53: a double is exact up to there
     }, value);
 }
 
@@ -159,7 +162,7 @@ public:
     bool holds(const bcsv::Metadata& header, const bcsv::Metadata& footer) const {
         const auto found = [this](const bcsv::Metadata& metadata) {
             return std::any_of(metadata.begin(), metadata.end(), [this](const auto& entry) {
-                return bcsv::globMatches(key_, entry.first) && (!has_value_ || metadataMatches(entry.second, value_));
+                return bcsv::detail::globMatches(key_, entry.first) && (!has_value_ || metadataMatches(entry.second, value_));
             });
         };
         return (in_header_ && found(header)) || (in_footer_ && found(footer));

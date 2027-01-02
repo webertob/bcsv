@@ -121,7 +121,8 @@ where reading stops.
    same codec and the same bytes in 1.6. `convertFile()` copies packets on that
    ground.
 5. **Check before allocating.** Every size from a file is compared with its limit
-   and with the bytes really present before memory is requested. What expands while
+   and with the bytes really present before memory is requested (of a pipe they are
+   not known: there memory grows with what arrives). What expands while
    it is decoded (keys, dictionary) is counted and limited too.
 6. **A row that failed poisons the writer.** `writeRow()` marks it before the row
    is serialized and clears the mark when the file codec has taken the row, so
@@ -171,12 +172,12 @@ Bare metal and RTOS targets (STM32F4/F7/H7, Cortex-R5F) are **not supported**:
 
 | Needed today | Missing there |
 |---|---|
-| `std::fstream` in readers and writers | a filesystem |
+| `std::fstream` in readers and writers, or a stream of one's own | a filesystem, or streams |
 | `<iostream>` in the core headers | flash and RAM for it |
 | C++ exceptions | often built with `-fno-exceptions` |
 | `std::vector`, `std::string` | a heap that may be used freely |
 
-An embedded profile would need an I/O abstraction, error codes instead of
+An embedded profile would need I/O without iostreams, error codes instead of
 exceptions, and optionally fixed-size buffers.
 
 ## Not decided yet

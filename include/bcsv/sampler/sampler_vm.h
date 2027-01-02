@@ -50,6 +50,7 @@ namespace bcsv {
         static SamplerValue makeString(uint16_t idx) { SamplerValue s; s.tag = Tag::STRING; s.string_idx = idx; s.i = 0; return s; }
     };
 
+    namespace detail {
     /// Whether all of `text` matches `pattern`: * stands for any characters, ? for one byte.
     inline bool globMatches(std::string_view pattern, std::string_view text) {
         size_t p = 0, t = 0;
@@ -70,6 +71,7 @@ namespace bcsv {
         }
         return pattern.find_first_not_of('*', p) == pattern.npos;
     }
+    } // namespace detail
 
     // ── Error Policy ────────────────────────────────────────────────
 
@@ -150,6 +152,12 @@ namespace bcsv {
 
         /// Runs EMIT: stores `value` in a cell of the output row.
         void emit(Row& row, uint16_t col, const SamplerValue& value, const SamplerBytecode& bc);
+
+        /// Runs CMP_UINT: compares two integers, int64 or uint64, by their values.
+        static SamplerValue compareIntegers(BinaryOp op, SamplerValue a, SamplerValue b);
+
+        /// Runs EXACT_INT: `a` op `b` as an uint64 or int64. Throws if that cannot hold the result.
+        static SamplerValue exactInteger(BinaryOp op, SamplerValue a, SamplerValue b, bool as_uint);
 
         /// Runs STR_xxx: whether string `a` contains, starts with, ends with or matches string `b`.
         SamplerValue matchStrings(SamplerOpcode op, SamplerValue a, SamplerValue b, const SamplerBytecode& bc) const;

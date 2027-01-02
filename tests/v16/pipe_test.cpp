@@ -143,9 +143,9 @@ protected:
         });
     }
 
-    std::string written(size_t rows, size_t textSize = 5) {
+    std::string written(size_t rows, size_t textSize = 5, size_t packetKB = 64) {
         std::ostringstream sink;
-        write(rows, textSize, [&](auto& writer, size_t level, FileFlags flags) { return writer.open(sink, level, 64, flags); });
+        write(rows, textSize, [&](auto& writer, size_t level, FileFlags flags) { return writer.open(sink, level, packetKB, flags); });
         return sink.str();
     }
 
@@ -196,7 +196,7 @@ TEST_P(PipeTest, EveryDamageIsJudgedLikeInAFile) {
 }
 
 TEST_P(PipeTest, RowsAndPacketsLargerThanTheBuffer) {
-    const std::string bytes = written(60, 60000);   // packets of 1.2 MB before compression
+    const std::string bytes = written(60, 65535, 1200);   // the longest text: a row does not fit the buffer of 64 KB
     EXPECT_EQ(fromPipe(bytes), fromFile(bytes));
     const std::string cut = bytes.substr(0, bytes.size() * 2 / 3);
     EXPECT_EQ(fromPipe(cut), fromFile(cut));

@@ -64,8 +64,7 @@ static bcsv::ConvertReport convert(Config& cfg) {
     if (output.isStdout()) cfg.options.overwrite = true;   // the temporary file exists
     const std::string& in = input.path();
     editMetadata(cfg, in);
-    // --in-place on a link rewrites the file that it points to
-    const fs::path target = cfg.in_place ? fs::canonical(in) : fs::path(output.path());
+    const fs::path target = cfg.in_place ? in : output.path();
     bcsv::ConvertReport report;
     const auto write = [&](const fs::path& out) {
         report = bcsv::convertFile(in, out, cfg.options);
@@ -95,6 +94,7 @@ static void printReport(const Config& cfg, const bcsv::ConvertReport& report) {
         os << "]\n}\n";
         return;
     }
+    if (output == "-") return;   // silent in a pipe
     os << cfg.input_file << " -> " << output << ": " << report.rows << " rows, "
               << (report.packets_copied ? "data copied" : "rows encoded again") << "\n";
     for (const std::string& change : report.changes) os << "  " << change << "\n";
@@ -162,10 +162,10 @@ int main(int argc, char* argv[]) {
     try {
         if (!cfg.in_place && cfg.output_file.empty())
             throw std::invalid_argument("give OUTPUT_FILE or --in-place");
-        bcsv_cli::addMetadata(cfg.header_additions, header_text, "--metadata", false);
-        bcsv_cli::addMetadata(cfg.header_additions, header_json, "--metadata-json", true);
-        bcsv_cli::addMetadata(cfg.footer_additions, footer_text, "--footer-metadata", false);
-        bcsv_cli::addMetadata(cfg.footer_additions, footer_json, "--footer-metadata-json", true);
+        bcsv_cli::addMetadata(cfg.header_additions, header_text, "--metadata", bcsv_cli::textValue);
+        bcsv_cli::addMetadata(cfg.header_additions, header_json, "--metadata-json", bcsv_cli::jsonValue);
+        bcsv_cli::addMetadata(cfg.footer_additions, footer_text, "--footer-metadata", bcsv_cli::textValue);
+        bcsv_cli::addMetadata(cfg.footer_additions, footer_json, "--footer-metadata-json", bcsv_cli::jsonValue);
     } catch (const std::invalid_argument& e) {
         std::cerr << "Error: " << e.what() << "\n";
         return 2;

@@ -16,6 +16,9 @@
 
 #include <cmath>
 #include <limits>
+#include <stdexcept>
+#include <string>
+#include <utility>
 
 namespace bcsv {
 
@@ -81,8 +84,73 @@ namespace bcsv {
             case SamplerOpcode::STR_CONTAINS:    return SamplerValue::makeBool(text.find(part) != text.npos);
             case SamplerOpcode::STR_STARTS_WITH: return SamplerValue::makeBool(text.starts_with(part));
             case SamplerOpcode::STR_ENDS_WITH:   return SamplerValue::makeBool(text.ends_with(part));
-            default:                             return SamplerValue::makeBool(globMatches(part, text));
+            default:                             return SamplerValue::makeBool(detail::globMatches(part, text));
         }
+    }
+
+    // ── Integers of 64 bits ─────────────────────────────────────────
+
+    inline SamplerValue SamplerVM::compareIntegers(BinaryOp op, SamplerValue a, SamplerValue b) {
+        const auto compare = [op](auto x, auto y) {
+            switch (op) {
+                case BinaryOp::EQ: return std::cmp_equal(x, y);
+                case BinaryOp::NE: return std::cmp_not_equal(x, y);
+                case BinaryOp::LT: return std::cmp_less(x, y);
+                case BinaryOp::LE: return std::cmp_less_equal(x, y);
+                case BinaryOp::GT: return std::cmp_greater(x, y);
+                default:           return std::cmp_greater_equal(x, y);
+            }
+        };
+        const bool a_is_uint = a.tag == SamplerValue::Tag::UINT, b_is_uint = b.tag == SamplerValue::Tag::UINT;
+        if (a_is_uint) return SamplerValue::makeBool(b_is_uint ? compare(a.u, b.u) : compare(a.u, b.i));
+        return SamplerValue::makeBool(b_is_uint ? compare(a.i, b.u) : compare(a.i, b.i));
+    }
+
+    inline SamplerValue SamplerVM::exactInteger(BinaryOp op, SamplerValue a, SamplerValue b, bool as_uint) {
+        struct Number {
+            bool     negative = false;
+            uint64_t size = 0;
+            explicit Number(SamplerValue v) : negative(v.tag != SamplerValue::Tag::UINT && v.i < 0), size(negative ? 0 - v.u : v.u) {}
+            std::string text() const { return (negative ? "-" : "") + std::to_string(size); }
+        };
+        const Number x(a), y(b);
+        Number result = x;
+        bool fits = true;
+        switch (op) {
+            case BinaryOp::ADD:
+            case BinaryOp::SUB:
+                if (x.negative == (y.negative != (op == BinaryOp::SUB))) {
+                    result.size += y.size;
+                    fits = result.size >= x.size;
+                } else if (x.size >= y.size) {
+                    result.size -= y.size;
+                } else {
+                    result.size = y.size - x.size;
+                    result.negative = !x.negative;
+                }
+                break;
+            case BinaryOp::MUL:
+                result.negative = x.negative != y.negative;
+                result.size *= y.size;
+                fits = x.size == 0 || result.size / x.size == y.size;
+                break;
+            default:
+                if (y.size == 0) throw std::runtime_error("integer division by zero");
+                if (op == BinaryOp::MOD) {
+                    result.size %= y.size;
+                } else {
+                    result.negative = x.negative != y.negative;
+                    result.size /= y.size;
+                }
+        }
+        constexpr uint64_t INT_MAX_SIZE = std::numeric_limits<int64_t>::max();
+        const uint64_t limit = as_uint ? (result.negative ? 0 : std::numeric_limits<uint64_t>::max()) : INT_MAX_SIZE + result.negative;
+        if (!fits || result.size > limit) {
+            static constexpr const char* SIGNS[] = {" + ", " - ", " * ", " / ", " % "};
+            throw std::runtime_error(x.text() + SIGNS[static_cast<size_t>(op)] + y.text() + " is out of the range of " + (as_uint ? "uint64" : "int64"));
+        }
+        const uint64_t bits = result.negative ? 0 - result.size : result.size;
+        return as_uint ? SamplerValue::makeUint(bits) : SamplerValue::makeInt(static_cast<int64_t>(bits));
     }
 
     // ── Unified dispatch loop ───────────────────────────────────────
@@ -139,6 +207,7 @@ namespace bcsv {
             &&L_CMP_LE_INT,     &&L_CMP_LE_FLOAT,
             &&L_CMP_GT_INT,     &&L_CMP_GT_FLOAT,
             &&L_CMP_GE_INT,     &&L_CMP_GE_FLOAT,
+            &&L_CMP_UINT,       &&L_EXACT_INT,
             &&L_POP,            &&L_BOOL_NOT,       &&L_BOOL_AND,
             &&L_BOOL_OR,
             &&L_JUMP_IF_FALSE,  &&L_JUMP_IF_TRUE,
@@ -326,6 +395,8 @@ namespace bcsv {
         L_CMP_GT_FLOAT: { auto b = pop(); auto& a = top(); a = SamplerValue::makeBool(a.f > b.f);  VM_DISPATCH(); }
         L_CMP_GE_INT:   { auto b = pop(); auto& a = top(); a = SamplerValue::makeBool(a.i >= b.i); VM_DISPATCH(); }
         L_CMP_GE_FLOAT: { auto b = pop(); auto& a = top(); a = SamplerValue::makeBool(a.f >= b.f); VM_DISPATCH(); }
+        L_CMP_UINT:  { auto b = pop(); top() = compareIntegers(static_cast<BinaryOp>(*ip++), top(), b); VM_DISPATCH(); }
+        L_EXACT_INT: { auto b = pop(); top() = exactInteger(static_cast<BinaryOp>(ip[0]), top(), b, ip[1] != 0); ip += 2; VM_DISPATCH(); }
 
         // ── Boolean / Control ───────────────────────────────────────
         L_POP:      pop(); VM_DISPATCH();
@@ -652,6 +723,17 @@ namespace bcsv {
             }
             case SamplerOpcode::BOOL_OR: {
                 auto b = pop(); top().b = top().b || b.b; break;
+            }
+            case SamplerOpcode::CMP_UINT: {
+                auto b = pop();
+                top() = compareIntegers(static_cast<BinaryOp>(*ip++), top(), b);
+                break;
+            }
+            case SamplerOpcode::EXACT_INT: {
+                auto b = pop();
+                top() = exactInteger(static_cast<BinaryOp>(ip[0]), top(), b, ip[1] != 0);
+                ip += 2;
+                break;
             }
             case SamplerOpcode::JUMP_IF_FALSE: {
                 int16_t offset = readI16(ip); ip += 2;

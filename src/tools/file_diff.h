@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -29,9 +30,9 @@ namespace bcsv_cli {
 
 /// The options of bcsvCompare --diff.
 struct DiffOptions {
-    bool        enabled = false, stats = false, overwrite = false;
+    bool        enabled = false, overwrite = false;
     std::string format = "unified", output = "-", color = "auto";
-    size_t      context = 3, window = 1024, max_hunks = 0;
+    size_t      context = 3, max_hunks = 0;
 };
 
 /// The columns to compare: pairs of the columns that both files have with the same name and type.
@@ -72,6 +73,29 @@ inline ColumnPairs matchColumns(const bcsv::Layout& base, const bcsv::Layout& ch
     return pairs;
 }
 
+/// Passes what differs, and the rows around it, to `writer`. @return whether anything differs
+/// @param rows  whether there are rows to compare from the positions of `a` and `b` on
+inline bool writeDifferences(const DiffOptions& cfg, const FileChanges& files, RowSource& a, RowSource& b, bool rows, DiffWriter& writer) {
+    size_t hunks = 0;
+    bool truncated = false;
+    writer.begin(files);
+    HunkBuilder builder(cfg.context, [&](const Hunk& hunk) {
+        truncated = cfg.max_hunks != 0 && hunks == cfg.max_hunks;
+        if (truncated) return;
+        ++hunks;
+        writer.hunk(hunk, a.packer());
+    });
+    builder.startAt(a.position(), b.position());
+    if (rows) {
+        RowDiff diff(a, b);
+        for (Change change; !truncated && diff.next(change, [&](const RowBytes& row) { builder.equal(row); });) builder.change(std::move(change));
+        builder.finish();
+    }
+    const bool different = hunks > 0 || files.any();
+    writer.end(!different, truncated);
+    return different;
+}
+
 /// Prints or writes the differences. @return whether there are any
 inline bool diffFiles(const DiffOptions& cfg, const std::string& path_a, const std::string& path_b,
                       const std::string& name_a, const std::string& name_b, const std::string& cols) {
@@ -81,7 +105,7 @@ inline bool diffFiles(const DiffOptions& cfg, const std::string& path_a, const s
     ColumnPairs columns;
     uint64_t first = 0;
     {
-        const bcsv::detail::StoredFile a(path_a), b(path_b);
+        const bcsv::detail::StoredFile a = openStored(path_a, name_a), b = openStored(path_b, name_b);
         columns = matchColumns(a.layout, b.layout, files);
         files.header = compareMetadata(a.header.metadata(), b.header.metadata());
         files.footer = compareMetadata(a.footer.metadata(), b.footer.metadata());
@@ -101,8 +125,7 @@ inline bool diffFiles(const DiffOptions& cfg, const std::string& path_a, const s
         if (columns.base.empty() && a.layout.columnCount() > 0) throw std::runtime_error("The files have no column in common");
         if (columns.same_layout) first = rowsInEqualPackets(path_a, path_b);
     }
-    const bool patch = cfg.format == "patch";
-    if (patch && !columns.same_layout) throw std::runtime_error("The columns differ; a patch can only change rows and metadata");
+    if (cfg.format == "patch" && !columns.same_layout) throw std::runtime_error("The columns differ; a patch can only change rows and metadata");
     const uint64_t skipped = first;
     first -= std::min<uint64_t>(first, cfg.context);   // these are shown
     RowSource a(path_a, columns.base, first), b(path_b, columns.changed, first);
@@ -111,57 +134,31 @@ inline bool diffFiles(const DiffOptions& cfg, const std::string& path_a, const s
     files.rows_base = a.reader().rowCount();
     files.rows_changed = b.reader().rowCount();
 
-    std::ofstream file;
-    if (!patch && cfg.output != "-") {
-        file.open(cfg.output, std::ios::binary);
-        if (!file) throw std::runtime_error("Cannot write " + cfg.output);
-    }
-    std::ostream& os = file.is_open() ? file : std::cout;
-    const bool color = cfg.color == "always" ||
-        (cfg.color == "auto" && !file.is_open() && !hasEnvironment("NO_COLOR") && (isTerminal(STDOUT_FD) || hasEnvironment("GIT_PAGER_IN_USE")));
-    UnifiedPrinter unified(os, color);
-    JsonPrinter json(os);
-    PatchWriter writer(a.packer().layout());
-
-    // The names come first, but only if there is a difference.
-    bool begun = false;
-    const auto begin = [&] {
-        if (std::exchange(begun, true)) return;
-        if (patch)                        writer.open(cfg.output, files);
-        else if (cfg.format == "json")    json.begin(files, "bcsvCompare");
-        else                              unified.begin(files);
-    };
-    if (files.any() || cfg.format != "unified") begin();
-
-    size_t hunks = 0;
-    bool truncated = false;
-    HunkBuilder builder(cfg.context, [&](const Hunk& hunk) {
-        if (cfg.max_hunks != 0 && hunks == cfg.max_hunks) {
-            truncated = true;
-            return;
+    bool different = false;
+    const auto writeTo = [&](const std::string& path) {
+        std::ofstream file;
+        if (path != "-" && cfg.format != "patch") {
+            file.open(path, std::ios::binary);
+            if (!file) throw std::runtime_error("Cannot write " + path);
         }
-        ++hunks;
-        begin();
-        if (patch)                        writer.hunk(hunk, a.packer());
-        else if (cfg.format == "json")    json.hunk(hunk, a.packer(), {});
-        else                              unified.hunk(hunk, a.packer(), cols.empty() ? std::vector<size_t>() : IndexRangeSet{}.toIndices(columns.base.size()));
-    });
-    builder.startAt(first, first);
-    if (skipped < files.rows_base || skipped < files.rows_changed) {
-        RowDiff diff(a, b, std::max<size_t>(cfg.window, 1));
-        for (Change change; !truncated && diff.next(change, [&](const RowBytes& row) { builder.equal(row); });) builder.change(std::move(change));
-        builder.finish();
-    }
-    const bool equal = hunks == 0 && !files.any();
-    if (patch)                     writer.close();
-    else if (cfg.format == "json") json.end(equal, truncated);
-    else if (truncated)            os << "(more differences; --max-hunks " << cfg.max_hunks << ")\n";
-    if (!os.flush()) throw std::runtime_error("Cannot write the output");
-    if (cfg.stats) {
-        std::cerr << "rows_base=" << files.rows_base << "\nrows_new=" << files.rows_changed << "\nrows_in_equal_packets=" << skipped
-                  << "\nrows_read=" << (a.position() - first) + (b.position() - first) << "\nhunks=" << hunks << "\n";
-    }
-    return !equal;
+        std::ostream& os = file.is_open() ? file : std::cout;
+        const bool color = cfg.color == "always" ||
+            (cfg.color == "auto" && path == "-" && !hasEnvironment("NO_COLOR") && (isTerminal(STDOUT_FD) || hasEnvironment("GIT_PAGER_IN_USE")));
+        std::unique_ptr<DiffWriter> writer;
+        if (cfg.format == "patch")     writer = std::make_unique<PatchWriter>(a.packer().layout(), path);
+        else if (cfg.format == "json") writer = std::make_unique<JsonPrinter>(os, "bcsvCompare");
+        else                           writer = std::make_unique<UnifiedPrinter>(os, color, !cols.empty());
+        try {
+            different = writeDifferences(cfg, files, a, b, skipped < std::max(files.rows_base, files.rows_changed), *writer);
+        } catch (...) {
+            if (path == "-") cutStdout();   // no patch that looks complete
+            throw;
+        }
+        if (!os.flush()) throw std::runtime_error("cannot write the output");
+    };
+    if (cfg.output == "-") writeTo("-");
+    else writeViaTemp(cfg.output, [&](const std::filesystem::path& path) { writeTo(path.string()); });
+    return different;
 }
 
 } // namespace bcsv_cli

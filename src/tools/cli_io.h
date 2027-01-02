@@ -11,17 +11,22 @@
 
 /**
  * @file cli_io.h
- * @brief "-" for standard input and output, and pipes with a name such as those of bash's <(command).
+ * @brief "-" for standard input and output, pipes with a name such as those of bash's <(command), and files that are replaced.
  *
- *   - PipeInput  — for tools that read from front to back: rows arrive while the other program still writes
- *   - FileInput  — for tools that need a file, to seek or to read twice: a pipe is copied to a temporary file
- *   - openOutput() — for tools that write from front to back, to a file or to standard output
- *   - FileOutput — for the others
+ *   - RowInput       — for tools that read from front to back: rows arrive while the other program still writes
+ *   - FileInput      — for tools that need a file, to seek or to read twice: a pipe is copied to a temporary file
+ *   - openOutput()   — for tools that write from front to back, to a file or to standard output
+ *   - FileOutput     — for the others
+ *   - writeViaTemp() — writes beside the target, then renames
+ *   - EditLock       — for a file that is read and then changed
  */
 
+#include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -35,12 +40,17 @@
 #include <streambuf>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
+#include <fcntl.h>
 #ifdef _WIN32
-#  include <fcntl.h>
 #  include <io.h>
+#  include <share.h>
 #else
+#  include <poll.h>
+#  include <sys/file.h>
+#  include <sys/stat.h>
 #  include <unistd.h>
 #endif
 
@@ -76,33 +86,80 @@ inline bool isPipe(const std::string& path) {
            type == std::filesystem::file_type::socket;
 }
 
-/// Standard input as bytes, in the pieces in which they arrive. (std::cin waits for full buffers, or reads single bytes.)
-class StdinBuffer : public std::streambuf {
-public:
-    StdinBuffer() {
 #ifdef _WIN32
-        _setmode(STDIN_FD, _O_BINARY);
+extern "C" __declspec(dllimport) int __stdcall PeekNamedPipe(void*, void*, unsigned long, unsigned long*, unsigned long*, unsigned long*);
+#endif
+
+/// Standard input ("-") or a pipe with a name as bytes, in the pieces in which they arrive. (std::cin waits for full
+/// buffers, or reads single bytes.)
+class PipeBuffer : public std::streambuf {
+public:
+    explicit PipeBuffer(const std::string& path) {
+#ifdef _WIN32
+        if (path != "-" && _sopen_s(&fd_, path.c_str(), _O_RDONLY, _SH_DENYNO, 0) != 0) fd_ = -1;
+        if (fd_ >= 0) _setmode(fd_, _O_BINARY);
+#else
+        if (path != "-") fd_ = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+#endif
+        if (fd_ < 0) throw std::runtime_error("Cannot open " + path);
+    }
+    ~PipeBuffer() override {
+#ifdef _WIN32
+        if (fd_ != STDIN_FD) _close(fd_);
+#else
+        if (fd_ != STDIN_FD) ::close(fd_);
 #endif
     }
+    PipeBuffer(const PipeBuffer&) = delete;
+    PipeBuffer& operator=(const PipeBuffer&) = delete;
+
+    /// Ends the data here. Another thread that waits for more, such as that of a codec that reads ahead, goes on.
+    void stop() { stopped_ = true; }
 
 protected:
     int_type underflow() override {
+        while (!stopped_ && !ready()) {}
+        if (stopped_) return traits_type::eof();
 #ifdef _WIN32
-        const int size = _read(STDIN_FD, bytes_.data(), static_cast<unsigned>(bytes_.size()));
+        const int size = _read(fd_, bytes_.data(), static_cast<unsigned>(bytes_.size()));
 #else
         ssize_t size;
-        do size = read(STDIN_FD, bytes_.data(), bytes_.size());
+        do size = ::read(fd_, bytes_.data(), bytes_.size());
         while (size < 0 && errno == EINTR);
 #endif
-        if (size < 0) throw std::runtime_error("Cannot read standard input");
+        if (size < 0) throw std::runtime_error("Cannot read from the pipe");
         if (size == 0) return traits_type::eof();
         setg(bytes_.data(), bytes_.data(), bytes_.data() + size);
         return traits_type::to_int_type(bytes_[0]);
     }
 
 private:
+    /// Whether a read does not wait: there is data, or the end. Waits for that itself, but only for a moment.
+    bool ready() {
+#ifdef _WIN32
+        unsigned long available = 0;
+        void* const pipe = reinterpret_cast<void*>(_get_osfhandle(fd_));
+        if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr) || available > 0) return true;   // or it is a file
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        return false;
+#else
+        pollfd request{fd_, POLLIN, 0};
+        return ::poll(&request, 1, 100) != 0;
+#endif
+    }
+
+    int               fd_ = STDIN_FD;
+    std::atomic<bool> stopped_{false};
     std::vector<char> bytes_ = std::vector<char>(64 * 1024);
 };
+
+/// Copies all bytes. Throws if one of the two sides fails: ostream << streambuf does not tell.
+inline void copyAll(std::streambuf& from, std::ostream& to) {
+    std::vector<char> block(256 * 1024);
+    while (const auto size = from.sgetn(block.data(), static_cast<std::streamsize>(block.size())))
+        if (!to.write(block.data(), size)) break;
+    if (!to.flush()) throw std::runtime_error("disk full, or the output was closed");
+}
 
 /// Sends on what is in the buffer of standard output, five times per second: a tool that waits for more from a pipe
 /// would keep the last rows, and sending each row by itself is slow.
@@ -130,21 +187,86 @@ private:
     std::thread             thread_;
 };
 
-/// Opens a Reader for a file or a pipe. Must live longer than the reader is open.
-class PipeInput {
+/// Sends on what is left for standard output. Throws if anything that was written there got lost.
+inline void flushStdout() {
+    if (!std::cout.flush() || std::ferror(stdout)) throw std::runtime_error("I/O failure: cannot write to standard output");
+}
+
+/// For BCSV data after an error: what the writer still writes, at least a footer, goes nowhere. So the next program in the
+/// pipe sees an interrupted file, and not a complete one.
+inline void cutStdout() {
+#ifdef _WIN32
+    std::FILE* ignored = nullptr;
+    freopen_s(&ignored, "NUL", "wb", stdout);
+#else
+    if (!std::freopen("/dev/null", "wb", stdout)) {}
+#endif
+}
+
+/// A Reader for a file or a pipe.
+class RowInput {
 public:
-    bool open(bcsv::Reader<bcsv::Layout>& reader, const std::string& path) {
-        if (!isPipe(path)) return reader.open(path);
+    bcsv::Reader<bcsv::Layout>& reader() { return reader_; }
+    bool open(const std::string& path) {
+        if (!isPipe(path)) return reader_.open(path);
         flush_.emplace();
-        if (path == "-") stream_ = std::make_unique<std::istream>(&stdin_.emplace());
-        else             stream_ = std::make_unique<std::ifstream>(path, std::ios::binary);
-        return reader.open(*stream_);
+        stream_.rdbuf(&buffer_.emplace(path));
+        return reader_.open(stream_);
+    }
+    ~RowInput() {
+        if (buffer_) buffer_->stop();   // the reader does not wait for the next packet
     }
 
 private:
-    std::optional<StdinBuffer>    stdin_;
-    std::unique_ptr<std::istream> stream_;
-    std::optional<RegularFlush>   flush_;
+    std::optional<PipeBuffer>   buffer_;
+    std::istream                stream_{nullptr};
+    std::optional<RegularFlush> flush_;
+    bcsv::Reader<bcsv::Layout>  reader_;
+};
+
+/// A temporary file beside `target`, with its permissions. It is removed also if a signal ends the program: Ctrl-C, or
+/// the end of `| head`.
+class TemporaryFile : public bcsv::detail::TemporaryFile {
+public:
+    explicit TemporaryFile(const std::filesystem::path& target) : bcsv::detail::TemporaryFile(target), name_(path.string()) {
+#ifndef _WIN32   // does not remove open files
+        [[maybe_unused]] static const bool installed = [] {
+            for (const int signal : {SIGINT, SIGTERM, SIGHUP, SIGPIPE})
+                if (std::signal(signal, removeAll) == SIG_IGN) std::signal(signal, SIG_IGN);   // nohup
+            return true;
+        }();
+        for (auto& slot : names_) {
+            const char* none = nullptr;
+            if (!slot.compare_exchange_strong(none, name_.c_str())) continue;
+            slot_ = &slot;
+            break;
+        }
+#endif
+    }
+    ~TemporaryFile() {
+        if (slot_) *slot_ = nullptr;
+    }
+
+private:
+#ifndef _WIN32
+    static void removeAll(int signal) {
+        for (const auto& slot : names_)
+            if (const char* name = slot) ::unlink(name);
+        std::signal(signal, SIG_DFL);
+        ::raise(signal);
+    }
+#endif
+    static inline std::array<std::atomic<const char*>, 8> names_{};
+    std::atomic<const char*>* slot_ = nullptr;
+    std::string               name_;
+};
+
+/// A temporary file for the content of a pipe. Only its owner can read it, as others may use the directory, too.
+struct PipeCopy : TemporaryFile {
+    PipeCopy() : TemporaryFile(std::filesystem::temp_directory_path() / "bcsv-pipe") {
+        using std::filesystem::perms;
+        std::filesystem::permissions(path, perms::owner_read | perms::owner_write);
+    }
 };
 
 /// A file with the content of `path`: the file itself, or a temporary copy of what a pipe delivers.
@@ -152,25 +274,20 @@ class FileInput {
 public:
     explicit FileInput(const std::string& path) : path_(path) {
         if (!isPipe(path)) return;
-        copy_.emplace(std::filesystem::temp_directory_path() / "bcsv-pipe");
-        path_ = copy_->path.string();
-        using std::filesystem::perms;
-        std::filesystem::permissions(path_, perms::owner_read | perms::owner_write);   // others may use the directory, too
+        path_ = copy_.emplace().path.string();
+        PipeBuffer pipe(path);
         std::ofstream out(path_, std::ios::binary);
-        if (path == "-") {
-            StdinBuffer input;
-            out << &input;
-        } else {
-            out << std::ifstream(path, std::ios::binary).rdbuf();
+        try {
+            copyAll(pipe, out);
+        } catch (const std::exception& e) {
+            throw std::runtime_error("Cannot copy the input to " + path_ + ": " + e.what());
         }
-        out.clear(out.rdstate() & ~std::ios::failbit);   // set if the pipe was empty
-        if (!out.flush()) throw std::runtime_error("Cannot copy the input to " + path_ + " (disk full?)");
     }
     const std::string& path() const { return path_; }
 
 private:
-    std::string path_;
-    std::optional<bcsv::detail::TemporaryFile> copy_;
+    std::string             path_;
+    std::optional<PipeCopy> copy_;
 };
 
 /// Standard output for BCSV data.
@@ -196,21 +313,97 @@ public:
     explicit FileOutput(const std::string& path) : path_(path) {
         if (path != "-") return;
         stdout_ = &stdoutForData();
-        file_.emplace(std::filesystem::temp_directory_path() / "bcsv-pipe");
-        path_ = file_->path.string();
+        path_ = file_.emplace().path.string();
     }
     const std::string& path() const { return path_; }
     bool isStdout() const { return stdout_ != nullptr; }
     void deliver() {
-        if (stdout_ && !(*stdout_ << std::ifstream(path_, std::ios::binary).rdbuf()).flush()) {
-            throw std::runtime_error("Cannot write to standard output");
-        }
+        if (!stdout_) return;
+        std::filebuf file;
+        if (!file.open(path_, std::ios::in | std::ios::binary)) throw std::runtime_error("Cannot open " + path_);
+        copyAll(file, *stdout_);
     }
 
 private:
-    std::string   path_;
-    std::ostream* stdout_ = nullptr;
-    std::optional<bcsv::detail::TemporaryFile> file_;
+    std::string             path_;
+    std::ostream*           stdout_ = nullptr;
+    std::optional<PipeCopy> file_;
 };
+
+/// Throws if `output` is one of the files that are read, or if it exists and is not to be replaced.
+inline void checkOutput(const std::string& output, const std::vector<std::string>& inputs, bool overwrite) {
+    std::error_code ec;
+    if (output.empty() || output == "-" || !std::filesystem::exists(output, ec)) return;
+    for (const std::string& input : inputs)
+        if (std::filesystem::equivalent(input, output, ec)) throw std::invalid_argument("the output " + output + " is an input file");
+    if (!std::filesystem::is_regular_file(output, ec)) throw std::invalid_argument("the output " + output + " is not a file; for a pipe use -");
+    if (!overwrite) throw std::invalid_argument(output + " exists; use --overwrite to replace it");
+}
+
+// ── Files that are changed ──────────────────────────────────────────
+
+/// Throws if a program has the file open to write to it. If such a file were replaced, a recording would go on in one that
+/// has no name any more. Only Linux can tell. Windows does not replace an open file.
+inline void requireNoWriter([[maybe_unused]] const std::filesystem::path& path) {
+#ifdef F_SETLEASE
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    ::fcntl(fd, F_SETSIG, SIGURG);   // if a program opens the file just now: the default signal would end this one
+    const bool written = ::fcntl(fd, F_SETLEASE, F_RDLCK) != 0 && errno == EAGAIN;
+    ::close(fd);
+    if (written) throw std::runtime_error("another program is writing to this file");
+#endif
+}
+
+/// Held while a file is read and then changed, so that two changes at the same time come one after the other (not on Windows).
+class EditLock {
+public:
+    explicit EditLock([[maybe_unused]] const std::string& path) {
+#ifndef _WIN32
+        struct stat locked, named;
+        do {   // again if the file was replaced while this waited
+            close();
+            fd_ = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+            while (fd_ >= 0 && ::flock(fd_, LOCK_EX) != 0 && errno == EINTR) {}
+        } while (fd_ >= 0 && ::fstat(fd_, &locked) == 0 && ::stat(path.c_str(), &named) == 0 &&
+                 (locked.st_ino != named.st_ino || locked.st_dev != named.st_dev));
+#endif
+    }
+    ~EditLock() { close(); }
+    EditLock(const EditLock&) = delete;
+    EditLock& operator=(const EditLock&) = delete;
+
+private:
+    void close() {
+#ifndef _WIN32
+        if (fd_ >= 0) ::close(fd_);
+#endif
+        fd_ = -1;
+    }
+    int fd_ = -1;
+};
+
+/// Lets write(temp_path) create a file beside `target`, or beside the file that `target` is a link to, and then renames it.
+/// If write() throws or returns false, `target` stays as it was. The new file has the permissions and the owner of the old one.
+template<typename Write>
+void writeViaTemp(const std::filesystem::path& target, Write&& write) {
+    namespace fs = std::filesystem;
+    const bool exists = fs::exists(target);
+    const fs::path path = exists ? fs::canonical(target) : target;
+    if (exists) requireNoWriter(path);
+    const TemporaryFile temporary(path);
+    if constexpr (std::is_void_v<decltype(write(temporary.path))>) write(temporary.path);
+    else if (!write(temporary.path)) return;
+    if (exists) {
+        requireNoWriter(path);
+#ifndef _WIN32
+        struct stat old;
+        if (::stat(path.c_str(), &old) == 0 && ::chown(temporary.path.c_str(), old.st_uid, old.st_gid) != 0 &&
+            ::chown(temporary.path.c_str(), static_cast<uid_t>(-1), old.st_gid) != 0) {}   // as far as the user may
+#endif
+        fs::permissions(temporary.path, fs::status(path).permissions());
+    }
+    fs::rename(temporary.path, path);
+}
 
 } // namespace bcsv_cli

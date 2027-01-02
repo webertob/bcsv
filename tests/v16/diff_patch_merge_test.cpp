@@ -117,23 +117,26 @@ TEST_F(DiffPatchMerge, ChangesLeadFromOneFileToTheOther) {
         const size_t values = round % 2 ? 3 : 100000;   // many equal rows, or none
         const Rows before = randomRows(random(60), values), after = edited(before, random(6), values);
         const std::string a = write("a", {before, {}, {}}), b = write("b", {after, {}, {}});
-        for (const size_t window : {size_t{1}, size_t{2}, size_t{7}, size_t{1024}}) {
+        for (const size_t memory : {size_t{1}, size_t{700}, size_t{4000}, RowDiff::MEMORY}) {
             RowSource base(a), changed(b);
-            RowDiff diff(base, changed, window);
+            RowDiff diff(base, changed, memory);
             Rows result;
             const auto add = [&](const RowBytes& row) { result.emplace_back(base.packer().unpack(row).get<double>(0), ""); };
             uint64_t base_row = 0, new_row = 0;
+            bool separated = true;   // from the change before by equal rows
             Change change;
-            while (diff.next(change, [&](const RowBytes& row) { add(row); ++base_row; ++new_row; })) {
+            while (diff.next(change, [&](const RowBytes& row) { add(row); ++base_row; ++new_row; separated = true; })) {
                 ASSERT_EQ(change.base_row, base_row);
                 ASSERT_EQ(change.new_row, new_row);
-                ASSERT_LE(change.removed.size(), window);
+                ASSERT_GT(change.removed.size() + change.added.size(), 0u);
+                ASSERT_TRUE(separated) << "round " << round << ", memory " << memory;
+                separated = change.goes_on || change.open;
                 for (size_t i = 0; i < change.removed.size(); ++i) ASSERT_EQ(base.packer().unpack(change.removed[i]).get<double>(0), before[base_row + i].first);
                 for (const RowBytes& row : change.added) add(row);
                 base_row += change.removed.size();
                 new_row += change.added.size();
             }
-            ASSERT_EQ(result, after) << "round " << round << ", window " << window;
+            ASSERT_EQ(result, after) << "round " << round << ", memory " << memory;
             ASSERT_EQ(base_row, before.size());
         }
     }
@@ -148,16 +151,38 @@ TEST_F(DiffPatchMerge, SmallEditsGiveSmallChanges) {
     after.insert(after.begin() + 200, 40, {7777, ""});      // 40 inserted, and one added at the end
     after.emplace_back(300, "");
     RowSource base(write("a", {before, {}, {}})), changed(write("b", {after, {}, {}}));
-    RowDiff diff(base, changed, 1024);
+    RowDiff diff(base, changed);
     std::vector<std::pair<size_t, size_t>> sizes;
     for (Change change; diff.next(change, [](const RowBytes&) {});) sizes.emplace_back(change.removed.size(), change.added.size());
     EXPECT_EQ(sizes, (std::vector<std::pair<size_t, size_t>>{{1, 1}, {30, 0}, {0, 40}, {0, 1}}));
 }
 
+TEST_F(DiffPatchMerge, ManyRowsInsertedOrDeletedAreOneChange) {
+    Rows before = randomRows(9000, 1000000);
+    for (const size_t values : {size_t{1000000}, size_t{20}}) {   // also if the rows repeat
+        if (values == 20) before = randomRows(9000, values);
+        Rows after = before;
+        after[8000].first = -1;
+        after.erase(after.begin() + 3000, after.begin() + 6000);
+        const Rows more = randomRows(2500, values);
+        after.insert(after.begin() + 1000, more.begin(), more.end());
+        RowSource base(write("a", {before, {}, {}})), changed(write("b", {after, {}, {}}));
+        RowDiff diff(base, changed);
+        size_t removed = 0, added = 0;
+        for (Change change; diff.next(change, [](const RowBytes&) {});) {
+            EXPECT_FALSE(change.open);
+            removed += change.removed.size();
+            added += change.added.size();
+        }
+        EXPECT_EQ(added - removed, size_t{0} - 500);
+        EXPECT_LE(added, 2501u) << values;   // not more than were made
+    }
+}
+
 TEST_F(DiffPatchMerge, ALongerMatchIsPreferredToANearOne) {
     RowSource base(write("a", {{{1, ""}, {2, ""}, {3, ""}, {4, ""}}, {}, {}}));
     RowSource changed(write("b", {{{1, ""}, {3, ""}, {3, ""}, {4, ""}}, {}, {}}));
-    RowDiff diff(base, changed, 1024);
+    RowDiff diff(base, changed);
     Change change;
     ASSERT_TRUE(diff.next(change, [](const RowBytes&) {}));
     EXPECT_EQ(change.removed.size(), 1u);   // 2 -> 3, and not: 2 removed, 3 added
@@ -226,7 +251,7 @@ TEST_F(DiffPatchMerge, PatchesGoForwardsAndBackwards) {
             applyPatch(reader, reverse ? b : a, path("out"), false);
             const Content result = read(path("out")), &expected = reverse ? before : after;
             ASSERT_EQ(result.rows, expected.rows) << "round " << round << ", reverse " << reverse;
-            ASSERT_TRUE(sameMetadata(result.header, expected.header) && sameMetadata(result.footer, expected.footer));
+            ASSERT_TRUE(compareMetadata(result.header, expected.header).empty() && compareMetadata(result.footer, expected.footer).empty());
         }
     }
 }
@@ -289,7 +314,7 @@ protected:
         merge.theirs = write("theirs", theirs, 7);
         merge.prefer = prefer;
         std::filesystem::remove(path("merged"));
-        mergeFiles(merge, path("merged"), 1024);
+        mergeFiles(merge, path("merged"));
         EXPECT_EQ(std::filesystem::exists(path("merged")), merge.conflicts.empty() || prefer != Prefer::FAIL);
         return merge;
     }
@@ -385,11 +410,79 @@ TEST_F(MergeTest, WhatIsAConflict) {
     merge({base, {}, {}}, several, with(1, 4, {}), Prefer::OURS);
     EXPECT_EQ(read(path("merged")).rows, several.rows);
 
+    // If both only changed rows, each row is a question of its own.
+    Content two = with(2, 2, {{8, ""}, {7, ""}});
+    EXPECT_EQ(conflicts(with(2, 1, {{9, ""}}), two), 1u);
+    merge({base, {}, {}}, with(2, 1, {{9, ""}}), two, Prefer::OURS);
+    EXPECT_EQ(read(path("merged")).rows, with(2, 2, {{9, ""}, {7, ""}}).rows);
+
     const Content ours = with(2, 1, {{9, ""}}), theirs = with(2, 1, {{8, ""}});
     merge({base, {}, {}}, ours, theirs, Prefer::OURS);
     EXPECT_EQ(read(path("merged")).rows, ours.rows);
     merge({base, {}, {}}, ours, theirs, Prefer::THEIRS);
     EXPECT_EQ(read(path("merged")).rows, theirs.rows);
+}
+
+TEST_F(MergeTest, ManyRowsInsertedOrDeleted) {
+    for (const size_t values : {size_t{1000000}, size_t{20}}) {
+        const Rows base = randomRows(9000, values), more = randomRows(3000, values);
+        Rows ours = base, theirs = base;
+        ours.erase(ours.begin(), ours.begin() + 2048);              // both sides are out of step by more than a few rows
+        ours.insert(ours.begin() + 1000, more.begin(), more.end());
+        theirs[6000].first = -1;
+        theirs.erase(theirs.end() - 1500, theirs.end());
+        Rows expected = ours;
+        expected[6000 - 2048 + 3000].first = -1;
+        expected.erase(expected.end() - 1500, expected.end());
+        for (const bool exchanged : {false, true}) {
+            const Merge result = exchanged ? merge({base, {}, {}}, {theirs, {}, {}}, {ours, {}, {}}) : merge({base, {}, {}}, {ours, {}, {}}, {theirs, {}, {}});
+            ASSERT_TRUE(result.conflicts.empty()) << values;
+            ASSERT_EQ(read(path("merged")).rows, expected) << values;
+        }
+    }
+    // Both added more rows at the end than are read at a time: one conflict.
+    Rows base{{1, ""}}, ours = base, theirs = base;
+    for (int i = 0; i < 3000; ++i) ours.emplace_back(10000 + i, ""), theirs.emplace_back(20000 + i, "");
+    EXPECT_EQ(merge({base, {}, {}}, {ours, {}, {}}, {theirs, {}, {}}).conflicts.size(), 1u);
+    merge({base, {}, {}}, {ours, {}, {}}, {theirs, {}, {}}, Prefer::THEIRS);
+    EXPECT_EQ(read(path("merged")).rows, theirs);
+}
+
+TEST_F(MergeTest, FilesWithNothingInCommonAreRefused) {
+    const auto rowsFrom = [](int first) {
+        Rows rows;
+        for (int i = 0; i < 2000; ++i) rows.emplace_back(first + i, "");
+        return rows;
+    };
+    Merge merge;
+    merge.base = write("base", {rowsFrom(0), {}, {}});
+    merge.ours = write("ours", {rowsFrom(10000), {}, {}});
+    Rows theirs = rowsFrom(0);
+    theirs[1500].first = -1;
+    merge.theirs = write("theirs", {theirs, {}, {}});
+    constexpr size_t LITTLE = 50000;   // for some hundred rows
+    EXPECT_THROW(mergeRows(merge, [](const RowBytes&) {}, LITTLE), std::runtime_error);
+    merge.theirs = merge.base;         // no changes there: nothing can go wrong
+    size_t rows = 0;
+    mergeRows(merge, [&rows](const RowBytes&) { ++rows; }, LITTLE);
+    EXPECT_EQ(rows, 2000u);
+}
+
+TEST_F(MergeTest, ForGitOursIsKeptAtTheConflicts) {
+    const Content base{{{0, ""}, {1, ""}, {2, ""}, {3, ""}}, {}, {}};
+    Content ours = base, theirs = base;
+    ours.rows[1].first = 7;
+    theirs.rows[1].first = 8;
+    theirs.rows[3].first = 9;
+    Merge merge;
+    merge.base = write("base", base);
+    merge.ours = write("ours", ours);
+    merge.theirs = write("theirs", theirs);
+    merge.keep_ours = true;
+    mergeFiles(merge, merge.ours);
+    EXPECT_EQ(merge.conflicts.size(), 1u);
+    EXPECT_FALSE(merge.decided());
+    EXPECT_EQ(read(merge.ours).rows, (Rows{{0, ""}, {7, ""}, {2, ""}, {9, ""}}));
 }
 
 TEST_F(MergeTest, MetadataKeyByKey) {
@@ -434,7 +527,7 @@ TEST_F(MergeTest, NothingToDoLeavesOursAlone) {
     result.ours = write("ours", ours, 3);   // packets that a rewrite would not make
     result.theirs = write("theirs", base);
     const std::string before = bytes(result.ours);
-    mergeFiles(result, result.ours, 1024);
+    mergeFiles(result, result.ours);
     EXPECT_TRUE(result.conflicts.empty());
     EXPECT_EQ(bytes(result.ours), before);
 }

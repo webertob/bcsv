@@ -64,6 +64,8 @@ namespace bcsv {
         CMP_LE_INT,  CMP_LE_FLOAT,
         CMP_GT_INT,  CMP_GT_FLOAT,
         CMP_GE_INT,  CMP_GE_FLOAT,
+        CMP_UINT,        // integers of which one can be larger than INT64_MAX (u8 BinaryOp)
+        EXACT_INT,       // arithmetic of integers, with an error if the result does not fit (u8 BinaryOp, u8: as UINT)
 
         // Boolean / Control
         POP,
@@ -118,6 +120,8 @@ namespace bcsv {
         if (op <= Op::LAST_LOAD) return {4, 0, +1};   // row offset i16 + column u16
         switch (op) {
             case Op::CONST_BOOL:    return {1, 0, +1};
+            case Op::CMP_UINT:      return {1, 2, -1};
+            case Op::EXACT_INT:     return {2, 2, -1};
             case Op::CONST_INT:
             case Op::CONST_UINT:
             case Op::CONST_FLOAT:   return {8, 0, +1};
@@ -206,8 +210,9 @@ namespace bcsv {
     template<typename LayoutType>
     class BytecodeCompiler {
     public:
-        explicit BytecodeCompiler(const LayoutType& layout)
-            : layout_(layout) {}
+        /// @param exact  integers do not wrap around: a result that does not fit its type is an error at run time
+        explicit BytecodeCompiler(const LayoutType& layout, bool exact = false)
+            : layout_(layout), exact_(exact) {}
 
         /// Compile a conditional expression AST → bytecode ending with HALT_COND
         SamplerBytecode compileConditional(const AstNode& root) {
@@ -311,6 +316,14 @@ namespace bcsv {
                         break;
                     }
 
+                    case SamplerOpcode::CMP_UINT:
+                    case SamplerOpcode::EXACT_INT: {
+                        static constexpr const char* SIGNS[] = {"+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">="};
+                        out << " " << SIGNS[bc.code[ip]];
+                        ip += samplerOpcodeInfo(op).operand_bytes;
+                        break;
+                    }
+
                     default:
                         break;
                 }
@@ -321,6 +334,7 @@ namespace bcsv {
 
     private:
         const LayoutType& layout_;
+        const bool        exact_;
         SamplerBytecode   bc_;
 
         /// An expression that needs more than SAMPLER_MAX_STACK stays unverified:
@@ -446,8 +460,7 @@ namespace bcsv {
                     emit(SamplerOpcode::CONST_INT);
                     emitI64(val);
                 } else if constexpr (std::is_same_v<V, uint64_t>) {
-                    // Store as int64 (per promotion rules)
-                    emit(SamplerOpcode::CONST_INT);
+                    emit(SamplerOpcode::CONST_UINT);
                     emitI64(static_cast<int64_t>(val));
                 } else if constexpr (std::is_same_v<V, double>) {
                     emit(SamplerOpcode::CONST_FLOAT);
@@ -502,6 +515,19 @@ namespace bcsv {
                 eff = node.resolved_type;
             }
 
+            const bool integers = eff == ExprType::INT || eff == ExprType::UINT;
+            const bool exact = exact_ && integers && isArithmeticOp(bn.op);
+            if (exact || (integers && isComparisonOp(bn.op) && (isWide(*bn.left) || isWide(*bn.right)))) {
+                for (const AstNode* side : {bn.left.get(), bn.right.get()}) {
+                    compileNode(*side);
+                    if (!isWide(*side)) emitPromotion(side->resolved_type, ExprType::INT);
+                }
+                emit(exact ? SamplerOpcode::EXACT_INT : SamplerOpcode::CMP_UINT);
+                emitU8(static_cast<uint8_t>(bn.op));
+                if (exact) emitU8(eff == ExprType::UINT);
+                return;
+            }
+
             // Compile left, then promote left while it's TOS
             compileNode(*bn.left);
             if (isArithmeticOp(bn.op) || isComparisonOp(bn.op) || isBitwiseOp(bn.op)) {
@@ -517,9 +543,26 @@ namespace bcsv {
             emitBinaryOp(bn.op, eff);
         }
 
-        void compileUnary(const AstNode& /*node*/, const UnaryNode& un) {
-            compileNode(*un.operand);
+        /// Whether a value can be larger than INT64_MAX. Without exact integers a computed one counts as
+        /// signed, as the difference of two UINT can be negative.
+        bool isWide(const AstNode& node) const {
+            if (node.resolved_type != ExprType::UINT) return false;
+            return exact_ || node.is_literal() ||
+                   (node.is_cell_ref() && layout_.columnType(node.as_cell_ref().col_index) == ColumnType::UINT64);
+        }
+
+        void compileUnary(const AstNode& node, const UnaryNode& un) {
             ExprType ot = un.operand->resolved_type;
+            if (exact_ && un.op == UnaryOp::NEG && ot != ExprType::FLOAT) {   // 0 - x
+                emit(SamplerOpcode::CONST_INT);
+                emitI64(0);
+                compileNode(*un.operand);
+                emit(SamplerOpcode::EXACT_INT);
+                emitU8(static_cast<uint8_t>(BinaryOp::SUB));
+                emitU8(node.resolved_type == ExprType::UINT);
+                return;
+            }
+            compileNode(*un.operand);
 
             switch (un.op) {
                 case UnaryOp::NEG:
@@ -653,6 +696,8 @@ namespace bcsv {
 
         static const char* opcodeName(SamplerOpcode op) {
             switch (op) {
+                case SamplerOpcode::CMP_UINT:      return "CMP_UINT";
+                case SamplerOpcode::EXACT_INT:     return "EXACT_INT";
                 case SamplerOpcode::LOAD_BOOL:     return "LOAD_BOOL";
                 case SamplerOpcode::LOAD_INT8:     return "LOAD_INT8";
                 case SamplerOpcode::LOAD_INT16:    return "LOAD_INT16";

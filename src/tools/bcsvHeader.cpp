@@ -80,10 +80,10 @@ int main(int argc, char* argv[]) {
 
         // The row count is shown with -v only; without a footer it takes a walk through the file.
         bcsv::ReaderDirectAccess<bcsv::Layout> direct;
-        bcsv_cli::PipeInput input;
-        bcsv::Reader<bcsv::Layout> plain;
+        bcsv_cli::RowInput input;
+        const bcsv::Reader<bcsv::Layout>& plain = input.reader();
         const bool has_row_count = config.verbose && direct.open(config.input_file);
-        if (!has_row_count && !input.open(plain, config.input_file)) {
+        if (!has_row_count && !input.open(config.input_file)) {
             std::cerr << "Error: Cannot open BCSV file: " << config.input_file << "\n"
                       << "  " << plain.getErrorMsg() << std::endl;
             return 1;

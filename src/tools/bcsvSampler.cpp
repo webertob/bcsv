@@ -161,9 +161,9 @@ int main(int argc, char* argv[]) {
 
         // ── Open reader & create sampler ────────────────────────────
         const bcsv::SamplerParameters parameters = bcsv_cli::parseParameters(cfg.parameters);
-        bcsv_cli::PipeInput input;
-        bcsv::Reader<bcsv::Layout> reader;
-        if (!input.open(reader, cfg.input_file)) {
+        bcsv_cli::RowInput input;
+        auto& reader = input.reader();
+        if (!input.open(cfg.input_file)) {
             std::cerr << "Error: Cannot open BCSV file: " << cfg.input_file << "\n"
                       << "  " << reader.getErrorMsg() << "\n";
             return 1;
@@ -202,7 +202,6 @@ int main(int argc, char* argv[]) {
         // ── Disassemble mode ────────────────────────────────────────
         if (cfg.disassemble) {
             std::cout << sampler.disassemble();
-            reader.close();
             return 0;
         }
 
@@ -254,6 +253,7 @@ int main(int argc, char* argv[]) {
                 writer.close();
             } catch (...) {   // e.g. a damaged input: leave no output that looks complete
                 std::error_code ec;
+                if (cfg.output_file == "-") bcsv_cli::cutStdout();
                 try { writer.close(); } catch (const std::exception&) {}   // the first error counts
                 if (std::filesystem::is_regular_file(cfg.output_file, ec)) {
                     std::filesystem::remove(cfg.output_file, ec);
@@ -272,8 +272,10 @@ int main(int argc, char* argv[]) {
         // The sampler has consumed the reader, which counts the rows it has read.
         const size_t total_source_rows = reader.rowPos();
         bcsv_cli::noteIfInterrupted(cfg.input_file, reader);
-        reader.close();
-        if (cfg.output_file == "-" && !cfg.verbose) return 0;   // silent in a pipe
+        if (cfg.output_file == "-") {
+            bcsv_cli::flushStdout();
+            if (!cfg.verbose) return 0;   // silent in a pipe
+        }
 
         // ── Summary ─────────────────────────────────────────────────
         std::error_code ec;

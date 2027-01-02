@@ -253,7 +253,7 @@ if (const auto* unit = reader.headerMetadata().column(1, "unit")) { std::get<std
 | C | `bcsv_writer_set_metadata()`, `bcsv_writer_set_footer_metadata()` | `bcsv_reader_copy_metadata()`, `…_copy_header_metadata()`, `…_copy_footer_metadata()`; destroy each copy |
 | Python | `open(..., metadata=, column_metadata=)`, `set_footer_metadata()` | `metadata()`, `header_metadata()`, `footer_metadata()`, `column_metadata()` |
 | C#, Unity | `SetMetadata()`, `SetFooterMetadata()`, `CopyMetadata()` | `Metadata`, `HeaderMetadata`, `FooterMetadata` |
-| Tools | `csv2bcsv --metadata`, `bcsvConvert --metadata` / `--footer-metadata` | `bcsvHeader -m` |
+| Tools | `csv2bcsv --metadata`, `bcsvSed` and `bcsvConvert` with `--metadata` / `--footer-metadata` | `bcsvHeader -m`, `bcsvGrep --meta` |
 
 In C:
 
@@ -299,8 +299,7 @@ The rules:
   `creation_time=`, `SetCreationTime`) replaces the time in the header, for example
   by 0 (unknown) for files that must be equal byte for byte. The Python functions
   that write a file take `creation_time=` too, as do `BcsvColumns.WriteColumns`
-  (`creationTime:`) and the tools `csv2bcsv`, `parquet2bcsv` and `bcsvConvert`
-  (`--creation-time`).
+  (`creationTime:`) and the tools that write BCSV files (`--creation-time`).
 
 ---
 
@@ -467,24 +466,14 @@ whole. See [ADR-0018](adr/0018-column-projected-decode.md).
 `Reader::open(std::istream&)` and `Writer::open(std::ostream&, level, blockSizeKB, flags)` take
 any stream, also one that cannot seek, such as a pipe or a socket. All codecs work, and everything that takes a
 `Reader`, such as `Sampler`. About one packet is held in memory. Of a pipe `hasFooter()` and
-`footerMetadata()` are known only after the last row. See [ADR-0019](adr/0019-pipes.md).
+`footerMetadata()` are known only after the last row. Do not use the stream before `close()`: a codec
+can do that on another thread. See [ADR-0019](adr/0019-pipes.md).
 
 ### Expressions
 
 `Sampler::setConditional()` and `setSelection()` take column names (`voltage > 12`), `X[0]["any name"]` or
 `X[0][2]`, and other rows as `X[-1]["voltage"]`; the [syntax](../src/tools/CLI_TOOLS.md#expression-syntax)
-is that of the tools. `setParameter("limit", 12.0)` gives `$limit` a value. `SamplerEdits`
-(`bcsv/sampler/sampler_edits.h`) deletes rows and assigns values to cells:
-
-```cpp
-bcsv::SamplerEdits<bcsv::Layout> edits(reader.layout());
-edits.setConditional("status == 'FAULT'");
-edits.addAssignment("retries = retries + 1");
-while (reader.readNext()) {
-    writer.row() = reader.row();
-    if (edits.apply(writer.row())) writer.writeRow();   // false: to be deleted
-}
-```
+is that of the tools. `setParameter("limit", 12.0)` gives `$limit` a value.
 
 ---
 
@@ -504,7 +493,6 @@ while (reader.readNext()) {
 | Column-projected decode (`delta`) | ✅ | ❌ | ✅ | ❌ |
 | Pipes and other streams | ✅ | ❌ | ❌ | ❌ |
 | Sampler (filter/project) | ✅ | ✅ | ✅ | ✅ |
-| Changing rows by expressions (`SamplerEdits`) | ✅ | ❌ | ❌ | ❌ |
 | Row visitor | ✅ | ✅ | ❌ | ❌ |
 | Static typing | ✅ | ❌ | ❌ | ❌ |
 | Columnar bulk I/O | ❌ | ✅ | ✅ | ✅ |

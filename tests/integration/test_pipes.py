@@ -1,6 +1,7 @@
 """Standard input and output of the tools: pipes between them, and with other programs."""
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -120,6 +121,42 @@ def test_rows_arrive_while_the_writer_still_runs(tools, tmp_path, command, lines
 
 
 @posix_only
+@pytest.mark.parametrize("command", [["bcsvHead", "-63"], ["bcsvGrep", "-q", "--conditional", "time == 62"], ["bcsvGrep", "-m", "1", "--conditional", "time == 62"],
+                                     ["bcsv2csv", "--rows", "0:62"]])
+def test_a_tool_that_has_enough_does_not_wait(tools, command):
+    """The batch codec reads ahead: a packet that may come much later."""
+    many = b"time,text\n" + b"".join(b"%d,%s\n" % (i, b"%d" % i * 400) for i in range(1000))
+    content = run_bytes(tools["csv2bcsv"], "--row-codec", "flat", "--block-size", 64, "-", stdin=many)
+    tool = subprocess.Popen([str(tools[command[0]]), *command[1:], "-"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    try:
+        tool.stdin.write(content[:content.index(b"PKCT", content.index(b"PKCT", content.index(b"PKCT") + 4) + 4)])   # two packets
+        tool.stdin.flush()
+        assert tool.wait(timeout=20) == 0
+    finally:
+        tool.kill()
+        tool.communicate()
+
+
+@posix_only
+def test_lost_output_is_an_error(tools, data):
+    """Also if it is the thread that sends the buffer on regularly that cannot write."""
+    if not os.path.exists("/dev/full"):
+        pytest.skip("no /dev/full")
+    for name, args, code in (("bcsvHead", "-", 1), ("bcsv2csv", "-", 1), ("bcsvGrep", "--conditional true -", 2)):
+        command = f"(cat '{data[0]}'; sleep 0.5) | '{tools[name]}' {args} > /dev/full"
+        assert subprocess.run(command, shell=True, capture_output=True).returncode == code, name
+
+
+def test_after_an_error_the_output_does_not_look_complete(tools):
+    content = bytearray(run_bytes(tools["bcsvGenerator"], "-n", 20000, "--block-size", 64, "--file-codec", "packet", "-o", "-"))
+    content[len(content) // 2] ^= 1
+    for args in (["bcsvSampler", "-c", "true", "--block-size", 64, "-", "-"], ["bcsvSed", "-d", "false", "-"]):
+        out = run_bytes(tools[args[0]], *args[1:], stdin=bytes(content), code=1)
+        assert out.startswith(b"BCS1") and b"EIDX" not in out
+        assert run_bytes(tools["bcsv2csv"], "--no-header", "-", stdin=out).count(b"\n") > 1000   # the rows before the damage
+
+
+@posix_only
 def test_a_reader_that_stops_ends_the_writer(tools):
     started = time.monotonic()
     out = subprocess.run(f"'{tools['bcsvGenerator']}' -n 100000000 -o - | '{tools['bcsvHead']}' -n 2 - | wc -l",
@@ -159,6 +196,39 @@ def test_temporary_copies_are_removed(tools, data, tmp_path):
         subprocess.run([tools[args[0]], *args[1:]], input=data[1], capture_output=True, env=env, check=True)
         subprocess.run([tools[args[0]], *args[1:]], input=b"junk", capture_output=True, env=env)
     assert list(tmp_path.iterdir()) == []
+
+
+@posix_only
+def test_temporary_copies_are_removed_if_a_signal_ends_the_tool(tools, tmp_path):
+    env = {**os.environ, "TMPDIR": str(tmp_path)}
+    big = run_bytes(tools["bcsvGenerator"], "-n", 20000, "-o", "-")
+    tool = subprocess.Popen([tools["bcsv2csv"], "--rows", "-20000:", "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+    tool.stdin.write(big)
+    tool.stdin.close()
+    tool.stdout.readline()
+    copy, = tmp_path.iterdir()
+    assert copy.stat().st_mode & 0o777 == 0o600       # others may use the directory, too
+    tool.stdout.close()                               # as `| head -1` does
+    assert tool.wait(timeout=20) == -signal.SIGPIPE
+    assert list(tmp_path.iterdir()) == []
+
+
+@posix_only
+def test_a_copy_that_does_not_fit_is_an_error(tools, tmp_path):
+    import resource
+
+    def limit():   # stands for a full disk
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (100000, 100000))
+    many = b"a\n" + b"1\n" * 100000
+    result = subprocess.run([tools["csv2bcsv"], "-", tmp_path / "out.bcsv"], input=many, capture_output=True, preexec_fn=limit)
+    assert result.returncode == 1 and b"disk full" in result.stderr and not (tmp_path / "out.bcsv").exists()
+
+
+def test_numbers_of_rows_as_for_head_and_tail(tools, data):
+    for tool in ("bcsvHead", "bcsvTail"):
+        assert run_bytes(tools[tool], "-3", data[0]) == run_bytes(tools[tool], "-n", 3, data[0])
+    assert b"bcsv2csv --rows" in subprocess.run([tools["bcsvTail"], "-n", "+3", data[0]], capture_output=True).stderr
 
 
 if __name__ == "__main__":

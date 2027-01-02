@@ -20,8 +20,6 @@
 #include <functional>
 #include <iostream>
 #include <optional>
-#include <set>
-#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -32,30 +30,6 @@
 #include "row_diff.h"
 
 namespace bcsv_cli {
-
-// ── What can differ besides the rows ────────────────────────────────
-
-struct MetadataChange {
-    std::string                        key;
-    std::optional<bcsv::MetadataValue> from, to;   ///< none: the key is not there
-};
-
-inline bool sameValue(const bcsv::MetadataValue& a, const bcsv::MetadataValue& b) {
-    return a.index() == b.index() && metadataValue(a) == metadataValue(b);   // as text: a NaN equals itself then
-}
-
-inline std::vector<MetadataChange> compareMetadata(const bcsv::Metadata& from, const bcsv::Metadata& to) {
-    std::set<std::string> keys;
-    for (const auto& entry : from) keys.insert(entry.first);
-    for (const auto& entry : to) keys.insert(entry.first);
-    std::vector<MetadataChange> changes;
-    for (const std::string& key : keys) {
-        const auto *a = from.find(key), *b = to.find(key);
-        if (a && b && sameValue(*a, *b)) continue;
-        changes.push_back({key, a ? std::optional(*a) : std::nullopt, b ? std::optional(*b) : std::nullopt});
-    }
-    return changes;
-}
 
 /// Everything about two files but their rows.
 struct FileChanges {
@@ -115,12 +89,22 @@ public:
         ++base_row_;
         ++new_row_;
     }
+    /// If as many rows come as go they are taken for changed ones, and each is shown with the one that it was.
     void change(Change change) {
-        if (hunk_.rows.size() > MAX_ROWS) finish();
         for (size_t i = before_.size(); i > 0; --i) hunk_.add(' ', base_row_ - i, new_row_ - i, std::move(before_[before_.size() - i]));
         before_.clear();
-        for (RowBytes& row : change.removed) hunk_.add('-', base_row_++, new_row_, std::move(row));
-        for (RowBytes& row : change.added) hunk_.add('+', base_row_, new_row_++, std::move(row));
+        const bool paired = change.removed.size() == change.added.size();
+        const auto remove = [&](RowBytes& row) { hunk_.add('-', base_row_++, new_row_, std::move(row)); };
+        const auto add = [&](RowBytes& row) { hunk_.add('+', base_row_, new_row_++, std::move(row)); };
+        for (size_t i = 0; i < change.removed.size(); ++i) {
+            remove(change.removed[i]);
+            if (paired) add(change.added[i]);
+            splitLong();
+        }
+        for (size_t i = paired ? change.added.size() : 0; i < change.added.size(); ++i) {
+            add(change.added[i]);
+            splitLong();
+        }
         equal_ = 0;
     }
     /// Passes on the hunk, without the equal rows at its end that are more than the context.
@@ -141,7 +125,13 @@ public:
     }
 
 private:
-    static constexpr size_t MAX_ROWS = 4096;   // in the memory; a longer change is continued in the next hunk
+    /// A long change is continued in the next hunk, so that it is not in the memory twice.
+    void splitLong() {
+        constexpr size_t MAX_ROWS = 4096;
+        if (hunk_.rows.size() < MAX_ROWS) return;
+        equal_ = 0;
+        finish();
+    }
 
     size_t                            context_;
     std::function<void(const Hunk&)>  emit_;
@@ -156,7 +146,7 @@ private:
 /// The columns in which two lists of rows differ, and the first one; all if the lists are not equally long.
 inline std::vector<size_t> differingColumns(const std::vector<const RowBytes*>& a, const std::vector<const RowBytes*>& b, RowPacker& packer) {
     const size_t count = packer.layout().columnCount();
-    std::vector<size_t> all = IndexRangeSet{}.toIndices(count);
+    std::vector<size_t> all = allColumns(packer.layout());
     if (a.size() != b.size()) return all;
     std::vector<bool> differs(count);
     for (size_t i = 0; i < a.size(); ++i) {
@@ -169,12 +159,48 @@ inline std::vector<size_t> differingColumns(const std::vector<const RowBytes*>& 
     return all;
 }
 
-/// Prints differences in the form of a unified diff, in which a row is "[number] name=value ...".
-class UnifiedPrinter {
+/// Where the differences between two files go.
+class DiffWriter {
 public:
-    UnifiedPrinter(std::ostream& os, bool color) : os_(os), color_(color) {}
+    virtual ~DiffWriter() = default;
+    /// What differs besides the rows. `files` must live until end().
+    virtual void begin(const FileChanges& files) = 0;
+    virtual void hunk(const Hunk& hunk, RowPacker& packer) = 0;
+    /// @param truncated  there are more hunks
+    virtual void end(bool equal, bool truncated) = 0;
+};
 
-    void begin(const FileChanges& files) {
+/// Prints differences in the form of a unified diff, in which a row is "[number] name=value ...". Prints nothing if there are none.
+class UnifiedPrinter : public DiffWriter {
+public:
+    /// @param all_columns  in each row; else, if as many rows come as go, only those with a difference and the first one
+    UnifiedPrinter(std::ostream& os, bool color, bool all_columns = false) : os_(os), color_(color), all_columns_(all_columns) {}
+
+    void begin(const FileChanges& files) override {
+        files_ = &files;
+        if (files.any()) printFiles();
+    }
+    void hunk(const Hunk& hunk, RowPacker& packer) override {
+        printFiles();
+        line('@', "@@ -" + std::to_string(hunk.base_start) + "," + std::to_string(hunk.base_count) +
+                  " +" + std::to_string(hunk.new_start) + "," + std::to_string(hunk.new_count) + " @@");
+        std::vector<const RowBytes*> removed, added;
+        for (const HunkRow& row : hunk.rows) {
+            if (row.op == '-') removed.push_back(&row.bytes);
+            if (row.op == '+') added.push_back(&row.bytes);
+        }
+        const std::vector<size_t> shown = all_columns_ ? allColumns(packer.layout()) : differingColumns(removed, added, packer);
+        for (const HunkRow& row : hunk.rows)
+            line(row.op, "[" + std::to_string(row.row) + "] " + cellsAsText(packer.unpack(row.bytes), shown));
+    }
+    void end(bool, bool truncated) override {
+        if (truncated) os_ << "(more differences)\n";
+    }
+
+private:
+    void printFiles() {
+        if (!files_) return;
+        const FileChanges& files = *std::exchange(files_, nullptr);
         line('h', "--- " + files.base);
         line('h', "+++ " + files.changed);
         if (files.creation_time) {
@@ -188,21 +214,6 @@ public:
         metadata("footer metadata:", files.footer);
     }
 
-    /// @param columns  those to show; empty: if as many rows come as go, those with a difference and the first one, else all
-    void hunk(const Hunk& hunk, RowPacker& packer, const std::vector<size_t>& columns) {
-        line('@', "@@ -" + std::to_string(hunk.base_start) + "," + std::to_string(hunk.base_count) +
-                  " +" + std::to_string(hunk.new_start) + "," + std::to_string(hunk.new_count) + " @@");
-        std::vector<const RowBytes*> removed, added;
-        for (const HunkRow& row : hunk.rows) {
-            if (row.op == '-') removed.push_back(&row.bytes);
-            if (row.op == '+') added.push_back(&row.bytes);
-        }
-        const std::vector<size_t> shown = columns.empty() ? differingColumns(removed, added, packer) : columns;
-        for (const HunkRow& row : hunk.rows)
-            line(row.op, "[" + std::to_string(row.row) + "] " + cellsAsText(packer.unpack(row.bytes), shown));
-    }
-
-private:
     void line(char op, const std::string& text) {
         const char* const color = !color_ ? "" : op == '-' ? "\033[31m" : op == '+' ? "\033[32m" : op == '@' ? "\033[36m" : op == 'h' ? "\033[1m" : "";
         os_ << color;
@@ -212,31 +223,31 @@ private:
     void metadata(const char* title, const std::vector<MetadataChange>& changes) {
         if (!changes.empty()) line(' ', title);
         for (const MetadataChange& change : changes) {
-            const std::string quoted = jsonStr(change.key), key = "  " + quoted.substr(1, quoted.size() - 2);
-            if (change.from) line('-', key + " (" + metadataType(*change.from) + ") = " + metadataValue(*change.from));
-            if (change.to) line('+', key + " (" + metadataType(*change.to) + ") = " + metadataValue(*change.to));
+            if (change.from) line('-', "  " + metadataLine(change.key, *change.from));
+            if (change.to) line('+', "  " + metadataLine(change.key, *change.to));
         }
     }
 
-    std::ostream& os_;
-    bool          color_;
+    std::ostream&      os_;
+    bool               color_, all_columns_;
+    const FileChanges* files_ = nullptr;   ///< not printed yet
 };
 
 /// Prints differences as one JSON object.
-class JsonPrinter {
+class JsonPrinter : public DiffWriter {
 public:
-    explicit JsonPrinter(std::ostream& os) : os_(os) {}
+    JsonPrinter(std::ostream& os, std::string tool) : os_(os), tool_(std::move(tool)) {}
 
-    void begin(const FileChanges& files, const std::string& tool) {
-        os_ << "{\"tool\":" << jsonStr(tool) << ",\"schema\":1,\"base\":" << jsonStr(files.base) << ",\"new\":" << jsonStr(files.changed)
+    void begin(const FileChanges& files) override {
+        os_ << "{\"tool\":" << jsonStr(tool_) << ",\"schema\":1,\"base\":" << jsonStr(files.base) << ",\"new\":" << jsonStr(files.changed)
             << ",\"rows_base\":" << files.rows_base << ",\"rows_new\":" << files.rows_changed;
         if (files.creation_time)
             os_ << ",\"creation_time\":{\"from\":" << files.creation_time->first << ",\"to\":" << files.creation_time->second << "}";
         os_ << ",\"columns\":{\"removed\":" << list(files.columns_removed) << ",\"added\":" << list(files.columns_added)
             << "},\"metadata\":{\"header\":" << metadata(files.header) << ",\"footer\":" << metadata(files.footer) << "},\"hunks\":[";
     }
-    void hunk(const Hunk& hunk, RowPacker& packer, const std::vector<size_t>& columns) {
-        const std::vector<size_t> shown = columns.empty() ? IndexRangeSet{}.toIndices(packer.layout().columnCount()) : columns;
+    void hunk(const Hunk& hunk, RowPacker& packer) override {
+        const std::vector<size_t> columns = allColumns(packer.layout());
         os_ << (first_ ? "" : ",") << "\n{\"base_start\":" << hunk.base_start << ",\"base_len\":" << hunk.base_count
             << ",\"new_start\":" << hunk.new_start << ",\"new_len\":" << hunk.new_count;
         for (const char op : {'-', '+'}) {
@@ -244,7 +255,7 @@ public:
             bool first = true;
             for (const HunkRow& row : hunk.rows) {
                 if (row.op != op) continue;
-                os_ << (first ? "" : ",") << cellsAsJson(packer.unpack(row.bytes), shown);
+                os_ << (first ? "" : ",") << cellsAsJson(packer.unpack(row.bytes), columns);
                 first = false;
             }
             os_ << "]";
@@ -252,27 +263,23 @@ public:
         os_ << "}";
         first_ = false;
     }
-    void end(bool equal, bool truncated) {
+    void end(bool equal, bool truncated) override {
         os_ << "],\"truncated\":" << (truncated ? "true" : "false") << ",\"equal\":" << (equal ? "true" : "false") << "}\n";
     }
 
+private:
     static std::string metadata(const std::vector<MetadataChange>& changes) {
-        const auto value = [](const bcsv::MetadataValue& v) {
-            return std::string("{\"type\":\"") + metadataType(v) + "\",\"value\":" + metadataValue(v) + "}";
-        };
         std::string removed, added, changed;
         const auto append = [](std::string& to, const std::string& key, const std::string& text) {
             to += (to.empty() ? "" : ",") + jsonStr(key) + ":" + text;
         };
         for (const MetadataChange& change : changes) {
-            if (!change.to)        append(removed, change.key, value(*change.from));
-            else if (!change.from) append(added, change.key, value(*change.to));
-            else                   append(changed, change.key, "{\"from\":" + value(*change.from) + ",\"to\":" + value(*change.to) + "}");
+            if (!change.to)        append(removed, change.key, metadataJson(*change.from));
+            else if (!change.from) append(added, change.key, metadataJson(*change.to));
+            else                   append(changed, change.key, "{\"from\":" + metadataJson(*change.from) + ",\"to\":" + metadataJson(*change.to) + "}");
         }
         return "{\"removed\":{" + removed + "},\"added\":{" + added + "},\"changed\":{" + changed + "}}";
     }
-
-private:
     static std::string list(const std::vector<std::string>& texts) {
         std::string out;
         for (const std::string& text : texts) out += (out.empty() ? "" : ",") + jsonStr(text);
@@ -280,6 +287,7 @@ private:
     }
 
     std::ostream& os_;
+    std::string   tool_;
     bool          first_ = true;
 };
 

@@ -90,7 +90,8 @@ namespace bcsv {
         /// read like any other. hasFooter() tells the difference.
         bool                    open(const FilePath& filepath);
         /// Read from a pipe, a socket or any other stream, from its current position to its end. It need not be
-        /// able to seek. About one packet of it is held in memory. `source` must live until close().
+        /// able to seek. About one packet of it is held in memory. `source` must live until close(), and only the
+        /// Reader may use it until then: a codec that reads ahead does so on another thread.
         bool                    open(std::istream& source);
         /// False at the end of the file (no error message), also if the file is
         /// interrupted: behind its last complete row. False with an error

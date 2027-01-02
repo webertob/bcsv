@@ -12,8 +12,9 @@
  * @brief Combines the changes that two files made to a common base: rows and metadata. Also a merge driver for git.
  */
 
-#include <filesystem>
 #include <iostream>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -21,23 +22,29 @@
 #include "cli_app.h"
 #include "file_merge.h"
 
-namespace fs = std::filesystem;
 using namespace bcsv_cli;
 
 static void report(const Merge& merge, const std::string& name, bool json, bool quiet, std::ostream& os) {
-    const bool clean = merge.conflicts.empty(), written = clean || merge.prefer != Prefer::FAIL;
-    const char* const preferred = merge.prefer == Prefer::OURS ? "ours" : "theirs";
+    const size_t conflicts = merge.conflicts.size();
+    const bool written = (merge.decided() || merge.keep_ours) && !merge.dry_run;
     if (json) {
-        os << "{\"tool\":\"bcsvMerge\",\"schema\":1,\"file\":" << jsonStr(name) << ",\"clean\":" << (clean ? "true" : "false") << ",\"written\":" << (written ? "true" : "false")
+        os << "{\"tool\":\"bcsvMerge\",\"schema\":1,\"file\":" << jsonStr(name) << ",\"clean\":" << (conflicts == 0 ? "true" : "false") << ",\"written\":" << (written ? "true" : "false")
            << ",\"rows\":" << merge.rows << ",\"changes_from_ours\":" << merge.from_ours << ",\"changes_from_theirs\":" << merge.from_theirs << ",\"conflicts\":[";
-        for (size_t i = 0; i < merge.conflicts.size(); ++i) os << (i ? ",\n" : "\n") << merge.conflicts[i].json;
+        for (size_t i = 0; i < conflicts; ++i) os << (i ? ",\n" : "\n") << merge.conflicts[i].json;
         os << "]}\n";
         return;
     }
-    for (const Conflict& conflict : merge.conflicts)
-        std::cerr << "CONFLICT" << (written ? std::string(" (took ") + preferred + ")" : std::string()) << " " << name << ": " << conflict.text << "\n";
-    if (clean && !quiet) os << name << ": " << merge.rows << " rows, " << merge.from_ours << " changes from ours, " << merge.from_theirs << " from theirs\n";
-    if (!written) std::cerr << "bcsvMerge: " << name << ": " << merge.conflicts.size() << " conflict(s), nothing written; --prefer ours or theirs decides them\n";
+    constexpr size_t SHOWN = 20;
+    const char* const taken = merge.prefer == Prefer::THEIRS ? " (took theirs)" : merge.prefer == Prefer::OURS || merge.keep_ours ? " (kept ours)" : "";
+    for (size_t i = 0; i < std::min(conflicts, SHOWN); ++i) std::cerr << "CONFLICT" << taken << " " << name << ": " << merge.conflicts[i].text << "\n";
+    if (conflicts > SHOWN) std::cerr << "... and " << conflicts - SHOWN << " more conflicts; --json shows all\n";
+    if (!merge.decided()) {
+        std::cerr << "bcsvMerge: " << name << ": " << conflicts << (conflicts == 1 ? " conflict" : " conflicts")
+                  << (merge.keep_ours ? ", where the file has our side; all other changes are merged\n" : ", nothing written; --prefer ours or theirs decides them\n");
+    } else if (!quiet) {
+        os << name << ": " << merge.rows << " rows, " << merge.from_ours << " changes from ours, " << merge.from_theirs << " from theirs"
+           << (merge.dry_run ? " (dry run)" : "") << "\n";
+    }
 }
 
 int main(int argc, char* argv[]) {
@@ -45,7 +52,6 @@ int main(int argc, char* argv[]) {
     std::string output, prefer = "fail";
     std::vector<std::string> git;
     bool in_place = false, overwrite = false, json = false, quiet = false;
-    size_t window = 1024;
 
     CLI::App app{"Combine the changes that two BCSV files made to a common base.", "bcsvMerge"};
     argv = app.ensure_utf8(argv);
@@ -58,16 +64,18 @@ int main(int argc, char* argv[]) {
     app.add_flag("--overwrite", overwrite, "-o: replace an existing file");
     app.add_option("--prefer", prefer, "What to do where both changed the same: fail, or take ours or theirs")
         ->check(CLI::IsMember({"fail", "ours", "theirs"}))->capture_default_str();
-    app.add_option("--window", window, "Rows to look ahead for where the files are equal again")->check(CLI::PositiveNumber)->capture_default_str();
+    app.add_flag("-n,--dry-run", merge.dry_run, "Only show whether there are conflicts");
     app.add_flag("-q,--quiet", quiet, "No report unless there are conflicts");
     app.add_flag("--json", json, "Report as JSON, with all conflicts");
-    app.add_option("--git", git, "For git config merge.bcsv.driver \"bcsvMerge --git %O %A %B %L %P\", with *.bcsv merge=bcsv in .gitattributes")
-        ->expected(3, 5)->excludes(output_option)->excludes(in_place_option);
+    app.add_option("--git", git, "For git config merge.bcsv.driver \"bcsvMerge --git %O %A %B %P\", with *.bcsv merge=bcsv in .gitattributes")
+        ->expected(3, 4)->excludes(output_option)->excludes(in_place_option);
     app.footer(
-        "Rows: changes of different rows are both made; rows that both changed in a different way,\n"
-        "or added at the same place, are a conflict. Metadata is merged key by key. If one side\n"
-        "changed the columns, the other one may have changed only metadata.\n"
-        "With a conflict nothing is written, unless --prefer decides it.\n\n"
+        "Rows: changes of different rows are both made. Rows that both changed in a\n"
+        "different way, or added at the same place, are a conflict. Metadata is merged\n"
+        "key by key. If one side changed the columns, the other one may have changed\n"
+        "only metadata. With a conflict nothing is written, unless --prefer decides it.\n"
+        "--git writes the merged file with our side at the conflicts, and git takes it\n"
+        "for not merged.\n\n"
         "Exit codes: 0 = merged, 1 = conflicts, 2 = error\n\n"
         "Examples:\n"
         "  bcsvMerge base.bcsv ours.bcsv theirs.bcsv -o merged.bcsv\n"
@@ -79,28 +87,25 @@ int main(int argc, char* argv[]) {
             merge.base = git[0];
             merge.ours = git[1];
             merge.theirs = git[2];
-            in_place = true;
+            merge.keep_ours = in_place = true;
         }
         if (merge.theirs.empty()) throw std::invalid_argument("BASE, OURS and THEIRS are required (-h for help)");
-        if (!in_place && output.empty()) throw std::invalid_argument("give -o FILE, or -i to write to OURS");
+        if (!in_place && output.empty() && !merge.dry_run) throw std::invalid_argument("give -o FILE, or -i to write to OURS");
         if (in_place && isPipe(merge.ours)) throw std::invalid_argument("-i needs a file");
-        std::error_code ec;
-        if (!in_place && output != "-" && fs::exists(output)) {
-            if (fs::equivalent(merge.ours, output, ec)) throw std::invalid_argument("the output is OURS; use -i");
-            if (!overwrite) throw std::invalid_argument(output + " exists; use --overwrite to replace it");
-        }
+        checkOutput(output, {merge.base, merge.ours, merge.theirs}, overwrite);
         merge.prefer = prefer == "ours" ? Prefer::OURS : prefer == "theirs" ? Prefer::THEIRS : Prefer::FAIL;
-        const std::string name = git.size() > 4 ? git[4] : merge.ours;
+        const std::string name = git.size() > 3 ? git[3] : merge.ours;
+        std::optional<EditLock> lock;
+        if (in_place) lock.emplace(merge.ours);
         const FileInput base(merge.base), ours(merge.ours), theirs(merge.theirs);
         merge.base = base.path();
         merge.ours = ours.path();
         merge.theirs = theirs.path();
-        FileOutput out(in_place ? ours.path() : output);
-        mergeFiles(merge, out.path(), window);
-        const bool written = merge.conflicts.empty() || merge.prefer != Prefer::FAIL;
-        if (written) out.deliver();
+        FileOutput out(in_place || merge.dry_run ? ours.path() : output);
+        mergeFiles(merge, out.path());
+        if (merge.decided()) out.deliver();
         report(merge, name, json, quiet || !git.empty() || out.isStdout(), out.isStdout() ? std::cerr : std::cout);
-        return written ? 0 : 1;
+        return merge.decided() ? 0 : 1;
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << "\n";
         return 2;

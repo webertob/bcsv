@@ -17,17 +17,18 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
-#include <numeric>
 #include <optional>
+#include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include <bcsv/bcsv.h>
-#include <bcsv/sampler/sampler_edits.h>
 #include "cli_expressions.h"
 #include "cli_edit.h"
 #include "cli_files.h"
 #include "cli_io.h"
+#include "row_edits.h"
 
 namespace fs = std::filesystem;
 using bcsv_cli::jsonStr;
@@ -53,19 +54,8 @@ struct MetadataOptions {
 
     bcsv::Metadata values(const std::string& prefix) const {
         bcsv::Metadata metadata;
-        bcsv_cli::addMetadata(metadata, strings, prefix, false);
-        bcsv_cli::addMetadata(metadata, jsons, prefix + "-json", true);
-        const auto set = [&](const std::vector<std::string>& pairs, const char* suffix, auto&& parse) {
-            for (const std::string& pair : pairs) {
-                const size_t eq = pair.find('=');
-                try {
-                    if (eq == std::string::npos) throw std::invalid_argument("expected KEY=VALUE, got '" + pair + "'");
-                    metadata.set(pair.substr(0, eq), parse(pair.substr(eq + 1)));
-                } catch (const std::invalid_argument& e) {
-                    throw std::invalid_argument(prefix + suffix + ": " + e.what());
-                }
-            }
-        };
+        bcsv_cli::addMetadata(metadata, strings, prefix, bcsv_cli::textValue);
+        bcsv_cli::addMetadata(metadata, jsons, prefix + "-json", bcsv_cli::jsonValue);
         const auto number = [](auto value) {
             return [value](const std::string& text) mutable -> bcsv::MetadataValue {
                 const char* const end = text.data() + text.size();
@@ -76,14 +66,14 @@ struct MetadataOptions {
                 return value;
             };
         };
-        set(ints, "-int", number(int64_t{}));
-        set(uints, "-uint", number(uint64_t{}));
-        set(floats, "-float", number(double{}));
-        set(bools, "-bool", [](const std::string& text) -> bcsv::MetadataValue {
+        bcsv_cli::addMetadata(metadata, ints, prefix + "-int", number(int64_t{}));
+        bcsv_cli::addMetadata(metadata, uints, prefix + "-uint", number(uint64_t{}));
+        bcsv_cli::addMetadata(metadata, floats, prefix + "-float", number(double{}));
+        bcsv_cli::addMetadata(metadata, bools, prefix + "-bool", [](const std::string& text) -> bcsv::MetadataValue {
             if (text != "true" && text != "false") throw std::invalid_argument("expected true or false, got '" + text + "'");
             return text == "true";
         });
-        set(files, "-file", [](const std::string& path) -> bcsv::MetadataValue {
+        bcsv_cli::addMetadata(metadata, files, prefix + "-file", [](const std::string& path) -> bcsv::MetadataValue {
             std::ifstream is(path, std::ios::binary);
             if (!is) throw std::invalid_argument("cannot open " + path);
             const std::string bytes{std::istreambuf_iterator<char>(is), {}};
@@ -112,8 +102,6 @@ struct Config {
     std::vector<std::string> assignments;
     bcsv::SamplerParameters parameters;
     bcsv_cli::IndexRangeSet rows;
-    std::optional<std::string> row_codec, file_codec;
-    std::optional<size_t> compression_level, block_size_kb;
 
     bool editsMetadata() const { return drop || !removed.empty() || !header.empty() || !footer.empty(); }
     bool editsRows() const { return !deletion.empty() || !assignments.empty(); }
@@ -126,11 +114,13 @@ struct Report {
     std::string how = "unchanged";
 };
 
-static Report editMetadata(const Config& cfg, const std::string& in, const std::string& out) {
+/// @param name  of the input; `in` can be a copy of a pipe
+static Report editMetadata(const Config& cfg, const std::string& name, const std::string& in, const std::string& out) {
     Report report;
     bcsv::Metadata old_header, old_footer;
     {
-        const bcsv::detail::StoredFile file(in);
+        const bcsv::detail::StoredFile file = bcsv_cli::openStored(in, name);
+        bcsv_cli::noteIfInterrupted(name, file.header, file.has_footer);
         old_header = file.header.metadata();
         old_footer = file.footer.metadata();
         report.rows = file.footer.rowCount();
@@ -138,60 +128,36 @@ static Report editMetadata(const Config& cfg, const std::string& in, const std::
     bcsv::Metadata header = cfg.drop ? bcsv::Metadata() : old_header, footer = cfg.drop ? bcsv::Metadata() : old_footer;
     for (const std::string& key : cfg.removed) {
         const bool in_header = header.erase(key), in_footer = footer.erase(key);
-        if (!in_header && !in_footer) std::cerr << "bcsvSed: " << in << ": no metadata " << jsonStr(key) << " to remove\n";
+        if (!in_header && !in_footer) std::cerr << "bcsvSed: " << name << ": no metadata " << jsonStr(key) << " to remove\n";
     }
     header.merge(cfg.header);
     footer.merge(cfg.footer);
-
-    const auto countChanges = [&report](const bcsv::Metadata& before, const bcsv::Metadata& after) {
-        const auto text = [](const bcsv::MetadataValue* value) {
-            return value ? bcsv_cli::metadataType(*value) + bcsv_cli::metadataValue(*value) : std::string();
-        };
-        for (const auto& [key, value] : before) report.metadata_changed += text(&value) != text(after.find(key));
-        for (const auto& [key, value] : after) report.metadata_changed += before.find(key) == nullptr;
-    };
-    countChanges(old_header, header);
-    countChanges(old_footer, footer);
+    report.metadata_changed = bcsv_cli::compareMetadata(old_header, header).size() + bcsv_cli::compareMetadata(old_footer, footer).size();
     const bool changed = report.metadata_changed > 0 || cfg.creation_time;
-    if (cfg.dry_run || (!changed && in == out)) return report;
-    report.how = bcsv_cli::replaceMetadata(in, out, header, footer, cfg.safe, cfg.creation_time);
+    if (!cfg.dry_run && (changed || in != out)) report.how = bcsv_cli::replaceMetadata(in, out, header, footer, cfg.safe, cfg.creation_time);
     return report;
 }
 
-/// Writes the rows of `reader` with the changes, through open(writer).
-template<typename Open>
-static Report editRows(const Config& cfg, bcsv::Reader<bcsv::Layout>& reader, Open&& open) {
+static Report editRows(const Config& cfg, const std::string& name, const std::string& in, const std::string& out) {
     Report report;
+    bcsv_cli::RowInput input;
+    auto& reader = input.reader();
+    if (!input.open(in)) throw std::runtime_error(reader.getErrorMsg());
     const bcsv::Layout layout = reader.layout();
-    bcsv::SamplerEdits<bcsv::Layout> edits(layout);
-    for (const auto& [name, value] : cfg.parameters) edits.setParameter(name, value);
+    bcsv_cli::RowEdits edits(layout);
+    for (const auto& [parameter, value] : cfg.parameters) edits.setParameter(parameter, value);
     if (!cfg.deletion.empty()) bcsv_cli::requireCompiled("-d", cfg.deletion, edits.setDelete(cfg.deletion));
     if (!cfg.conditional.empty()) bcsv_cli::requireCompiled("-c", cfg.conditional, edits.setConditional(cfg.conditional));
     for (const std::string& assignment : cfg.assignments) bcsv_cli::requireCompiled("-e", assignment, edits.addAssignment(assignment));
 
-    bcsv_cli::Encoding encoding(reader.fileHeader());
-    if (cfg.row_codec) encoding.row_codec = *cfg.row_codec;
-    if (cfg.file_codec) {
-        encoding.file_codec = *cfg.file_codec;
-        if (encoding.compression_level == 0) encoding.compression_level = bcsv::DEFAULT_COMPRESSION_LEVEL;
-    }
-    if (cfg.compression_level) encoding.compression_level = *cfg.compression_level;
-    if (cfg.block_size_kb) encoding.block_size_kb = *cfg.block_size_kb;
-    const auto codec = bcsv_cli::resolveCodecFlags(encoding.file_codec, encoding.compression_level);
-
-    std::vector<size_t> columns(layout.columnCount());
-    std::iota(columns.begin(), columns.end(), size_t{0});
-    const char* const drop = cfg.deletion.empty() ? nullptr : "nulls_filled";   // a count of rows
-    bcsv_cli::IndexRangeCursor cursor(cfg.rows);
-    bcsv::visitWriter(layout, bcsv::rowCodecId(encoding.row_codec), [&](auto& writer) {
-        bcsv_cli::copyMetadata(reader, writer, columns, encoding.isStream(), drop);
-        writer.setCreationTime(cfg.creation_time.value_or(reader.fileHeader().getCreationTime()));
-        open(writer, codec.comp_level, encoding.block_size_kb, codec.flags);
+    /// Passes all rows through `row`, and calls write() for each that is not deleted.
+    const auto changeRows = [&](bcsv::Row& row, auto&& write) {
+        bcsv_cli::IndexRangeCursor cursor(cfg.rows);
         for (uint64_t number = 0; reader.readNext(); ++number) {
-            writer.row() = reader.row();
+            row = reader.row();
             if (cursor.contains(number)) {
                 try {
-                    if (!edits.apply(writer.row())) {
+                    if (!edits.apply(row)) {
                         ++report.rows_deleted;
                         continue;
                     }
@@ -199,45 +165,42 @@ static Report editRows(const Config& cfg, bcsv::Reader<bcsv::Layout>& reader, Op
                     throw std::runtime_error("row " + std::to_string(number) + ": " + e.what());
                 }
             }
-            writer.writeRow();
+            write();
             ++report.rows;
         }
-        bcsv_cli::copyFooterOfPipe(reader, writer, columns, encoding.isStream(), drop);
-        writer.close();
-    });
-    report.cells_changed = edits.changedCells();
-    return report;
-}
-
-/// Thrown to discard an output that would have the same content as the input.
-struct Unchanged {};
-
-static Report editRowsOfFile(const Config& cfg, const std::string& in, const std::string& out) {
-    Report report;
-    bcsv_cli::PipeInput input;
-    bcsv::Reader<bcsv::Layout> reader;
-    if (!input.open(reader, in)) throw std::runtime_error(reader.getErrorMsg());
-    if (out == "-") {
-        report = editRows(cfg, reader, [](auto& writer, size_t level, size_t block, bcsv::FileFlags flags) {
-            bcsv_cli::openOutput(writer, "-", false, level, block, flags);
-        });
-        bcsv_cli::noteIfInterrupted(in, reader);
-        report.how = "rows written";
+        report.cells_changed = edits.changedCells();
+        bcsv_cli::noteIfInterrupted(name, reader);
+    };
+    if (cfg.dry_run) {
+        bcsv::Row row(layout);
+        changeRows(row, [] {});
         return report;
     }
-    try {
-        bcsv_cli::writeViaTemp(in == out ? fs::canonical(in) : fs::path(out), [&](const fs::path& path) {
-            report = editRows(cfg, reader, [&path](auto& writer, size_t level, size_t block, bcsv::FileFlags flags) {
-                bcsv_cli::openOutput(writer, path.string(), true, level, block, flags);
+
+    const std::vector<size_t> columns = bcsv_cli::allColumns(layout);
+    const bool stream = reader.fileHeader().hasFlag(bcsv::FileFlags::STREAM_MODE);
+    const char* const drop = cfg.deletion.empty() ? nullptr : "nulls_filled";   // a count of rows
+    const auto writeTo = [&](const std::string& path) {
+        bcsv_cli::writeLike(reader.fileHeader(), layout, cfg.creation_time, path,
+            [&](auto& writer) { bcsv_cli::copyMetadata(reader, writer, columns, stream, drop); },
+            [&](auto& writer) {
+                changeRows(writer.row(), [&] { writer.writeRow(); });
+                bcsv_cli::copyFooterOfPipe(reader, writer, columns, stream, drop);
             });
-            bcsv_cli::noteIfInterrupted(in, reader);
-            reader.close();   // Windows does not replace an open file
-            const bool encoded = cfg.row_codec || cfg.file_codec || cfg.compression_level || cfg.block_size_kb || cfg.creation_time;
-            if (cfg.dry_run || (in == out && !encoded && report.cells_changed == 0 && report.rows_deleted == 0)) throw Unchanged();
-        });
-        report.how = "rows written";
-    } catch (const Unchanged&) {
+    };
+    report.how = bcsv_cli::withFormat("rows written", reader.fileHeader());
+    if (out == "-") {
+        writeTo(out);
+        bcsv_cli::flushStdout();
+        return report;
     }
+    bcsv_cli::writeViaTemp(out, [&](const fs::path& path) {
+        writeTo(path.string());
+        reader.close();   // Windows does not replace an open file
+        const bool changed = in != out || cfg.creation_time || report.cells_changed > 0 || report.rows_deleted > 0;
+        if (!changed) report.how = "unchanged";
+        return changed;
+    });
     return report;
 }
 
@@ -281,14 +244,7 @@ int main(int argc, char* argv[]) {
     app.add_option("-c,--conditional", cfg.conditional, "-e: only in rows for which this is true")->type_name("EXPR")->group(ROWS);
     app.add_option("-d,--delete", cfg.deletion, "Delete the rows for which this is true")->type_name("EXPR")->group(ROWS);
     app.add_option("--rows", rows, "Change only these rows, e.g. '0:99,1000:'")->type_name("RANGES")->group(ROWS);
-    app.add_option("--param", parameters, "Value of $NAME in the expressions: a number, true, false or a text (repeatable)")
-        ->type_name("NAME=VALUE")->allow_extra_args(false)->group(ROWS);
-    app.add_option("--row-codec", cfg.row_codec, "Row codec: delta, delta_sparse, zoh, flat (default: as it is)")
-        ->check(CLI::IsMember(bcsv_cli::rowCodecChoices()))->group(ROWS);
-    app.add_option("--file-codec", cfg.file_codec, "File codec: packet_lz4_batch, packet_zstd_batch, packet_lz4, packet, stream_lz4, stream")
-        ->check(CLI::IsMember(bcsv_cli::fileCodecChoices()))->group(ROWS);
-    app.add_option("--compression-level", cfg.compression_level, "Compression level of the file codec (0-9)")->check(CLI::Range(0, 9))->group(ROWS);
-    app.add_option("--block-size", cfg.block_size_kb, "Packet size in KB")->check(CLI::PositiveNumber)->group(ROWS);
+    bcsv_cli::addParameterOption(app, parameters)->group(ROWS);
 
     header.add(app, "--metadata", "header");
     footer.add(app, "--footer-metadata", "footer");
@@ -299,9 +255,11 @@ int main(int argc, char* argv[]) {
     app.add_flag("--safe", cfg.safe, "-i: copy the file also if only its footer changes")->group(BOTH);
 
     app.footer(std::string(
-        "One call changes either metadata or rows. Rows keep the encoding of the file.\n"
-        "Metadata in the footer is replaced in place, whatever the size of the file; for\n"
-        "metadata in the header the file is copied. A file that stays as it is is not written.\n\n") + bcsv_cli::EXPRESSION_HELP +
+        "One call changes either metadata or rows. The encoding stays as it is, but the\n"
+        "result is always a file of BCSV 1.6. Rows are deleted (-d) before the others\n"
+        "are changed (-e). Metadata in the footer is replaced in place, whatever the\n"
+        "size of the file; for metadata in the header the file is copied. A file that\n"
+        "stays as it is is not written.\n\n") + bcsv_cli::EXPRESSION_HELP +
         "\nExit codes: 0 = done, 1 = not all files could be changed, 2 = argument error\n\n"
         "Examples:\n"
         "  bcsvSed --metadata operator=me --metadata-int run=42 -i data.bcsv\n"
@@ -313,54 +271,60 @@ int main(int argc, char* argv[]) {
     if (auto rc = bcsv_cli::parseHandled(app, argc, argv, 2)) return *rc;
 
     std::vector<std::string> files;
+    size_t unreadable = 0;
     try {
         cfg.header = header.values("--metadata");
         cfg.footer = footer.values("--footer-metadata");
         cfg.header.requireStorable(cfg.footer, SIZE_MAX);
         cfg.parameters = bcsv_cli::parseParameters(parameters);
+        // An empty one is a mistake, such as a shell variable that is not set: without -c all rows are changed.
+        for (const auto& [option, text] : {std::pair("-c", &cfg.conditional), std::pair("-d", &cfg.deletion), std::pair("--rows", &rows)})
+            if (app.count(option) > 0 && text->empty()) throw std::invalid_argument(std::string(option) + " is empty");
+        // The syntax is checked before any file is changed. Which columns there are depends on the file.
+        using bcsv::SamplerParser;
+        for (const auto& [option, text] : {std::pair("-c", &cfg.conditional), std::pair("-d", &cfg.deletion)})
+            if (!text->empty()) bcsv_cli::requireCompiled(option, *text, SamplerParser::parseConditional(*text, cfg.parameters).second);
+        for (const std::string& assignment : cfg.assignments)
+            bcsv_cli::requireCompiled("-e", assignment, SamplerParser::parseAssignment(assignment, cfg.parameters).parse_result);
         cfg.rows = bcsv_cli::parseIndexRangesUnbounded(rows);
         for (const std::string& text : where) cfg.conditions.emplace_back(text);
         if (cfg.editsMetadata() && cfg.editsRows()) throw std::invalid_argument("change metadata and rows with two calls");
         if (!cfg.editsMetadata() && !cfg.editsRows() && !cfg.creation_time) throw std::invalid_argument("nothing to do: give -e, -d or an option for metadata");
         if (!cfg.conditional.empty() && cfg.assignments.empty()) throw std::invalid_argument("-c selects the rows for -e; to delete rows use -d");
-        files = cfg.files.collect();
+        files = cfg.files.collect(unreadable);
         if (!cfg.in_place && cfg.output_file.empty()) cfg.output_file = "-";
         if (!cfg.in_place && files.size() != 1) throw std::invalid_argument("several files can only be changed in place (-i)");
-        if (cfg.in_place && std::find(files.begin(), files.end(), "-") != files.end()) throw std::invalid_argument("-i needs files, not standard input");
-        std::error_code ec;
-        if (cfg.output_file != "-" && fs::exists(cfg.output_file)) {
-            if (fs::equivalent(files[0], cfg.output_file, ec)) throw std::invalid_argument("the output is the input file; use -i");
-            if (!cfg.overwrite) throw std::invalid_argument(cfg.output_file + " exists; use --overwrite to replace it");
-        }
+        if (cfg.in_place && std::any_of(files.begin(), files.end(), bcsv_cli::isPipe)) throw std::invalid_argument("-i needs files, not pipes");
+        if (!cfg.in_place) bcsv_cli::checkOutput(cfg.output_file, files, cfg.overwrite);
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << "\n";
         return 2;
     }
 
-    int exit_code = 0;
+    int exit_code = unreadable > 0;
+    std::set<fs::path> done;   // a file that is named twice is changed once
     for (const std::string& file : files) {
         try {
-            const bool rows_only = cfg.editsRows();
+            std::error_code ec;
+            if (cfg.in_place && !done.insert(fs::weakly_canonical(file, ec)).second) continue;
+            std::optional<bcsv_cli::EditLock> lock;
+            if (cfg.in_place && !cfg.dry_run) lock.emplace(file);
+            const bool edits_rows = cfg.editsRows();
             std::optional<bcsv_cli::FileInput> copy;
             std::string in = file;
-            if (!rows_only || !cfg.conditions.empty()) in = copy.emplace(file).path();
-            if (!cfg.conditions.empty() && !bcsv_cli::MetadataCondition::allHold(cfg.conditions, bcsv::detail::StoredFile(in))) {
+            if (!edits_rows || !cfg.conditions.empty()) in = copy.emplace(file).path();
+            if (!cfg.conditions.empty() && !bcsv_cli::MetadataCondition::allHold(cfg.conditions, bcsv_cli::openStored(in, file))) {
                 if (cfg.in_place) continue;
                 throw std::runtime_error("does not have the metadata of --where-meta");
             }
-            bcsv_cli::FileOutput piped(rows_only || cfg.dry_run || cfg.in_place ? std::string() : cfg.output_file);
-            const std::string out = cfg.in_place ? in : piped.isStdout() ? piped.path() : cfg.output_file;
-            Report report;
-            if (rows_only)        report = editRowsOfFile(cfg, in, cfg.dry_run ? in : out);
-            else                  report = editMetadata(cfg, in, out);
+            bcsv_cli::FileOutput piped(edits_rows || cfg.dry_run || cfg.in_place ? std::string() : cfg.output_file);
+            const std::string out = cfg.in_place || cfg.dry_run ? in : piped.isStdout() ? piped.path() : cfg.output_file;
+            const Report report = edits_rows ? editRows(cfg, file, in, out) : editMetadata(cfg, file, in, out);
             piped.deliver();
             if (!cfg.quiet && (cfg.output_file != "-" || cfg.dry_run || cfg.json))
                 print(cfg, file, report, cfg.output_file == "-" && !cfg.dry_run ? std::cerr : std::cout);
-        } catch (const bcsv_cli::ExpressionError& e) {
-            std::cerr << "Error: " << e.what() << "\n";
-            return 2;
         } catch (const std::exception& e) {
-            std::cerr << "bcsvSed: " << file << ": " << e.what() << "\n";
+            std::cerr << "bcsvSed: " << bcsv_cli::errorIn(file, e.what()) << "\n";
             exit_code = 1;
         }
     }

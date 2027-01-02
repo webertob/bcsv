@@ -71,9 +71,9 @@ int main(int argc, char* argv[]) {
         }
 
         // Open BCSV file
-        bcsv_cli::PipeInput input;
-        bcsv::Reader<bcsv::Layout> reader;
-        if (!input.open(reader, config.input_file)) {
+        bcsv_cli::RowInput input;
+        const auto& reader = input.reader();
+        if (!input.open(config.input_file)) {
             std::cerr << "Error: Cannot open BCSV file: " << config.input_file << "\n"
                       << "  " << reader.getErrorMsg() << std::endl;
             return 1;
@@ -94,7 +94,7 @@ int main(int argc, char* argv[]) {
 
         // Stream first N rows
         size_t rows_printed = 0;
-        while (rows_printed < config.num_rows && reader.readNext()) {
+        while (rows_printed < config.num_rows && input.reader().readNext()) {
             bcsv_cli::visitValues(reader.row(), columns, [&](size_t col, const auto& val) {
                 csv_writer.row().set(col, val);
             });
@@ -103,8 +103,8 @@ int main(int argc, char* argv[]) {
         }
 
         if (pipe && rows_printed < config.num_rows) bcsv_cli::noteIfInterrupted(config.input_file, reader);
-        reader.close();
         csv_writer.close();
+        bcsv_cli::flushStdout();
 
         if (config.verbose) {
             std::cerr << "Successfully displayed " << rows_printed << " rows" << std::endl;

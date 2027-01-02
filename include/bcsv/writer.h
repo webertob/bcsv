@@ -154,7 +154,8 @@ namespace bcsv {
         void                    setCreationTime(uint64_t epochSeconds);
         bool                    open(const FilePath& filepath, bool overwrite = false, size_t compressionLevel = DEFAULT_COMPRESSION_LEVEL, size_t blockSizeKB = DEFAULT_PACKET_SIZE_KB, FileFlags flags = detail::DEFAULT_WRITE_FLAGS);
         /// Write to a pipe, a socket or any other stream, from its current position on. It need not be able to seek.
-        /// `sink` must live until close(), which flushes it.
+        /// `sink` must live until close(), which flushes it, and only the Writer may use it until then: the batch
+        /// codecs write on another thread.
         bool                    open(std::ostream& sink, size_t compressionLevel = DEFAULT_COMPRESSION_LEVEL, size_t blockSizeKB = DEFAULT_PACKET_SIZE_KB, FileFlags flags = detail::DEFAULT_WRITE_FLAGS);
         RowType&                row()                           { return row_; }
         const RowType&          row() const                     { return row_; }

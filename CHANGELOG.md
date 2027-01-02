@@ -26,9 +26,8 @@ This project uses [Semantic Versioning](https://semver.org/).
   pybcsv `read_to_arrow(columns=...)` and `read_dataframe(columns=...)` use it.
   No format change and no I/O reduction; other row codecs decode all columns
   ([ADR-0018](docs/adr/0018-column-projected-decode.md)).
-- **Four command-line tools** ([CLI_TOOLS.md](src/tools/CLI_TOOLS.md)), with the flags and exit
-  codes of their models for text:
-  - `bcsvGrep` searches the rows or the metadata of many files;
+- **Four command-line tools** ([CLI_TOOLS.md](src/tools/CLI_TOOLS.md)):
+  - `bcsvGrep` searches the rows or the metadata of many files, with the flags and exit codes of grep;
   - `bcsvSed` changes metadata or rows, in place or to standard output;
   - `bcsvPatch` applies a patch, or undoes it;
   - `bcsvMerge` combines the changes that two files made to a common base.
@@ -37,17 +36,28 @@ This project uses [Semantic Versioning](https://semver.org/).
   ([PATCH_FORMAT.md](docs/PATCH_FORMAT.md), [ADR-0020](docs/adr/0020-diff-patch-merge.md)).
 - **git**: `bcsvCompare --git` and `bcsvMerge --git` as diff and merge drivers.
 - **Pipes**: `Reader::open(std::istream&)` and `Writer::open(std::ostream&)` for streams that
-  cannot seek ([ADR-0019](docs/adr/0019-pipes.md)). All tools take `-` for standard input
-  and output, and pipes with a name.
+  cannot seek ([ADR-0019](docs/adr/0019-pipes.md)). All tools but `bcsvRepair` take `-` for
+  standard input and output.
 - **Expressions** of the sampler, in all languages: column names without `X[0][...]`
   (`voltage > 12`), texts in single quotes, `contains()`, `starts_with()`, `ends_with()`,
-  `glob()`. C++ and the tools: `$parameters` (`--param`), and `SamplerEdits` changes rows.
-- `bcsvSampler` and `bcsvGenerator`: `--creation-time`, for the same bytes every time.
+  `glob()`. C++ and the tools: `$parameters` (`--param`).
+- `bcsvSampler`, `bcsvGenerator` and `bcsvCast`: `--creation-time`, for the same bytes every time.
+- `bcsvHead -5` and `bcsvTail -5`, as for head and tail.
 
 ### Changed
 
 - `bcsvHead` stops after the last row that it shows; it read one more.
 - An expression that is not valid is reported with its position also if a type does not fit.
+- Expressions: a number that is compared with a column of 32, 16 or 8 bit floats is rounded like its
+  values, so that `gain == 0.1` finds 0.1. `12 < x < 13`, which was always true, is an error.
+- Conversions in place keep the owner and read-only permissions of the file, and rewrite the file that a
+  link points to. On Linux they refuse a file that another program is writing.
+
+### Fixed
+
+- Expressions: uint64 values from 2^63 on were compared as negative numbers.
+- `csv2bcsv -f x x` destroyed its input.
+- Tools: a value like `[a]` of an option that can be repeated was taken for a list.
 
 ---
 

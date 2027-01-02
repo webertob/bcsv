@@ -91,9 +91,9 @@ static size_t tailDirectAccess(const Config& config) {
 
 // Slow path – streams entire file, keeps last N formatted rows in a deque
 static size_t tailSequential(const Config& config) {
-    bcsv_cli::PipeInput input;
-    bcsv::Reader<bcsv::Layout> reader;
-    if (!input.open(reader, config.input_file)) {
+    bcsv_cli::RowInput input;
+    auto& reader = input.reader();
+    if (!input.open(config.input_file)) {
         std::cerr << "Error: Cannot open BCSV file: " << config.input_file << "\n"
                   << "  " << reader.getErrorMsg() << std::endl;
         return SIZE_MAX;
@@ -152,9 +152,7 @@ static size_t tailSequential(const Config& config) {
     for (const auto& line : row_buffer) {
         std::cout << line;
     }
-    if (!std::cout.flush()) {   // same check as CsvWriter::close()
-        throw std::runtime_error("I/O failure while writing CSV output");
-    }
+    bcsv_cli::flushStdout();
 
     return row_buffer.size();
 }
@@ -169,6 +167,9 @@ int main(int argc, char* argv[]) {
     app.add_option("INPUT_FILE", config.input_file, "Input BCSV file, or - for standard input")
         ->required();
     app.add_option("-n,--lines", config.num_rows, "Number of rows to display")
+        ->check([](const std::string& text) {   // not as for tail
+            return std::string(text.starts_with('+') ? "for the rows from N on use bcsv2csv --rows N: FILE -" : "");
+        })
         ->check(CLI::PositiveNumber)
         ->capture_default_str();
     app.add_option("-d,--delimiter", config.delimiter, "Field delimiter")

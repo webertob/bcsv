@@ -226,12 +226,17 @@ namespace bcsv {
 
         // ── String parsing ──────────────────────────────────────────
 
-        /// "text" or 'text'. Single quotes need no escape in the arguments of any shell.
+        /// "text" with escapes, or 'text' without, in which only '' stands for another character: one quote.
+        /// So 'C:\new' is what it looks like, and single quotes need no escape in the arguments of any shell.
         Token scanString(size_t start) {
             const char quote = advance();
+            const bool escapes = quote == '"';
             std::string value;
-            while (!atEnd() && peek() != quote) {
-                if (peek() == '\\') {
+            while (!atEnd() && (peek() != quote || (!escapes && peekNext() == quote))) {
+                if (peek() == quote) {
+                    advance();
+                    value += advance();
+                } else if (escapes && peek() == '\\') {
                     advance();
                     if (atEnd())
                         return makeError("unterminated string escape", start);

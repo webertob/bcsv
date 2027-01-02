@@ -61,6 +61,7 @@ struct Config {
     bool        overwrite       = false;    // --overwrite
     bool        string_to_value = false;    // --string-to-value (auto modes only)
     double      tolerance       = 0.0;      // --tolerance (absolute epsilon)
+    std::optional<uint64_t> creation_time;  // --creation-time
     bool        json            = false;    // --json
     bool        verbose         = false;
 };
@@ -407,6 +408,7 @@ static void applyPlan(
     bcsv::FileFlags       flags,
     uint8_t               comp_level,
     size_t                block_size_kb,
+    std::optional<uint64_t> creation_time,
     bool                  verbose) {
 
     bcsv::Reader<bcsv::Layout> reader;
@@ -436,6 +438,7 @@ static void applyPlan(
     size_t total_rows = 0;
     bcsv::visitWriter(dst_layout, bcsv::rowCodecId(names.row_codec), [&](auto& writer) {
         bcsv_cli::copyMetadata(reader, writer, sources);
+        if (creation_time) writer.setCreationTime(*creation_time);
         if (!writer.open(output_path, true, comp_level, block_size_kb, flags))
             throw std::runtime_error("Cannot open output file: " + writer.getErrorMsg());
 
@@ -633,6 +636,7 @@ int main(int argc, char* argv[]) {
                    "Absolute epsilon for float/int loss tests")
         ->check(bcsv_cli::validateToleranceArg)
         ->capture_default_str();
+    bcsv_cli::addCreationTimeOption(app, config.creation_time);
     app.add_flag("--json", config.json, "Emit the plan/result as JSON on stdout");
     app.add_flag("-v,--verbose", config.verbose, "Per-column details and progress to stderr");
 
@@ -833,7 +837,7 @@ int main(int argc, char* argv[]) {
             const auto apply = [&](const fs::path& target) {
                 bcsv_cli::writeViaTemp(target, [&](const fs::path& tmp) {
                     applyPlan(config.input_file, tmp.string(), plan, config.tolerance,
-                              flags, comp, block_size_kb, config.verbose);
+                              flags, comp, block_size_kb, config.creation_time, config.verbose);
                 });
             };
 

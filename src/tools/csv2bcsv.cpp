@@ -694,8 +694,8 @@ int main(int argc, char* argv[]) {
             }
 
             try {
-                bcsv_cli::addMetadata(config.metadata, config.metadata_text, "--metadata", false);
-                bcsv_cli::addMetadata(config.metadata, config.metadata_json, "--metadata-json", true);
+                bcsv_cli::addMetadata(config.metadata, config.metadata_text, "--metadata", bcsv_cli::textValue);
+                bcsv_cli::addMetadata(config.metadata, config.metadata_json, "--metadata-json", bcsv_cli::jsonValue);
             } catch (const std::invalid_argument& e) {
                 throw ArgError(e.what());
             }
@@ -713,6 +713,9 @@ int main(int argc, char* argv[]) {
         // Check if input file exists
         if (!fs::exists(config.input_file)) {
             throw std::runtime_error("Input file does not exist: " + config.input_file);
+        }
+        if (std::error_code ec; fs::equivalent(config.input_file, config.output_file, ec)) {
+            throw std::runtime_error("Output file is the input file: " + config.output_file);
         }
         if (fs::exists(config.output_file) && !config.overwrite && !output.isStdout()) {
             throw std::runtime_error("Output file already exists: " + config.output_file +
@@ -785,7 +788,7 @@ int main(int argc, char* argv[]) {
         WriteResult wres;
         for (int attempt = 0; ; ++attempt) {
             bcsv::Layout layout = buildLayout(probe.plan);
-            const bcsv::detail::TemporaryFile tmp(config.output_file);
+            const bcsv_cli::TemporaryFile tmp(config.output_file);
             wres = writePass(config, probe.plan, probe.n_csv_cols, layout, tmp.path);
             if (wres.ok) {
                 fs::rename(tmp.path, config.output_file);

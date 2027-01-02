@@ -231,10 +231,9 @@ BCSV requires **C++20** with full library support for `<span>`, `<bit>`, `<conce
 
 **Build system:** CMake ≥ 3.20 (≥ 3.21 to use the `cmake --preset` workflow), Ninja (recommended) or Make. The floor is the oldest version tested and is re-verified by the weekly `min-cmake` job in `ci.yml`; the 3.28-era gate came from a CI image, not from a feature, and blocked stock Debian bookworm (CMake 3.25.1) users.
 
-> **Embedded baremetal note:** BCSV currently requires `std::fstream` for I/O and uses C++
+> **Embedded baremetal note:** BCSV uses iostreams for I/O and C++
 > exceptions for logic errors. Baremetal/RTOS targets (STM32 F4/F7/H7, Zynq without Linux)
-> lack filesystem and POSIX threading support, so BCSV does not build on baremetal without
-> an I/O abstraction layer. See [ARCHITECTURE.md](ARCHITECTURE.md#embedded-portability) for details.
+> lack filesystem and POSIX threading support, so BCSV does not build there. See [ARCHITECTURE.md](ARCHITECTURE.md#embedded-portability) for details.
 
 ---
 

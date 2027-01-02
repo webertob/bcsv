@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - An expression that is not valid is reported with its position also if a type does not fit.
+- A number that is compared with a column of small floats is rounded like its values: `gain == 0.1`
+  finds 0.1. `12 < x < 13`, which was always true, is an error.
+
+### Fixed
+
+- Expressions: uint64 values from 2^63 on were compared as negative numbers.
 
 ## [1.6.0] - 2027-01-01
 

@@ -8,15 +8,18 @@
 
 1. **Rows are compared as the bytes of the flat codec**, and by an xxHash of them first. They are equal if and only if all
    values are equal bit by bit, whatever the files' codecs are. So a patch restores every value, also -0.0 and NaN payloads.
-2. **Alignment with a window.** Both files are read once. Where they differ, the nearest row that both have is searched,
-   row by row in both directions, at most `--window` rows. The work is proportional to the size of the change, and memory
-   does not depend on the size of the files.
+2. **Alignment from change to change.** Both files are read once. From the first row that differs on, the shortest way
+   from one file to the other is searched (Myers, as in git) until 64 equal rows follow each other. If that takes more than
+   128 steps, as after many inserted rows, the nearest place is searched where both files go on with the same rows. The
+   work and the memory go by the size of the change, not of the files, up to 256 MB of rows.
 3. **Packets at the start of both files with the same bytes are skipped.** The alignment would take their rows as equal
    anyway, so this changes no result. Packets further behind are not skipped: after a change their boundaries move.
 4. **A patch is a BCSV file** ([PATCH_FORMAT.md](../PATCH_FORMAT.md)): a unified diff as a table, with the changed metadata as
    metadata.
 5. **Merge:** changes that share a row collide, and so do changes that both add rows at the same place. Changes of
-   neighbouring rows do not, unlike lines in git: rows are records, not text that needs its context.
+   neighbouring rows do not, unlike lines in git: rows are records, not text that needs its context. Where both sides
+   only changed rows, each row is decided for itself. If 256 MB of rows have none in common, a merge is refused: nobody
+   can say where the changes of the other side belong.
 6. **Columns are not merged.** If one side changed them, the other one may have changed only metadata.
 7. This is code of the tools (`src/tools/`), not API of the library, until something else needs it.
 
@@ -26,4 +29,6 @@
   and keep, which only one program could read, for what a table with two more columns does.
 - **A fingerprint with its own encoding** of all types, in which 0.0 equals -0.0 (the first draft). Rejected: four times
   slower than the flat codec, and changes between such values would be lost in patches and merges.
-- **A diff of the whole files in memory** (Myers). Shorter results for moved blocks, but memory grows with the file.
+- **A diff of the whole files in memory.** Shorter results for moved blocks, but memory grows with the file.
+- **The nearest row that both have, at most 1024 rows ahead** (the second draft). Rejected: after more inserted rows the
+  files were compared out of step, and merges could lose changes; in data with many equal rows also after few.

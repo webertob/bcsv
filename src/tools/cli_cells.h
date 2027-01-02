@@ -64,7 +64,7 @@ inline std::string cellsAsJson(const bcsv::Row& row, const std::vector<size_t>& 
 
 /// The columns of --cols; all without it.
 inline std::vector<size_t> selectedColumns(const std::string& spec, const bcsv::Layout& layout) {
-    if (spec.empty()) return IndexRangeSet{}.toIndices(layout.columnCount());
+    if (spec.empty()) return allColumns(layout);
     return parseColumnSelection(spec, layout.columnCount(), layout.data()->columnNames()).toIndices(layout.columnCount());
 }
 

@@ -901,6 +901,8 @@ int main(int argc, char* argv[]) {
     try {
         if (cfg.input_file.empty())
             throw std::runtime_error("Input file is required (-i FILE).");
+        if (cfg.input_file == "-" || cfg.output_file == "-")
+            throw std::runtime_error("bcsvRepair needs files, not pipes.");
         if (!cfg.dry_run && cfg.output_file.empty() && !cfg.in_place)
             throw std::runtime_error(
                 "Output mode required: use -o FILE (copy) or --in-place, or --dry-run to analyze only.");

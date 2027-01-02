@@ -25,6 +25,7 @@
  * <windows.h> macro pollution pulled in transitively by CLI11.
  */
 
+#include <algorithm>
 #include <iterator>
 #include <optional>
 #include <sstream>
@@ -47,9 +48,9 @@
 // <windows.h> (transitively included by CLI11 on Windows) defines a number of
 // all-caps macros that collide with ordinary C++ identifiers used in project
 // headers (e.g. bcsv::ColumnType::VOID, comparison.h's `enum class CompareMode
-// { STRICT, ... }`). CLI11 itself is already fully included above, and the CLI
-// tools use no Win32 API, so it is safe to undo these macros before including
-// any project headers or tool code.
+// { STRICT, ... }`). CLI11 itself is already fully included above, and what this file
+// uses of Win32 needs none of these macros, so it is safe to undo them before
+// including any project headers or tool code.
 #ifdef _WIN32
 #  include <windows.h>   // CLI11 includes only parts of it; here the console is needed, too
 #  include <fcntl.h>
@@ -73,10 +74,11 @@
 namespace bcsv_cli {
 
 /// Attach the standard "-V,--version" flag whose output matches printVersion(),
-/// and apply shared app conventions (treat '/path' tokens as positionals rather
-/// than Windows-style options, so Unix-style paths work on Windows too).
+/// and apply shared app conventions: '/path' tokens are positionals rather than
+/// Windows-style options, so that Unix-style paths work on Windows too.
 inline void setupVersionFlag(CLI::App& app, const std::string& tool) {
     app.allow_windows_style_options(false);
+    app.get_formatter()->enable_footer_formatting(false);   // the lines are as they shall be
     app.set_version_flag(
         "-V,--version",
         [tool]() {
@@ -117,8 +119,22 @@ inline void setupOutput() {
 inline std::optional<int> parseHandled(CLI::App& app, int argc, char** argv,
                                        int error_code) {
     setupOutput();
+    // CLI11 takes a value like [x,y] for a list. This is its own escape for a text that only looks like one.
+    std::vector<std::string> arguments(argv + 1, argv + argc);
+    for (std::string& argument : arguments) {
+        const size_t value = argument.starts_with("--") ? argument.find('=') + 1 : argument.starts_with('-') ? 2 : 0;   // npos + 1 is 0
+        if (argument.size() <= value || argument[value] != '[') continue;
+        std::string text = argument.substr(value);
+        CLI::detail::handle_secondary_array(text);
+        argument.replace(value, std::string::npos, text);
+    }
+    if (app.get_option_no_throw("--lines")) {   // head -5 is head -n 5
+        for (std::string& argument : arguments)
+            if (argument.size() > 1 && argument[0] == '-' && argument.find_first_not_of("0123456789", 1) == std::string::npos) argument.insert(1, "n");
+    }
+    std::reverse(arguments.begin(), arguments.end());   // as parse() expects them
     try {
-        app.parse(argc, argv);
+        app.parse(std::move(arguments));
         return std::nullopt;
     } catch (const CLI::ParseError& e) {
         const int code = app.exit(e);   // help/version -> 0, errors -> non-zero

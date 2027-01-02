@@ -9,11 +9,10 @@
 
 /**
  * @file sampler_expressions_test.cpp
- * @brief What 1.6.1 added to the expressions: column names, 'quotes', string functions, parameters, SamplerEdits.
+ * @brief What 1.6.1 added to the expressions: column names, 'quotes', string functions, parameters; and the RowEdits of bcsvSed.
  */
 
 #include <bcsv/bcsv.h>
-#include <bcsv/sampler/sampler_edits.h>
 #include <gtest/gtest.h>
 
 #include <cmath>
@@ -21,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "row_edits.h"   // src/tools
 #include "test_temp_utils.h"
 
 using namespace bcsv;
@@ -32,19 +32,21 @@ protected:
     void SetUp() override {
         Writer<Layout> writer(layout_);
         ASSERT_TRUE(writer.open(path_, true)) << writer.getErrorMsg();
-        const auto add = [&](int32_t count, double x, const std::string& status, bool ok) {
+        const auto add = [&](int32_t count, double x, const std::string& status, bool ok, uint64_t big, float f) {
             Row& row = writer.row();
             row.set(0, count);
             row.set(1, x);
             row.set(2, status);
             row.set(3, ok);
             row.set(4, static_cast<uint8_t>(count));
+            row.set(5, big);
+            row.set(6, f);
             writer.writeRow();
         };
-        add(0, 0.5, "idle", true);
-        add(1, 1.5, "FAULT: volt", false);
-        add(2, 2.5, "it's \"on\"", true);
-        add(3, 3.5, "", true);
+        add(0, 0.5, "idle", true, 5, 0.1f);
+        add(1, 1.5, "FAULT: volt", false, 1000, -0.7f);
+        add(2, 2.5, "it's \"on\"", true, uint64_t{1} << 63, 0.7f);
+        add(3, 3.5, "", true, std::numeric_limits<uint64_t>::max(), std::numeric_limits<float>::infinity());
         writer.close();
         ASSERT_TRUE(reader_.open(path_)) << reader_.getErrorMsg();
     }
@@ -71,7 +73,7 @@ protected:
     }
 
     Layout layout_{{{"count", ColumnType::INT32}, {"imu.acc_x", ColumnType::DOUBLE}, {"stätus", ColumnType::STRING},
-                    {"ok", ColumnType::BOOL}, {"small", ColumnType::UINT8}}};
+                    {"ok", ColumnType::BOOL}, {"small", ColumnType::UINT8}, {"big", ColumnType::UINT64}, {"f", ColumnType::FLOAT}}};
     bcsv_test::ScopedTempDir dir_{"sampler_expressions"};
     std::filesystem::path path_ = dir_.path() / "data.bcsv";
     Reader<Layout> reader_;
@@ -86,9 +88,28 @@ TEST_F(SamplerExpressions, NamesAndQuotesAreShortForms) {
     EXPECT_EQ(matches("imu.acc_x < 2 && !ok"), (Rows{1}));
     EXPECT_EQ(matches("stätus == 'idle'"), (Rows{0}));
     EXPECT_EQ(matches("X[0]['stätus'] == 'idle'"), (Rows{0}));
-    EXPECT_EQ(matches(R"(stätus == 'it\'s "on"')"), (Rows{2}));
+    EXPECT_EQ(matches(R"(stätus == 'it''s "on"')"), (Rows{2}));
     EXPECT_EQ(matches(R"(stätus == "it's \"on\"")"), (Rows{2}));
+    EXPECT_EQ(matches(R"('C:\new' == "C:\\new" && count == 1)"), (Rows{1}));   // no escapes in single quotes
     EXPECT_EQ(matches("count == X[-1]['count'] + 1"), (Rows{1, 2, 3}));
+}
+
+TEST_F(SamplerExpressions, Uint64AboveInt64) {
+    EXPECT_EQ(matches("big < 1000"), (Rows{0}));
+    EXPECT_EQ(matches("1000 <= big"), (Rows{1, 2, 3}));
+    EXPECT_EQ(matches("big > -1 && big > count && big != ok"), (Rows{0, 1, 2, 3}));
+    EXPECT_EQ(matches("big == 18446744073709551615"), (Rows{3}));
+    EXPECT_EQ(matches("9223372036854775808 <= big"), (Rows{2, 3}));
+    EXPECT_EQ(matches("big > X[-1]['big']"), (Rows{1, 2, 3}));
+    EXPECT_EQ(matches("count < 9223372036854775808"), (Rows{0, 1, 2, 3}));
+    EXPECT_EQ(matches("X[-1]['small'] - small < 0"), (Rows{1, 2, 3}));   // computed values are signed
+}
+
+TEST_F(SamplerExpressions, NumbersAreRoundedLikeTheColumn) {
+    EXPECT_EQ(matches("f == 0.1 || -0.7 == f"), (Rows{0, 1}));
+    EXPECT_EQ(matches("f < 0.7"), (Rows{0, 1}));                         // 0.7f is less than 0.7
+    EXPECT_EQ(matches("f > 1e300"), (Rows{3}));                          // not rounded to infinity
+    EXPECT_EQ(matches("imu.acc_x == 0.5 && f != 0.5"), (Rows{0}));
 }
 
 TEST_F(SamplerExpressions, StringFunctions) {
@@ -103,7 +124,7 @@ TEST_F(SamplerExpressions, StringFunctions) {
 }
 
 TEST_F(SamplerExpressions, Glob) {
-    const auto check = [](const char* pattern, const char* text) { return globMatches(pattern, text); };
+    const auto check = [](const char* pattern, const char* text) { return detail::globMatches(pattern, text); };
     EXPECT_TRUE(check("", "") && check("*", "") && check("**", "x") && check("a*b*c", "aXbbYc") && check("?b*", "ab"));
     EXPECT_TRUE(check("*aab", "aaaab"));    // the * has to give back what it took
     EXPECT_FALSE(check("", "x") || check("?", "") || check("a*b", "ab c") || check("abc", "ab") || check("ab", "abc"));
@@ -127,19 +148,22 @@ TEST_F(SamplerExpressions, ErrorsNameThePositionAndTheReason) {
     EXPECT_EQ(error("count = 1"), "6: unexpected token after expression");
     EXPECT_EQ(error("stätus == 'idle"), "11: unterminated string literal");
     EXPECT_EQ(error("count > $"), "8: unexpected character: $");
+    EXPECT_EQ(error("0 < count < 2"), "10: a < b < c compares the result of a < b with c; write a < b && b < c");
 }
 
-// ── SamplerEdits ────────────────────────────────────────────────────
+// ── RowEdits ────────────────────────────────────────────────────
 
-class SamplerEditsTest : public ::testing::Test {
+class RowEditsTest : public ::testing::Test {
 protected:
-    SamplerEditsTest() : row_(layout_), edits_(layout_) {
+    RowEditsTest() : row_(layout_), edits_(layout_) {
         row_.set(0, int32_t{7});
         row_.set(1, 2.5);
         row_.set(2, std::string("idle"));
         row_.set(3, true);
         row_.set(4, uint8_t{250});
         row_.set(5, 1.0f);
+        row_.set(6, std::numeric_limits<uint64_t>::max());
+        row_.set(7, int64_t{-5});
     }
     void assign(const std::string& text) {
         const auto result = edits_.addAssignment(text);
@@ -152,13 +176,13 @@ protected:
     }
     /// The message of apply() for one assignment, which must leave the row as it was.
     std::string unfit(const std::string& text) {
-        SamplerEdits<Layout> edits(layout_);
+        bcsv_cli::RowEdits edits(layout_);
         EXPECT_TRUE(edits.addAssignment(text).success) << text;
         const Row before = row_;
         try {
             edits.apply(row_);
         } catch (const std::runtime_error& e) {
-            for (size_t i = 0; i < 6; ++i) {   // the last column has no value
+            for (size_t i = 0; i + 1 < layout_.columnCount(); ++i) {   // the last column has no value
                 row_.visitConst(i, [&](size_t, const auto& v) {
                     EXPECT_EQ(v, before.get<std::decay_t<decltype(v)>>(i)) << text;
                 });
@@ -171,12 +195,12 @@ protected:
 
     Layout layout_{{{"n", ColumnType::INT32}, {"x", ColumnType::DOUBLE}, {"s", ColumnType::STRING},
                     {"ok", ColumnType::BOOL}, {"small", ColumnType::UINT8}, {"f", ColumnType::FLOAT},
-                    {"none", ColumnType::VOID}}};
+                    {"big", ColumnType::UINT64}, {"wide", ColumnType::INT64}, {"none", ColumnType::VOID}}};
     Row row_;
-    SamplerEdits<Layout> edits_;
+    bcsv_cli::RowEdits edits_;
 };
 
-TEST_F(SamplerEditsTest, AssignmentsSeeTheOnesBefore) {
+TEST_F(RowEditsTest, AssignmentsSeeTheOnesBefore) {
     assign("n = n + 1");
     assign("x = n * 2");
     assign("X[0]['s'] = 'run'");
@@ -193,7 +217,7 @@ TEST_F(SamplerEditsTest, AssignmentsSeeTheOnesBefore) {
     EXPECT_EQ(edits_.changedCells(), 5u);   // ok was true before
 }
 
-TEST_F(SamplerEditsTest, ConditionAndDelete) {
+TEST_F(RowEditsTest, ConditionAndDelete) {
     edits_.setParameter("limit", int64_t{7});
     ASSERT_TRUE(edits_.setConditional("n > $limit").success);
     ASSERT_TRUE(edits_.setDelete("s == 'gone'").success);
@@ -208,7 +232,7 @@ TEST_F(SamplerEditsTest, ConditionAndDelete) {
     EXPECT_FALSE(edits_.apply(row_));
 }
 
-TEST_F(SamplerEditsTest, ValuesThatDoNotFitAreErrors) {
+TEST_F(RowEditsTest, ValuesThatDoNotFitAreErrors) {
     EXPECT_EQ(unfit("small = small + 6"), "The value 256 does not fit column 4 \"small\" of type uint8");
     EXPECT_NE(unfit("small = 0 - 1").find("-1"), std::string::npos);
     EXPECT_NE(unfit("n = x").find("2.5"), std::string::npos);            // no silent rounding
@@ -222,7 +246,37 @@ TEST_F(SamplerEditsTest, ValuesThatDoNotFitAreErrors) {
     EXPECT_TRUE(std::isinf(row_.get<float>(5)));
 }
 
-TEST_F(SamplerEditsTest, ChangesAreCountedByBits) {
+TEST_F(RowEditsTest, IntegersDoNotWrapAround) {
+    EXPECT_EQ(unfit("big = big + 1"), "18446744073709551615 + 1 is out of the range of uint64");
+    EXPECT_EQ(unfit("wide = big - 1"), "18446744073709551615 - 1 is out of the range of int64");
+    EXPECT_EQ(unfit("big = small * wide"), "250 * -5 is out of the range of uint64");
+    EXPECT_EQ(unfit("wide = 9223372036854775807 * 1000"), "9223372036854775807 * 1000 is out of the range of int64");
+    EXPECT_EQ(unfit("wide = wide - 9223372036854775807"), "-5 - 9223372036854775807 is out of the range of int64");
+    EXPECT_EQ(unfit("wide = wide / (small - 250)"), "integer division by zero");
+    EXPECT_NE(unfit("big = wide").find("The value -5 does not fit column 6"), std::string::npos);
+
+    const auto value = [this](const std::string& text, size_t column) {
+        bcsv_cli::RowEdits edits(layout_);
+        EXPECT_TRUE(edits.addAssignment(text).success) << text;
+        Row row = row_;
+        edits.apply(row);
+        return column == 6 ? std::to_string(row.get<uint64_t>(6)) : std::to_string(row.get<int64_t>(7));
+    };
+    EXPECT_EQ(value("big = big - 1", 6), "18446744073709551614");
+    EXPECT_EQ(value("big = big / 2 ", 6), "9223372036854775807");
+    EXPECT_EQ(value("big = big % small", 6), "115");
+    EXPECT_EQ(value("big = -wide", 6), "5");
+    EXPECT_EQ(value("wide = small - big / 100000000000000000", 7), "66");    // of two unsigned columns
+    EXPECT_EQ(value("wide = X[0]['small'] * -1", 7), "-250");
+    EXPECT_EQ(value("wide = wide / 2", 7), "-2");
+    EXPECT_EQ(value("wide = wide % 3", 7), "-2");
+    EXPECT_EQ(value("wide = -9223372036854775807 - 1", 7), "-9223372036854775808");
+
+    ASSERT_TRUE(edits_.setDelete("big / 2 > 9223372036854775806").success);
+    EXPECT_FALSE(edits_.apply(row_));
+}
+
+TEST_F(RowEditsTest, ChangesAreCountedByBits) {
     row_.set(1, std::numeric_limits<double>::quiet_NaN());
     assign("x = x");
     edits_.apply(row_);
@@ -233,7 +287,7 @@ TEST_F(SamplerEditsTest, ChangesAreCountedByBits) {
     EXPECT_EQ(edits_.changedCells(), 1u);   // -0.0
 }
 
-TEST_F(SamplerEditsTest, WhatIsNotAnAssignmentIsRefused) {
+TEST_F(RowEditsTest, WhatIsNotAnAssignmentIsRefused) {
     EXPECT_EQ(refused("n + 1 = 2"), "0: expected a column left of '='");
     EXPECT_EQ(refused("n == 2"), "0: expected a column left of '='");
     EXPECT_EQ(refused("n"), "1: expected '=' after the column");
