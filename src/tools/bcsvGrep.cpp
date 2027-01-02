@@ -14,7 +14,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <condition_variable>
 #include <filesystem>
 #include <functional>
@@ -72,17 +71,11 @@ static std::string csvCell(const std::string& text) {
     return quoted + '"';
 }
 
-static char lower(char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
-static std::string lower(std::string text) {
-    std::transform(text.begin(), text.end(), text.begin(), [](char c) { return lower(c); });
-    return text;
-}
-
 /// Whether `text` has one of the texts of -e in it.
 static bool hasText(const Config& cfg, const std::string& text) {
     return std::any_of(cfg.texts.begin(), cfg.texts.end(), [&](const std::string& part) {
         if (!cfg.ignore_case) return text.find(part) != std::string::npos;
-        return std::search(text.begin(), text.end(), part.begin(), part.end(), [](char a, char b) { return lower(a) == lower(b); }) != text.end();
+        return std::search(text.begin(), text.end(), part.begin(), part.end(), [](char a, char b) { return bcsv_cli::lower(a) == bcsv_cli::lower(b); }) != text.end();
     });
 }
 
@@ -96,14 +89,10 @@ static size_t searchMetadata(const Config& cfg, const std::string& file, const b
             const auto any = [](const std::vector<std::string>& patterns, auto&& matches) {
                 return patterns.empty() || std::any_of(patterns.begin(), patterns.end(), matches);
             };
-            const auto matches = [&cfg](const std::string& pattern, const std::string& text) {
-                return bcsv::detail::globMatches(cfg.ignore_case ? lower(pattern) : pattern, cfg.ignore_case ? lower(text) : text);
-            };
             if (cfg.user && bcsv::Metadata::isReserved(key)) continue;
             if (!cfg.type.empty() && cfg.type != bcsv_cli::metadataType(value)) continue;
-            if (!any(cfg.keys, [&, &key = key](const auto& pattern) { return matches(pattern, key); })) continue;
-            if (!any(cfg.values, [&, &value = value](const auto& pattern) {
-                return bcsv_cli::metadataMatches(value, pattern) || matches(pattern, bcsv_cli::metadataText(value)); })) continue;
+            if (!any(cfg.keys, [&, &key = key](const auto& pattern) { return bcsv_cli::textMatches(pattern, key, cfg.ignore_case); })) continue;
+            if (!any(cfg.values, [&, &value = value](const auto& pattern) { return bcsv_cli::metadataMatches(value, pattern, cfg.ignore_case); })) continue;
             if (cfg.max_count != 0 && found == cfg.max_count) return;
             ++found;
             if (!print) continue;
@@ -276,7 +265,7 @@ int main(int argc, char* argv[]) {
     app.add_option("-e,--pattern", cfg.texts, "Rows with this text in a string column (repeatable: one of them). It is taken literally, not as a regular expression")
         ->type_name("TEXT")->allow_extra_args(false);
     auto* conditional = app.add_option("--conditional", cfg.conditional, "Rows for which this expression is true")->type_name("EXPR");
-    app.add_flag("-i,--ignore-case", cfg.ignore_case, "Take A-Z and a-z as the same in texts, keys and values (not in --conditional)");
+    app.add_flag("-i,--ignore-case", cfg.ignore_case, "Take A-Z and a-z as the same in texts and metadata (not in --conditional)");
     app.add_flag("-v,--invert-match", cfg.invert, "The rows that do not match");
     app.add_flag("-n,--line-number,-F,--fixed-strings", ignored, "As for grep; they are always on");
     app.add_option("--cols", cfg.cols, "Columns to print, by index range or name, e.g. 'time,3:5' (default: those that the condition uses or that have the text)")->type_name("RANGES");
@@ -335,7 +324,7 @@ int main(int argc, char* argv[]) {
         if (jsonl) cfg.format = "jsonl";
         if (cfg.jobs == 0) cfg.jobs = std::max(1u, std::thread::hardware_concurrency());
         cfg.parameters = bcsv_cli::parseParameters(cfg.parameter_pairs);
-        for (const std::string& text : cfg.where) cfg.conditions.emplace_back(text);
+        for (const std::string& text : cfg.where) cfg.conditions.emplace_back(text, cfg.ignore_case);
         cfg.row_ranges = bcsv_cli::parseIndexRangesUnbounded(cfg.rows);
         if (conditional->count() > 0) bcsv_cli::requireCompiled("--conditional", cfg.conditional, bcsv::SamplerParser::parseConditional(cfg.conditional, cfg.parameters).second);
         cfg.only_conditions = !cfg.meta && cfg.texts.empty() && cfg.conditional.empty() && !cfg.conditions.empty();

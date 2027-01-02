@@ -18,7 +18,8 @@ function Title($text) { Write-Host "`n=== $text" -ForegroundColor Cyan; if ($Pau
 function Run([string]$command, [string]$expect = "", [int]$code = 0) {
     Write-Host "PS> $command" -ForegroundColor Yellow
     $ErrorActionPreference = "Continue"                    # 5.1: text on standard error is no reason to stop
-    $output = (Invoke-Expression "$command 2>&1" | ForEach-Object { "$_" } | Out-String -Width 200)   # no error records
+    $text = { if ($_ -is [Management.Automation.ErrorRecord]) { $_.Exception.Message } else { $_ } }   # of standard error
+    $output = (Invoke-Expression "$command 2>&1" | ForEach-Object $text | Out-String -Width 200)
     $exit = $LASTEXITCODE
     $ErrorActionPreference = "Stop"
     Write-Host $output
@@ -78,7 +79,7 @@ try {
         New-Item -ItemType Directory repo | Out-Null
         Set-Location repo
         Run 'git init -q -b main .'
-        git config user.name demo; git config user.email demo@example.com; git config core.pager cat
+        git config user.name demo; git config user.email demo@example.com; git config core.pager cat; git config core.autocrlf false
         git config diff.bcsv.command "bcsvCompare --git"
         git config merge.bcsv.driver "bcsvMerge --git %O %A %B %P"
         [IO.File]::WriteAllText("$work/repo/.gitattributes", "*.bcsv diff=bcsv merge=bcsv`n")

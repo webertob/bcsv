@@ -34,6 +34,8 @@ Every tool accepts these two flags:
 | `-h, --help` | Show the tool's help message and exit |
 | `-V, --version` | Show version information (`<tool> (BCSV <version>)`) and exit |
 
+A tool that writes one file takes its name as the last argument or with `-o`.
+
 Run `<tool> -V` (or `--version`) to print the tool name, BCSV version, and
 license. Argument parsing, help text, and validation are provided by the
 bundled [CLI11](https://github.com/CLIUtils/CLI11) parser (BSD-3-Clause;
@@ -127,7 +129,8 @@ git config merge.bcsv.driver 'bcsvMerge --git %O %A %B %P'
 `git diff` then shows [changed rows and metadata](#--diff-show-the-differences), and `git merge`,
 `rebase` and `cherry-pick` [merge them](#bcsvmerge--combine-changes). `git log -p` and `git show`
 need `--ext-diff`. After a conflict the file has all changes that do not contradict each other, and our side
-where they do; git names it as not merged until `git add`. To take their side there instead:
+where they do (the branch that is checked out; in a rebase the one that is rebased onto). git names it as not
+merged until `git add`. git does not tell a driver of `-X theirs`; to take their side:
 
 ```bash
 bcsvMerge <(git show :1:FILE) <(git show :2:FILE) <(git show :3:FILE) --prefer theirs --overwrite -o FILE
@@ -735,7 +738,7 @@ current directory.
 |--------|-------------|
 | `-e, --pattern TEXT` | Rows with this text in a string column; repeatable: one of them |
 | `--conditional EXPR` | Rows for which the [expression](#expression-syntax) is true; with `-e`: both. `--param NAME=VALUE` |
-| `-i`, `-v` | A-Z and a-z are the same in texts, keys and values; the rows that do not match |
+| `-i`, `-v` | A-Z and a-z are the same in texts and metadata; the rows that do not match |
 | `--cols RANGES` | Columns to print (default: those of the condition, and those that have the text) |
 | `--rows RANGES` | Only these rows, e.g. `0:99,1000:`; not from the end |
 | `--where-meta KEY[=VALUE]` | Only files with this metadata. `*` and `?` are wildcards; `header:` or `footer:` in front selects the part; repeatable, all must hold |

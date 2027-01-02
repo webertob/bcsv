@@ -225,6 +225,15 @@ def test_a_copy_that_does_not_fit_is_an_error(tools, tmp_path):
     assert result.returncode == 1 and b"disk full" in result.stderr and not (tmp_path / "out.bcsv").exists()
 
 
+def test_the_output_is_also_an_option(tools, data, tmp_path):
+    for i, (tool, *args) in enumerate([("bcsvSampler", "-c", "true", data[0]), ("bcsvConvert", data[0]), ("bcsv2csv", data[0]), ("bcsvCast", data[0])]):
+        run_bytes(tools[tool], *args, "-o", tmp_path / str(i))
+        assert (tmp_path / str(i)).stat().st_size > 0
+    (tmp_path / "in.csv").write_bytes(CSV)
+    run_bytes(tools["csv2bcsv"], tmp_path / "in.csv", "-o", tmp_path / "csv")
+    assert (tmp_path / "csv").read_bytes()[:4] == b"BCS1"
+
+
 def test_numbers_of_rows_as_for_head_and_tail(tools, data):
     for tool in ("bcsvHead", "bcsvTail"):
         assert run_bytes(tools[tool], "-3", data[0]) == run_bytes(tools[tool], "-n", 3, data[0])

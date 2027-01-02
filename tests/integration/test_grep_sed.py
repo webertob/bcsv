@@ -108,6 +108,8 @@ class TestGrep:
         assert grep(tools, corpus, "--meta", "--value", "0.1", "-l", "b.bcsv") == ["b.bcsv"]      # as a number
         assert grep(tools, corpus, "--meta", "--value", "-5.0", "--section", "footer", "-l", "b.bcsv") == ["b.bcsv"]
         assert grep(tools, corpus, "--meta", "-i", "--key", "OPER*", "--value", "ME", "b.bcsv") == ['header: operator (string) = "me"']
+        assert grep(tools, corpus, "-i", "--where-meta", "Operator=Me", "a.bcsv", "b.bcsv") == ["b.bcsv"]
+        grep(tools, corpus, "--where-meta", "operator=Me", "a.bcsv", "b.bcsv", code=1)
         run_bytes(tools["bcsvSed"], "--metadata-int", "serial=9007199254740992", "-i", corpus / "b.bcsv")
         grep(tools, corpus, "--where-meta", "serial=9007199254740993", "b.bcsv", code=1)          # equal as double
 

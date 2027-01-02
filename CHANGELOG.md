@@ -42,7 +42,7 @@ This project uses [Semantic Versioning](https://semver.org/).
   (`voltage > 12`), texts in single quotes, `contains()`, `starts_with()`, `ends_with()`,
   `glob()`. C++ and the tools: `$parameters` (`--param`).
 - `bcsvSampler`, `bcsvGenerator` and `bcsvCast`: `--creation-time`, for the same bytes every time.
-- `bcsvHead -5` and `bcsvTail -5`, as for head and tail.
+- `bcsvHead -5` and `bcsvTail -5`, as for head and tail; `-o` in all tools that write one file.
 
 ### Changed
 

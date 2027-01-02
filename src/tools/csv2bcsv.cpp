@@ -635,6 +635,7 @@ int main(int argc, char* argv[]) {
                               config.compression_level, config.block_size_kb);
     app.add_option("INPUT_FILE", config.input_file, "Input CSV file, or - for standard input")
         ->required();
+    app.add_option("-o,--output", config.output_file, "The same as OUTPUT_FILE");
     app.add_option("OUTPUT_FILE", config.output_file,
                    "Output BCSV file, or - for standard output (default: <input>.bcsv, - if the input is -)");
 

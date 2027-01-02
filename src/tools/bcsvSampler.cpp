@@ -96,6 +96,7 @@ int main(int argc, char* argv[]) {
 
     app.add_option("INPUT_FILE", cfg.input_file, "Input BCSV file, or - for standard input")
         ->required();
+    app.add_option("-o,--output", cfg.output_file, "The same as OUTPUT_FILE");
     app.add_option("OUTPUT_FILE", cfg.output_file,
                    "Output BCSV file, or - for standard output (default: <input>_sampled.bcsv, - if the input is -)");
     app.add_option("-c,--conditional", cfg.conditional, "Row filter (boolean expression)");

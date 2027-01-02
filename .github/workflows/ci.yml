@@ -151,6 +151,7 @@ jobs:
           bcsvGrep --meta --key operator --value me -l --null -r . | xargs -0 bcsvSed --metadata seen=1 -i
           bcsvGrep --meta --key seen -l -r . | while read -r file; do bcsvHeader -m "$file"; done | grep 'seen (string) = "1"'
           bcsvSed -e 'voltage = 0' 'größe 1.bcsv' | { bcsvCompare --diff - 'größe 1.bcsv' || test $? = 1; } | grep '+\[1\] time=11 voltage=12.5'
+          ! bcsvHead <(cat 'größe 1.bcsv')                     # as CLI_TOOLS.md says: bash gives a name that only its own programs know
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         if: always()

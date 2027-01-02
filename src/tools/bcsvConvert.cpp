@@ -111,6 +111,7 @@ int main(int argc, char* argv[]) {
 
     app.add_option("INPUT_FILE", cfg.input_file, "Input BCSV file, or - for standard input")->required();
     CLI::Option* output = app.add_option("OUTPUT_FILE", cfg.output_file, "Output BCSV file, not the input; - for standard output");
+    app.add_option("-o,--output", cfg.output_file, "The same as OUTPUT_FILE");
     CLI::Option* in_place = app.add_flag("--in-place", cfg.in_place,
         "Replace INPUT_FILE by its conversion, via a temporary file")->excludes(output);
     app.add_flag("--overwrite", cfg.options.overwrite, "Replace an existing OUTPUT_FILE");

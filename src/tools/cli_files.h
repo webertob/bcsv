@@ -12,6 +12,7 @@
 /** @file cli_files.h  Tools for many files, bcsvGrep and bcsvSed: which files, and which of them by their metadata. */
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -128,9 +129,18 @@ inline std::string metadataText(const bcsv::MetadataValue& value) {
     return text.starts_with('"') ? text.substr(1, text.size() - 2) : text;
 }
 
+inline char lower(char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
+
+/// Whether all of `text` matches a pattern with * and ?.
+inline bool textMatches(std::string pattern, std::string text, bool ignore_case) {
+    if (ignore_case)
+        for (std::string* s : {&pattern, &text}) std::transform(s->begin(), s->end(), s->begin(), lower);
+    return bcsv::detail::globMatches(pattern, text);
+}
+
 /// Whether the text of a value matches a pattern, or both are the same number, such as 2.1 and 2.10.
-inline bool metadataMatches(const bcsv::MetadataValue& value, const std::string& pattern) {
-    if (bcsv::detail::globMatches(pattern, metadataText(value))) return true;
+inline bool metadataMatches(const bcsv::MetadataValue& value, const std::string& pattern, bool ignore_case) {
+    if (textMatches(pattern, metadataText(value), ignore_case)) return true;
     double wanted = 0;
     const char* const end = pattern.data() + pattern.size();
     const auto [last, error] = bcsv::compat::from_chars(pattern.data(), end, wanted);
@@ -146,7 +156,7 @@ inline bool metadataMatches(const bcsv::MetadataValue& value, const std::string&
 /// A condition of --where-meta: [header:|footer:]KEY[=VALUE], where KEY and VALUE can have * and ?.
 class MetadataCondition {
 public:
-    explicit MetadataCondition(const std::string& text) : key_(text) {
+    explicit MetadataCondition(const std::string& text, bool ignore_case = false) : key_(text), ignore_case_(ignore_case) {
         if (key_.starts_with("header:"))      in_footer_ = false;
         else if (key_.starts_with("footer:")) in_header_ = false;
         if (!in_header_ || !in_footer_) key_.erase(0, 7);
@@ -162,7 +172,7 @@ public:
     bool holds(const bcsv::Metadata& header, const bcsv::Metadata& footer) const {
         const auto found = [this](const bcsv::Metadata& metadata) {
             return std::any_of(metadata.begin(), metadata.end(), [this](const auto& entry) {
-                return bcsv::detail::globMatches(key_, entry.first) && (!has_value_ || metadataMatches(entry.second, value_));
+                return textMatches(key_, entry.first, ignore_case_) && (!has_value_ || metadataMatches(entry.second, value_, ignore_case_));
             });
         };
         return (in_header_ && found(header)) || (in_footer_ && found(footer));
@@ -183,7 +193,7 @@ public:
 
 private:
     std::string key_, value_;
-    bool        has_value_ = false, in_header_ = true, in_footer_ = true;
+    bool        has_value_ = false, in_header_ = true, in_footer_ = true, ignore_case_;
 };
 
 } // namespace bcsv_cli
