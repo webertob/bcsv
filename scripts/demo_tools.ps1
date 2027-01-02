@@ -1,5 +1,5 @@
-# A tour of the command-line tools of 1.6.1 on Windows, in PowerShell 5.1 or 7. Also a test: it stops with an
-# error if a result is not as expected. CI runs it in both.
+﻿# A tour of the command-line tools of 1.6.1 on Windows, in PowerShell 5.1 or 7. Also a test: it stops with an
+# error if a result is not as expected. CI runs it in both. (5.1 needs the byte order mark of this file.)
 #
 #   powershell -ExecutionPolicy Bypass -File demo_tools.ps1 [-Tools <directory with the .exe files>] [-Pause]
 
@@ -18,7 +18,7 @@ function Title($text) { Write-Host "`n=== $text" -ForegroundColor Cyan; if ($Pau
 function Run([string]$command, [string]$expect = "", [int]$code = 0) {
     Write-Host "PS> $command" -ForegroundColor Yellow
     $ErrorActionPreference = "Continue"                    # 5.1: text on standard error is no reason to stop
-    $output = (Invoke-Expression "$command 2>&1" | Out-String -Width 200)
+    $output = (Invoke-Expression "$command 2>&1" | ForEach-Object { "$_" } | Out-String -Width 200)   # no error records
     $exit = $LASTEXITCODE
     $ErrorActionPreference = "Stop"
     Write-Host $output
@@ -39,6 +39,7 @@ try {
     Title "Search: rows by a text or a condition, files by their metadata"
     Run 'bcsvGrep FAULT run1.bcsv -m 3' '42: status="FAULT"'
     Run 'bcsvGrep --conditional "status == ''FAULT'' && voltage > 15" -r' 'voltage=15.2 status="FAULT"'
+    Run 'bcsvGrep -c FAULT *.bcsv' 'run1.bcsv:10'
     Run 'bcsvGrep --meta --key operator -r' 'größe 2.bcsv:header: operator (string) = "Jörg"'
     Run 'bcsvGrep --where-meta operator=Anna --where-meta bcsv.col.* -r' '' 1
     Run 'bcsvGrep --where-meta operator=Anna -r' './run1.bcsv'
@@ -84,7 +85,8 @@ try {
         Copy-Item ../run1.bcsv data.bcsv; git add -A; git commit -q -m base
         git checkout -q -b side; Copy-Item ../shorter.bcsv data.bcsv -Force; git commit -q -a -m shorter
         git checkout -q main; Copy-Item ../fixed.bcsv data.bcsv -Force
-        Run 'git diff | Select-Object -First 12' '+[42] time=42 voltage=0 status="repaired"'
+        Run 'git diff --stat'
+        Run 'git diff | Select-String -SimpleMatch "[42]"' '+[42] time=42 voltage=0 status="repaired"'
         git commit -q -a -m fixed
         Run 'git merge --no-edit side' 'Auto-merging data.bcsv'
         Run 'bcsvCompare --diff data.bcsv ../merged.bcsv'

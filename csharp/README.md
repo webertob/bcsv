@@ -123,11 +123,11 @@ reader.Open("data.bcsv");
 
 using var sampler = new BcsvSampler(reader);
 
-// Filter: only rows where temperature > 25
-sampler.SetConditional("X[0][1] > 25.0");
+// Filter: column names, or X[0]["any name"], X[0][1] (by index), X[-1][1] (the row before)
+sampler.SetConditional("temperature > 25.0 && contains(label, 'sensor')");
 
 // Project: timestamp and temperature only
-sampler.SetSelection("X[0][0], X[0][1]");
+sampler.SetSelection("timestamp, temperature");
 
 while (sampler.Next())
 {

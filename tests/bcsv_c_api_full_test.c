@@ -1337,11 +1337,11 @@ static void test_sampler_combined(void) {
     bcsv_sampler_t sampler = bcsv_sampler_create(reader);
 
     /* Filter: value < 20 (i.e. id < 10) */
-    bool ok = bcsv_sampler_set_conditional(sampler, "X[0][1] < 20");
+    bool ok = bcsv_sampler_set_conditional(sampler, "value < 20 && starts_with(name, 'item_')");
     TEST_ASSERT(ok, "conditional compiled");
 
     /* Project: only id and name */
-    ok = bcsv_sampler_set_selection(sampler, "X[0][0], X[0][2]");
+    ok = bcsv_sampler_set_selection(sampler, "id, name");
     TEST_ASSERT(ok, "selection compiled");
 
     int count = 0;

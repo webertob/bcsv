@@ -486,8 +486,8 @@ public class BcsvTests : IDisposable
         reader.Open(path);
 
         using var sampler = new BcsvSampler(reader);
-        sampler.SetConditional("X[0][0] >= 50");     // id >= 50
-        sampler.SetSelection("X[0][0], X[0][1]");    // id, value
+        sampler.SetConditional("id >= 50 && starts_with(label, 'item_')");
+        sampler.SetSelection("id, value");
 
         int count = 0;
         foreach (var row in sampler)

@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -86,18 +87,36 @@ def test_junk_and_nothing_are_errors(tools):
             run_bytes(tools[tool], "-", stdin=junk, code=1)
 
 
-def test_rows_arrive_while_the_writer_still_runs(tools, data):
-    """As with `tail -f recording.bcsv | bcsvGrep ...`."""
-    flat = run_bytes(tools["bcsvSampler"], "-c", "true", "--file-codec", "stream", "--row-codec", "flat", "-", stdin=data[1])
-    grep = subprocess.Popen([tools["bcsvHead"], "-n", "5", "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    grep.stdin.write(flat[:len(flat) // 2])
-    grep.stdin.flush()               # and not closed
-    assert grep.wait(timeout=20) == 0
-    assert grep.stdout.read().count(b"\n") == 6
+@pytest.mark.parametrize("command, lines", [
+    (["bcsvHead", "-n", "5", "-"], 6), (["bcsv2csv", "-"], 50), (["bcsvGrep", "--conditional", "time < 50", "-"], 50),
+])
+@pytest.mark.parametrize("codec", ["stream", "packet", "packet_lz4_batch"])
+def test_rows_arrive_while_the_writer_still_runs(tools, tmp_path, command, lines, codec):
+    """As with `tail -f recording.bcsv | bcsvGrep ...`: the pipe stays open, and what was written comes out."""
+    many = b"time,text\n" + b"".join(b"%d,%s\n" % (i, b"%d" % i * 400) for i in range(1000))   # packets of 64 KB: about 50 rows
+    content = run_bytes(tools["csv2bcsv"], "--file-codec", codec, "--row-codec", "flat", "--block-size", 64, "-", stdin=many)
+    tool = subprocess.Popen([str(tools[command[0]]), *command[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def write():
+        try:
+            tool.stdin.write(content[:len(content) // 2])
+            tool.stdin.flush()       # and not closed
+        except OSError:
+            pass                     # bcsvHead had enough
+
+    writer = threading.Thread(target=write)
+    watchdog = threading.Timer(20, tool.kill)
+    writer.start()
+    watchdog.start()
     try:
-        grep.stdin.close()
-    except OSError:
-        pass
+        assert all([tool.stdout.readline() for _ in range(lines)])
+        if command[0] == "bcsvHead":
+            assert tool.wait() == 0  # without the rest
+    finally:
+        watchdog.cancel()
+        tool.kill()
+        writer.join()
+        tool.communicate()
 
 
 @posix_only

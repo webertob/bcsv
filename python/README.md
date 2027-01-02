@@ -544,11 +544,11 @@ reader = pybcsv.Reader()
 reader.open("data.bcsv")
 
 sampler = pybcsv.Sampler(reader)
-result = sampler.set_conditional('X[0]["col_a"] > 10')  # SamplerCompileResult (bool-testable)
+result = sampler.set_conditional("col_a > 10 && contains(name, 'x')")  # SamplerCompileResult (bool-testable)
 if not result:
     raise RuntimeError(result.error_msg)
 
-result = sampler.set_selection('X[0]["col_a"], X[0]["col_b"]')  # column projection
+result = sampler.set_selection('col_a, X[0]["any name"]')  # column projection
 if not result:
     raise RuntimeError(result.error_msg)
 

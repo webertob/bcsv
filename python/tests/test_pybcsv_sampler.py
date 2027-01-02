@@ -72,7 +72,7 @@ class TestSampler(unittest.TestCase):
         try:
             reader, rows = self._write_and_open(path, 20)
             sampler = pybcsv.Sampler(reader)
-            result = sampler.set_conditional('X[0]["i32"] >= 5')
+            result = sampler.set_conditional("i32 >= 5 && starts_with(txt, 'row_')")
             self.assertTrue(result)
 
             filtered = sampler.bulk()

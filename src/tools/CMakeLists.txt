@@ -109,6 +109,11 @@ target_link_libraries(bcsvMerge PRIVATE bcsv cli11)
 set(BCSV_TOOLS csv2bcsv bcsv2csv bcsvHead bcsvTail bcsvHeader bcsvSampler bcsvGenerator bcsvValidate bcsvRepair
     bcsvCompare bcsvCast bcsvConvert bcsvGrep bcsvSed bcsvPatch bcsvMerge)
 
+find_package(Threads REQUIRED)   # also without the batch codec
+foreach(tool IN LISTS BCSV_TOOLS)
+    target_link_libraries(${tool} PRIVATE Threads::Threads)
+endforeach()
+
 # Set output directory for all tools
 set_target_properties(${BCSV_TOOLS} PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin

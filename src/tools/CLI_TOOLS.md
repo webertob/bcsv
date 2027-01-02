@@ -98,7 +98,8 @@ bcsvCompare --diff <(git show HEAD~1:data.bcsv) data.bcsv
 
 - Data goes to standard output, everything else to standard error. In a pipe the tools are silent.
 - bcsv2csv, bcsvHead, bcsvTail, bcsvSampler, bcsvGrep and the row edits of bcsvSed
-  work while the other program still writes. The other tools, csv2bcsv among them, and
+  work while the other program still writes. Text is passed on at once, BCSV data packet by
+  packet, or row by row with `--file-codec stream`. The other tools, csv2bcsv among them, and
   negative `--rows` copy the pipe to a temporary file first (`TMPDIR`).
 - The metadata of the footer comes behind the rows. In a pipe it is passed on, but
   `bcsvGrep --where-meta` has to copy the input to see it.
@@ -140,9 +141,10 @@ which compares the files as CSV and does not show metadata:
 | PowerShell up to 7.3, with Windows PowerShell 5.1 | **are damaged**: use files, or `cmd /c "... \| ..."` | `"status == 'FAULT'"`; double quotes inside get lost |
 
 Expressions with column names and single quotes in a pair of double quotes work in every shell.
-Only `$name` of `--param` needs single quotes outside, except in cmd.
-JSON lines and CSV can be piped in every shell. In git's configuration write the path of a
-tool that is not on the `PATH` with `/`, and in quotes if it has spaces.
+Only `$name` of `--param` needs single quotes outside, except in cmd. JSON lines and CSV can be
+piped in every shell. Where the shell does not expand `*.bcsv`, bcsvGrep and bcsvSed do. In git's
+configuration write the path of a tool that is not on the `PATH` with `/`, and in quotes if it
+has spaces.
 
 ## Build
 

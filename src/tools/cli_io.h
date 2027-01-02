@@ -20,16 +20,21 @@
  */
 
 #include <cerrno>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <istream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <streambuf>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -99,11 +104,38 @@ private:
     std::vector<char> bytes_ = std::vector<char>(64 * 1024);
 };
 
+/// Sends on what is in the buffer of standard output, five times per second: a tool that waits for more from a pipe
+/// would keep the last rows, and sending each row by itself is slow.
+class RegularFlush {
+public:
+    RegularFlush() : thread_([this] {
+        std::unique_lock lock(mutex_);
+        while (!stop_.wait_for(lock, std::chrono::milliseconds(200), [this] { return stopped_; })) std::fflush(stdout);
+    }) {}
+    ~RegularFlush() {
+        {
+            const std::lock_guard lock(mutex_);
+            stopped_ = true;
+        }
+        stop_.notify_one();
+        thread_.join();
+    }
+    RegularFlush(const RegularFlush&) = delete;
+    RegularFlush& operator=(const RegularFlush&) = delete;
+
+private:
+    std::mutex              mutex_;
+    std::condition_variable stop_;
+    bool                    stopped_ = false;
+    std::thread             thread_;
+};
+
 /// Opens a Reader for a file or a pipe. Must live longer than the reader is open.
 class PipeInput {
 public:
     bool open(bcsv::Reader<bcsv::Layout>& reader, const std::string& path) {
         if (!isPipe(path)) return reader.open(path);
+        flush_.emplace();
         if (path == "-") stream_ = std::make_unique<std::istream>(&stdin_.emplace());
         else             stream_ = std::make_unique<std::ifstream>(path, std::ios::binary);
         return reader.open(*stream_);
@@ -112,6 +144,7 @@ public:
 private:
     std::optional<StdinBuffer>    stdin_;
     std::unique_ptr<std::istream> stream_;
+    std::optional<RegularFlush>   flush_;
 };
 
 /// A file with the content of `path`: the file itself, or a temporary copy of what a pipe delivers.

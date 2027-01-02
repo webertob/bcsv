@@ -46,7 +46,7 @@ struct FileArguments {
         app.add_flag("--null", null, "File names in lists, read or written, end with NUL (for xargs -0, find -print0)");
     }
 
-    /// All files. Those of each directory are sorted, so that the result does not depend on the file system.
+    /// All files. Those of each directory or pattern are sorted, so that the result does not depend on the file system.
     std::vector<std::string> collect() const {
         std::vector<std::string> given = paths;
         if (!files_from.empty()) readList(given);
@@ -56,18 +56,41 @@ struct FileArguments {
         }
         std::vector<std::string> files;
         for (const std::string& path : given) {
-            if (path == "-" || !std::filesystem::is_directory(path)) {
+            const size_t first = files.size();
+            if (isPattern(path)) {
+                addMatches(path, files);
+            } else if (path == "-" || !std::filesystem::is_directory(path)) {
                 files.push_back(path);
             } else if (recursive) {
                 addDirectory(path, files);
             } else {
                 throw std::invalid_argument(path + " is a directory; use -r for the files in it");
             }
+            std::sort(files.begin() + static_cast<std::ptrdiff_t>(first), files.end());
         }
         return files;
     }
 
 private:
+    /// cmd and PowerShell leave *.bcsv to the program. On other systems the shell has done it, and a file can have such a name.
+    static bool isPattern([[maybe_unused]] const std::string& path) {
+#ifdef _WIN32
+        return path.find_first_of("*?") != std::string::npos;
+#else
+        return false;
+#endif
+    }
+
+    static void addMatches(const std::filesystem::path& pattern, std::vector<std::string>& files) {
+        const size_t first = files.size();
+        const auto directory = pattern.parent_path();
+        for (const auto& entry : std::filesystem::directory_iterator(directory.empty() ? "." : directory)) {
+            const auto name = entry.path().filename();
+            if (bcsv::globMatches(pattern.filename().string(), name.string())) files.push_back((directory / name).generic_string());
+        }
+        if (files.size() == first) throw std::invalid_argument("no file matches " + pattern.string());
+    }
+
     void readList(std::vector<std::string>& names) const {
         std::ifstream file;
         if (files_from != "-") {
@@ -83,7 +106,6 @@ private:
 
     void addDirectory(const std::string& path, std::vector<std::string>& files) const {
         namespace fs = std::filesystem;
-        const size_t first = files.size();
         constexpr auto options = fs::directory_options::skip_permission_denied;
         for (auto it = fs::recursive_directory_iterator(path, options); it != fs::recursive_directory_iterator(); ++it) {
             const std::string name = it->path().filename().string();
@@ -93,7 +115,6 @@ private:
                 files.push_back(it->path().generic_string());
             }
         }
-        std::sort(files.begin() + static_cast<std::ptrdiff_t>(first), files.end());
     }
 };
 

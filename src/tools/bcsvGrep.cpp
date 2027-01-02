@@ -17,10 +17,9 @@
 #include <cctype>
 #include <condition_variable>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <mutex>
-#include <optional>
-#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -51,10 +50,10 @@ struct Statistics {
     std::atomic<uint64_t> files{0}, files_matched{0}, files_skipped{0}, files_failed{0}, rows_read{0}, matches{0};
 };
 
-/// What is printed for one file. The header line of CSV is printed again only when it differs from the one before.
+/// Where the lines for one file go. The header line of CSV is printed again only when it differs from the one before.
 struct Output {
     std::string header;
-    std::ostringstream text;
+    std::function<void(const std::string&)> print;
 };
 
 /// What is in front of a line of text: as for grep, the name of the file only if there can be several.
@@ -100,15 +99,14 @@ static size_t searchMetadata(const Config& cfg, const std::string& file, const b
             if (!print) continue;
             const std::string type = bcsv_cli::metadataType(value);
             if (cfg.format == "jsonl") {
-                out.text << jsonStart(file) << ",\"section\":\"" << section << "\",\"key\":" << jsonStr(key) << ",\"type\":\"" << type
-                         << "\",\"value\":" << bcsv_cli::metadataValue(value) << "}\n";
+                out.print(jsonStart(file) + ",\"section\":\"" + section + "\",\"key\":" + jsonStr(key) + ",\"type\":\"" + type +
+                          "\",\"value\":" + bcsv_cli::metadataValue(value) + "}\n");
             } else if (cfg.format == "csv") {
-                out.text << csvCell(file) << ',' << section << ',' << csvCell(key) << ',' << type << ','
-                         << csvCell(bcsv_cli::metadataText(value)) << "\n";
+                out.print(csvCell(file) + "," + section + "," + csvCell(key) + "," + type + "," + csvCell(bcsv_cli::metadataText(value)) + "\n");
             } else {
                 const std::string quoted = jsonStr(key);   // no control characters on the terminal
-                out.text << nameStart(cfg, file) << section << ": " << quoted.substr(1, quoted.size() - 2) << " (" << type << ") = "
-                         << bcsv_cli::metadataValue(value) << "\n";
+                out.print(nameStart(cfg, file) + section + ": " + quoted.substr(1, quoted.size() - 2) + " (" + type + ") = " +
+                          bcsv_cli::metadataValue(value) + "\n");
             }
         }
     };
@@ -165,18 +163,18 @@ static size_t searchRows(const Config& cfg, const std::string& file, bool print,
         std::vector<size_t> columns = selected;
         if (!fixed) std::erase_if(columns, [&shown](size_t column) { return !shown[column]; });
         if (cfg.format == "jsonl") {
-            out.text << jsonStart(file) << ",\"row\":" << number << ",\"match\":" << bcsv_cli::cellsAsJson(row, columns) << "}\n";
+            out.print(jsonStart(file) + ",\"row\":" + std::to_string(number) + ",\"match\":" + bcsv_cli::cellsAsJson(row, columns) + "}\n");
         } else if (cfg.format == "csv") {
-            out.text << csvCell(file) << ',' << number;
+            std::string line = csvCell(file) + "," + std::to_string(number);
             for (const size_t column : columns) {
                 const bool is_text = layout.columnType(column) == bcsv::ColumnType::STRING;
                 std::string cell = is_text ? csvCell(row.get<std::string>(column)) : bcsv_cli::cellText(row, column);
                 if (!is_text) std::erase(cell, '"');   // nan
-                out.text << ',' << cell;
+                line += "," + cell;
             }
-            out.text << "\n";
+            out.print(line + "\n");
         } else {
-            out.text << nameStart(cfg, file) << number << ": " << bcsv_cli::cellsAsText(row, columns) << "\n";
+            out.print(nameStart(cfg, file) + std::to_string(number) + ": " + bcsv_cli::cellsAsText(row, columns) + "\n");
         }
     }
     stats.rows_read += reader.rowPos();
@@ -209,41 +207,48 @@ static void searchFile(const Config& cfg, const std::string& file, Output& out, 
     stats.matches += found;
     stats.files_matched += found > 0;
     if ((cfg.list && found > 0) || (cfg.list_others && found == 0)) {
-        if (cfg.format == "jsonl") out.text << jsonStart(file) << "}\n";
-        else                       out.text << file << (cfg.files.null ? '\0' : '\n');
+        if (cfg.format == "jsonl") out.print(jsonStart(file) + "}\n");
+        else                       out.print(file + (cfg.files.null ? '\0' : '\n'));
     } else if (cfg.count) {
-        if (cfg.format == "jsonl") out.text << jsonStart(file) << ",\"count\":" << found << "}\n";
-        else                       out.text << nameStart(cfg, file) << found << "\n";
+        if (cfg.format == "jsonl") out.print(jsonStart(file) + ",\"count\":" + std::to_string(found) + "}\n");
+        else                       out.print(nameStart(cfg, file) + std::to_string(found) + "\n");
     }
 }
 
-/// Searches the files with cfg.jobs threads, and prints in the order of the files.
+/// Searches the files with cfg.jobs threads, and prints in the order of the files. The lines of the first file that
+/// is not done are printed at once, and those of the others wait.
 static void searchAll(const Config& cfg, const std::vector<std::string>& files, Statistics& stats) {
-    std::atomic<size_t> next{0};
+    std::atomic<size_t> next{0}, turn{0};   // the next file to search, and the one whose lines are printed
     std::mutex mutex;
-    std::condition_variable printed_one;
-    size_t printed = 0;
-    std::string header;
+    std::condition_variable next_turn;
+    std::string header;                     // printed last; used only by the thread whose turn it is
     const auto work = [&] {
         for (size_t i; (i = next++) < files.size();) {
+            std::string waiting;
             Output out;
+            const auto flush = [&] {
+                if (waiting.empty()) return;
+                if (cfg.format == "csv" && !out.header.empty() && out.header != header) std::cout << (header = out.header) << "\n";
+                std::cout << waiting;
+                waiting.clear();
+            };
+            out.print = [&](const std::string& line) {
+                waiting += line;
+                if (turn == i) flush();
+            };
             if (!cfg.quiet || stats.files_matched == 0) searchFile(cfg, files[i], out, stats);
             std::unique_lock lock(mutex);
-            printed_one.wait(lock, [&] { return printed == i; });
-            const std::string text = out.text.str();
-            if (!text.empty()) {
-                if (cfg.format == "csv" && !out.header.empty() && out.header != header) std::cout << (header = out.header) << "\n";
-                std::cout << text << std::flush;
-            }
-            ++printed;
-            printed_one.notify_all();
+            next_turn.wait(lock, [&] { return turn == i; });
+            flush();
+            ++turn;
+            next_turn.notify_all();
         }
     };
     std::vector<std::thread> threads;
     for (size_t i = 1; i < std::min(cfg.jobs, files.size()); ++i) threads.emplace_back(work);
     work();
     for (std::thread& thread : threads) thread.join();
-    if (!std::cout) throw std::runtime_error("cannot write to standard output");
+    if (!std::cout.flush()) throw std::runtime_error("cannot write to standard output");
 }
 
 int main(int argc, char* argv[]) {
