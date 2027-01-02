@@ -800,8 +800,8 @@ bcsvSed -d 'quality < 0.1' run07.bcsv -o good.bcsv
 - **Rows** are all written again, into a temporary file that replaces the input at the end.
 - A file that would stay the same is not written. Codecs, permissions and the creation time stay. A file of
   BCSV 1.5 becomes one of 1.6.
-- A file that another program is writing is left alone (only Linux and Windows tell), and edits of one file at the
-  same time come one after the other.
+- A file that another program is writing is left alone. Windows tells, and Linux for local disks. Edits of one file
+  at the same time come one after the other.
 
 `-d` comes before `-e`. A value that does not fit its column (`300` for uint8, `2.5` for an integer) is an error, and the
 file stays as it was; bcsvCast changes the type of a column. Expressions see only the current row. An error

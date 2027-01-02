@@ -51,7 +51,7 @@ This project uses [Semantic Versioning](https://semver.org/).
 - Expressions: a number that is compared with a column of 32, 16 or 8 bit floats is rounded like its
   values, so that `gain == 0.1` finds 0.1. `12 < x < 13`, which was always true, is an error.
 - Conversions in place keep the owner and read-only permissions of the file, and rewrite the file that a
-  link points to. On Linux they refuse a file that another program is writing.
+  link points to. On Linux they refuse a file on a local disk that another program is writing.
 
 ### Fixed
 

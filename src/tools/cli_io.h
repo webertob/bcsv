@@ -27,6 +27,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -52,6 +53,9 @@
 #  include <sys/file.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
+#endif
+#ifdef __linux__
+#  include <sys/vfs.h>
 #endif
 
 #include <bcsv/bcsv.h>
@@ -343,9 +347,15 @@ inline void checkOutput(const std::string& output, const std::vector<std::string
 // ── Files that are changed ──────────────────────────────────────────
 
 /// Throws if a program has the file open to write to it. If such a file were replaced, a recording would go on in one that
-/// has no name any more. Only Linux can tell. Windows does not replace an open file.
+/// has no name any more. Only Linux can tell, and only of files on its own disks. Windows does not replace an open file.
 inline void requireNoWriter([[maybe_unused]] const std::filesystem::path& path) {
 #ifdef F_SETLEASE
+    struct statfs system;
+    if (::statfs(path.c_str(), &system) != 0) return;
+    switch (static_cast<uint32_t>(system.f_type)) {   // of a file on a server (NFS, CIFS) the answer below is always "written"
+        case 0xEF53: case 0x58465342: case 0x9123683E: case 0xF2F52010: case 0x01021994: case 0x794C7630: break;   // ext, xfs, btrfs, f2fs, tmpfs, overlay
+        default: return;
+    }
     const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return;
     ::fcntl(fd, F_SETSIG, SIGURG);   // if a program opens the file just now: the default signal would end this one
