@@ -366,6 +366,7 @@ inline void requireNoWriter([[maybe_unused]] const std::filesystem::path& path) 
 }
 
 /// Held while a file is read and then changed, so that two changes at the same time come one after the other (not on Windows).
+/// Other programs lock files, too, such as those of .NET while they have them open: so it does not wait for long.
 class EditLock {
 public:
     explicit EditLock([[maybe_unused]] const std::string& path) {
@@ -374,7 +375,13 @@ public:
         do {   // again if the file was replaced while this waited
             close();
             fd_ = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-            while (fd_ >= 0 && ::flock(fd_, LOCK_EX) != 0 && errno == EINTR) {}
+            for (int waits = 0; fd_ >= 0 && ::flock(fd_, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK; ++waits) {
+                if (waits == 100) {
+                    close();
+                    throw std::runtime_error("another program has locked this file");
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
         } while (fd_ >= 0 && ::fstat(fd_, &locked) == 0 && ::stat(path.c_str(), &named) == 0 &&
                  (locked.st_ino != named.st_ino || locked.st_dev != named.st_dev));
 #endif
@@ -413,7 +420,14 @@ void writeViaTemp(const std::filesystem::path& target, Write&& write) {
 #endif
         fs::permissions(temporary.path, fs::status(path).permissions());
     }
-    fs::rename(temporary.path, path);
+    std::error_code error;
+    fs::rename(temporary.path, path, error);
+#ifdef _WIN32
+    constexpr const char* HINT = " (is it open in another program?)";
+#else
+    constexpr const char* HINT = "";
+#endif
+    if (error) throw std::runtime_error("cannot replace " + path.string() + ": " + error.message() + HINT);
 }
 
 } // namespace bcsv_cli

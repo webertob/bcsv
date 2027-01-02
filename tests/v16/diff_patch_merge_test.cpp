@@ -20,6 +20,7 @@
 #include <iterator>
 #include <limits>
 #include <random>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -199,7 +200,7 @@ TEST_F(DiffPatchMerge, HunksHaveContextAndAreJoinedIfNear) {
     DiffOptions options;
     options.output = path("diff.txt");
     EXPECT_TRUE(diffFiles(options, write("a", before), write("b", after), "a", "b", ""));
-    std::ifstream text(options.output);
+    std::istringstream text(bytes(options.output));   // and not the file: Windows does not replace an open one
     std::vector<std::string> headers;
     for (std::string line; std::getline(text, line);) if (line.starts_with("@@")) headers.push_back(line);
     EXPECT_EQ(headers, (std::vector<std::string>{"@@ -0,4 +0,3 @@", "@@ -7,13 +6,13 @@", "@@ -22,7 +21,7 @@"}));

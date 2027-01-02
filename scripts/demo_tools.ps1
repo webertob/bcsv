@@ -51,6 +51,9 @@ try {
     Copy-Item run1.bcsv fixed.bcsv
     Run 'bcsvSed -c "status == ''FAULT''" -e "voltage = 0" -e "status = ''repaired''" -i fixed.bcsv' '20 cells changed'
     Run 'bcsvSed -e "time = ''x''" -i fixed.bcsv' 'cannot assign String' 1
+    $recorder = [IO.File]::Open("$work/run1.bcsv", "Open", "ReadWrite", "ReadWrite")   # as if it was still recorded
+    Run 'bcsvSed --metadata operator=Eve -i run1.bcsv' 'another program' 1
+    $recorder.Dispose()
 
     Title "Show the difference, and make a patch of it"
     Run 'bcsvCompare --diff run1.bcsv fixed.bcsv --max-hunks 1' '+[42] time=42 voltage=0 status="repaired"' 1

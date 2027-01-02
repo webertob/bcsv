@@ -329,6 +329,14 @@ class TestFilesInUse:
         assert path.read_bytes() == content
         sed(tools, "--footer-metadata", "x=1", "-i", path)
 
+    def test_a_locked_file_is_not_waited_for_without_end(self, tools, corpus):
+        """Programs of .NET lock the files that they have open."""
+        import fcntl
+        with open(corpus / "b.bcsv", "rb") as file:
+            fcntl.flock(file, fcntl.LOCK_SH)
+            result = subprocess.run([tools["bcsvSed"], "--metadata", "x=1", "-i", corpus / "b.bcsv"], capture_output=True, encoding="utf-8", timeout=60)
+        assert result.returncode == 1 and "another program" in result.stderr
+
     def test_edits_at_the_same_time_come_one_after_the_other(self, tools, corpus):
         path = corpus / "b.bcsv"
         edits = [["--footer-metadata", f"f{i}={'x' * i}"] for i in range(6)] + [["--metadata", f"h{i}=1"] for i in range(3)] + [["-e", "voltage = voltage + 1"]] * 3
