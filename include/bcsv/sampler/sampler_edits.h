@@ -70,6 +70,8 @@ namespace bcsv {
 
         SamplerCompileResult compile(std::string_view condition, std::optional<SamplerBytecode>& code);
         static SamplerCompileResult checkResolved(const TypeResolveResult& resolved);
+        template<typename To, typename From>
+        static std::optional<To> convert(const From& from);
         bool store(const Row& value, Row& row, size_t column);
 
         const LayoutType&              layout_;
@@ -155,42 +157,46 @@ namespace bcsv {
         return true;
     }
 
-    /// Assign the only cell of `value` to a cell of `row`. False if the type of that cell cannot hold it: floating-point
-    /// types round, but do not become infinite; integers hold only whole numbers of their range.
+    /// `from` as a value of type To, or nothing if To cannot hold it: floating-point types round, but do not become infinite;
+    /// integers hold only whole numbers of their range. Texts and bools are not converted.
+    template<LayoutConcept LayoutType>
+    template<typename To, typename From>
+    std::optional<To> SamplerEdits<LayoutType>::convert(const From& from) {
+        constexpr auto isNumber = []<typename T>() { return !std::is_same_v<T, std::string> && !std::is_same_v<T, bool>; };
+        if constexpr (std::is_same_v<From, To>) {
+            return from;
+        } else if constexpr (!isNumber.template operator()<From>() || !isNumber.template operator()<To>()) {
+            return std::nullopt;
+        } else if constexpr (detail::is_float_v<To>) {
+            const double wide = static_cast<double>(from);
+            const To to = static_cast<To>(wide);
+            return std::isfinite(wide) && !std::isfinite(static_cast<double>(to)) ? std::nullopt : std::optional<To>(to);
+        } else if constexpr (std::is_integral_v<From>) {
+            return std::in_range<To>(from) ? std::optional<To>(static_cast<To>(from)) : std::nullopt;
+        } else {
+            const double wide = static_cast<double>(from);
+            const bool fits = wide == std::trunc(wide) && wide >= static_cast<double>(std::numeric_limits<To>::min()) &&
+                              wide < std::ldexp(1.0, std::numeric_limits<To>::digits);
+            return fits ? std::optional<To>(static_cast<To>(wide)) : std::nullopt;
+        }
+    }
+
+    /// Assign the only cell of `value` to a cell of `row`. False if the type of that cell cannot hold it.
     template<LayoutConcept LayoutType>
     bool SamplerEdits<LayoutType>::store(const Row& value, Row& row, size_t column) {
         bool fits = false;
         value.visitConst(0, [&](size_t, const auto& from) {
-            using From = std::decay_t<decltype(from)>;
             visitColumnType(layout_.columnType(column), [&]<typename To>() {
-                constexpr bool same = std::is_same_v<From, To>;
-                constexpr bool fromNumber = std::is_arithmetic_v<From> && !std::is_same_v<From, bool>;
-                constexpr bool toNumber = !std::is_same_v<To, std::string> && !std::is_same_v<To, bool>;
-                if constexpr (same || (fromNumber && toNumber)) {   // the others are refused by addAssignment()
-                    if constexpr (same) {
-                        fits = true;
-                    } else if constexpr (detail::is_float_v<To>) {
-                        const double wide = static_cast<double>(from);
-                        fits = !std::isfinite(wide) || std::isfinite(static_cast<double>(static_cast<To>(wide)));
-                    } else if constexpr (std::is_integral_v<From>) {
-                        fits = std::in_range<To>(from);
-                    } else {
-                        fits = from == std::trunc(from) && from >= static_cast<double>(std::numeric_limits<To>::min()) &&
-                               from < std::ldexp(1.0, std::numeric_limits<To>::digits);
-                    }
-                    if (!fits) return;
-                    To to{};
-                    if constexpr (same)                           to = from;
-                    else if constexpr (detail::is_float_v<To>)    to = static_cast<To>(static_cast<double>(from));
-                    else                                          to = static_cast<To>(from);
-                    const To& old = row.get<To>(column);
-                    bool changed;
-                    if constexpr (detail::is_float_v<To>) changed = std::memcmp(&old, &to, sizeof(To)) != 0;   // also NaN
-                    else                                  changed = old != to;
-                    if (!changed) return;
-                    row.set(column, to);
-                    ++changed_cells_;
-                }
+                const std::optional<To> to = convert<To>(from);
+                fits = to.has_value();
+                if (!fits) return;
+                const To old = row.get<To>(column);
+                bool same;
+                if constexpr (detail::is_float_v<To>) same = std::memcmp(&old, &*to, sizeof(To)) == 0;   // NaN, -0.0
+                else                                  same = old == *to;
+                if (same) return;
+                row.set(column, *to);
+                ++changed_cells_;
             });
         });
         return fits;
