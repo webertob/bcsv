@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cctype>
 #include <condition_variable>
+#include <filesystem>
 #include <iostream>
 #include <mutex>
 #include <optional>
@@ -37,12 +38,13 @@ struct Config {
     std::string text, conditional, cols, rows, type, section, format = "text";
     std::vector<std::string> keys, values, where, parameter_pairs;
     bool   meta = false, user = false, ignore_case = false, stats = false;
-    bool   list = false, list_others = false, count = false, quiet = false;
+    bool   list = false, list_others = false, count = false, quiet = false, names = false;
     size_t max_count = 0, jobs = 1;
 
     bcsv::SamplerParameters parameters;
     std::vector<bcsv_cli::MetadataCondition> conditions;
     bcsv_cli::IndexRangeSet row_ranges;
+    bool only_conditions = false;   ///< --where-meta alone: the files for which it holds are what is searched
 };
 
 struct Statistics {
@@ -54,6 +56,9 @@ struct Output {
     std::string header;
     std::ostringstream text;
 };
+
+/// What is in front of a line of text: as for grep, the name of the file only if there can be several.
+static std::string nameStart(const Config& cfg, const std::string& file) { return cfg.names ? file + ":" : ""; }
 
 /// The beginning of each JSON line.
 static std::string jsonStart(const std::string& file) {
@@ -102,7 +107,7 @@ static size_t searchMetadata(const Config& cfg, const std::string& file, const b
                          << csvCell(bcsv_cli::metadataText(value)) << "\n";
             } else {
                 const std::string quoted = jsonStr(key);   // no control characters on the terminal
-                out.text << file << ":" << quoted.substr(1, quoted.size() - 2) << " (" << type << ") = "
+                out.text << nameStart(cfg, file) << section << ": " << quoted.substr(1, quoted.size() - 2) << " (" << type << ") = "
                          << bcsv_cli::metadataValue(value) << "\n";
             }
         }
@@ -171,7 +176,7 @@ static size_t searchRows(const Config& cfg, const std::string& file, bool print,
             }
             out.text << "\n";
         } else {
-            out.text << file << ":" << number << ": " << bcsv_cli::cellsAsText(row, columns) << "\n";
+            out.text << nameStart(cfg, file) << number << ": " << bcsv_cli::cellsAsText(row, columns) << "\n";
         }
     }
     stats.rows_read += reader.rowPos();
@@ -187,11 +192,12 @@ static void searchFile(const Config& cfg, const std::string& file, Output& out, 
         if (cfg.meta || !cfg.conditions.empty()) {
             const bcsv_cli::FileInput input(file);
             const bcsv::detail::StoredFile stored(input.path());   // reads only header and footer
-            if (!bcsv_cli::MetadataCondition::allHold(cfg.conditions, stored)) {
+            const bool hold = bcsv_cli::MetadataCondition::allHold(cfg.conditions, stored);
+            if (!hold && !cfg.only_conditions) {
                 ++stats.files_skipped;
                 return;
             }
-            found = cfg.meta ? searchMetadata(cfg, file, stored, print, out) : searchRows(cfg, input.path(), print, out, stats);
+            found = cfg.only_conditions ? hold : cfg.meta ? searchMetadata(cfg, file, stored, print, out) : searchRows(cfg, input.path(), print, out, stats);
         } else {
             found = searchRows(cfg, file, print, out, stats);
         }
@@ -207,7 +213,7 @@ static void searchFile(const Config& cfg, const std::string& file, Output& out, 
         else                       out.text << file << (cfg.files.null ? '\0' : '\n');
     } else if (cfg.count) {
         if (cfg.format == "jsonl") out.text << jsonStart(file) << ",\"count\":" << found << "}\n";
-        else                       out.text << file << ":" << found << "\n";
+        else                       out.text << nameStart(cfg, file) << found << "\n";
     }
 }
 
@@ -273,6 +279,7 @@ int main(int argc, char* argv[]) {
     auto* list = app.add_flag("-l,--files-with-matches", cfg.list, "Only the names of files with a match")->group(OUTPUT);
     auto* others = app.add_flag("-L,--files-without-match", cfg.list_others, "Only the names of files without a match")->group(OUTPUT)->excludes(list);
     app.add_flag("-c,--count", cfg.count, "Only the number of matches in each file")->group(OUTPUT)->excludes(list)->excludes(others);
+    app.add_flag("-H,--with-filename", cfg.names, "The name of the file in each line also if there is only one")->group(OUTPUT);
     app.add_flag("-q,--quiet", cfg.quiet, "Nothing; the exit code tells")->group(OUTPUT);
     app.add_option("-m,--max-count", cfg.max_count, "Stop after this many matches in a file")->check(CLI::PositiveNumber)->group(OUTPUT);
     app.add_option("--format", cfg.format, "text, jsonl (one JSON object per line) or csv")
@@ -283,13 +290,16 @@ int main(int argc, char* argv[]) {
     cfg.files.addOptions(app);
 
     app.footer(std::string(
-        "Without -e, --conditional and --meta the first argument is the TEXT, as for grep.\n"
-        "A row must match -e and --conditional if both are given.\n\n") + bcsv_cli::EXPRESSION_HELP +
-        "\nOutput: FILE:ROW: name=value ..., with rows counted from 0; with --meta FILE:KEY (type) = value\n\n"
+        "Without -e, --conditional, --meta and --where-meta the first argument is the TEXT, as for\n"
+        "grep. A row must match -e and --conditional if both are given. --where-meta alone prints the\n"
+        "names of the files for which it holds.\n\n") + bcsv_cli::EXPRESSION_HELP +
+        "\nOutput: FILE:ROW: name=value ..., with rows counted from 0, or FILE:SECTION: key (type) = value.\n"
+        "FILE: is left out if only one file is searched, as grep does; -H prints it.\n\n"
         "Exit codes: 0 = something found, 1 = nothing found, 2 = error\n\n"
         "Examples:\n"
         "  bcsvGrep overcurrent run07.bcsv\n"
         "  bcsvGrep --conditional \"status == 'FAULT' && voltage > 12\" -r recordings/\n"
+        "  bcsvGrep --where-meta operator=me --where-meta firmware=2.1 -r .\n"
         "  bcsvGrep --where-meta operator=me --conditional 'rpm > 9000' -l -r .\n"
         "  bcsvGrep --meta --key 'bcsv.col.*.unit' --jsonl -r . | jq -r .value | sort | uniq -c\n"
         "  bcsvGrep --meta --key operator --value me -l --null -r . | xargs -0 bcsvSed --metadata seen=1 -i");
@@ -298,7 +308,6 @@ int main(int argc, char* argv[]) {
     Statistics stats;
     try {
         if (jsonl) cfg.format = "jsonl";
-        if (cfg.list || cfg.list_others || cfg.quiet) cfg.max_count = 1;
         if (cfg.jobs == 0) cfg.jobs = std::max(1u, std::thread::hardware_concurrency());
         cfg.parameters = bcsv_cli::parseParameters(cfg.parameter_pairs);
         for (const std::string& text : cfg.where) cfg.conditions.emplace_back(text);
@@ -307,7 +316,13 @@ int main(int argc, char* argv[]) {
             const auto parsed = bcsv::SamplerParser::parseConditional(cfg.conditional, cfg.parameters).second;
             bcsv_cli::requireCompiled("--conditional", cfg.conditional, {parsed.success, parsed.error_msg, parsed.error_position});
         }
-        if (!cfg.meta && cfg.text.empty() && cfg.conditional.empty()) {
+        cfg.only_conditions = !cfg.meta && cfg.text.empty() && cfg.conditional.empty() && !cfg.conditions.empty();
+        if (cfg.only_conditions) {
+            cfg.list = !cfg.list_others && !cfg.count;
+            const auto& paths = cfg.files.paths;
+            if (!paths.empty() && paths[0] != "-" && !std::filesystem::exists(paths[0]))
+                throw std::invalid_argument("there is no file " + paths[0] + "; with --where-meta a text to search for needs -e");
+        } else if (!cfg.meta && cfg.text.empty() && cfg.conditional.empty()) {
             if (cfg.files.paths.empty())
                 throw std::invalid_argument("give a text to search for, --conditional or --meta");
             cfg.text = cfg.files.paths.front();
@@ -318,7 +333,10 @@ int main(int argc, char* argv[]) {
         if (cfg.meta && !(cfg.text.empty() && cfg.conditional.empty()))
             throw std::invalid_argument("--meta searches no rows; to search the rows of files with certain metadata use --where-meta");
 
-        searchAll(cfg, cfg.files.collect(), stats);
+        if (cfg.list || cfg.list_others || cfg.quiet) cfg.max_count = 1;
+        const std::vector<std::string> files = cfg.files.collect();
+        cfg.names |= files.size() > 1 || cfg.files.recursive || !cfg.files.files_from.empty();
+        searchAll(cfg, files, stats);
         if (cfg.stats) {
             std::cerr << "files=" << stats.files << "\nfiles_matched=" << stats.files_matched << "\nfiles_skipped_by_metadata=" << stats.files_skipped
                       << "\nfiles_failed=" << stats.files_failed << "\nrows_read=" << stats.rows_read << "\nmatches=" << stats.matches << "\n";

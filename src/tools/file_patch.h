@@ -183,9 +183,10 @@ inline bcsv::Metadata patched(bcsv::Metadata metadata, const std::vector<Metadat
 }
 
 /// Passes the rows of the patched file to write(row), and checks every row that the patch knows.
+/// @return the numbers of rows removed and added
 template<typename Write>
-void applyRows(PatchReader& patch, RowSource& base, Write&& write) {
-    uint64_t written = 0;
+std::pair<uint64_t, uint64_t> applyRows(PatchReader& patch, RowSource& base, Write&& write) {
+    uint64_t written = 0, removed = 0, added = 0;
     RowBytes row;
     const auto copyUntil = [&](const uint64_t& position, uint64_t end) {
         while (position < end) {
@@ -199,6 +200,7 @@ void applyRows(PatchReader& patch, RowSource& base, Write&& write) {
             copyUntil(written, change.row);
             write(change.bytes);
             ++written;
+            ++added;
             continue;
         }
         while (base.position() < change.row) copyUntil(written, written + 1);
@@ -206,7 +208,9 @@ void applyRows(PatchReader& patch, RowSource& base, Write&& write) {
             throw Refused("Row " + std::to_string(change.row) + " is not as the patch expects:\n  file:  " +
                           cellsAsText(patch.packer().unpack(row), selectedColumns("", patch.packer().layout())) + "\n  patch: " +
                           cellsAsText(patch.packer().unpack(change.bytes), selectedColumns("", patch.packer().layout())));
-        if (change.op == ' ') {
+        if (change.op == '-') {
+            ++removed;
+        } else {
             write(row);
             ++written;
         }
@@ -216,10 +220,12 @@ void applyRows(PatchReader& patch, RowSource& base, Write&& write) {
         ++written;
     }
     if (written != patch.files().rows_changed) throw Refused("The result has " + std::to_string(written) + " rows, but the patch expects " + std::to_string(patch.files().rows_changed));
+    return {removed, added};
 }
 
 /// Writes `in` with the changes of the patch to `out`, which can be the same path. Throws Refused if the patch does not fit.
-inline void applyPatch(PatchReader& patch, const std::string& in, const std::string& out, bool dry_run) {
+/// @return the numbers of rows removed and added
+inline std::pair<uint64_t, uint64_t> applyPatch(PatchReader& patch, const std::string& in, const std::string& out, bool dry_run) {
     namespace fs = std::filesystem;
     const FileChanges& files = patch.files();
     bcsv::Metadata header, footer;
@@ -234,13 +240,11 @@ inline void applyPatch(PatchReader& patch, const std::string& in, const std::str
     const std::optional<uint64_t> creation_time = files.creation_time ? std::optional(files.creation_time->second) : std::nullopt;
     if (patch.rowCount() == 0) {
         if (!dry_run) replaceMetadata(in, out, header, footer, false, creation_time);
-        return;
+        return {0, 0};
     }
     auto base = std::make_unique<RowSource>(in);
-    if (dry_run) {
-        applyRows(patch, *base, [](const RowBytes&) {});
-        return;
-    }
+    if (dry_run) return applyRows(patch, *base, [](const RowBytes&) {});
+    std::pair<uint64_t, uint64_t> counts;
     const auto& reader = base->reader();
     const Encoding encoding(reader.fileHeader());
     const auto codec = resolveCodecFlags(encoding.file_codec, encoding.compression_level);
@@ -250,11 +254,12 @@ inline void applyPatch(PatchReader& patch, const std::string& in, const std::str
             writer.setFooterMetadata(footer);
             writer.setCreationTime(creation_time.value_or(reader.fileHeader().getCreationTime()));
             openOutput(writer, path.string(), true, codec.comp_level, encoding.block_size_kb, codec.flags);
-            applyRows(patch, *base, [&](const RowBytes& row) { writer.write(base->packer().unpack(row)); });
+            counts = applyRows(patch, *base, [&](const RowBytes& row) { writer.write(base->packer().unpack(row)); });
             writer.close();
         });
         base.reset();   // Windows does not replace an open file
     });
+    return counts;
 }
 
 } // namespace bcsv_cli

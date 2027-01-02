@@ -347,7 +347,7 @@ int main(int argc, char* argv[]) {
     app.add_option("--window", diff.window, "Rows to look ahead for where the files are equal again")->capture_default_str()->needs(show)->group(DIFF);
     app.add_option("--color", diff.color, "auto, always or never")->check(CLI::IsMember({"auto", "always", "never"}))->capture_default_str()->group(DIFF);
     app.add_flag("--stats", diff.stats, "Counters on standard error")->needs(show)->group(DIFF);
-    app.add_option("--git", git, "For git config diff.bcsv.command \"bcsvCompare --git\": the 7 arguments that git gives")
+    app.add_option("--git", git, "For git config diff.bcsv.command \"bcsvCompare --git\", with *.bcsv diff=bcsv in .gitattributes: the arguments that git gives")
         ->expected(7, 9)->excludes(show)->group(DIFF);
 
     app.add_option("--mode", mode_str,
@@ -372,7 +372,9 @@ int main(int argc, char* argv[]) {
         "  float vs double         widen to double — always exact\n"
         "  string vs string        exact match\n"
         "  string vs numeric       mismatch (unless --string-to-value)\n\n"
-        "Exit codes: 0 = identical, 1 = different, 2 = error\n\n"
+        "--diff prints a unified diff of the rows, which are counted from 0. Changed rows show only the\n"
+        "columns that differ, and the first one; --cols : shows all.\n\n"
+        "Exit codes, also of --diff: 0 = identical, 1 = different, 2 = error\n\n"
         "Examples:\n"
         "  bcsvCompare a.bcsv b.bcsv && echo same\n"
         "  bcsvCompare --diff a.bcsv b.bcsv\n"

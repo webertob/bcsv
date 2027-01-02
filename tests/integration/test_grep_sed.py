@@ -38,12 +38,14 @@ def grep(tools, cwd, *args, code=0):
 
 class TestGrep:
     def test_text_and_expression(self, tools, corpus):
-        assert grep(tools, corpus, "FAULT", "b.bcsv") == ['b.bcsv:1: status="FAULT: volt"']
-        assert grep(tools, corpus, "-i", "-e", "ok", "b.bcsv", "--cols", "time") == ["b.bcsv:0: time=0", "b.bcsv:2: time=2", "b.bcsv:4: time=4"]
-        assert grep(tools, corpus, "--conditional", "voltage > 14", "b.bcsv") == ["b.bcsv:3: voltage=14.5", "b.bcsv:4: voltage=15.5"]
-        assert grep(tools, corpus, "--conditional", "voltage > $v && time < 4", "--param", "v=12", "-e", "ok", "b.bcsv") == ['b.bcsv:2: time=2 voltage=13.5 status="ok"']
-        assert grep(tools, corpus, "--conditional", "voltage - X[-1]['voltage'] == 1 && time == 2", "b.bcsv") == ["b.bcsv:2: time=2 voltage=13.5"]
-        assert grep(tools, corpus, "--conditional", "true", "--rows", "1:2,4", "--cols", "0", "b.bcsv") == [f"b.bcsv:{i}: time={i}" for i in (1, 2, 4)]
+        assert grep(tools, corpus, "FAULT", "b.bcsv") == ['1: status="FAULT: volt"']
+        assert grep(tools, corpus, "FAULT", "a.bcsv", "b.bcsv") == ['a.bcsv:1: status="FAULT: volt"', 'b.bcsv:1: status="FAULT: volt"']
+        assert grep(tools, corpus, "-H", "FAULT", "b.bcsv") == ['b.bcsv:1: status="FAULT: volt"']
+        assert grep(tools, corpus, "-i", "-e", "ok", "b.bcsv", "--cols", "time") == ["0: time=0", "2: time=2", "4: time=4"]
+        assert grep(tools, corpus, "--conditional", "voltage > 14", "b.bcsv") == ["3: voltage=14.5", "4: voltage=15.5"]
+        assert grep(tools, corpus, "--conditional", "voltage > $v && time < 4", "--param", "v=12", "-e", "ok", "b.bcsv") == ['2: time=2 voltage=13.5 status="ok"']
+        assert grep(tools, corpus, "--conditional", "voltage - X[-1]['voltage'] == 1 && time == 2", "b.bcsv") == ["2: time=2 voltage=13.5"]
+        assert grep(tools, corpus, "--conditional", "true", "--rows", "1:2,4", "--cols", "0", "b.bcsv") == [f"{i}: time={i}" for i in (1, 2, 4)]
 
     def test_directories(self, tools, corpus):
         names = ["./a.bcsv", "./b.bcsv", "./sub/grüße c.bcsv"]   # sorted; not .hidden, and not notes.txt
@@ -55,16 +57,16 @@ class TestGrep:
     def test_flags_of_grep(self, tools, corpus):
         assert grep(tools, corpus, "-c", "FAULT", "a.bcsv", "b.bcsv") == ["a.bcsv:1", "b.bcsv:1"]
         assert grep(tools, corpus, "-L", "hi", "a.bcsv", "b.bcsv") == ["a.bcsv"]
-        assert grep(tools, corpus, "-m", "2", "--conditional", "true", "--cols", "time", "b.bcsv") == ["b.bcsv:0: time=0", "b.bcsv:1: time=1"]
+        assert grep(tools, corpus, "-m", "2", "--conditional", "true", "--cols", "time", "b.bcsv") == ["0: time=0", "1: time=1"]
         assert grep(tools, corpus, "-q", "FAULT", "b.bcsv") == []
         assert grep(tools, corpus, "nowhere", "b.bcsv", code=1) == []
-        assert grep(tools, corpus, "-c", "nowhere", "b.bcsv", code=1) == ["b.bcsv:0"]
+        assert grep(tools, corpus, "-c", "nowhere", "b.bcsv", code=1) == ["0"]
 
     def test_metadata(self, tools, corpus):
         assert grep(tools, corpus, "--meta", "--key", "op*", "-r", ".") == [
-            './a.bcsv:operator (string) = "you"', './b.bcsv:operator (string) = "me"', './sub/grüße c.bcsv:operator (string) = "me"']
-        assert grep(tools, corpus, "--meta", "--value", "V", "b.bcsv") == ['b.bcsv:bcsv.col.1.unit (string) = "V"']
-        assert grep(tools, corpus, "--meta", "--user", "-c", "b.bcsv") == ["b.bcsv:1"]
+            './a.bcsv:header: operator (string) = "you"', './b.bcsv:header: operator (string) = "me"', './sub/grüße c.bcsv:header: operator (string) = "me"']
+        assert grep(tools, corpus, "--meta", "--value", "V", "b.bcsv") == ['header: bcsv.col.1.unit (string) = "V"']
+        assert grep(tools, corpus, "--meta", "--user", "-c", "b.bcsv") == ["1"]
         grep(tools, corpus, "--meta", "--key", "operator", "--section", "footer", "b.bcsv", code=1)
         grep(tools, corpus, "--meta", "--key", "operator", "--type", "int64", "b.bcsv", code=1)
         run_bytes(tools["bcsvSed"], "--footer-metadata-float", "ratio=0.1", "--footer-metadata-int", "run=-5", "-i", corpus / "b.bcsv")
@@ -77,6 +79,14 @@ class TestGrep:
         assert result.stdout.endswith("/b.bcsv:5\n") and result.stdout.count("\n") == 1
         stats = dict(line.split("=") for line in result.stderr.splitlines())
         assert stats["files"] == "3" and stats["files_skipped_by_metadata"] == "2" and stats["rows_read"] == "5"
+
+    def test_metadata_conditions_alone_list_files(self, tools, corpus):
+        assert grep(tools, corpus, "--where-meta", "operator=me", "--where-meta", "bcsv.col.*", "-r", ".") == ["./b.bcsv"]
+        assert grep(tools, corpus, "-l", "--where-meta", "operator=me", "a.bcsv", "b.bcsv") == ["b.bcsv"]
+        assert grep(tools, corpus, "-L", "--where-meta", "operator=me", "a.bcsv", "b.bcsv") == ["a.bcsv"]
+        grep(tools, corpus, "-q", "--where-meta", "operator=nobody", "-r", ".", code=1)
+        grep(tools, corpus, "--where-meta", "operator=me", "FAULT", "b.bcsv", code=2)        # and not taken for a file without a match
+        assert grep(tools, corpus, "--where-meta", "operator=me", "-e", "FAULT", "a.bcsv", "b.bcsv") == ['b.bcsv:1: status="FAULT: volt"']
 
     def test_json_lines_and_csv(self, tools, corpus):
         rows = [json.loads(line) for line in grep(tools, corpus, "--jsonl", "--conditional", "time >= 3", "b.bcsv", "--cols", "time,status")]

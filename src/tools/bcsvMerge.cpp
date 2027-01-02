@@ -24,7 +24,7 @@
 namespace fs = std::filesystem;
 using namespace bcsv_cli;
 
-static void report(const Merge& merge, const std::string& name, bool json, std::ostream& os) {
+static void report(const Merge& merge, const std::string& name, bool json, bool quiet, std::ostream& os) {
     const bool clean = merge.conflicts.empty(), written = clean || merge.prefer != Prefer::FAIL;
     const char* const preferred = merge.prefer == Prefer::OURS ? "ours" : "theirs";
     if (json) {
@@ -36,6 +36,7 @@ static void report(const Merge& merge, const std::string& name, bool json, std::
     }
     for (const Conflict& conflict : merge.conflicts)
         std::cerr << "CONFLICT" << (written ? std::string(" (took ") + preferred + ")" : std::string()) << " " << name << ": " << conflict.text << "\n";
+    if (clean && !quiet) os << name << ": " << merge.rows << " rows, " << merge.from_ours << " changes from ours, " << merge.from_theirs << " from theirs\n";
     if (!written) std::cerr << "bcsvMerge: " << name << ": " << merge.conflicts.size() << " conflict(s), nothing written; --prefer ours or theirs decides them\n";
 }
 
@@ -43,7 +44,7 @@ int main(int argc, char* argv[]) {
     Merge merge;
     std::string output, prefer = "fail";
     std::vector<std::string> git;
-    bool in_place = false, overwrite = false, json = false;
+    bool in_place = false, overwrite = false, json = false, quiet = false;
     size_t window = 1024;
 
     CLI::App app{"Combine the changes that two BCSV files made to a common base.", "bcsvMerge"};
@@ -58,8 +59,9 @@ int main(int argc, char* argv[]) {
     app.add_option("--prefer", prefer, "What to do where both changed the same: fail, or take ours or theirs")
         ->check(CLI::IsMember({"fail", "ours", "theirs"}))->capture_default_str();
     app.add_option("--window", window, "Rows to look ahead for where the files are equal again")->check(CLI::PositiveNumber)->capture_default_str();
+    app.add_flag("-q,--quiet", quiet, "No report unless there are conflicts");
     app.add_flag("--json", json, "Report as JSON, with all conflicts");
-    app.add_option("--git", git, "For git config merge.bcsv.driver \"bcsvMerge --git %O %A %B %L %P\"")
+    app.add_option("--git", git, "For git config merge.bcsv.driver \"bcsvMerge --git %O %A %B %L %P\", with *.bcsv merge=bcsv in .gitattributes")
         ->expected(3, 5)->excludes(output_option)->excludes(in_place_option);
     app.footer(
         "Rows: changes of different rows are both made; rows that both changed in a different way,\n"
@@ -97,7 +99,7 @@ int main(int argc, char* argv[]) {
         mergeFiles(merge, out.path(), window);
         const bool written = merge.conflicts.empty() || merge.prefer != Prefer::FAIL;
         if (written) out.deliver();
-        report(merge, name, json, out.isStdout() ? std::cerr : std::cout);
+        report(merge, name, json, quiet || !git.empty() || out.isStdout(), out.isStdout() ? std::cerr : std::cout);
         return written ? 0 : 1;
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << "\n";

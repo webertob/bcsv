@@ -624,7 +624,8 @@ bcsvSampler -s 'time, voltage * current' data.bcsv power.bcsv      # Project col
 bcsvSampler -c 'X[0][1] > 0' -s 'X[0][0], X[0][1]' data.bcsv out.bcsv  # Both, by index
 ```
 
-The output must not be the input file, also with `-f`.
+Without an output file the rows go to `<input>_sampled.bcsv` in the current directory; `-` is
+standard output. The output must not be the input file, also with `-f`.
 
 ### Options
 
@@ -664,6 +665,8 @@ The same for bcsvSampler, bcsvGrep and bcsvSed.
 | Operators, as in C | `+ - * / %` `== != < <= > >=` `&& \|\| !` `& \| ^ ~ << >>` `( )` |
 | Texts | `==`, `!=`, `contains(text, part)`, `starts_with(text, part)`, `ends_with(text, part)`, `glob(text, 'a*b?')` |
 
+Of integers `/` has no fraction: `7 / 2` is 3, and `7 / 2.0` is 3.5.
+
 Texts are compared byte by byte, with a difference between upper and lower case. In `glob`
 `*` stands for any characters and `?` for one byte; there are no regular expressions. Use names
 with spaces or signs in the form `X[0]["..."]`.
@@ -698,17 +701,20 @@ codes are those of `grep`; the text is always taken literally, as with `grep -F`
 ```bash
 bcsvGrep overcurrent run07.bcsv                                  # text in any string column
 bcsvGrep --conditional "status == 'FAULT' && voltage > 12" -r recordings/
-bcsvGrep --where-meta operator=me --conditional 'rpm > 9000' -l -r .   # only files with this metadata
+bcsvGrep --where-meta operator=me --where-meta firmware=2.1 -r .  # files with this metadata
+bcsvGrep --where-meta operator=me --conditional 'rpm > 9000' -l -r .   # and with such rows
 bcsvGrep --meta --key 'bcsv.col.*.unit' --value 'km/h' -r .      # metadata; no row is read
 ```
 
 ```text
 run07.bcsv:1234: voltage=14.2 status="FAULT"                     FILE:ROW: name=value ..., rows from 0
-run07.bcsv:operator (string) = "me"                              --meta: FILE:KEY (type) = value
+run07.bcsv:header: operator (string) = "me"                      --meta: FILE:SECTION: key (type) = value
 ```
 
-Without `-e`, `--conditional` and `--meta` the first argument is the text. Without files it
-reads standard input; `-r` without files takes the current directory.
+`FILE:` is left out if only one file is searched, as grep does; `-H` prints it. Without `-e`,
+`--conditional`, `--meta` and `--where-meta` the first argument is the text. `--where-meta` alone prints the
+names of the files for which it holds. Without files the input is standard input, and with `-r` the
+current directory.
 
 ### Options
 
@@ -720,7 +726,7 @@ reads standard input; `-r` without files takes the current directory.
 | `--rows RANGES` | Only these rows, e.g. `0:99,1000:` |
 | `--where-meta KEY[=VALUE]` | Only files with this metadata. `*` and `?` are wildcards; `header:` or `footer:` in front selects the part; repeatable, all must hold |
 | `--meta` | Search metadata: `--key PATTERN`, `--value PATTERN`, `--type TYPE`, `--section header\|footer`, `--user` (without `bcsv.*`) |
-| `-l`, `-L`, `-c`, `-q`, `-m N` | Files with, or without, a match; number of matches; nothing; at most N matches per file |
+| `-l`, `-L`, `-c`, `-q`, `-m N`, `-H` | Files with, or without, a match; number of matches; nothing; at most N matches per file; always the file name |
 | `--format text\|jsonl\|csv`, `--jsonl` | `{"tool":"bcsvGrep","schema":1,"file":...,"row":...,"match":{...}}` per row, or `"section"`, `"key"`, `"type"`, `"value"` per entry |
 | `-r`, `--glob`, `--files-from FILE`, `--null` | Directories; names to take in them (`*.bcsv`); a list of files; names end with NUL |
 | `-j, --jobs N` | Files to search at the same time; the order of the output stays |
@@ -1108,7 +1114,8 @@ $ bcsvCompare --diff old.bcsv new.bcsv
 
 The form is that of `diff -u`, but rows are counted from 0. The number in brackets is that in the old
 file, for `+` in the new one. If as many rows come as go, only the columns that differ are shown, and the first
-one. Columns that only one file has are listed, and the rows are compared by the others.
+one; `--cols :` shows all. Columns that only one file has are listed, and the rows are compared by the others.
+The exit code is 1 if there are differences, also for a patch.
 
 | Option | Description | Default |
 |--------|-------------|---------|

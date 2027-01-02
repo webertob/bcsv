@@ -37,10 +37,11 @@ try {
     Run 'bcsvHeader -m "Prüfstand größe 2.bcsv"' 'operator (string) = "Jörg"'
 
     Title "Search: rows by a text or a condition, files by their metadata"
-    Run 'bcsvGrep FAULT run1.bcsv -m 3' 'run1.bcsv:42: status="FAULT"'
+    Run 'bcsvGrep FAULT run1.bcsv -m 3' '42: status="FAULT"'
     Run 'bcsvGrep --conditional "status == ''FAULT'' && voltage > 15" -r' 'voltage=15.2 status="FAULT"'
-    Run 'bcsvGrep --meta --key operator -r' 'größe 2.bcsv:operator (string) = "Jörg"'
-    Run 'bcsvGrep nowhere run1.bcsv' '' 1
+    Run 'bcsvGrep --meta --key operator -r' 'größe 2.bcsv:header: operator (string) = "Jörg"'
+    Run 'bcsvGrep --where-meta operator=Anna --where-meta bcsv.col.* -r' '' 1
+    Run 'bcsvGrep --where-meta operator=Anna -r' './run1.bcsv'
     Run 'bcsvGrep --jsonl --conditional "voltage > 15.8" run1.bcsv -m 2 | ForEach-Object { ($_ | ConvertFrom-Json).row }' '49'
 
     Title "Change metadata and rows"
@@ -52,14 +53,14 @@ try {
     Title "Show the difference, and make a patch of it"
     Run 'bcsvCompare --diff run1.bcsv fixed.bcsv --max-hunks 1' '+[42] time=42 voltage=0 status="repaired"' 1
     Run 'bcsvCompare --diff --format patch -o fix.bcsvpatch run1.bcsv fixed.bcsv' '' 1
-    Run 'bcsvPatch "Prüfstand größe 2.bcsv" fix.bcsvpatch -n'
+    Run 'bcsvPatch "Prüfstand größe 2.bcsv" fix.bcsvpatch -n' 'the patch fits'
     Run 'bcsvPatch run1.bcsv fix.bcsvpatch -o patched.bcsv'
     Run 'bcsvCompare --diff fixed.bcsv patched.bcsv'
 
     Title "Merge the changes of two people"
     Run 'bcsvSed -d "time < 10" --creation-time 0 run1.bcsv -o shorter.bcsv' '10 rows deleted'
     Run 'bcsvMerge run1.bcsv fixed.bcsv shorter.bcsv -o merged.bcsv --json' '"clean":true'
-    Run 'bcsvGrep -c repaired merged.bcsv' 'merged.bcsv:10'
+    Run 'bcsvGrep -c repaired merged.bcsv' '10'
     Run 'bcsvSed -c "time == 42" -e "voltage = 99" run1.bcsv -o other.bcsv'
     Run 'bcsvMerge run1.bcsv fixed.bcsv other.bcsv -o no.bcsv' 'CONFLICT' 1
 

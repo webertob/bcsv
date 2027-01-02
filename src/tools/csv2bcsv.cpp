@@ -705,9 +705,9 @@ int main(int argc, char* argv[]) {
         }
 
         // The input is read more than once, and the output can be started again: see the help on type inference.
-        const bcsv_cli::FileInput input(config.input_file);
+        const bcsv_cli::FileInput csv(config.input_file);
         bcsv_cli::FileOutput output(config.output_file);
-        config.input_file = input.path();
+        config.input_file = csv.path();
         config.output_file = output.path();
 
         // Check if input file exists

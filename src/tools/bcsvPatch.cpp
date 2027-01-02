@@ -53,7 +53,7 @@ static void describe(PatchReader& patch, bool json) {
 
 int main(int argc, char* argv[]) {
     std::string base, patch_file, output;
-    bool describe_only = false, json = false, in_place = false, overwrite = false, dry_run = false, reverse = false;
+    bool describe_only = false, json = false, in_place = false, overwrite = false, dry_run = false, reverse = false, quiet = false;
 
     CLI::App app{"Apply a patch to a BCSV file, as patch does for texts.", "bcsvPatch"};
     argv = app.ensure_utf8(argv);
@@ -65,6 +65,7 @@ int main(int argc, char* argv[]) {
     app.add_flag("--overwrite", overwrite, "-o: replace an existing file");
     app.add_flag("-R,--reverse", reverse, "Undo the patch: BASE is the new file, the result the old one");
     app.add_flag("-n,--dry-run", dry_run, "Only check whether the patch fits");
+    app.add_flag("-q,--quiet", quiet, "No report of what was done");
     auto* describe_option = app.add_flag("--describe", describe_only, "Show what the patch changes");
     app.add_flag("--json", json, "--describe: as JSON, like bcsvCompare --diff --format json")->needs(describe_option);
     app.footer(
@@ -100,8 +101,13 @@ int main(int argc, char* argv[]) {
         const FileInput in(base), patch_input(patch_file);
         PatchReader patch(patch_input.path(), reverse);
         FileOutput out(in_place || dry_run ? in.path() : output);
-        applyPatch(patch, in.path(), out.path(), dry_run);
+        const auto [removed, added] = applyPatch(patch, in.path(), out.path(), dry_run);
         out.deliver();
+        if (!quiet && !out.isStdout()) {
+            std::cout << (in_place || dry_run ? base : output) << ": " << removed << " rows removed, " << added << " rows added, "
+                      << patch.files().header.size() + patch.files().footer.size() << " metadata entries changed"
+                      << (dry_run ? " (dry run: the patch fits)" : "") << "\n";
+        }
         return 0;
     } catch (const Refused& e) {
         std::cerr << "bcsvPatch: " << base << ": " << e.what() << "\n";

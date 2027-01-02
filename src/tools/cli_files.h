@@ -147,7 +147,7 @@ public:
     static void addOption(CLI::App& app, std::vector<std::string>& conditions) {
         app.add_option("--where-meta", conditions,
                        "Only files with this metadata, [header:|footer:]KEY[=VALUE], where * and ? are wildcards (repeatable: all must hold)")
-            ->type_name("KEY=VALUE")->allow_extra_args(false);
+            ->type_name("KEY[=VALUE]")->allow_extra_args(false);
     }
 
     /// Whether all conditions hold for a file, of which only header and footer are read.

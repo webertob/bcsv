@@ -30,6 +30,7 @@ namespace bcsv_cli {
 inline constexpr const char* EXPRESSION_HELP =
     "Expressions: column names (voltage, imu.acc_x), or X[0][\"any name\"], X[0][2];\n"
     "  + - * / %  == != < <= > >=  && || !  'text' or \"text\"  true false\n"
+    "  of integers / has no fraction: 7 / 2 is 3, and 7 / 2.0 is 3.5\n"
     "  contains(text, part) starts_with() ends_with() glob(text, 'a*b?')\n";
 
 /// An expression that does not compile: exit code 2.

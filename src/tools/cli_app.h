@@ -51,6 +51,7 @@
 // tools use no Win32 API, so it is safe to undo these macros before including
 // any project headers or tool code.
 #ifdef _WIN32
+#  include <windows.h>   // CLI11 includes only parts of it; here the console is needed, too
 #  include <fcntl.h>
 #  include <io.h>
 #  undef VOID
