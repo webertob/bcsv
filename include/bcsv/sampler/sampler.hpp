@@ -25,7 +25,7 @@ namespace bcsv {
         cond_expr_ = std::string(expr);
 
         // 1–2. Parse (tokenization is internal to parser)
-        auto [ast, parse_result] = SamplerParser::parseConditional(expr);
+        auto [ast, parse_result] = SamplerParser::parseConditional(expr, parameters_);
         if (!parse_result.success) {
             result.success = false;
             result.error_msg = parse_result.error_msg;
@@ -40,6 +40,7 @@ namespace bcsv {
         if (!resolve_result.success) {
             result.success = false;
             result.error_msg = resolve_result.error_msg;
+            result.error_position = resolve_result.error_position;
             dropExpression(has_conditional_);
             return result;
         }
@@ -80,7 +81,7 @@ namespace bcsv {
         sel_expr_ = std::string(expr);
 
         // 1–2. Parse (tokenization is internal to parser)
-        auto sel_result = SamplerParser::parseSelection(expr);
+        auto sel_result = SamplerParser::parseSelection(expr, parameters_);
         if (!sel_result.parse_result.success) {
             result.success = false;
             result.error_msg = sel_result.parse_result.error_msg;
@@ -97,6 +98,7 @@ namespace bcsv {
         if (!resolve_result.success) {
             result.success = false;
             result.error_msg = resolve_result.error_msg;
+            result.error_position = resolve_result.error_position;
             dropExpression(has_selection_);
             return result;
         }

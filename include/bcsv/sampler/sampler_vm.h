@@ -17,6 +17,7 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <functional>
 #include <stdexcept>
 #include <array>
@@ -48,6 +49,27 @@ namespace bcsv {
         static SamplerValue makeFloat(double v)  { SamplerValue s; s.tag = Tag::FLOAT; s.f = v; return s; }
         static SamplerValue makeString(uint16_t idx) { SamplerValue s; s.tag = Tag::STRING; s.string_idx = idx; s.i = 0; return s; }
     };
+
+    /// Whether all of `text` matches `pattern`: * stands for any characters, ? for one byte.
+    inline bool globMatches(std::string_view pattern, std::string_view text) {
+        size_t p = 0, t = 0;
+        size_t star = pattern.npos, resume = 0;   // the last *, and where in text it ends
+        while (t < text.size()) {
+            if (p < pattern.size() && pattern[p] == '*') {
+                star = p++;
+                resume = t;
+            } else if (p < pattern.size() && (pattern[p] == '?' || pattern[p] == text[t])) {
+                ++p;
+                ++t;
+            } else if (star != pattern.npos) {
+                p = star + 1;
+                t = ++resume;
+            } else {
+                return false;
+            }
+        }
+        return pattern.find_first_not_of('*', p) == pattern.npos;
+    }
 
     // ── Error Policy ────────────────────────────────────────────────
 
@@ -128,6 +150,9 @@ namespace bcsv {
 
         /// Runs EMIT: stores `value` in a cell of the output row.
         void emit(Row& row, uint16_t col, const SamplerValue& value, const SamplerBytecode& bc);
+
+        /// Runs STR_xxx: whether string `a` contains, starts with, ends with or matches string `b`.
+        SamplerValue matchStrings(SamplerOpcode op, SamplerValue a, SamplerValue b, const SamplerBytecode& bc) const;
 
         // ── Stack operations ────────────────────────────────────────
 

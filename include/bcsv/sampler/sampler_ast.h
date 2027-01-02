@@ -10,6 +10,8 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <variant>
@@ -53,6 +55,9 @@ namespace bcsv {
     // ── Literal value ───────────────────────────────────────────────
     using LiteralValue = std::variant<bool, int64_t, uint64_t, double, std::string>;
 
+    /// The values of $name in an expression.
+    using SamplerParameters = std::map<std::string, LiteralValue, std::less<>>;
+
     // ── Operator enums ──────────────────────────────────────────────
 
     enum class BinaryOp : uint8_t {
@@ -64,6 +69,8 @@ namespace bcsv {
         AND, OR,
         // Bitwise
         BIT_AND, BIT_OR, BIT_XOR, SHL, SHR,
+        // Strings, written as functions: contains(text, part)
+        CONTAINS, STARTS_WITH, ENDS_WITH, GLOB,
     };
 
     enum class UnaryOp : uint8_t {
@@ -81,7 +88,7 @@ namespace bcsv {
 
     /// Cell reference: X[row_offset][col_spec]
     struct CellRef {
-        int16_t  row_offset;            // e.g. -1, 0, +3
+        int16_t  row_offset  = 0;       // e.g. -1, 0, +3
         bool     is_wildcard = false;   // true if col_spec is '*'
         bool     is_name     = false;   // true if col_spec is a string (name)
         uint16_t col_index   = 0;       // resolved numeric index (set by TypeResolver)

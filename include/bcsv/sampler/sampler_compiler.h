@@ -59,6 +59,7 @@ namespace bcsv {
         // Comparisons
         CMP_EQ_INT,  CMP_EQ_FLOAT,  CMP_EQ_STRING,
         CMP_NE_INT,  CMP_NE_FLOAT,  CMP_NE_STRING,
+        STR_CONTAINS, STR_STARTS_WITH, STR_ENDS_WITH, STR_GLOB,
         CMP_LT_INT,  CMP_LT_FLOAT,
         CMP_LE_INT,  CMP_LE_FLOAT,
         CMP_GT_INT,  CMP_GT_FLOAT,
@@ -614,6 +615,10 @@ namespace bcsv {
                 case BinaryOp::GE:
                     emit(eff == ExprType::FLOAT ? SamplerOpcode::CMP_GE_FLOAT : SamplerOpcode::CMP_GE_INT);
                     break;
+                case BinaryOp::CONTAINS:    emit(SamplerOpcode::STR_CONTAINS);    break;
+                case BinaryOp::STARTS_WITH: emit(SamplerOpcode::STR_STARTS_WITH); break;
+                case BinaryOp::ENDS_WITH:   emit(SamplerOpcode::STR_ENDS_WITH);   break;
+                case BinaryOp::GLOB:        emit(SamplerOpcode::STR_GLOB);        break;
                 case BinaryOp::BIT_AND: emit(SamplerOpcode::BIT_AND); break;
                 case BinaryOp::BIT_OR:  emit(SamplerOpcode::BIT_OR);  break;
                 case BinaryOp::BIT_XOR: emit(SamplerOpcode::BIT_XOR); break;
@@ -695,6 +700,10 @@ namespace bcsv {
                 case SamplerOpcode::CMP_NE_INT:    return "CMP_NE_INT";
                 case SamplerOpcode::CMP_NE_FLOAT:  return "CMP_NE_FLOAT";
                 case SamplerOpcode::CMP_NE_STRING: return "CMP_NE_STRING";
+                case SamplerOpcode::STR_CONTAINS:    return "STR_CONTAINS";
+                case SamplerOpcode::STR_STARTS_WITH: return "STR_STARTS_WITH";
+                case SamplerOpcode::STR_ENDS_WITH:   return "STR_ENDS_WITH";
+                case SamplerOpcode::STR_GLOB:        return "STR_GLOB";
                 case SamplerOpcode::CMP_LT_INT:    return "CMP_LT_INT";
                 case SamplerOpcode::CMP_LT_FLOAT:  return "CMP_LT_FLOAT";
                 case SamplerOpcode::CMP_LE_INT:    return "CMP_LE_INT";

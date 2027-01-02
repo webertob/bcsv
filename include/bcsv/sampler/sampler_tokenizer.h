@@ -30,6 +30,8 @@ namespace bcsv {
 
         // Identifiers / keywords
         IDENT_X,        // X (cell reference prefix)
+        IDENTIFIER,     // column name or function
+        PARAMETER,      // $name, text without the $
 
         // Delimiters
         LBRACKET,       // [
@@ -38,6 +40,7 @@ namespace bcsv {
         RPAREN,         // )
         COMMA,          // ,
         STAR,           // * (wildcard)
+        ASSIGN,         // =  (only in parseAssignment())
 
         // Arithmetic operators
         PLUS,           // +
@@ -123,6 +126,12 @@ namespace bcsv {
         }
 
         char advance() { return src_[pos_++]; }
+
+        /// A letter, '_' or any byte of a character outside of ASCII.
+        static bool isNameStart(char c) {
+            const auto byte = static_cast<unsigned char>(c);
+            return std::isalpha(byte) || c == '_' || byte >= 0x80;
+        }
 
         void skipWhitespace() {
             while (!atEnd() && std::isspace(static_cast<unsigned char>(peek())))
@@ -217,16 +226,18 @@ namespace bcsv {
 
         // ── String parsing ──────────────────────────────────────────
 
+        /// "text" or 'text'. Single quotes need no escape in the arguments of any shell.
         Token scanString(size_t start) {
-            advance(); // consume opening '"'
+            const char quote = advance();
             std::string value;
-            while (!atEnd() && peek() != '"') {
+            while (!atEnd() && peek() != quote) {
                 if (peek() == '\\') {
                     advance();
                     if (atEnd())
                         return makeError("unterminated string escape", start);
                     switch (peek()) {
                         case '"':  value += '"';  break;
+                        case '\'': value += '\''; break;
                         case '\\': value += '\\'; break;
                         case 'n':  value += '\n'; break;
                         case 't':  value += '\t'; break;
@@ -241,7 +252,7 @@ namespace bcsv {
             }
             if (atEnd())
                 return makeError("unterminated string literal", start);
-            advance(); // consume closing '"'
+            advance(); // consume closing quote
 
             Token tok;
             tok.type = TokenType::STRING;
@@ -279,6 +290,7 @@ namespace bcsv {
 
             // Two-character tokens
             if (c == '=' && peek() == '=') { advance(); return makeToken(TokenType::EQ, start); }
+            if (c == '=') return makeToken(TokenType::ASSIGN, start);
             if (c == '!' && peek() == '=') { advance(); return makeToken(TokenType::NE, start); }
             if (c == '!') return makeToken(TokenType::BANG, start);
 
@@ -297,8 +309,8 @@ namespace bcsv {
             if (c == '|') return makeToken(TokenType::PIPE, start);
 
             // String literal
-            if (c == '"') {
-                pos_ = start; // reset — scanString expects to consume the '"'
+            if (c == '"' || c == '\'') {
+                pos_ = start; // reset — scanString expects to consume the quote
                 return scanString(start);
             }
 
@@ -311,9 +323,17 @@ namespace bcsv {
                 return scanNumber(start);
             }
 
-            // Identifiers: X, true, false
-            if (std::isalpha(static_cast<unsigned char>(c)) || c == '_') {
-                while (!atEnd() && (std::isalnum(static_cast<unsigned char>(peek())) || peek() == '_'))
+            if (c == '$' && isNameStart(peek())) {
+                while (isNameStart(peek()) || std::isdigit(static_cast<unsigned char>(peek()))) advance();
+                Token tok = makeToken(TokenType::PARAMETER, start);
+                tok.text.erase(0, 1);
+                return tok;
+            }
+
+            // X, true, false, functions, and names of columns, which may have dots: imu.acc_x
+            if (isNameStart(c)) {
+                while (isNameStart(peek()) || std::isdigit(static_cast<unsigned char>(peek())) ||
+                       (peek() == '.' && isNameStart(peekNext())))
                     advance();
                 std::string_view word = src_.substr(start, pos_ - start);
 
@@ -321,7 +341,7 @@ namespace bcsv {
                 if (word == "true")  return makeToken(TokenType::TRUE_LIT,  start);
                 if (word == "false") return makeToken(TokenType::FALSE_LIT, start);
 
-                return makeError("unknown identifier: " + std::string(word), start);
+                return makeToken(TokenType::IDENTIFIER, start);
             }
 
             return makeError(std::string("unexpected character: ") + c, start);

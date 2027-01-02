@@ -74,6 +74,17 @@ namespace bcsv {
         });
     }
 
+    inline SamplerValue SamplerVM::matchStrings(SamplerOpcode op, SamplerValue a, SamplerValue b,
+                                                const SamplerBytecode& bc) const {
+        const std::string_view text = getString(a.string_idx, bc), part = getString(b.string_idx, bc);
+        switch (op) {
+            case SamplerOpcode::STR_CONTAINS:    return SamplerValue::makeBool(text.find(part) != text.npos);
+            case SamplerOpcode::STR_STARTS_WITH: return SamplerValue::makeBool(text.starts_with(part));
+            case SamplerOpcode::STR_ENDS_WITH:   return SamplerValue::makeBool(text.ends_with(part));
+            default:                             return SamplerValue::makeBool(globMatches(part, text));
+        }
+    }
+
     // ── Unified dispatch loop ───────────────────────────────────────
     //
     // Uses computed goto (GCC/Clang) for ~20% faster opcode dispatch
@@ -123,6 +134,7 @@ namespace bcsv {
             &&L_PROMOTE_UINT_TO_FLOAT, &&L_PROMOTE_BOOL_TO_INT,
             &&L_CMP_EQ_INT,     &&L_CMP_EQ_FLOAT,  &&L_CMP_EQ_STRING,
             &&L_CMP_NE_INT,     &&L_CMP_NE_FLOAT,  &&L_CMP_NE_STRING,
+            &&L_STR_CONTAINS,   &&L_STR_STARTS_WITH, &&L_STR_ENDS_WITH, &&L_STR_GLOB,
             &&L_CMP_LT_INT,     &&L_CMP_LT_FLOAT,
             &&L_CMP_LE_INT,     &&L_CMP_LE_FLOAT,
             &&L_CMP_GT_INT,     &&L_CMP_GT_FLOAT,
@@ -302,6 +314,10 @@ namespace bcsv {
             push(SamplerValue::makeBool(getString(a_copy.string_idx, bc) != getString(b.string_idx, bc)));
             VM_DISPATCH();
         }
+        L_STR_CONTAINS:    { auto b = pop(); top() = matchStrings(SamplerOpcode::STR_CONTAINS, top(), b, bc);    VM_DISPATCH(); }
+        L_STR_STARTS_WITH: { auto b = pop(); top() = matchStrings(SamplerOpcode::STR_STARTS_WITH, top(), b, bc); VM_DISPATCH(); }
+        L_STR_ENDS_WITH:   { auto b = pop(); top() = matchStrings(SamplerOpcode::STR_ENDS_WITH, top(), b, bc);   VM_DISPATCH(); }
+        L_STR_GLOB:        { auto b = pop(); top() = matchStrings(SamplerOpcode::STR_GLOB, top(), b, bc);        VM_DISPATCH(); }
         L_CMP_LT_INT:   { auto b = pop(); auto& a = top(); a = SamplerValue::makeBool(a.i < b.i);  VM_DISPATCH(); }
         L_CMP_LT_FLOAT: { auto b = pop(); auto& a = top(); a = SamplerValue::makeBool(a.f < b.f);  VM_DISPATCH(); }
         L_CMP_LE_INT:   { auto b = pop(); auto& a = top(); a = SamplerValue::makeBool(a.i <= b.i); VM_DISPATCH(); }
@@ -586,6 +602,12 @@ namespace bcsv {
                 push(SamplerValue::makeBool(
                     getString(a_copy.string_idx, bc) != getString(b.string_idx, bc)));
                 break;
+            }
+            case SamplerOpcode::STR_CONTAINS:
+            case SamplerOpcode::STR_STARTS_WITH:
+            case SamplerOpcode::STR_ENDS_WITH:
+            case SamplerOpcode::STR_GLOB: {
+                auto b = pop(); top() = matchStrings(op, top(), b, bc); break;
             }
             case SamplerOpcode::CMP_LT_INT: {
                 auto b = pop(); auto& a = top();

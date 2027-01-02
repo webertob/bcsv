@@ -12,11 +12,13 @@
 #include "sampler_ast.h"
 #include "sampler_tokenizer.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <iterator>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -59,9 +61,9 @@ namespace bcsv {
 
         /// Parse a conditional expression → single AST node (bool_expr)
         static std::pair<AstNodePtr, SamplerParseResult>
-        parseConditional(std::string_view source) {
+        parseConditional(std::string_view source, const SamplerParameters& parameters = {}) {
             auto tokens = Tokenizer::tokenize(source);
-            SamplerParser parser(tokens);
+            SamplerParser parser(tokens, parameters);
 
             if (parser.check(TokenType::ERROR)) {
                 return {nullptr, parser.errorResult()};
@@ -82,9 +84,9 @@ namespace bcsv {
 
         /// Parse a selection expression → list of expression items
         static SelectionParseResult
-        parseSelection(std::string_view source) {
+        parseSelection(std::string_view source, const SamplerParameters& parameters = {}) {
             auto tokens = Tokenizer::tokenize(source);
-            SamplerParser parser(tokens);
+            SamplerParser parser(tokens, parameters);
 
             if (parser.check(TokenType::ERROR)) {
                 return SelectionParseResult{{}, parser.errorResult()};
@@ -114,15 +116,39 @@ namespace bcsv {
             return SelectionParseResult{std::move(sel), ok};
         }
 
+        /// Parse "column = expression" → the two as items 0 and 1
+        static SelectionParseResult
+        parseAssignment(std::string_view source, const SamplerParameters& parameters = {}) {
+            auto tokens = Tokenizer::tokenize(source);
+            SamplerParser parser(tokens, parameters);
+            SelectionExpr sides;
+            if (!parser.check(TokenType::ERROR)) {
+                sides.items.push_back(parser.parseExpression(0));
+                if (sides.items[0] && !(sides.items[0]->is_cell_ref() && !sides.items[0]->as_cell_ref().is_wildcard)) {
+                    parser.current_ = 0;
+                    parser.error("expected a column left of '='");
+                } else if (sides.items[0]) {
+                    parser.consume(TokenType::ASSIGN, "expected '=' after the column");
+                }
+                sides.items.push_back(parser.parseExpression(0));
+                if (!parser.check(TokenType::END_OF_INPUT)) parser.error("unexpected token after the assignment");
+            }
+            SamplerParseResult result = parser.errorResult();
+            result.success = result.error_msg.empty();
+            return SelectionParseResult{std::move(sides), std::move(result)};
+        }
+
     private:
         static constexpr size_t MAX_RECURSION_DEPTH = 256;
 
         const std::vector<Token>& tokens_;
+        const SamplerParameters&  parameters_;
         size_t                    current_ = 0;
         size_t                    depth_   = 0;
         SamplerParseResult        result_;
 
-        explicit SamplerParser(const std::vector<Token>& tokens) : tokens_(tokens) {}
+        SamplerParser(const std::vector<Token>& tokens, const SamplerParameters& parameters)
+            : tokens_(tokens), parameters_(parameters) {}
 
         // ── Precedence levels (matching C, low → high) ──────────────
         // 
@@ -236,7 +262,7 @@ namespace bcsv {
         void error(const std::string& msg) {
             if (result_.success || result_.error_msg.empty()) {
                 result_.success = false;
-                result_.error_msg = msg;
+                result_.error_msg = check(TokenType::ERROR) ? current().text : msg;
                 result_.error_position = current().pos;
             }
         }
@@ -380,8 +406,48 @@ namespace bcsv {
                 return parseCellRef();
             }
 
+            if (type == TokenType::IDENTIFIER) {
+                const std::string name = tokens_[current_++].text;
+                if (check(TokenType::LPAREN)) return parseFunction(name, pos);
+                CellRef column;   // of the current row: X[0]["name"]
+                column.is_name  = true;
+                column.col_name = name;
+                return std::make_unique<AstNode>(std::move(column), pos);
+            }
+
+            if (type == TokenType::PARAMETER) {
+                const auto value = parameters_.find(current().text);
+                if (value == parameters_.end()) {
+                    error("unknown parameter $" + current().text);
+                    return nullptr;
+                }
+                current_++;
+                return std::make_unique<AstNode>(LiteralNode{value->second}, pos);
+            }
+
             error("expected expression");
             return nullptr;
+        }
+
+        /// contains(text, part), ..., with the current token at the '('
+        AstNodePtr parseFunction(const std::string& name, size_t pos) {
+            static constexpr std::pair<std::string_view, BinaryOp> FUNCTIONS[] = {
+                {"contains", BinaryOp::CONTAINS},   {"starts_with", BinaryOp::STARTS_WITH},
+                {"ends_with", BinaryOp::ENDS_WITH}, {"glob", BinaryOp::GLOB},
+            };
+            const auto function = std::ranges::find(FUNCTIONS, name, &std::pair<std::string_view, BinaryOp>::first);
+            if (function == std::end(FUNCTIONS)) {
+                error("unknown function " + name + "(); there are contains, starts_with, ends_with and glob");
+                return nullptr;
+            }
+            current_++; // consume '('
+            BinaryNode call{function->second, nullptr, nullptr};
+            call.left = parseExpression(0);
+            consume(TokenType::COMMA, "expected ',': string functions have two arguments");
+            call.right = parseExpression(0);
+            consume(TokenType::RPAREN, "expected ')' after the second argument");
+            if (hasError()) return nullptr;
+            return std::make_unique<AstNode>(std::move(call), pos);
         }
 
         // ── Cell reference ──────────────────────────────────────────

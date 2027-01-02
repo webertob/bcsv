@@ -92,6 +92,9 @@ namespace bcsv {
         // Setting an expression discards the current row; call next() before
         // row(). An expression that does not compile is removed.
 
+        /// The value of $name in expressions that are set after this. `name` has letters, digits and '_'.
+        void setParameter(const std::string& name, LiteralValue value) { parameters_[name] = std::move(value); }
+
         SamplerCompileResult setConditional(std::string_view expr);
         const std::string& getConditional() const { return cond_expr_; }
 
@@ -176,6 +179,7 @@ namespace bcsv {
         bool                   has_selection_;
         SamplerBytecode        cond_bytecode_;
         SamplerBytecode        sel_bytecode_;
+        SamplerParameters      parameters_;
 
         // Per-expression offsets for R3 (recalculate on re-set)
         int16_t                cond_min_offset_ = 0;

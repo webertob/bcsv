@@ -234,6 +234,18 @@ namespace bcsv {
                     node.resolved_type = ExprType::BOOL;
                     return;
 
+                case BinaryOp::CONTAINS:
+                case BinaryOp::STARTS_WITH:
+                case BinaryOp::ENDS_WITH:
+                case BinaryOp::GLOB:
+                    if (lt != ExprType::STRING || rt != ExprType::STRING) {
+                        error(node, "string functions need two String arguments, not " +
+                              std::string(toString(lt)) + " and " + toString(rt));
+                        return;
+                    }
+                    node.resolved_type = ExprType::BOOL;
+                    return;
+
                 // ── Boolean operators ────────────────────────────────
                 case BinaryOp::AND:
                 case BinaryOp::OR:
