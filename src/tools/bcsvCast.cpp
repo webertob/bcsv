@@ -27,6 +27,7 @@
 #include <bcsv/bcsv.h>
 #include <bcsv/std_charconv_compat.h>
 #include "cli_app.h"
+#include "cli_io.h"
 #include "spec_parse.h"
 #include "type_probe.h"
 
@@ -609,8 +610,8 @@ int main(int argc, char* argv[]) {
     argv = app.ensure_utf8(argv);
     bcsv_cli::setupVersionFlag(app, bcsv_cli::programName(argv[0]));
 
-    app.add_option("INPUT_FILE", config.input_file, "Input BCSV file");
-    app.add_option("OUTPUT_FILE", config.output_file, "Output BCSV file (an output enables apply)");
+    app.add_option("INPUT_FILE", config.input_file, "Input BCSV file, or - for standard input");
+    app.add_option("OUTPUT_FILE", config.output_file, "Output BCSV file, or - for standard output (an output enables apply)");
     auto* scan_opt   = app.add_flag("--scan", opt_scan,
                                     "Report smallest lossless type per column (read-only)");
     auto* opt_opt    = app.add_flag("--optimize", opt_optimize,
@@ -696,6 +697,19 @@ int main(int argc, char* argv[]) {
 
         // Apply when a writing mode has somewhere to write.
         config.convert = (config.mode != Mode::Scan) && has_output;
+
+        if (config.output_file == "-" && config.json)
+            throw ArgError("--json needs standard output for the report; give an output file");
+        if (config.in_place && bcsv_cli::isPipe(config.input_file))
+            throw ArgError("--in-place needs a file");
+
+        const bcsv_cli::FileInput input(config.input_file);
+        bcsv_cli::FileOutput output(config.output_file);
+        config.input_file = input.path();
+        if (output.isStdout()) {
+            config.output_file = output.path();
+            config.overwrite = true;
+        }
 
         if (!fs::exists(config.input_file)) {
             throw std::runtime_error("Input file does not exist: " + config.input_file);
@@ -795,7 +809,7 @@ int main(int argc, char* argv[]) {
                                          : bcsv::DEFAULT_PACKET_SIZE_KB;
 
         // ── Report the plan (human-readable; JSON emitted after any convert) ──
-        if (!config.json) {
+        if (!config.json && !output.isStdout()) {
             // Honest labeling (spec §9.4): a positive tolerance means the "lossless"
             // narrowing may drop up to `tol` per value — say so, so --optimize's
             // report is never mistaken for bit-exact.
@@ -854,11 +868,13 @@ int main(int argc, char* argv[]) {
                         throw std::runtime_error(
                             "Output file already exists: " + effective_output +
                             " — use --overwrite to replace it.");
-                    std::cerr << "Warning: overwriting existing output file: "
-                              << effective_output << std::endl;
+                    if (!output.isStdout())
+                        std::cerr << "Warning: overwriting existing output file: "
+                                  << effective_output << std::endl;
                 }
 
                 apply(out_fs);
+                output.deliver();
                 if (config.verbose)
                     std::cerr << "Converted file written to " << effective_output << std::endl;
             }

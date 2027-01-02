@@ -25,6 +25,7 @@
 #include <vector>
 #include <bcsv/bcsv.h>
 #include "cli_app.h"
+#include "cli_io.h"
 #include "spec_parse.h"
 
 // ── Arg error type — exit code 2 (same convention as bcsvCast) ──────
@@ -128,10 +129,10 @@ int main(int argc, char* argv[]) {
     argv = app.ensure_utf8(argv);
     bcsv_cli::setupVersionFlag(app, bcsv_cli::programName(argv[0]));
 
-    app.add_option("INPUT_FILE", config.input_file, "Input BCSV file path")
+    app.add_option("INPUT_FILE", config.input_file, "Input BCSV file, or - for standard input")
         ->required();
     app.add_option("OUTPUT_FILE", config.output_file,
-                   "Output CSV file path (default: <input>.csv)");
+                   "Output CSV file, or - for standard output (default: <input>.csv, - if the input is -)");
     app.add_option("-o,--output", config.output_file,
                    "Output CSV file path (use '-' for stdout)");
     app.add_option("-d,--delimiter", config.delimiter, "Field delimiter")
@@ -167,7 +168,8 @@ int main(int argc, char* argv[]) {
         "Examples:\n"
         "  bcsv2csv data.bcsv\n"
         "  bcsv2csv -d ';' data.bcsv output.csv\n"
-        "  bcsv2csv --no-header data.bcsv\n\n"
+        "  bcsv2csv --no-header data.bcsv\n"
+        "  ssh host cat data.bcsv | bcsv2csv - | awk -F, '$2 > 5'\n\n"
         "Exit codes: 0 = success, 1 = runtime error, 2 = argument error");
 
     if (auto rc = bcsv_cli::parseHandled(app, argc, argv, 2)) return *rc;
@@ -189,7 +191,7 @@ int main(int argc, char* argv[]) {
         // Set default output file if not specified
         if (config.output_file.empty() && !config.input_file.empty()) {
             std::filesystem::path input_path(config.input_file);
-            config.output_file = input_path.stem().string() + ".csv";
+            config.output_file = bcsv_cli::isPipe(config.input_file) ? "-" : input_path.stem().string() + ".csv";
         }
 
         // Validate row range arguments
@@ -209,8 +211,16 @@ int main(int argc, char* argv[]) {
             std::cerr << "Header: " << (config.include_header ? "yes" : "no") << std::endl;
         }
         
+        // Indices from the end need the number of rows first: a pipe is copied for that.
+        const auto fromEnd = [](int64_t index) { return index < 0 && index != INT64_MIN; };
+        std::optional<bcsv_cli::FileInput> copy;
+        if (config.rows_spec.find('-') != std::string::npos || fromEnd(config.slice_start) || fromEnd(config.slice_stop)) {
+            config.input_file = copy.emplace(config.input_file).path();
+        }
+        const bool pipe = bcsv_cli::isPipe(config.input_file);
+
         // Check if input file exists
-        if (!std::filesystem::exists(config.input_file)) {
+        if (!pipe && !std::filesystem::exists(config.input_file)) {
             throw std::runtime_error("Input file does not exist: " + config.input_file);
         }
 
@@ -220,14 +230,15 @@ int main(int argc, char* argv[]) {
             throw std::runtime_error("Output file is the input file: " + config.output_file);
         }
 
-        auto input_file_size = std::filesystem::file_size(config.input_file);
+        auto input_file_size = pipe ? 0 : std::filesystem::file_size(config.input_file);
         auto bench_start = std::chrono::steady_clock::now();
 
         // Open BCSV file — ReaderDirectAccess if there is a footer (supports rowCount),
         // else a plain Reader, so that the file is not walked twice.
         bcsv::ReaderDirectAccess<bcsv::Layout> da_reader;
+        bcsv_cli::PipeInput input;
         bcsv::Reader<bcsv::Layout> seq_reader;
-        if (!seq_reader.open(config.input_file)) {
+        if (!input.open(seq_reader, config.input_file)) {
             throw std::runtime_error("Cannot open BCSV file: " + config.input_file +
                                      " (" + seq_reader.getErrorMsg() + ")");
         }
@@ -245,7 +256,7 @@ int main(int argc, char* argv[]) {
             std::cerr << "Using sequential reader (no file footer)" << std::endl;
         }
         
-        bcsv_cli::noteIfInterrupted(config.input_file, reader);
+        if (!pipe) bcsv_cli::noteIfInterrupted(config.input_file, reader);
 
         const auto& layout = reader.layout();
 
@@ -431,7 +442,8 @@ int main(int argc, char* argv[]) {
 
         // Main conversion loop
         constexpr size_t DROPPED = std::numeric_limits<size_t>::max();
-        while (reader.readNext()) {
+        bool more;
+        while ((more = reader.readNext())) {
             bool should_output = false;
 
             if (use_row_set) {
@@ -484,6 +496,7 @@ int main(int argc, char* argv[]) {
             }
         }
         
+        if (pipe && !more) bcsv_cli::noteIfInterrupted(config.input_file, reader);
         reader.close();
         csv_writer.close();
 

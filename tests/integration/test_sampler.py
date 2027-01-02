@@ -299,3 +299,18 @@ class TestSamplerMisc:
         assert "Pass rate" in combined
         assert "Rows written" in combined
         assert "Encoding" in combined
+
+
+class TestSamplerShortForms:
+    def test_names_strings_and_parameters(self, tools, sampler_data, tmp_path):
+        _run_sampler(tools, sampler_data, tmp_path, "names", 2,
+                     "-c", "temperature > $limit && status == 'alarm'", "--param", "limit=50")
+        _run_sampler(tools, sampler_data, tmp_path, "function", 3,
+                     "-c", "contains(status, $part) || glob(status, 'w*')", "--param", "part=ala")
+        csv = _run_sampler(tools, sampler_data, tmp_path, "selection", 7, "-s", "timestamp, temperature * 2")
+        assert float_eq(csv_cell(csv, 1, 2), 41.0)
+
+    def test_errors(self, tools, sampler_data, tmp_path):
+        for args in (["-c", "temperature > $limit"], ["-c", "contains(temperature, 'x')"], ["-c", "true", "--param", "novalue"]):
+            result = run_tool(tools["bcsvSampler"], *args, sampler_data["bcsv"], tmp_path / "bad.bcsv", check=False)
+            assert result.returncode == 2 and not (tmp_path / "bad.bcsv").exists()

@@ -37,6 +37,7 @@
 
 #include <bcsv/bcsv.h>
 #include "cli_app.h"
+#include "cli_io.h"
 #include "test_datasets.hpp"
 #include "validation.h"
 
@@ -616,7 +617,7 @@ int main(int argc, char* argv[]) {
     bcsv_cli::setupVersionFlag(app, bcsv_cli::programName(argv[0]));
 
     app.add_option("-i,--input", cfg.input_file, "Input BCSV file");
-    app.add_option("input_file", cfg.input_file, "Input BCSV file")
+    app.add_option("input_file", cfg.input_file, "Input BCSV file, or - for standard input")
         ->type_name("INPUT_FILE");
     app.add_option("-p,--profile", cfg.profile, "Benchmark profile name (pattern mode)");
     app.add_option("-n,--rows", cfg.rows, "Expected row count (default: profile default)")
@@ -681,6 +682,10 @@ int main(int argc, char* argv[]) {
         if (cfg.metadata && cfg.compare_file.empty())
             throw std::runtime_error("--metadata needs --compare; the structure check shows the metadata.");
 
+        const bcsv_cli::FileInput input(cfg.input_file);
+        const bcsv_cli::FileInput other(cfg.compare_file);
+        cfg.input_file = input.path();
+        cfg.compare_file = other.path();
         if (!cfg.compare_file.empty()) {
             return validateComparison(cfg);
         } else if (!cfg.profile.empty()) {

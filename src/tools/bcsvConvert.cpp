@@ -19,6 +19,7 @@
 
 #include <bcsv/bcsv.h>
 #include "cli_app.h"
+#include "cli_io.h"
 
 namespace fs = std::filesystem;
 using bcsv_cli::jsonStr;
@@ -33,12 +34,12 @@ struct Config {
 
 /// convertFile() merges the given pairs into the metadata of the input. To remove keys, the tool gives
 /// all pairs that shall remain, and drop_metadata.
-static void editMetadata(Config& cfg) {
+static void editMetadata(Config& cfg, const std::string& in) {
     bcsv::Metadata& header = cfg.header_additions;
     bcsv::Metadata& footer = cfg.footer_additions;
     if (!cfg.removed_keys.empty() && !cfg.options.drop_metadata) {
         bcsv::Reader<bcsv::Layout> reader;
-        if (!reader.open(cfg.input_file))
+        if (!reader.open(in))
             throw std::runtime_error("Cannot open " + cfg.input_file + " (" + reader.getErrorMsg() + ")");
         bcsv::Metadata kept_header = reader.headerMetadata(), kept_footer = reader.footerMetadata();
         for (const std::string& key : cfg.removed_keys) {
@@ -58,39 +59,45 @@ static void editMetadata(Config& cfg) {
 
 /// Convert to OUTPUT_FILE, or with --in-place beside the input and then over it.
 static bcsv::ConvertReport convert(Config& cfg) {
-    editMetadata(cfg);
+    const bcsv_cli::FileInput input(cfg.input_file);
+    bcsv_cli::FileOutput output(cfg.output_file);
+    if (output.isStdout()) cfg.options.overwrite = true;   // the temporary file exists
+    const std::string& in = input.path();
+    editMetadata(cfg, in);
     // --in-place on a link rewrites the file that it points to
-    const fs::path target = cfg.in_place ? fs::canonical(cfg.input_file) : fs::path(cfg.output_file);
+    const fs::path target = cfg.in_place ? fs::canonical(in) : fs::path(output.path());
     bcsv::ConvertReport report;
     const auto write = [&](const fs::path& out) {
-        report = bcsv::convertFile(cfg.input_file, out, cfg.options);
+        report = bcsv::convertFile(in, out, cfg.options);
     };
     if (cfg.in_place) {
         cfg.options.overwrite = true;   // the temporary file exists
         bcsv_cli::writeViaTemp(target, write);
     } else {
         write(target);
+        output.deliver();
     }
     return report;
 }
 
 static void printReport(const Config& cfg, const bcsv::ConvertReport& report) {
     const std::string& output = cfg.in_place ? cfg.input_file : cfg.output_file;
+    std::ostream& os = output == "-" ? std::cerr : std::cout;
     if (cfg.json) {
-        std::cout << "{\n"
+        os << "{\n"
                   << "  \"input\": " << jsonStr(cfg.input_file) << ",\n"
                   << "  \"output\": " << jsonStr(output) << ",\n"
                   << "  \"rows\": " << report.rows << ",\n"
                   << "  \"packets_copied\": " << (report.packets_copied ? "true" : "false") << ",\n"
                   << "  \"changes\": [";
         for (size_t i = 0; i < report.changes.size(); ++i)
-            std::cout << (i ? ", " : "") << jsonStr(report.changes[i]);
-        std::cout << "]\n}\n";
+            os << (i ? ", " : "") << jsonStr(report.changes[i]);
+        os << "]\n}\n";
         return;
     }
-    std::cout << cfg.input_file << " -> " << output << ": " << report.rows << " rows, "
+    os << cfg.input_file << " -> " << output << ": " << report.rows << " rows, "
               << (report.packets_copied ? "data copied" : "rows encoded again") << "\n";
-    for (const std::string& change : report.changes) std::cout << "  " << change << "\n";
+    for (const std::string& change : report.changes) os << "  " << change << "\n";
 }
 
 int main(int argc, char* argv[]) {
@@ -102,8 +109,8 @@ int main(int argc, char* argv[]) {
     argv = app.ensure_utf8(argv);
     bcsv_cli::setupVersionFlag(app, bcsv_cli::programName(argv[0]));
 
-    app.add_option("INPUT_FILE", cfg.input_file, "Input BCSV file")->required();
-    CLI::Option* output = app.add_option("OUTPUT_FILE", cfg.output_file, "Output BCSV file, not the input");
+    app.add_option("INPUT_FILE", cfg.input_file, "Input BCSV file, or - for standard input")->required();
+    CLI::Option* output = app.add_option("OUTPUT_FILE", cfg.output_file, "Output BCSV file, not the input; - for standard output");
     CLI::Option* in_place = app.add_flag("--in-place", cfg.in_place,
         "Replace INPUT_FILE by its conversion, via a temporary file")->excludes(output);
     app.add_flag("--overwrite", cfg.options.overwrite, "Replace an existing OUTPUT_FILE");

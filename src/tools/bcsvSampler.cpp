@@ -26,9 +26,8 @@
 #include <numeric>
 #include <stdexcept>
 #include <bcsv/bcsv.h>
-#include <bcsv/sampler/sampler.h>
-#include <bcsv/sampler/sampler.hpp>
-#include "cli_app.h"
+#include "cli_expressions.h"
+#include "cli_io.h"
 
 // ── Configuration ───────────────────────────────────────────────────
 
@@ -39,6 +38,7 @@ struct Config {
     // Sampler expressions
     std::string conditional;        // -c / --conditional
     std::string selection;          // -s / --selection
+    std::vector<std::string> parameters;                         // --param
 
     // Sampler behaviour
     std::string mode = "truncate";  // -m / --mode  {truncate, expand}
@@ -48,6 +48,7 @@ struct Config {
     std::string file_codec   = bcsv_cli::DEFAULT_FILE_CODEC;     // --file-codec
     size_t      compression_level = bcsv::DEFAULT_COMPRESSION_LEVEL;
     size_t      block_size_kb     = bcsv::DEFAULT_PACKET_SIZE_KB;
+    std::optional<uint64_t> creation_time;                       // --creation-time; empty: now
 
     // Flags
     bool        overwrite         = false;  // -f / --overwrite
@@ -59,27 +60,10 @@ struct Config {
 
 // ── Helpers ─────────────────────────────────────────────────────────
 
-/// Print a compilation error with caret indicator.
-static void printCompileError(const std::string& label,
-                              const std::string& expr,
-                              const bcsv::SamplerCompileResult& cr) {
-    std::cerr << "Error: Failed to compile " << label << " expression.\n";
-    std::cerr << "  Expression: " << expr << "\n";
-
-    // Position indicator
-    if (cr.error_position <= expr.size()) {
-        std::cerr << "              ";
-        for (size_t i = 0; i < cr.error_position; ++i)
-            std::cerr << ' ';
-        std::cerr << "^\n";
-    }
-
-    std::cerr << "  " << cr.error_msg << "\n";
-}
-
 /// For each output column the source column that it copies, or SIZE_MAX if it
 /// is computed. `selection` has compiled; empty means all columns.
 static std::vector<size_t> selectionSources(const std::string& selection,
+                                            const bcsv::SamplerParameters& parameters,
                                             const bcsv::Layout& source) {
     std::vector<size_t> all(source.columnCount());
     std::iota(all.begin(), all.end(), size_t{0});
@@ -87,7 +71,7 @@ static std::vector<size_t> selectionSources(const std::string& selection,
         return all;
 
     std::vector<size_t> sources;
-    const auto parsed = bcsv::SamplerParser::parseSelection(selection);
+    const auto parsed = bcsv::SamplerParser::parseSelection(selection, parameters);
     for (const auto& item : parsed.selection.items) {
         if (item->is_row_ref() || (item->is_cell_ref() && item->as_cell_ref().is_wildcard)) {
             sources.insert(sources.end(), all.begin(), all.end());
@@ -110,12 +94,13 @@ int main(int argc, char* argv[]) {
     argv = app.ensure_utf8(argv);
     bcsv_cli::setupVersionFlag(app, bcsv_cli::programName(argv[0]));
 
-    app.add_option("INPUT_FILE", cfg.input_file, "Input BCSV file")
+    app.add_option("INPUT_FILE", cfg.input_file, "Input BCSV file, or - for standard input")
         ->required();
     app.add_option("OUTPUT_FILE", cfg.output_file,
-                   "Output BCSV file (default: <input>_sampled.bcsv)");
+                   "Output BCSV file, or - for standard output (default: <input>_sampled.bcsv, - if the input is -)");
     app.add_option("-c,--conditional", cfg.conditional, "Row filter (boolean expression)");
     app.add_option("-s,--selection", cfg.selection, "Column projection (comma-separated)");
+    bcsv_cli::addParameterOption(app, cfg.parameters);
     app.add_option("-m,--mode", cfg.mode, "Boundary mode: truncate or expand")
         ->check(CLI::IsMember({"truncate", "expand"}))
         ->capture_default_str();
@@ -123,13 +108,16 @@ int main(int argc, char* argv[]) {
     app.add_flag("--disassemble", cfg.disassemble, "Print compiled bytecode and exit");
     bcsv_cli::addCodecOptions(app, cfg.row_codec, cfg.file_codec,
                               cfg.compression_level, cfg.block_size_kb);
+    bcsv_cli::addCreationTimeOption(app, cfg.creation_time);
     app.add_flag("-v,--verbose", cfg.verbose, "Verbose progress output");
 
     app.footer(
-        "At least one of -c or -s is required.\n\n"
+        std::string("At least one of -c or -s is required.\n\n") + bcsv_cli::EXPRESSION_HELP +
+        "  X[-1][\"name\"] is the row before, X[1][\"name\"] the next one\n\n"
         "Examples:\n"
-        "  bcsvSampler -c 'X[0][0] > 100' data.bcsv filtered.bcsv\n"
-        "  bcsvSampler -s 'X[0][0], X[0][2]' data.bcsv projected.bcsv\n"
+        "  bcsvSampler -c \"voltage > 12 && status == 'FAULT'\" data.bcsv filtered.bcsv\n"
+        "  bcsvSampler -s 'time, voltage * current' data.bcsv projected.bcsv\n"
+        "  bcsvSampler -c 'voltage > $limit' --param limit=12 - - < data.bcsv | bcsv2csv -\n"
         "  bcsvSampler -c 'X[0][1] != X[-1][1]' -s 'X[0][0], X[0][1]' -m expand in.bcsv out.bcsv\n"
         "  bcsvSampler --disassemble -c 'X[0][0] > 0' data.bcsv");
 
@@ -138,12 +126,12 @@ int main(int argc, char* argv[]) {
     // Default output filename: <stem>_sampled.bcsv
     if (cfg.output_file.empty() && !cfg.input_file.empty()) {
         std::filesystem::path p(cfg.input_file);
-        cfg.output_file = p.stem().string() + "_sampled.bcsv";
+        cfg.output_file = bcsv_cli::isPipe(cfg.input_file) ? "-" : p.stem().string() + "_sampled.bcsv";
     }
 
     try {
         // ── Validate input ──────────────────────────────────────────
-        if (!std::filesystem::exists(cfg.input_file)) {
+        if (cfg.input_file != "-" && !std::filesystem::exists(cfg.input_file)) {
             std::cerr << "Error: Input file does not exist: "
                       << cfg.input_file << "\n";
             return 1;
@@ -172,14 +160,14 @@ int main(int argc, char* argv[]) {
         }
 
         // ── Open reader & create sampler ────────────────────────────
+        const bcsv::SamplerParameters parameters = bcsv_cli::parseParameters(cfg.parameters);
+        bcsv_cli::PipeInput input;
         bcsv::Reader<bcsv::Layout> reader;
-        if (!reader.open(cfg.input_file)) {
+        if (!input.open(reader, cfg.input_file)) {
             std::cerr << "Error: Cannot open BCSV file: " << cfg.input_file << "\n"
                       << "  " << reader.getErrorMsg() << "\n";
             return 1;
         }
-
-        bcsv_cli::noteIfInterrupted(cfg.input_file, reader);
 
         const auto& src_layout = reader.layout();
 
@@ -189,6 +177,7 @@ int main(int argc, char* argv[]) {
         }
 
         bcsv::Sampler<bcsv::Layout> sampler(reader);
+        for (const auto& [name, value] : parameters) sampler.setParameter(name, value);
 
         // Set boundary mode
         if (cfg.mode == "expand")
@@ -198,24 +187,14 @@ int main(int argc, char* argv[]) {
 
         // ── Compile conditional ─────────────────────────────────────
         if (!cfg.conditional.empty()) {
-            auto cr = sampler.setConditional(cfg.conditional);
-            if (!cr.success) {
-                printCompileError("conditional", cfg.conditional, cr);
-                reader.close();
-                return 2;
-            }
+            bcsv_cli::requireCompiled("-c", cfg.conditional, sampler.setConditional(cfg.conditional));
             if (cfg.verbose)
                 std::cerr << "Conditional compiled OK: " << cfg.conditional << "\n";
         }
 
         // ── Compile selection ───────────────────────────────────────
         if (!cfg.selection.empty()) {
-            auto cr = sampler.setSelection(cfg.selection);
-            if (!cr.success) {
-                printCompileError("selection", cfg.selection, cr);
-                reader.close();
-                return 2;
-            }
+            bcsv_cli::requireCompiled("-s", cfg.selection, sampler.setSelection(cfg.selection));
             if (cfg.verbose)
                 std::cerr << "Selection compiled OK: " << cfg.selection << "\n";
         }
@@ -248,16 +227,14 @@ int main(int argc, char* argv[]) {
 
         // Attributes follow their column. Rows are dropped, so a count of
         // filled nulls would be wrong.
-        const auto sources = selectionSources(cfg.selection, src_layout);
+        const auto sources = selectionSources(cfg.selection, parameters, src_layout);
         const bool stream = (codec_settings.flags & bcsv::FileFlags::STREAM_MODE) != bcsv::FileFlags::NONE;
 
         auto do_write = [&](auto& writer) {
             bcsv_cli::copyMetadata(reader, writer, sources, stream, "nulls_filled");
-            if (!writer.open(cfg.output_file, cfg.overwrite,
-                             codec_settings.comp_level,
-                             cfg.block_size_kb, codec_settings.flags)) {
-                throw std::runtime_error(writer.getErrorMsg());
-            }
+            if (cfg.creation_time) writer.setCreationTime(*cfg.creation_time);
+            bcsv_cli::openOutput(writer, cfg.output_file, cfg.overwrite, codec_settings.comp_level,
+                                 cfg.block_size_kb, codec_settings.flags);
 
             try {
                 const auto columns = bcsv_cli::columnsWithValue(out_layout);
@@ -273,7 +250,7 @@ int main(int argc, char* argv[]) {
                         std::cerr << "  Written " << rows_out << " rows...\n";
                     }
                 }
-
+                bcsv_cli::copyFooterOfPipe(reader, writer, sources, stream, "nulls_filled");
                 writer.close();
             } catch (...) {   // e.g. a damaged input: leave no output that looks complete
                 std::error_code ec;
@@ -294,11 +271,18 @@ int main(int argc, char* argv[]) {
 
         // The sampler has consumed the reader, which counts the rows it has read.
         const size_t total_source_rows = reader.rowPos();
+        bcsv_cli::noteIfInterrupted(cfg.input_file, reader);
         reader.close();
+        if (cfg.output_file == "-" && !cfg.verbose) return 0;   // silent in a pipe
 
         // ── Summary ─────────────────────────────────────────────────
-        auto input_size  = std::filesystem::file_size(cfg.input_file);
-        auto output_size = std::filesystem::file_size(cfg.output_file);
+        std::error_code ec;
+        const auto sizeOf = [&ec](const std::string& path) {
+            const auto size = std::filesystem::file_size(path, ec);
+            return ec ? 0 : size;   // of a pipe
+        };
+        auto input_size  = sizeOf(cfg.input_file);
+        auto output_size = sizeOf(cfg.output_file);
         double duration_s = duration_ms / 1000.0;
         double rows_per_s = static_cast<double>(rows_out) / duration_s;
 
@@ -340,6 +324,9 @@ int main(int argc, char* argv[]) {
 
         return 0;
 
+    } catch (const bcsv_cli::ExpressionError& ex) {
+        std::cerr << "Error: " << ex.what() << "\n";
+        return 2;
     } catch (const std::exception& ex) {
         std::cerr << "Error: " << ex.what() << "\n";
         return 1;

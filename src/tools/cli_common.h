@@ -613,6 +613,13 @@ inline std::vector<std::string> metadataDifferences(const bcsv::Reader<bcsv::Lay
     return out;
 }
 
+inline bcsv::Metadata footerMetadata(const bcsv::Reader<bcsv::Layout>& reader, std::span<const size_t> sources, const char* drop) {
+    bcsv::Metadata footer = reader.footerMetadata().selectColumns(sources);
+    for (size_t k = 0; drop && k < sources.size(); ++k)
+        footer.erase("bcsv.col." + std::to_string(k) + "." + drop);
+    return footer;
+}
+
 /// Give `writer`, before open(), the metadata of the file that `reader` has open. Output column k
 /// gets the attributes of source column sources[k], or none for SIZE_MAX. The attribute `drop`
 /// is left out. Without a footer in the output (stream mode), its pairs go into the header.
@@ -620,15 +627,27 @@ template<typename Writer>
 void copyMetadata(const bcsv::Reader<bcsv::Layout>& reader, Writer& writer,
                   std::span<const size_t> sources, bool stream = false, const char* drop = nullptr) {
     bcsv::Metadata header = reader.headerMetadata().selectColumns(sources);
-    bcsv::Metadata footer = reader.footerMetadata().selectColumns(sources);
-    for (size_t k = 0; drop && k < sources.size(); ++k)
-        footer.erase("bcsv.col." + std::to_string(k) + "." + drop);
+    bcsv::Metadata footer = footerMetadata(reader, sources, drop);
     for (const auto& [key, value] : footer) {
         if (stream) header.set(key, value);
         else header.erase(key);   // in both only in foreign files: the footer wins
     }
     writer.setMetadata(std::move(header));
     if (!stream) writer.setFooterMetadata(std::move(footer));
+}
+
+/// The rest of copyMetadata(), before close(), if the input is a pipe: its footer is known only after its last row.
+template<typename Writer>
+void copyFooterOfPipe(const bcsv::Reader<bcsv::Layout>& reader, Writer& writer,
+                      std::span<const size_t> sources, bool stream = false, const char* drop = nullptr) {
+    if (!reader.filePath().empty() || reader.footerMetadata().empty()) return;
+    if (stream) {
+        std::cerr << "Note: the footer metadata of the input is left out: an output without packets has no footer\n";
+        return;
+    }
+    bcsv::Metadata footer = footerMetadata(reader, sources, drop);
+    for (const auto& entry : reader.headerMetadata()) footer.erase(entry.first);
+    writer.setFooterMetadata(std::move(footer));
 }
 
 // ── Type-name parsing (canonical names + aliases) ─────────────────

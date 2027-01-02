@@ -145,4 +145,10 @@ inline void addCodecOptions(CLI::App&    app,
         ->capture_default_str();
 }
 
+/// For outputs with the same bytes every time.
+inline void addCreationTimeOption(CLI::App& app, std::optional<uint64_t>& seconds) {
+    app.add_option("--creation-time", seconds,
+                   "Creation time in the header, seconds since 1970, 0 = unknown (default: now)");
+}
+
 } // namespace bcsv_cli

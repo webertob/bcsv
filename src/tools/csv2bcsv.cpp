@@ -33,6 +33,7 @@
 #include <iomanip>
 #include <bcsv/bcsv.h>
 #include "cli_app.h"
+#include "cli_io.h"
 #include "spec_parse.h"
 #include "type_probe.h"
 
@@ -629,14 +630,13 @@ int main(int argc, char* argv[]) {
     app.add_option("--metadata-json", config.metadata_json,
                    "The same for a value that is JSON text; it is stored unchecked")
         ->type_name("KEY=JSON")->allow_extra_args(false);
-    app.add_option("--creation-time", config.creation_time,
-                   "Creation time in the header, seconds since 1970, 0 = unknown (default: now)");
+    bcsv_cli::addCreationTimeOption(app, config.creation_time);
     bcsv_cli::addCodecOptions(app, config.row_codec, config.file_codec,
                               config.compression_level, config.block_size_kb);
-    app.add_option("INPUT_FILE", config.input_file, "Input CSV file path")
+    app.add_option("INPUT_FILE", config.input_file, "Input CSV file, or - for standard input")
         ->required();
     app.add_option("OUTPUT_FILE", config.output_file,
-                   "Output BCSV file path (default: <input>.bcsv)");
+                   "Output BCSV file, or - for standard output (default: <input>.bcsv, - if the input is -)");
 
     app.footer(
         "Type inference samples the first --sample rows (default 1000) and keeps\n"
@@ -653,7 +653,8 @@ int main(int argc, char* argv[]) {
         "  csv2bcsv --skip-header --names 'time,value' data.csv\n"
         "  csv2bcsv --types 'id=uint64,3:5=float' --cols '0:5' data.csv\n"
         "  csv2bcsv --rows '0:9999' --sample 0 data.csv\n"
-        "  csv2bcsv --row-codec zoh data.csv");
+        "  csv2bcsv --row-codec zoh data.csv\n"
+        "  zcat data.csv.gz | csv2bcsv - data.bcsv");
 
     if (auto rc = bcsv_cli::parseHandled(app, argc, argv, 2)) return *rc;
 
@@ -673,7 +674,7 @@ int main(int argc, char* argv[]) {
             // Default output file if not specified
             if (config.output_file.empty() && !config.input_file.empty()) {
                 fs::path input_path(config.input_file);
-                config.output_file = input_path.stem().string() + ".bcsv";
+                config.output_file = bcsv_cli::isPipe(config.input_file) ? "-" : input_path.stem().string() + ".bcsv";
             }
 
             // Delimiter and decimal separator must differ (unless whitespace-collapse)
@@ -703,11 +704,17 @@ int main(int argc, char* argv[]) {
             return 2;
         }
 
+        // The input is read more than once, and the output can be started again: see the help on type inference.
+        const bcsv_cli::FileInput input(config.input_file);
+        bcsv_cli::FileOutput output(config.output_file);
+        config.input_file = input.path();
+        config.output_file = output.path();
+
         // Check if input file exists
         if (!fs::exists(config.input_file)) {
             throw std::runtime_error("Input file does not exist: " + config.input_file);
         }
-        if (fs::exists(config.output_file) && !config.overwrite) {
+        if (fs::exists(config.output_file) && !config.overwrite && !output.isStdout()) {
             throw std::runtime_error("Output file already exists: " + config.output_file +
                                      " (use -f/--overwrite)");
         }
@@ -855,6 +862,9 @@ int main(int argc, char* argv[]) {
                           << " unparseable value(s) stored as defaults in forced type "
                           << bcsv_cli::columnTypeStr(c.type) << std::endl;
         }
+
+        output.deliver();
+        if (output.isStdout() && !config.verbose && !config.benchmark) return 0;   // silent in a pipe
 
         // Calculate conversion timing and statistics
         auto end_time = std::chrono::steady_clock::now();

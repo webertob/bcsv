@@ -28,6 +28,7 @@
 #include <stdexcept>
 #include <bcsv/bcsv.h>
 #include "cli_app.h"
+#include "cli_io.h"
 #include "test_datasets.hpp"   // src/shared/ — dataset profiles for generation
 
 // ── Configuration ───────────────────────────────────────────────────
@@ -43,6 +44,7 @@ struct Config {
     std::string row_codec     = bcsv_cli::DEFAULT_ROW_CODEC;
     size_t      compression_level = bcsv::DEFAULT_COMPRESSION_LEVEL;
     size_t      block_size_kb     = bcsv::DEFAULT_PACKET_SIZE_KB;
+    std::optional<uint64_t> creation_time;   // empty: now
 
     // Flags
     bool        overwrite         = false;
@@ -60,7 +62,7 @@ int main(int argc, char* argv[]) {
     bcsv_cli::setupVersionFlag(app, bcsv_cli::programName(argv[0]));
 
     app.add_option("-o,--output", cfg.output_file,
-                   "Output BCSV file (required unless --list)");
+                   "Output BCSV file, or - for standard output (required unless --list)");
     app.add_option("output_file", cfg.output_file, "Output BCSV file")
         ->type_name("OUTPUT_FILE");
     app.add_option("-p,--profile", cfg.profile, "Dataset profile")
@@ -75,6 +77,7 @@ int main(int argc, char* argv[]) {
     app.add_flag("-f,--overwrite", cfg.overwrite, "Overwrite output file if it exists");
     bcsv_cli::addCodecOptions(app, cfg.row_codec, cfg.file_codec,
                               cfg.compression_level, cfg.block_size_kb);
+    bcsv_cli::addCreationTimeOption(app, cfg.creation_time);
     app.add_flag("-v,--verbose", cfg.verbose, "Verbose progress output");
 
     app.footer(
@@ -159,10 +162,9 @@ int main(int argc, char* argv[]) {
         auto start_time = std::chrono::steady_clock::now();
 
         auto do_write = [&](auto& writer) {
-            if (!writer.open(cfg.output_file, cfg.overwrite, codec.comp_level,
-                             cfg.block_size_kb, codec.flags)) {
-                throw std::runtime_error(writer.getErrorMsg());
-            }
+            if (cfg.creation_time) writer.setCreationTime(*cfg.creation_time);
+            bcsv_cli::openOutput(writer, cfg.output_file, cfg.overwrite, codec.comp_level,
+                                 cfg.block_size_kb, codec.flags);
 
             for (size_t r = 0; r < cfg.rows; ++r) {
                 generator(writer.row(), r);
@@ -178,6 +180,8 @@ int main(int argc, char* argv[]) {
         };
 
         bcsv::visitWriter(layout, bcsv::rowCodecId(cfg.row_codec), do_write);
+
+        if (cfg.output_file == "-") return 0;   // silent in a pipe
 
         auto end_time = std::chrono::steady_clock::now();
         auto duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(

@@ -27,6 +27,7 @@
 #include <deque>
 #include <bcsv/bcsv.h>
 #include "cli_app.h"
+#include "cli_io.h"
 
 struct Config {
     std::string input_file;
@@ -47,6 +48,7 @@ static void emitRow(bcsv::CsvWriter<bcsv::Layout>& csv_writer,
 
 // Fast path using ReaderDirectAccess – reads only the required rows
 static size_t tailDirectAccess(const Config& config) {
+    if (bcsv_cli::isPipe(config.input_file)) return SIZE_MAX;
     bcsv::ReaderDirectAccess<bcsv::Layout> reader;
     {
         bcsv::Reader<bcsv::Layout> header;
@@ -89,14 +91,14 @@ static size_t tailDirectAccess(const Config& config) {
 
 // Slow path – streams entire file, keeps last N formatted rows in a deque
 static size_t tailSequential(const Config& config) {
+    bcsv_cli::PipeInput input;
     bcsv::Reader<bcsv::Layout> reader;
-    if (!reader.open(config.input_file)) {
+    if (!input.open(reader, config.input_file)) {
         std::cerr << "Error: Cannot open BCSV file: " << config.input_file << "\n"
                   << "  " << reader.getErrorMsg() << std::endl;
         return SIZE_MAX;
     }
 
-    bcsv_cli::noteIfInterrupted(config.input_file, reader);
     const auto& layout = reader.layout();
 
     if (config.verbose) {
@@ -126,6 +128,7 @@ static size_t tailSequential(const Config& config) {
         }
         total_rows++;
     }
+    bcsv_cli::noteIfInterrupted(config.input_file, reader);
     reader.close();
     csv_fmt.close();
 
@@ -163,7 +166,7 @@ int main(int argc, char* argv[]) {
     argv = app.ensure_utf8(argv);
     bcsv_cli::setupVersionFlag(app, bcsv_cli::programName(argv[0]));
 
-    app.add_option("INPUT_FILE", config.input_file, "Input BCSV file path")
+    app.add_option("INPUT_FILE", config.input_file, "Input BCSV file, or - for standard input")
         ->required();
     app.add_option("-n,--lines", config.num_rows, "Number of rows to display")
         ->check(CLI::PositiveNumber)

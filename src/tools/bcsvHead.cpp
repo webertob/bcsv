@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <bcsv/bcsv.h>
 #include "cli_app.h"
+#include "cli_io.h"
 
 struct Config {
     std::string input_file;
@@ -38,7 +39,7 @@ int main(int argc, char* argv[]) {
     argv = app.ensure_utf8(argv);
     bcsv_cli::setupVersionFlag(app, bcsv_cli::programName(argv[0]));
 
-    app.add_option("INPUT_FILE", config.input_file, "Input BCSV file path")
+    app.add_option("INPUT_FILE", config.input_file, "Input BCSV file, or - for standard input")
         ->required();
     app.add_option("-n,--lines", config.num_rows, "Number of rows to display")
         ->check(CLI::PositiveNumber)
@@ -55,7 +56,8 @@ int main(int argc, char* argv[]) {
         "  bcsvHead -n 20 data.bcsv\n"
         "  bcsvHead --no-header data.bcsv\n"
         "  bcsvHead -d ';' data.bcsv\n"
-        "  bcsvHead data.bcsv | grep \"pattern\"");
+        "  bcsvHead data.bcsv | grep \"pattern\"\n"
+        "  git show HEAD~1:data.bcsv | bcsvHead -");
 
     if (auto rc = bcsv_cli::parseHandled(app, argc, argv, 2)) return *rc;
     config.include_header = !no_header;
@@ -69,14 +71,16 @@ int main(int argc, char* argv[]) {
         }
 
         // Open BCSV file
+        bcsv_cli::PipeInput input;
         bcsv::Reader<bcsv::Layout> reader;
-        if (!reader.open(config.input_file)) {
+        if (!input.open(reader, config.input_file)) {
             std::cerr << "Error: Cannot open BCSV file: " << config.input_file << "\n"
                       << "  " << reader.getErrorMsg() << std::endl;
             return 1;
         }
 
-        bcsv_cli::noteIfInterrupted(config.input_file, reader);
+        const bool pipe = bcsv_cli::isPipe(config.input_file);   // has no footer before its end
+        if (!pipe) bcsv_cli::noteIfInterrupted(config.input_file, reader);
 
         const auto& layout = reader.layout();
         if (config.verbose) {
@@ -90,7 +94,7 @@ int main(int argc, char* argv[]) {
 
         // Stream first N rows
         size_t rows_printed = 0;
-        while (reader.readNext() && rows_printed < config.num_rows) {
+        while (rows_printed < config.num_rows && reader.readNext()) {
             bcsv_cli::visitValues(reader.row(), columns, [&](size_t col, const auto& val) {
                 csv_writer.row().set(col, val);
             });
@@ -98,6 +102,7 @@ int main(int argc, char* argv[]) {
             rows_printed++;
         }
 
+        if (pipe && rows_printed < config.num_rows) bcsv_cli::noteIfInterrupted(config.input_file, reader);
         reader.close();
         csv_writer.close();
 
