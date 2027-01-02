@@ -35,7 +35,9 @@
   units in the file
 - 🌊 **Streaming I/O** - process datasets larger than available RAM
 - 🛡️ **Crash-resilient** - an interrupted recording is read without repair
-- 🌍 **Multi-language** - C++, C, Python, C#/Unity and command-line tools
+- 🌍 **Multi-language** - C++, C, Python, C#/Unity
+- 🧰 **[Command-line tools](src/tools/CLI_TOOLS.md)** - search, edit, compare, patch and merge
+  recordings like text files, also in pipes and with git
 - ⚡ **Real-time capable** - constant-time operations for embedded systems
 
 ### Target Users

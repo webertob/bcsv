@@ -43,7 +43,7 @@ namespace bcsv {
         struct TemporaryFile {
             std::filesystem::path path;
 
-            /// Told of each file when it is there, and with false when it is gone: for programs that remove them when a
+            /// Told of each file before it is made, and with false when it is gone: for programs that remove them when a
             /// signal ends them, as then no destructor runs.
             static inline void (*watch)(const std::filesystem::path& path, bool exists) = nullptr;
 
@@ -52,8 +52,11 @@ namespace bcsv {
                 char suffix[32];
                 std::snprintf(suffix, sizeof(suffix), ".%08x%08x.tmp", random(), random());
                 path += suffix;
-                if (!std::ofstream(path)) throw std::runtime_error("Cannot create a file next to " + target.string());
                 if (watch) watch(path, true);
+                if (!std::ofstream(path)) {
+                    if (watch) watch(path, false);
+                    throw std::runtime_error("Cannot create a file next to " + target.string());
+                }
                 std::error_code ignored;
                 const auto old = std::filesystem::status(target, ignored);
                 if (std::filesystem::exists(old)) {
